@@ -1615,10 +1615,13 @@ iOS《仙剑 2004》）：以前 `iframe.src` 要等 freej2me-web.jar / libmidi.
 libmidi.wasm 3.1MB 要 48 秒，CheerpJ 自己的 CDN 全程闲着；之后再按墙钟数 120 秒，后台也数、文件还在下也照样判死，
 自动重试两次又各等 120 秒。现在预热最多等 2 秒就设 src（实测 Chrome 会合并同一 URL 的在途请求，iframe 那次传输 0 字节，
 不会下两遍）；`J2ME_STALL_TIMEOUT_MS` 只数前台、iframe 每完成一个请求就重新计时，前台总上限 6 分钟；
-iframe 登记了 `watchFramePerformance`，诊断包里能看到 CheerpJ 的下载。回归：`npm run test:j2me`。
+前后台切换时必须重置计时采样基准，且限制单次 tick 可计入的间隔：浏览器会节流后台定时器，回前台后的首个 tick
+可能跨过几分钟，把后台墙钟时间误算成前台停滞（2026-11-13 诊断包 #327 / #323）。iframe 登记了
+`watchFramePerformance`，诊断包里能看到 CheerpJ 的下载。回归：`npm run test:j2me`。
 JVM 起不来一律以 `'runtime'` 报（`j2meStartTimeout`）：不带 scope 时播放器当内容错，en 失败又去试 zh-Hans，玩家再等一轮。
 run.html 的 load 到了却没有 `cheerpjInit`（leaningtech 的 loader.js 被拦 / 取不到，`cheerpjLoaderMissing`）立刻报
-`j2meCheerpjUnreachable`，不再等满 120 秒前台无进展。
+`j2meCheerpjUnreachable`，不再等满 120 秒前台无进展。CheerpJ 初始化超时属于 J2ME runtime 故障，自动重试会在同一网络
+再等一轮相同的 120 秒；这类 runtime 错误直接结束并提示玩家检查网络，避免一次失败拖到 4 分钟。
 
 ⚠️ **J2ME 大文件给大陆访客走 cn.8bitgo.com，靠 Service Worker 而不是改地址**（2026-11-13）：run.html 必须与父页面同源
 （读画面、接手柄、截图），CheerpJ 只会从同源 `/app/` 取 JAR、没有改源的配置。所以 `/j2me/edge-sw.js`

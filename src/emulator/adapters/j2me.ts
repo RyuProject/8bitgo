@@ -355,6 +355,17 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
   let readySent = false
   /** 起不来的兜底计时器，销毁时要收掉 */
   let readyTimer = 0
+  /** 定时器被后台节流时，回前台要丢弃跨越隐藏态的间隔，避免把墙钟时间算成启动时间 */
+  let resetReadyClockOnVisibility: (() => void) | null = null
+
+  const stopReadyWatch = () => {
+    window.clearInterval(readyTimer)
+    readyTimer = 0
+    if (resetReadyClockOnVisibility) {
+      document.removeEventListener('visibilitychange', resetReadyClockOnVisibility)
+      resetReadyClockOnVisibility = null
+    }
+  }
 
   const stopPoll = () => {
     if (poll) {
@@ -366,6 +377,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     stopPoll()
     if (readySent || destroyed) return
     readySent = true
+    stopReadyWatch()
     options.onReady?.()
     /*
       onStart 也在这一刻发，和 EmulatorJS 那边（finishStart 里两个一起发）对齐。
@@ -441,7 +453,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
       此时还没有 cheerpjInit，说明 loader 被拦或取不到 —— 不必再等 120 秒前台无进展才判死。
     */
     if (!crossOrigin && !readySent && cheerpjLoaderMissing(win)) {
-      window.clearInterval(readyTimer)
+      stopReadyWatch()
       stopPoll()
       diagLog('j2me', 'warn', `CheerpJ loader 没加载上（${CHEERPJ_ORIGIN}）`)
       options.onError?.(rt.j2meCheerpjUnreachable, 'runtime')
@@ -499,6 +511,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
       console.warn('[j2me] 就绪之后 iframe 报了 error，忽略（不拆会话）')
       return
     }
+    stopReadyWatch()
     if (edgeOn) markJ2meEdgeFailed()
     options.onError?.(fmt(rt.j2meLoadFailed, { path: J2ME_PATH }))
   })
@@ -603,14 +616,20 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
       let stalledMs = 0
       let foregroundMs = 0
       let seenResources = -1
-      let lastTick = Date.now()
+      let lastTick = performance.now()
+      resetReadyClockOnVisibility = () => {
+        // setInterval 在后台会被浏览器节流；恢复时首个 tick 的间隔含整段后台时间，不能计入前台预算。
+        lastTick = performance.now()
+      }
+      document.addEventListener('visibilitychange', resetReadyClockOnVisibility)
       readyTimer = window.setInterval(() => {
-        if (destroyed || readySent) return window.clearInterval(readyTimer)
-        const now = Date.now()
-        const step = now - lastTick
+        if (destroyed || readySent) return stopReadyWatch()
+        const now = performance.now()
+        // 偶发主线程暂停也会拉长两个 tick 的间隔；最多记两个采样周期，防止恢复时误判卡死。
+        const step = Math.min(Math.max(0, now - lastTick), 2_000)
         lastTick = now
-        // 后台被节流时 CheerpJ 本来就起不动，这段不算
-        if (document.visibilityState === 'hidden') return
+        // 后台被节流时 CheerpJ 本来就起不动，这段不算；恢复边界由 visibilitychange 重置。
+        if (document.visibilityState !== 'visible') return
         foregroundMs += step
         stalledMs += step
         const count = frameResourceCount()
@@ -619,7 +638,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
           stalledMs = 0
         }
         if (stalledMs < J2ME_STALL_TIMEOUT_MS && foregroundMs < J2ME_READY_HARD_CAP_MS) return
-        window.clearInterval(readyTimer)
+        stopReadyWatch()
         stopPoll()
         diagLog('j2me', 'warn', `放弃：前台 ${Math.round(foregroundMs / 1000)}s，其中 ${Math.round(stalledMs / 1000)}s 没有新请求完成，iframe 共完成 ${Math.max(seenResources, 0)} 个请求`)
         if (edgeOn) markJ2meEdgeFailed()
@@ -642,7 +661,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
 
   const destroy = () => {
     destroyed = true
-    window.clearInterval(readyTimer)
+    stopReadyWatch()
     stopFramePerf?.()
     stopFramePerf = null
     stopPoll()

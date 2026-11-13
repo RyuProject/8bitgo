@@ -2170,8 +2170,10 @@ export function EmulatorPlayer({
           setStatus('idle')
           return
         }
-        // 后台配置错误 / 必然失败的包：原地重来一遍只会让玩家再等一轮（mame-current 还要重新解压编译 242MB）
-        const retryUseless = errorScope === 'config' || errorScope === 'deterministic'
+        // 后台配置错误 / 必然失败的包：原地重来一遍只会让玩家再等一轮（mame-current 还要重新解压编译 242MB）。
+        // J2ME 的 runtime 错误来自 CheerpJ 初始化无进展；同一设备、同一网络、同一 CDN 再等两分钟通常不会改变结果。
+        const retryUseless = errorScope === 'config' || errorScope === 'deterministic' ||
+          (session.runtime.id === 'j2me' && errorScope === 'runtime')
         if (!ready && !retryUseless && canRestartInPlace(session) && attempt < AUTO_RETRY_LIMIT) {
           setError(null)
           begin(session.game, session.platform, session.runtime, {
