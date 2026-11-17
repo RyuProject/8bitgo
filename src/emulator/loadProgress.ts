@@ -151,6 +151,8 @@ interface StallGuard {
   touch(): void
   /** 这次中止是「卡死」引起的吗（用来把 AbortError 换成玩家看得懂的话） */
   stalled(): boolean
+  /** 失败收尾时中止看门狗名下仍在进行的请求，避免首片失败后提前发出的分片继续占网 */
+  abort(): void
   stop(): void
 }
 
@@ -191,6 +193,10 @@ function createStallGuard(parent: AbortSignal | undefined, stallMs: number): Sta
     stop: () => {
       clear()
       parent?.removeEventListener('abort', abortFromParent)
+    },
+    abort: () => {
+      clear()
+      controller.abort()
     },
   }
 }
