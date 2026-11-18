@@ -296,6 +296,17 @@ EmulatorJS 把 ROM 写在文件系统根目录（`callMain(["/" + fileName])`）
 旧对象保留用于回滚。改 ROM 绑定后要验证游戏详情 API，并刷新 Cloudflare 精确 URL；大陆入口 EdgeOne
 没有清缓存通道，需确认它也已返回新 key，或等待其 `s-maxage=300` 缓存自然过期。
 
+### 2.8.0.3 EmulatorJS 共享入口的语法必须纳入构建守卫（2026-11-18）
+
+2026-11-17 的 XHR 核心完整性补丁把 MIME 检测正则写进字符串时，未转义正则分隔符 `/`，产出的
+`emulator.min.js` 因 SyntaxError 无法作为模块导入。loader 只在 debug 模式记异常，然后尝试仓库未发布的
+`emulator.js` 备用文件，结果 NES、街机、GBA 等共用 EmulatorJS 入口的平台一起无法开局。现场 22 次、12 个访问。
+
+修复规则：补丁生成的 `public/emulatorjs/emulator.min.js` 必须通过 `node --check`；`scripts/check-emulatorjs.mjs`
+会在构建及 `--dist` 检查中执行语法校验；`test:ejs-cores` 逐个平台确认所有 EmulatorJS 平台都走同一份内容版本化入口，
+`test:ejs-download` 覆盖 HTTP 200 截断核心、HTML 错误页和压缩响应。补丁脚本要能识别并修正已生成的旧坏产物，
+修复后重跑 `npm run ejspatch`，并构建、部署新的入口版本。
+
 ### 2.8.1 街机 BIOS 分两档：平台一份 + **按系统包**各一份
 
 引擎（EmulatorJS）只给**一个** BIOS 槽位（`EJS_biosUrl`），而 `arcade` 是**一个平台**却顶着

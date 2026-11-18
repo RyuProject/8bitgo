@@ -135,6 +135,14 @@ if (!existsSync(join(dir, 'cores', 'fbneo-wasm.data'))) {
 // 浏览器和边缘会把它当一年不变的旧缓存继续发 —— 必须拦在构建里。
 {
   const { spawnSync } = await import('node:child_process')
+  const syntax = spawnSync(process.execPath, ['--check', join(dir, 'emulator.min.js')], { encoding: 'utf8' })
+  if (syntax.status !== 0) {
+    const reason = String(syntax.stderr || '').split('\n').find((line) => /SyntaxError|Error:/.test(line)) || ''
+    fail(
+      `emulator.min.js 无法解析${reason ? `：${reason}` : ''}`,
+      '检查 scripts/patch-emulatorjs.mjs 的补丁字符串，确保生成的 JavaScript 语法有效，再运行 npm run ejspatch',
+    )
+  }
   const r = spawnSync(process.execPath, [join(root, 'scripts', 'gen-ejs-core-versions.mjs'), '--check'], { encoding: 'utf8' })
   if (r.status !== 0) {
     fail('核心内容版本表与 public/emulatorjs/cores 不一致', 'node scripts/gen-ejs-core-versions.mjs 重新生成后一起提交')
