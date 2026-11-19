@@ -18,6 +18,7 @@ import { human } from './uploadGuards'
 import { flashCompatibilityIssue } from '@/emulator/flashCompatibility'
 import { assertSwf } from '@/lib/romValidation'
 import { trackUploadActivity } from '@/services/uploadActivity'
+import { runUploadPool, UploadPoolError } from './uploadPool'
 
 export interface BundleUploadProgress {
   /** 已经传完的文件数 */
@@ -105,31 +106,43 @@ export async function uploadSwfBundle({
 
   return trackUploadActivity(`Flash 整包发布：${base}`, async () => {
     const totalBytes = picked.reduce((s, f) => s + f.size, 0) || 1
-    const keys: string[] = []
-    let doneBytes = 0
+    const uploadedKeys: string[] = Array.from({ length: picked.length }, () => '')
+    /** 每个文件当前已上传的字节数；整体进度按字节加总，大文件和小配置文件不等权 */
+    const sent: number[] = Array.from({ length: picked.length }, () => 0)
+    let sentBytes = 0
+    let done = 0
+    let lastPath = ''
+    const report = () => onProgress?.({ done, total: picked.length, path: lastPath, pct: Math.round((sentBytes / totalBytes) * 100) })
+    const setSent = (i: number, bytes: number) => {
+      sentBytes += bytes - sent[i]
+      sent[i] = bytes
+      report()
+    }
 
-    for (let i = 0; i < picked.length; i++) {
-      const f = picked[i]
-      const key = keyOf(f.path)
-      onProgress?.({ done: i, total: picked.length, path: f.path, pct: Math.round((doneBytes / totalBytes) * 100) })
-      try {
+    /*
+      多个文件同时传（2026-11-19）：以前逐个串行，每个文件都要先等一次 CORS 预检、再等一次上传往返，
+      几十个小 SWF 的包大部分时间花在排队等往返上。四路在途、解压出来的字节同时最多 64MB，见 uploadPool.ts。
+    */
+    try {
+      await runUploadPool(picked, (f) => f.size, async (f, i) => {
+        const key = keyOf(f.path)
+        lastPath = f.path
+        report()
         const data = await extractZipEntry(zip, f.entry)
         const blob = new Blob([data as BlobPart])
-        await putOnce(blob, key, (pct) => {
-          onProgress?.({
-            done: i,
-            total: picked.length,
-            path: f.path,
-            pct: Math.round(((doneBytes + (f.size * pct) / 100) / totalBytes) * 100),
-          })
-        })
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err)
-        throw new Error(`第 ${i + 1}/${picked.length} 个文件 ${f.path} 失败：${msg}（前 ${i} 个已经传上去了，修好后重传整包即可覆盖）`)
-      }
-      keys.push(key)
-      doneBytes += f.size
+        await putOnce(blob, key, (pct) => setSent(i, (f.size * pct) / 100))
+        uploadedKeys[i] = key
+        setSent(i, f.size)
+        done++
+        report()
+      }, { maxInFlight: 4, maxBytesInFlight: 64 * 1024 * 1024 })
+    } catch (err) {
+      if (!(err instanceof UploadPoolError)) throw err
+      const f = picked[err.failure.index]
+      // 等在途的几个都结束才到这里：这时的「已传上去几个」才准
+      throw new Error(`第 ${err.failure.index + 1}/${picked.length} 个文件 ${f.path} 失败：${err.message}（另有 ${err.failure.done} 个已经传上去了，修好后重传整包即可覆盖）`)
     }
+    const keys = uploadedKeys
     onProgress?.({ done: picked.length, total: picked.length, path: '', pct: 100 })
 
     // 清理孤儿：上一版包里有、这一版没有的文件。留着不影响加载，但会一直占空间，

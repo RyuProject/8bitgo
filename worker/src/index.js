@@ -15,6 +15,17 @@ const MULTIPART_PREFIX = '_uploads/'
 const MAX_PART_BYTES = 32 * 1024 * 1024
 const MAX_JSON_BYTES = 2 * 1024 * 1024
 /*
+ * 分片号也可以放在这个请求头里，URL 只剩 `?uploadId=`（2026-11-19）。
+ *
+ * 浏览器的 CORS 预检缓存按**完整 URL** 记：旧写法 `?partNumber=N` 让每一片都是新 URL，
+ * 每片 PUT 前都要多一次 OPTIONS 往返。大陆直连 Cloudflare LAX 实测，同一条热连接上的预检
+ * 中位 0.49 秒、平均 1.28 秒、p90 2.6 秒，单路上传时这段时间链路完全空着。URL 固定后整次
+ * 上传只预检一次（Chrome 最多缓存 2 小时），合并分片的 POST 用的也是同一个 URL。
+ *
+ * 旧前端继续用查询串，两种写法都收；同时给了两个且不一致时拒绝，不猜哪个对。
+ */
+const PART_NUMBER_HEADER = 'X-8BitGo-Part-Number'
+/*
  * 缓存策略分两档，判据是**请求 URL 有没有版本戳** —— 这两类素材在本站的行为完全不同：
  *
  *   带 `?romv=<etag>` / `?v=<…>`：内容寻址。站点拼播放地址时会把对象 ETag 拼进去
@@ -516,10 +527,21 @@ async function createMultipart(request, env, key, cors) {
     if (error instanceof HttpError) throw error
     return json({ error: '标记写入失败，已中止新建的分片会话', code: 'multipart_marker_write_failed', retryable: true }, cors, 503)
   }
-  return json({ ok: true, key, uploadId: upload.uploadId, marker, maxPartBytes: MAX_PART_BYTES }, cors)
+  // partNumberHeader 是能力声明：前端只有看到它才会改用固定 URL + 请求头，旧 Worker 不会收到这种请求。
+  return json({ ok: true, key, uploadId: upload.uploadId, marker, maxPartBytes: MAX_PART_BYTES, partNumberHeader: PART_NUMBER_HEADER }, cors)
+}
+/** 查询串优先兼容旧前端；两处都有时必须一致，否则可能把一片写进错误的位置。 */
+function requestedPartNumber(request, url) {
+  const fromQuery = url.searchParams.get('partNumber')
+  const fromHeader = request.headers.get(PART_NUMBER_HEADER)
+  if (fromQuery !== null && fromHeader !== null && fromQuery.trim() !== fromHeader.trim()) {
+    throw new HttpError(400, 'partNumber 查询参数与请求头不一致')
+  }
+  const raw = (fromQuery ?? fromHeader ?? '').trim()
+  return /^\d+$/.test(raw) ? Number(raw) : NaN
 }
 async function uploadPart(request, env, key, uploadId, url, cors) {
-  const partNumber = Number(url.searchParams.get('partNumber'))
+  const partNumber = requestedPartNumber(request, url)
   if (!Number.isInteger(partNumber) || partNumber < 1 || partNumber > 10000) throw new HttpError(400, 'partNumber 必须是 1..10000 的整数')
   if (declaredLength(request, MAX_PART_BYTES) === 0 || !request.body) throw new HttpError(400, 'empty part')
   try {
@@ -619,7 +641,7 @@ async function handle(request, env, url, cors) {
       writable: Boolean(env.ADMIN_TOKEN),
       multipart: true,
       // 制作机在启用自动队列前会检查这两个能力；旧 Worker 不会误接收随后必坏的 Brotli 产物。
-      features: { privateStagingRead: true, contentEncodingUpload: true },
+      features: { privateStagingRead: true, contentEncodingUpload: true, partNumberHeader: true },
       time: new Date().toISOString(),
     }, cors)
   }
@@ -649,7 +671,8 @@ async function handle(request, env, url, cors) {
   const hasUploadId = url.searchParams.has('uploadId')
   const uploadId = url.searchParams.get('uploadId')
   const startsUpload = url.searchParams.has('uploads')
-  const hasPart = url.searchParams.has('partNumber')
+  // 请求头里的分片号与查询串同等对待：丢了 uploadId 的分片绝不能落成整对象 PUT。
+  const hasPart = url.searchParams.has('partNumber') || request.headers.has(PART_NUMBER_HEADER)
   const hasMarker = url.searchParams.has('marker')
   for (const parameter of ['uploadId', 'uploads', 'partNumber', 'marker']) {
     if (url.searchParams.getAll(parameter).length > 1) throw new HttpError(400, '分片参数不能重复')

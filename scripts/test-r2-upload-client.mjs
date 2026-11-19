@@ -28,11 +28,13 @@ globalThis.XMLHttpRequest = class {
   upload = {}
   status = 0
   responseText = ''
+  headers = {}
   open(method, url) { this.method = method; this.url = url }
-  setRequestHeader() {}
+  setRequestHeader(name, value) { this.headers[name] = value }
   send(blob) {
-    queueMicrotask(() => {
-      const result = xhrResponse(this, blob)
+    // xhrResponse 可以返回 Promise：用来观察「几片同时在途」
+    queueMicrotask(async () => {
+      const result = await xhrResponse(this, blob)
       this.status = result.status
       this.responseText = result.body
       this.onload?.()
@@ -42,7 +44,7 @@ globalThis.XMLHttpRequest = class {
 }
 
 const { uploadRom, deleteRomDir, headRom, listRomObjects } = await import('../src/services/roms.ts')
-const { adaptiveUploadConcurrency, uploadRomMultipart, listOrphanUploads, abortOrphanUpload, listPendingUploads, MultipartUploadGate } = await import('../src/services/romMultipart.ts')
+const { adaptiveUploadConcurrency, uploadRomMultipart, listOrphanUploads, abortOrphanUpload, listPendingUploads, MultipartUploadGate, PART_NUMBER_HEADER, partUploadUrl, preferredUploadConcurrency } = await import('../src/services/romMultipart.ts')
 const { matchesRomPackSource, romPackWorkerConcurrency } = await import('../src/services/romPack.ts')
 const {
   clearPendingSockdriveCreation,
@@ -87,6 +89,43 @@ assert.equal(adaptiveUploadConcurrency(8 * 1024 * 1024, 30_000, { hardwareConcur
 assert.equal(adaptiveUploadConcurrency(8 * 1024 * 1024, 2_000, { saveData: true, hardwareConcurrency: 8 }), 1)
 assert.equal(adaptiveUploadConcurrency(8 * 1024 * 1024, 2_000, { deviceMemoryGb: 2, hardwareConcurrency: 8 }), 2)
 console.log('✅ 首个真实分片会按实测上行速度、设备内存与省流量模式选择 1–4 路')
+
+// Chrome 按 HTTP RTT 估 effectiveType：大陆直连 LAX（RTT ~300ms）常被报成 3g，实际上行仍有十几 Mbps。
+// 有真实样本时只看样本；没有样本时 3g 也至少两路，不能再锁死单路。
+assert.equal(adaptiveUploadConcurrency(8 * 1024 * 1024, 3_000, { effectiveType: '3g', rttMs: 300, hardwareConcurrency: 8 }), 4)
+assert.equal(adaptiveUploadConcurrency(8 * 1024 * 1024, 6_000, { effectiveType: '3g', rttMs: 300, hardwareConcurrency: 8 }), 3)
+assert.equal(adaptiveUploadConcurrency(0, 0, { effectiveType: '3g', hardwareConcurrency: 8 }), 2)
+assert.equal(adaptiveUploadConcurrency(8 * 1024 * 1024, 2_000, { effectiveType: '2g', hardwareConcurrency: 8 }), 1)
+assert.equal(preferredUploadConcurrency({ effectiveType: '3g', hardwareConcurrency: 8, deviceMemoryGb: 8 }), 4)
+assert.equal(preferredUploadConcurrency({ saveData: true, hardwareConcurrency: 8, deviceMemoryGb: 8 }), 1)
+console.log('✅ effectiveType=3g 只在没有实测样本时参考，不再把高 RTT 线路锁成单路')
+
+// 同一次断连打掉的几片只算一次故障；新连接上第一片成功后回到故障前的一半，再每两片升一档。
+{
+  let now = 0
+  const gate = new MultipartUploadGate(4, 4, () => now, { hardwareConcurrency: 8 })
+  await gate.run(async () => { now += 2_000 }, 8 * 1024 * 1024)
+  assert.equal(gate.snapshot().limit, 4)
+  const rejectors = []
+  const inFlight = Array.from({ length: 4 }, () => gate.run(() => new Promise((_resolve, reject) => rejectors.push(reject))))
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(gate.snapshot().active, 4)
+  for (const reject of rejectors) reject({ status: 0 })
+  await Promise.allSettled(inFlight)
+  assert.equal(gate.snapshot().limit, 1, '新连接先只放一片')
+  assert.equal(gate.snapshot().recovering, 'network')
+  await gate.run(async () => { now += 2_000 }, 8 * 1024 * 1024)
+  assert.equal(gate.snapshot().limit, 2, '新连接验证可用后回到故障前的一半，不从单路一档档爬')
+  await gate.run(async () => { now += 2_000 }, 8 * 1024 * 1024)
+  assert.equal(gate.snapshot().limit, 2)
+  await gate.run(async () => { now += 2_000 }, 8 * 1024 * 1024)
+  assert.equal(gate.snapshot().limit, 3, '连接断开后每两片成功升一档')
+  await gate.run(async () => { now += 2_000 }, 8 * 1024 * 1024)
+  await gate.run(async () => { now += 2_000 }, 8 * 1024 * 1024)
+  assert.equal(gate.snapshot().limit, 4)
+  assert.equal(gate.snapshot().recovering, null)
+}
+console.log('✅ 一次断连只降一次档：新连接确认可用后回到一半并发，再每两片升一档')
 
 assert.equal(romPackWorkerConcurrency(100 * 1024 * 1024, { hardwareConcurrency: 8, deviceMemory: 8 }), 4)
 assert.equal(romPackWorkerConcurrency(100 * 1024 * 1024, { hardwareConcurrency: 4, deviceMemory: 4 }), 2)
@@ -236,6 +275,134 @@ assert.equal(listPendingUploads().length, 1, '第一次失败后应留下可续�
 await uploadRomMultipart(changedFile, 'roms/ps2/collision.iso')
 assert.equal(creates, 2, '内容不同必须新建上传，不能拿旧分片拼进新 ISO')
 console.log('✅ 同名同大小同时间戳、内容不同的 ISO 不会错误续传')
+
+// 新 Worker 声明分片号请求头时：分片与合并都走同一个固定 URL（浏览器只预检一次），一开始就两片在途。
+{
+  const file = new File([new Uint8Array(25 * 1024 * 1024)], 'header.iso', { lastModified: 321 })
+  const base = 'https://w.test/roms/ps2/header.iso?uploadId=up-header'
+  let completeUrl = ''
+  globalThis.fetch = async (url, init) => {
+    if (String(url).endsWith('/roms/ps2/header.iso?uploads')) {
+      return Response.json({ uploadId: 'up-header', marker: '_uploads/header.marker', partNumberHeader: PART_NUMBER_HEADER })
+    }
+    if (String(url).includes('uploadId=up-header') && init?.method === 'POST') {
+      completeUrl = String(url)
+      return Response.json({ ok: true, key: 'roms/ps2/header.iso', size: file.size })
+    }
+    throw new Error(`unexpected request: ${url}`)
+  }
+  const urls = new Set()
+  const numbers = []
+  let inFlight = 0
+  let peak = 0
+  const releases = []
+  xhrResponse = (xhr) => {
+    urls.add(xhr.url)
+    const number = Number(xhr.headers[PART_NUMBER_HEADER])
+    numbers.push(number)
+    inFlight++
+    peak = Math.max(peak, inFlight)
+    return new Promise((resolve) => releases.push(() => {
+      inFlight--
+      resolve({ status: 200, body: JSON.stringify({ etag: `h-${number}` }) })
+    }))
+  }
+  const upload = uploadRomMultipart(file, 'roms/ps2/header.iso')
+  // 让两路都发出去后再放第一片回来：首片单路测速那一套已经去掉
+  for (let i = 0; i < 20 && releases.length < 2; i++) await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(releases.length, 2, '一开始就应有两片同时在途')
+  const pump = setInterval(() => releases.shift()?.(), 1)
+  assert.equal((await upload).size, file.size)
+  clearInterval(pump)
+  assert.deepEqual([...urls], [base], '所有分片共用一个 URL，分片号只在请求头里')
+  assert.equal(completeUrl, base, '合并分片复用同一个 URL 的预检缓存')
+  assert.deepEqual([...numbers].sort((a, b) => a - b), [1, 2, 3, 4])
+  assert.ok(peak >= 2)
+  assert.equal(partUploadUrl('https://w.test', { key: 'roms/a b.iso', uploadId: 'u', partNumberHeader: 'X-Evil' }, 3), 'https://w.test/roms/a%20b.iso?uploadId=u&partNumber=3', '只认固定头名')
+}
+console.log('✅ 新 Worker 下分片走固定 URL + 请求头分片号，整次上传只需一次 CORS 预检，开局两片并发')
+
+// 续传沿用账本里的写法：旧账本（查询串）和新账本（请求头）都能接着传，不会因为升级断掉续传。
+for (const workerHeader of [false, true]) {
+  const key = `roms/ps2/resume-${workerHeader ? 'header' : 'query'}.iso`
+  const file = new File([new Uint8Array(17 * 1024 * 1024)], `resume-${workerHeader}.iso`, { lastModified: 654 })
+  let creates = 0
+  globalThis.fetch = async (url, init) => {
+    if (String(url).endsWith('?uploads')) {
+      creates++
+      return Response.json({ uploadId: `up-r-${workerHeader}`, marker: `_uploads/r-${workerHeader}.marker`, ...(workerHeader ? { partNumberHeader: PART_NUMBER_HEADER } : {}) })
+    }
+    if (init?.method === 'POST') return Response.json({ ok: true, key, size: file.size })
+    throw new Error(`unexpected request: ${url}`)
+  }
+  let phase = 1
+  const calls = []
+  xhrResponse = (xhr) => {
+    const fromQuery = new URL(xhr.url).searchParams.get('partNumber')
+    const number = Number(fromQuery ?? xhr.headers[PART_NUMBER_HEADER])
+    calls.push({ phase, number, query: fromQuery !== null, header: PART_NUMBER_HEADER in xhr.headers })
+    // 口令失效（401）不作废续传账本，正好用来模拟「传了一半，修好后重传」
+    if (phase === 1 && number !== 1) return { status: 401, body: JSON.stringify({ error: 'unauthorized' }) }
+    return { status: 200, body: JSON.stringify({ etag: `r-${number}` }) }
+  }
+  await assert.rejects(uploadRomMultipart(file, key), /重新选同一个文件/)
+  assert.equal(listPendingUploads().find((p) => p.key === key)?.partNumberHeader, workerHeader ? PART_NUMBER_HEADER : undefined)
+  phase = 2
+  assert.equal((await uploadRomMultipart(file, key)).size, file.size)
+  assert.equal(creates, 1, '应续传原会话')
+  const resumedCalls = calls.filter((call) => call.phase === 2)
+  assert.deepEqual(resumedCalls.map((call) => call.number).sort(), [2, 3])
+  assert.ok(resumedCalls.every((call) => call.query === !workerHeader && call.header === workerHeader))
+}
+console.log('✅ 续传沿用账本里的分片号写法：旧账本走查询串，新账本走请求头')
+
+// 多文件批量上传：并发与在途字节都有上限，单个超大文件也能独占；失败后不再开新文件、等在途的结束再报。
+{
+  const { runUploadPool, UploadPoolError } = await import('../src/admin/uploadPool.ts')
+  const MB = 1024 * 1024
+  const sizes = [1, 1, 1, 1, 1, 40, 30, 70, 1]
+  let active = 0
+  let activeBytes = 0
+  let peak = 0
+  let peakBytes = 0
+  const started = []
+  const results = await runUploadPool(sizes, (n) => n * MB, async (n, i) => {
+    started.push(i)
+    active++
+    activeBytes += n * MB
+    peak = Math.max(peak, active)
+    peakBytes = Math.max(peakBytes, activeBytes)
+    await new Promise((resolve) => setImmediate(resolve))
+    await new Promise((resolve) => setImmediate(resolve))
+    active--
+    activeBytes -= n * MB
+    return `r${i}`
+  }, { maxInFlight: 4, maxBytesInFlight: 64 * MB })
+  assert.deepEqual(results, sizes.map((_n, i) => `r${i}`), '结果按原顺序')
+  assert.equal(peak, 4, '小文件应四路同时在途')
+  assert.ok(peakBytes <= 70 * MB, '在途字节受上限约束，只有单个超限文件可独占')
+  assert.deepEqual([...started].sort((a, b) => a - b), sizes.map((_n, i) => i))
+
+  const launched = []
+  let finished = 0
+  await assert.rejects(runUploadPool([1, 2, 3, 4, 5, 6, 7, 8], () => 1, async (n, i) => {
+    launched.push(i)
+    await new Promise((resolve) => setImmediate(resolve))
+    if (i === 1) throw new Error('boom')
+    await new Promise((resolve) => setImmediate(resolve))
+    finished++
+  }, { maxInFlight: 4, maxBytesInFlight: 64 * MB }), (error) => {
+    assert.ok(error instanceof UploadPoolError)
+    assert.equal(error.failure.index, 1)
+    assert.equal(error.message, 'boom')
+    assert.equal(error.failure.done, finished, '报错时在途的已全部结束，成功数是准的')
+    return true
+  })
+  assert.ok(launched.length < 8, '失败后不再开新文件')
+}
+const swfUploadSource = (await import('node:fs')).readFileSync(new URL('../src/admin/swfUpload.ts', import.meta.url), 'utf8')
+assert.match(swfUploadSource, /runUploadPool\(picked,[\s\S]*maxInFlight: 4, maxBytesInFlight: 64 \* 1024 \* 1024/, 'Flash 多 SWF 包必须走有上限的并发池')
+console.log('✅ 多文件批量上传四路并发、在途字节有上限；失败后停开新文件并等在途结束再报')
 
 const deleted = []
 globalThis.fetch = async (url, init) => {

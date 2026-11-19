@@ -26,6 +26,13 @@
  * 恢复前校验 文件名 + 字节数 + lastModified + 分片大小 + 内容指纹，五个全中才接着传。
  * 少了这道校验，换了个文件接着传会拼出一个**损坏但看起来正常**的对象 ——
  * 大小对、etag 有、下载下来解压报错，而且完全静默。
+ *
+ * ## 快慢取决于什么（2026-11-19 取证，详见 AGENTS §2.12）
+ *
+ * 浏览器对同一个域名只有一条 HTTP/2 连接，几路分片是同一条 TCP 上的几个流：并发不加带宽，
+ * 只盖住每片的空档（预检、正文发完后等 R2 提交、新流从 64KB 流控窗口爬坡）。所以要紧的是
+ * 「别让链路空着」：分片号走请求头让整次上传只预检一次、开局就两片在途、不被 effectiveType=3g 锁单路、
+ * 断连后快速恢复。改这里的调度前后用 `npm run bench:rom-upload -- --baseline-ref <旧提交>` 对比。
  */
 import { encodeKey, explainRomStatus, getRomApi, getRomToken, guessUploadType, romUrlForKey } from './roms'
 import type { UploadProgress, UploadResult } from './roms'
@@ -36,14 +43,38 @@ import type { UploadProgress, UploadResult } from './roms'
  */
 export const PART_SIZE = 8 * 1024 * 1024
 /**
- * HTTP/2 下多条大 PUT 共用一条连接，边缘或中间网络重置连接时会让多片同时失败。
- * 首片单路取得真实上行样本，再选择 1–4 路；失败自动降为单路并逐档恢复到本次测速上限。
+ * 分片号放在这个请求头里、分片 URL 固定为 `?uploadId=`（Worker 在创建会话时声明支持才用）。
+ *
+ * 浏览器的 CORS 预检缓存按完整 URL 记。旧写法 `&partNumber=N` 让每一片都是新 URL，每片 PUT 前
+ * 都要多等一次 OPTIONS：大陆直连 Cloudflare LAX 实测同一条热连接上预检中位 0.49 秒、平均 1.28 秒、
+ * p90 2.6 秒（2026-11-19）。URL 固定后整次上传只预检一次，合并分片的 POST 也复用这条缓存。
  */
-const INITIAL_CONCURRENCY = 1
+export const PART_NUMBER_HEADER = 'X-8BitGo-Part-Number'
+/**
+ * 一开始就让两片同时在途，不再「首片单路测速」。
+ *
+ * 浏览器对同一个域名只开一条 HTTP/2 连接，几路 PUT 是同一条 TCP 上的几个流，并发不会多出带宽；
+ * 它真正的用处是把每片的空档盖住 —— 正文发完后要等 Worker 把这片写进 R2 再回响应（实测热连接上
+ * 一个空请求的往返中位就要 2.9 秒），单路时这段时间链路完全闲着。Cloudflare 给每个新流的初始
+ * 流控窗口只有 64KB（实测 SETTINGS_INITIAL_WINDOW_SIZE=65536），新开的流要爬几个 RTT 才跑满，
+ * 两路交错能让一路爬坡时另一路在满速。单路测速那一片恰恰同时吃满这两种空档，测出来偏低。
+ */
+const INITIAL_CONCURRENCY = 2
 const MAX_CONCURRENCY = 4
 /** 单片重试次数（含首次）。连接级重置需要给浏览器足够时间重建 HTTP/2 会话。 */
 const ATTEMPTS = 5
-const RECOVERY_SUCCESS_PARTS = 4
+/**
+ * 连接断开（status 0）后的恢复节奏：新连接先只放一片，确认能用后回到故障前并发的一半，
+ * 此后每成功两片升一档。以前是降到单路、每四片才升一档 —— 从 1 爬回 4 要 12 片（96MB），
+ * 而这条线路上连接隔几十 MB 就可能被判死一次（ERR_HTTP2_PING_FAILED），结果几乎整程都在单路。
+ */
+const RECOVERY_SUCCESS_PARTS = 2
+/** 429 / 网关 5xx 是边缘或 R2 在说「慢一点」，比连接断开更该保守：每四片才升一档。 */
+const SERVER_RECOVERY_SUCCESS_PARTS = 4
+/**
+ * 吞吐按最近几片的「聚合」速率算：并发时单片耗时里包含别的流分走的带宽，不能单独拿来算速度。
+ */
+const RATE_WINDOW_PARTS = 4
 const MAX_PARTS = 10000
 
 const STORE_KEY = '8bitgo.rom.multipart'
@@ -63,6 +94,11 @@ export interface PendingUpload {
   lastModified: number
   /** 取头、中、尾各 64 KiB 的 SHA-256；旧账本没指纹时不允许续传。 */
   fileFingerprint: string
+  /**
+   * Worker 创建会话时声明了 PART_NUMBER_HEADER 才有值：分片号走请求头、URL 固定。
+   * 旧账本没有这个字段，续传时照旧用查询串 —— 新旧 Worker 都收，不会因为升级断掉续传。
+   */
+  partNumberHeader?: string
   parts: { partNumber: number; etag: string }[]
   updatedAt: number
 }
@@ -90,8 +126,9 @@ export class MultipartUnsupportedError extends Error {}
 
 /**
  * 所有分片和重试共用一个并发闸。一次 HTTP/2 连接级错误会同时打掉多个 XHR；如果每个 XHR
- * 各自立刻重试，就会再次挤进同一条刚重建的连接，形成失败风暴。这里先收敛到单路，连续四片
- * 成功后再恢复正常并发。闸门只影响正在传输的请求，不改变 R2 uploadId 或已保存的续传账本。
+ * 各自立刻重试，就会再次挤进同一条刚重建的连接，形成失败风暴。所以故障后新连接上先只放
+ * 一片；它成功了，说明连接已经可用，再回到故障前并发的一半（同一次断连打掉的几片只算一次故障），
+ * 之后逐档恢复。闸门只影响正在传输的请求，不改变 R2 uploadId 或已保存的续传账本。
  */
 export class MultipartUploadGate {
   private active = 0
@@ -99,8 +136,12 @@ export class MultipartUploadGate {
   private readonly preferred: number
   private successStreak = 0
   private calibrated = false
-  private calibratedTarget = 1
+  /** 按最近几片聚合吞吐算出来的合适并发；没有故障时 limit 直接跟着它走。 */
+  private target: number
   private measuredMbps = 0
+  /** 故障恢复中：before 是出故障那一刻的并发，proven 表示新连接上已经成功过一片。 */
+  private recovering: { kind: 'network' | 'server'; before: number; proven: boolean } | null = null
+  private readonly recent: Array<{ start: number; end: number; bytes: number }> = []
   private readonly waiters: Array<() => void> = []
   private readonly now: () => number
   private readonly hints: UploadNetworkHints
@@ -113,6 +154,7 @@ export class MultipartUploadGate {
   ) {
     this.preferred = Math.max(1, Math.min(MAX_CONCURRENCY, Math.floor(preferred)))
     this.limit = Math.max(1, Math.min(this.preferred, Math.floor(initial)))
+    this.target = this.limit
     this.now = now
     this.hints = hints
   }
@@ -132,11 +174,58 @@ export class MultipartUploadGate {
     while (this.active < this.limit && this.waiters.length) this.waiters.shift()?.()
   }
 
-  private transportFailed(error: unknown) {
-    if (typeof error !== 'object' || error === null || !('status' in error)) return false
+  /** 连接断开 = network；429 / 网关 5xx 说明当前并发压住了边缘或上游 = server。其余错误不动并发。 */
+  private failureKind(error: unknown): 'network' | 'server' | null {
+    if (typeof error !== 'object' || error === null || !('status' in error)) return null
     const status = Number(error.status)
-    // 429 / 网关 5xx 也说明当前并发压住了边缘或上游；继续维持四路只会让退避后的重试一起失败。
-    return status === 0 || status === 429 || status === 502 || status === 503 || status === 504
+    if (status === 0) return 'network'
+    return status === 429 || status === 502 || status === 503 || status === 504 ? 'server' : null
+  }
+
+  private recordSample(startedAt: number, endedAt: number, bytes: number) {
+    if (bytes <= 0) return
+    this.recent.push({ start: startedAt, end: endedAt, bytes })
+    if (this.recent.length > RATE_WINDOW_PARTS) this.recent.shift()
+    // 几片重叠传输时，窗口内字节除以「最早开始到最晚结束」才是链路真正交付的速度。
+    const windowStart = Math.min(...this.recent.map((sample) => sample.start))
+    const windowBytes = this.recent.reduce((sum, sample) => sum + sample.bytes, 0)
+    const elapsedMs = Math.max(1, endedAt - windowStart)
+    this.measuredMbps = uploadMbps(windowBytes, elapsedMs)
+    this.target = Math.min(this.preferred, adaptiveUploadConcurrency(windowBytes, elapsedMs, this.hints))
+    this.calibrated = true
+  }
+
+  private succeeded() {
+    const recovering = this.recovering
+    if (!recovering) {
+      this.limit = this.target
+      return
+    }
+    if (!recovering.proven) {
+      // 新连接上第一片成功：连接确认可用，回到故障前的一半，而不是从单路一档档爬。
+      recovering.proven = true
+      this.successStreak = 0
+      this.limit = Math.max(1, Math.min(this.target, Math.floor(recovering.before / 2)))
+    } else if (++this.successStreak >= (recovering.kind === 'server' ? SERVER_RECOVERY_SUCCESS_PARTS : RECOVERY_SUCCESS_PARTS)) {
+      this.successStreak = 0
+      this.limit++
+    }
+    if (this.limit >= this.target) {
+      this.limit = this.target
+      this.recovering = null
+    }
+  }
+
+  private failed(kind: 'network' | 'server') {
+    const recovering = this.recovering
+    if (recovering && !recovering.proven) {
+      // 同一次断连会把在途的几片一起打掉；新连接还没验证前再来的失败都算这一次，别重复降档。
+      if (kind === 'server') recovering.kind = 'server'
+      return
+    }
+    this.recovering = { kind, before: this.limit, proven: false }
+    this.limit = 1
+    this.successStreak = 0
   }
 
   async run<T>(task: () => Promise<T>, sampleBytes = 0): Promise<T> {
@@ -144,26 +233,12 @@ export class MultipartUploadGate {
     const startedAt = this.now()
     try {
       const value = await task()
-      if (!this.calibrated && sampleBytes > 0) {
-        const elapsedMs = Math.max(1, this.now() - startedAt)
-        this.measuredMbps = uploadMbps(sampleBytes, elapsedMs)
-        this.calibratedTarget = Math.min(
-          this.preferred,
-          adaptiveUploadConcurrency(sampleBytes, elapsedMs, this.hints),
-        )
-        this.limit = this.calibratedTarget
-        this.calibrated = true
-        this.successStreak = 0
-      } else if (this.limit < (this.calibrated ? this.calibratedTarget : this.preferred) && ++this.successStreak >= RECOVERY_SUCCESS_PARTS) {
-        this.limit++
-        this.successStreak = 0
-      }
+      this.recordSample(startedAt, this.now(), sampleBytes)
+      this.succeeded()
       return value
     } catch (error) {
-      if (this.transportFailed(error)) {
-        this.limit = 1
-        this.successStreak = 0
-      }
+      const kind = this.failureKind(error)
+      if (kind) this.failed(kind)
       throw error
     } finally {
       this.active--
@@ -175,9 +250,11 @@ export class MultipartUploadGate {
     return {
       active: this.active,
       limit: this.limit,
+      target: this.target,
       waiting: this.waiters.length,
       successStreak: this.successStreak,
       calibrated: this.calibrated,
+      recovering: this.recovering ? this.recovering.kind : null,
       measuredMbps: this.measuredMbps,
     }
   }
@@ -214,8 +291,14 @@ function browserUploadNetworkHints(): UploadNetworkHints {
 }
 
 /**
- * 第一片本来就必须上传；用它到当前 Cloudflare Anycast 入口的真实吞吐选择后续并发，
- * 不额外制造测速对象。并发只负责藏住高 RTT / 单连接拥塞窗口，最多四路，慢网和省流量模式收缩。
+ * 用真实分片的聚合吞吐（不额外制造测速对象）选择并发，最多四路，慢网和省流量模式收缩。
+ *
+ * 并发在 HTTP/2 下不加带宽（同一条 TCP），只负责盖住每片的响应等待和新流的流控爬坡；
+ * 高带宽、高 RTT 时爬坡损失最大，所以高带宽不再因为 RTT 高而少开一路。
+ *
+ * effectiveType 只在**没有真实样本**时参考。Chrome 按 HTTP RTT 估它：大陆直连 Cloudflare LAX
+ * 的 RTT 约 300ms，就会被报成 3g，而同一条线实测下载 30 Mbps。以前见 3g 就锁单路，
+ * 等于整次上传每片都在空等预检和 R2 提交（下载侧 2026-11-18 踩过同一个坑，见 AGENTS §2.12）。
  */
 export function adaptiveUploadConcurrency(
   sampleBytes: number,
@@ -230,8 +313,12 @@ export function adaptiveUploadConcurrency(
   const mbps = sampledMbps || hintedMbps
   const rtt = Number.isFinite(hints.rttMs) ? Math.max(0, hints.rttMs ?? 0) : 0
   let concurrency = 2
-  if (effectiveType === '3g' || (mbps > 0 && mbps < 3)) concurrency = 1
-  else if (mbps >= 24 && (rtt === 0 || rtt < 180)) concurrency = 4
+  // 3 Mbps 以下一片 8MB 要二十多秒，响应空档占比已经很小；多一路在途只会让一次断连多丢 8MB。
+  if (mbps > 0 && mbps < 3) concurrency = 1
+  else if (!sampledMbps && effectiveType === '3g') concurrency = 2
+  // 第四路从 12 Mbps 起开（以前 24 Mbps）：scripts/bench-rom-upload.mjs 在 300ms RTT 的模型里，
+  // 40 Mbps 时三路只用到 72% 带宽、四路 80%；20 Mbps 两者持平。
+  else if (mbps >= 12) concurrency = 4
   else if (mbps >= 8 || rtt >= 180) concurrency = 3
 
   // 每路 XHR 都可能短暂持有一片请求体；低内存或双核设备不能为了跑满网卡把后台标签页挤死。
@@ -241,13 +328,11 @@ export function adaptiveUploadConcurrency(
   return Math.max(1, Math.min(MAX_CONCURRENCY, concurrency))
 }
 
-export function preferredUploadConcurrency(): number {
-  const hints = browserUploadNetworkHints()
+export function preferredUploadConcurrency(hints: UploadNetworkHints = browserUploadNetworkHints()): number {
   const type = String(hints.effectiveType || '').toLowerCase()
   if (hints.saveData || type === 'slow-2g' || type === '2g') return 1
-  if (type === '3g') return 2
   if (Number(hints.deviceMemoryGb || Infinity) <= 2 || Number(hints.hardwareConcurrency || 2) <= 2) return 2
-  // 这里只给真实测速设硬上限，不再拿下载方向的 downlink 猜上行速度。
+  // 这里只给真实测速设硬上限，不拿 3g / downlink 这些下载方向的估计猜上行速度（见 adaptiveUploadConcurrency）。
   return 4
 }
 
@@ -385,7 +470,7 @@ async function createUpload(ctx: Ctx, key: string, file: Blob, ident: { fileName
   const data = await withRetry(
     async () => {
       try {
-        return await askJson<{ uploadId: string; marker: string }>(
+        return await askJson<{ uploadId: string; marker: string; partNumberHeader?: unknown }>(
           ctx,
           `${ctx.api}/${encodeKey(key)}?uploads`,
           {
@@ -431,19 +516,31 @@ async function createUpload(ctx: Ctx, key: string, file: Blob, ident: { fileName
     fileSize: file.size,
     lastModified: ident?.lastModified ?? 0,
     fileFingerprint: fingerprint,
+    // 只认这一个固定头名：响应里写别的值也不会让前端往请求里塞任意头。
+    ...(data.partNumberHeader === PART_NUMBER_HEADER ? { partNumberHeader: PART_NUMBER_HEADER } : {}),
     parts: [],
     updatedAt: Date.now(),
   }
 }
 
+/**
+ * 分片 PUT 的地址。支持请求头分片号的会话里，整次上传都是同一个 URL（与合并分片的 POST 相同），
+ * 浏览器只预检一次；旧账本 / 旧 Worker 仍把分片号放在查询串里。
+ */
+export function partUploadUrl(api: string, state: Pick<PendingUpload, 'key' | 'uploadId' | 'partNumberHeader'>, partNumber: number): string {
+  const base = `${api}/${encodeKey(state.key)}?uploadId=${encodeURIComponent(state.uploadId)}`
+  return state.partNumberHeader === PART_NUMBER_HEADER ? base : `${base}&partNumber=${partNumber}`
+}
+
 /** 传一片。用 XHR 而不是 fetch：只有 XHR 能报上传进度 */
 function putPart(ctx: Ctx, state: PendingUpload, partNumber: number, blob: Blob, onLoaded: (bytes: number) => void): Promise<string> {
-  const url = `${ctx.api}/${encodeKey(state.key)}?uploadId=${encodeURIComponent(state.uploadId)}&partNumber=${partNumber}`
+  const url = partUploadUrl(ctx.api, state, partNumber)
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest()
     xhr.open('PUT', url)
     xhr.setRequestHeader('Authorization', `Bearer ${ctx.token}`)
     xhr.setRequestHeader('Content-Type', 'application/octet-stream')
+    if (state.partNumberHeader === PART_NUMBER_HEADER) xhr.setRequestHeader(PART_NUMBER_HEADER, String(partNumber))
 
     /**
      * 卡死检测。XHR 自带的 timeout 是「整片的总时长」，上行慢的时候会把正常的传输也判死；

@@ -140,3 +140,36 @@ test('long UTF-8 key and filename remain supported with a long upload identifier
   assert.equal(result.uploadId,id)
   assert.equal(e.ROMS.objects.get(result.marker).customMetadata.name,'中'.repeat(200))
 })
+
+// 2026-11-19：分片号放请求头，URL 在整次上传里固定，浏览器只做一次 CORS 预检。
+test('create advertises the part-number header and preflight allows it',async()=>{
+  const e=environment();const s=await create(e);assert.equal(s.partNumberHeader,'X-8BitGo-Part-Number')
+  const r=await worker.fetch(req('/roms/a?uploadId='+s.uploadId,'OPTIONS',undefined,{Origin:'https://8bitgo.com','Access-Control-Request-Method':'PUT','Access-Control-Request-Headers':'authorization,content-type,x-8bitgo-part-number'}),e)
+  assert.equal(r.status,204);assert.match(r.headers.get('Access-Control-Allow-Headers'),/X-8BitGo-Part-Number/)
+  const ping=await(await worker.fetch(req('/ping'),e)).json();assert.equal(ping.features.partNumberHeader,true)
+})
+test('header part numbers on a fixed URL upload and complete byte-exact',async()=>{
+  const e=environment();const s=await create(e,'roms/h.bin');const url='/roms/h.bin?uploadId='+s.uploadId;const parts=[]
+  for(const [n,data] of [[1,'ab'],[2,'cd'],[3,'e']]){
+    const r=await worker.fetch(req(url,'PUT',data,{'Content-Length':String(data.length),'X-8BitGo-Part-Number':String(n)},true),e)
+    assert.equal(r.status,200);const j=await r.json();assert.equal(j.partNumber,n);parts.push({partNumber:j.partNumber,etag:j.etag})
+  }
+  const c=await worker.fetch(req(url,'POST',{parts,marker:s.marker},{},true),e);assert.equal(c.status,200)
+  assert.equal(new TextDecoder().decode(e.ROMS.objects.get('roms/h.bin').data),'abcde')
+})
+test('conflicting query and header part numbers are rejected before writing',async()=>{
+  const e=environment();const s=await create(e)
+  const r=await worker.fetch(req('/roms/a?uploadId='+s.uploadId+'&partNumber=1','PUT','abc',{'Content-Length':'3','X-8BitGo-Part-Number':'2'},true),e)
+  assert.equal(r.status,400);assert.equal(count(e.ROMS,'uploadPart'),0)
+  const same=await worker.fetch(req('/roms/a?uploadId='+s.uploadId+'&partNumber=1','PUT','abc',{'Content-Length':'3','X-8BitGo-Part-Number':'1'},true),e)
+  assert.equal(same.status,200)
+})
+for (const n of ['0','10001','1.2','nope','',' ']) test('header partNumber validation '+JSON.stringify(n),async()=>{
+  const e=environment();const s=await create(e);const r=await worker.fetch(req('/roms/a?uploadId='+s.uploadId,'PUT','a',{'X-8BitGo-Part-Number':n},true),e);assert.equal(r.status,400)
+  assert.equal(count(e.ROMS,'uploadPart'),0)
+})
+test('a part header without uploadId never falls through to a whole-object PUT',async()=>{
+  const e=environment();e.ROMS.seed('roms/keep','original')
+  const r=await worker.fetch(req('/roms/keep','PUT','x',{'Content-Length':'1','X-8BitGo-Part-Number':'1'},true),e)
+  assert.equal(r.status,400);assert.equal(new TextDecoder().decode(e.ROMS.objects.get('roms/keep').data),'original')
+})
