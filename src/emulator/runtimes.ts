@@ -6,7 +6,7 @@
 import type { RuntimeId, RuntimeMount } from './types'
 import { isRuntimeModuleTimeout, MODULE_LOAD_IDLE_MS, MODULE_LOAD_MAX_MS, raceModuleLoad, watchModuleResources } from './moduleLoadDeadline'
 import { markRuntimeEdgeBad } from './paths'
-import { assetsFromCnEdge } from '@/services/moduleLinkRecovery'
+import { assetsFromCnEdge, importWithRetry, lazyChunkFile } from '@/services/moduleLinkRecovery'
 
 const LOADERS: Record<RuntimeId, () => Promise<RuntimeMount>> = {
   emulatorjs: () => import('./adapters/emulatorjs').then((module) => module.mount),
@@ -53,7 +53,9 @@ export function loadMountOf(id: RuntimeId): Promise<RuntimeMount> {
   if (existing) return existing
 
   const dir = assetsDir()
-  const loading = raceModuleLoad(LOADERS[id](), {
+  const loader = LOADERS[id]
+  // 运行时模块也走懒加载失败恢复：入口块自身临时取失败时换查询串重试，浏览器暖缓存失败则重新暖整套依赖。
+  const loading = raceModuleLoad(importWithRetry(loader, lazyChunkFile(loader), import.meta.url), {
     watchProgress: watchModuleResources(dir),
     message: (reason) => reason === 'idle'
       ? `${id} 运行时模块加载超时（${MODULE_LOAD_IDLE_MS / 1000} 秒没有进展），请检查网络后重试`

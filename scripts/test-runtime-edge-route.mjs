@@ -221,7 +221,7 @@ await check('接线：runtimeBase 读持久化结论；loadMountOf 按进展计�
   assert.match(paths, /if \(typeof window !== 'undefined' && persistedEdgeBad\(kind\)\) runtimeEdgeFailed\.add\(kind\)/)
   assert.match(paths, /export function markRuntimeEdgeBad\(kind: RuntimeEdgeKind\)/)
   const runtimes = read('src/emulator/runtimes.ts')
-  assert.match(runtimes, /raceModuleLoad\(LOADERS\[id\]\(\), \{\n\s*watchProgress: watchModuleResources\(dir\)/)
+  assert.match(runtimes, /raceModuleLoad\(importWithRetry\(loader, lazyChunkFile\(loader\), import\.meta\.url\), \{\n\s*watchProgress: watchModuleResources\(dir\)/)
   assert.doesNotMatch(runtimes, /RUNTIME_MODULE_TIMEOUT_MS/)
   assert.match(runtimes, /if \(onEdge && kind\) markRuntimeEdgeBad\(kind\)/)
   const watch = read('src/emulator/runtimeEdgeWatch.ts')
@@ -230,6 +230,9 @@ await check('接线：runtimeBase 读持久化结论；loadMountOf 按进展计�
   const player = read('src/emulator/EmulatorPlayer.tsx')
   assert.match(player, /isRuntimeModuleTimeout\(error\) && \(error as \{ assetsOnCnEdge\?: boolean \}\)\.assetsOnCnEdge && !onOriginAssetsPage\(\)/)
   assert.match(player, /location\.replace\(originAssetsUrl\(window\.location\)\)/)
+  assert.match(player, /importFailureNeedsDocumentReload\(error\)[\s\S]{0,180}requiresDocumentReload: true/)
+  assert.match(player, /if \(failed\.requiresDocumentReload\)[\s\S]{0,700}window\.location\.replace\(target\)[\s\S]{0,100}window\.location\.reload\(\)/)
+  assert.match(player, /8bitgo\.player\.reload-hidden/, '整页重试必须保留用户开局前的不公开选择')
 })
 
 console.log('')
