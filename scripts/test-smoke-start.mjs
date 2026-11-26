@@ -7,17 +7,26 @@ import { readFileSync } from 'node:fs'
 import {
   adultGateReason,
   CHROME_CANDIDATES,
+  createStartupEventGate,
   devToolsUrlOf,
   findChrome,
   MAME_CHD_TIMEOUT_MS,
+  MOBILE_GAMEPAD_SUMMARY_EXPRESSION,
+  MOBILE_PRIVATE_START_EXPRESSION,
+  POST_START_STATE_EXPRESSION,
+  START_ACTION_TIMEOUT_MS,
+  mobileUserAgentOf,
   PRIVATE_START_EXPRESSION,
   PRIVATE_START_TIMEOUT_MS,
+  TOUCH_EVENT_TRACE_SETUP_EXPRESSION,
+  smokeProfileOf,
   startupDetailOf,
   startupEventOf,
   startupEventsOf,
   timeoutForGame,
   verdictOf,
   waitWithin,
+  WEAK_NETWORK_PROFILE,
 } from './smoke-start.mjs'
 
 assert.equal(verdictOf('first_frame'), 'pass')
@@ -52,6 +61,29 @@ assert.equal(timeoutForGame({ arcadeMameDisks: [{ storedBytes: 40 * 1024 * 1024 
 assert.equal(timeoutForGame({ arcadeMameDisks: [{ storedBytes: 1 }] }, 150_000), 150_000)
 assert.equal(await waitWithin(Promise.resolve('ok'), 1, '不应超时'), 'ok')
 await assert.rejects(waitWithin(new Promise(() => {}), 1, '测试超时'), /测试超时/)
+assert.equal(START_ACTION_TIMEOUT_MS, 8_000)
+{
+  const gate = createStartupEventGate()
+  const pending = gate.waitFor('first_interaction', 100)
+  gate.observe('first_interaction')
+  assert.equal(await pending, 'first_interaction', '移动输入事件应唤醒正在等待的验收')
+  assert.equal(await gate.waitFor('first_interaction', 1), 'first_interaction', '先到达的输入事件也应被记住')
+  await assert.rejects(gate.waitFor('first_interaction_missing', 1), /first_interaction_missing/, '没有真实输入回报时必须失败')
+}
+assert.deepEqual(smokeProfileOf(), { mobile: false, weakNetwork: false, cpuThrottleRate: 1 })
+assert.deepEqual(smokeProfileOf(['--mobile', '--weak-network', '--slow-cpu']), { mobile: true, weakNetwork: true, cpuThrottleRate: 4 })
+assert.deepEqual(smokeProfileOf([], { SMOKE_MOBILE: '1', SMOKE_WEAK_NETWORK: '1', SMOKE_CPU_THROTTLE_RATE: '2.5' }), {
+  mobile: true, weakNetwork: true, cpuThrottleRate: 2.5,
+})
+assert.equal(smokeProfileOf([], { SMOKE_CPU_THROTTLE_RATE: '99' }).cpuThrottleRate, 20, 'CPU 节流率必须有上限')
+assert.equal(smokeProfileOf([], { SMOKE_CPU_THROTTLE_RATE: 'invalid' }).cpuThrottleRate, 1, '无效节流率回到默认')
+assert.deepEqual(WEAK_NETWORK_PROFILE, { latency: 500, downloadThroughput: 64_000, uploadThroughput: 16_000 })
+assert.equal(
+  mobileUserAgentOf('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/142.0.0.0 Safari/537.36'),
+  'Mozilla/5.0 (Linux; Android 14; Pixel 7 Build/UP1A.231005.007) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Mobile Safari/537.36',
+  '移动验收必须同时模拟真实移动 UA，并保留当前 Chrome 主版本',
+)
+assert.equal(mobileUserAgentOf(''), '')
 
 assert.equal(findChrome({ CHROME_PATH: '/x/chrome' }, (p) => p === '/x/chrome'), '/x/chrome', 'CHROME_PATH 优先')
 assert.equal(findChrome({}, (p) => p === CHROME_CANDIDATES.at(-1)), CHROME_CANDIDATES.at(-1))
@@ -64,18 +96,30 @@ assert.match(src, /Fetch\.fulfillRequest/)
 assert.doesNotMatch(src, /\/games\/\$\{encodeURIComponent\(slug\)\}\?autoplay=1/, '不能用 autoplay 跳过开局前的不公开设置')
 assert.equal(PRIVATE_START_TIMEOUT_MS, 90_000)
 assert.ok(
-  PRIVATE_START_EXPRESSION.indexOf('liveButton.click()') < PRIVATE_START_EXPRESSION.indexOf('startButton.click()'),
-  '必须先关闭默认公开直播，再启动游戏',
+  PRIVATE_START_EXPRESSION.indexOf('liveButton.click()') < PRIVATE_START_EXPRESSION.indexOf('ready-for-mouse'),
+  '必须先关闭默认公开直播，再找开始按钮的真实输入位置',
 )
 assert.match(PRIVATE_START_EXPRESSION, /aria-pressed/)
 assert.match(PRIVATE_START_EXPRESSION, /unsafe-toggle/)
+assert.match(MOBILE_PRIVATE_START_EXPRESSION, /liveButton\.click\(\)[\s\S]*?ready-for-touch/)
+assert.doesNotMatch(MOBILE_PRIVATE_START_EXPRESSION, /startButton\.click\(\)/, '手机开局要送真实触摸事件')
+assert.match(PRIVATE_START_EXPRESSION, /ready-for-mouse/)
+assert.doesNotMatch(PRIVATE_START_EXPRESSION, /startButton\.click\(\)/, '桌面开局要送真实鼠标事件')
 const runPrivateStart = new Function('window', 'document', `return ${PRIVATE_START_EXPRESSION}`)
+const runMobilePrivateStart = new Function('window', 'document', `return ${MOBILE_PRIVATE_START_EXPRESSION}`)
 {
   const actions = []
+  const pickRom = {
+    innerText: '选择 ROM 开始游戏', disabled: false,
+    hasAttribute: () => false, getAttribute: () => null,
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 100, height: 40 }),
+  }
   const start = {
     innerText: '▶\n开始游戏', disabled: false, title: '',
     hasAttribute: () => false, getAttribute: () => null,
     click: () => actions.push('start'),
+    closest: () => start,
+    getBoundingClientRect: () => ({ left: 10, top: 20, width: 100, height: 40 }),
   }
   const live = {
     innerText: '开局自动直播', disabled: false,
@@ -85,11 +129,16 @@ const runPrivateStart = new Function('window', 'document', `return ${PRIVATE_STA
     click() { actions.push('private'); this.pressed = 'false' },
   }
   const window = {}
-  const document = { querySelectorAll: () => [start, live] }
+  const document = { querySelectorAll: () => [pickRom, start, live], elementFromPoint: () => start }
   assert.deepEqual(runPrivateStart(window, document), { state: 'waiting-private' })
   assert.deepEqual(actions, ['private'], '启用直播时首轮只能切到不公开，不能开局')
-  assert.deepEqual(runPrivateStart(window, document), { state: 'started-private' })
-  assert.deepEqual(actions, ['private', 'start'], '确认不公开后才能开始')
+  assert.deepEqual(runPrivateStart(window, document), { state: 'ready-for-mouse', point: { x: 60, y: 40 } })
+  assert.deepEqual(actions, ['private'], '确认不公开后才向真实鼠标输入交出开始按钮坐标')
+  const mobile = runMobilePrivateStart(window, document)
+  assert.equal(mobile.state, 'ready-for-touch')
+  assert.equal(mobile.startText, '▶\n开始游戏', '不能把“选择 ROM 开始游戏”当成启动按钮')
+  assert.deepEqual(mobile.point, { x: 60, y: 40 })
+  assert.equal(mobile.hitStartButton, true)
 }
 {
   let started = false
@@ -98,7 +147,11 @@ const runPrivateStart = new Function('window', 'document', `return ${PRIVATE_STA
   assert.deepEqual(runPrivateStart({}, { querySelectorAll: () => [start, unknown] }), { state: 'unsafe-toggle' })
   assert.equal(started, false, '识别不了启用开关时必须停止，不能冒险开局')
 }
-assert.match(src, /startSmokeGamePrivately\(cdp, sessionId\)/, '只有隐私状态确认后才开始等待首帧')
+assert.match(src, /startSmokeGamePrivately\(cdp, sessionId, PRIVATE_START_TIMEOUT_MS, SMOKE_PROFILE\.mobile\)/, '移动验收必须用触摸事件点开始')
+assert.match(src, /Input\.dispatchTouchEvent/, '手机开始、投币和开始键必须走触摸输入')
+assert.match(src, /await sleep\(100\)[\s\S]*?type: 'touchEnd'/, '触摸按下与抬起之间要留出真实点击时长')
+assert.match(src, /Input\.dispatchMouseEvent/, '桌面开局必须走真实鼠标输入')
+assert.match(src, /startupGate\.waitFor\('start_click', START_ACTION_TIMEOUT_MS\)/, '点击后必须确认播放器收到开始事件')
 assert.match(src, /gameNotFound: gameResult\?\.status === 404/)
 assert.match(src, /if \(preflight\.gameNotFound\)/, '游戏 API 确认 404 时立即跳过，不空等启动超时')
 assert.match(src, /Target\.createTarget/, '每款仍通过独立 DevTools 标签页隔离运行')
@@ -115,6 +168,21 @@ assert.match(src, /const target = await sendWithin[\s\S]*?targetId = target\.tar
 const launch = src.slice(src.indexOf('async function launchChrome'), src.indexOf('async function smokeOne'))
 assert.match(launch, /DISABLE_WEBGL \? \['--disable-webgl'\]/, '可显式关闭 WebGL，回归 Canvas 2D 退路')
 assert.match(src, /const DISABLE_WEBGL = process\.env\.SMOKE_DISABLE_WEBGL === '1'/, '禁 WebGL 只由专用验收环境变量触发')
+assert.match(src, /Emulation\.setDeviceMetricsOverride/, '移动档必须真正切到手机设备指标')
+assert.match(src, /Emulation\.setTouchEmulationEnabled/, '移动档必须启用触屏输入')
+assert.match(src, /Network\.setUserAgentOverride/, '移动档必须模拟手机 UA，不能把窄屏桌面当成手机')
+assert.match(MOBILE_GAMEPAD_SUMMARY_EXPRESSION, /ejs_virtualGamepad_parent/)
+assert.match(MOBILE_GAMEPAD_SUMMARY_EXPRESSION, /ejs-vgamepad-active/)
+assert.match(MOBILE_GAMEPAD_SUMMARY_EXPRESSION, /coinPoint: pointOf\('\.b_arc_coin'\)/)
+assert.match(MOBILE_PRIVATE_START_EXPRESSION, /hitStartButton: hitTarget\?\.closest\('button'\) === startButton/)
+assert.match(MOBILE_PRIVATE_START_EXPRESSION, /startText: startButton\.innerText/)
+assert.match(TOUCH_EVENT_TRACE_SETUP_EXPRESSION, /isTrusted: event\.isTrusted/)
+assert.match(TOUCH_EVENT_TRACE_SETUP_EXPRESSION, /document\.addEventListener\(type, event/)
+assert.match(POST_START_STATE_EXPRESSION, /startButtons:/)
+assert.match(src, /mobileControls\.coinPoint[\s\S]*?mobileControls\.startPoint/, '手机档要实际触发投币与开始按钮')
+assert.match(src, /mobileControls\.visibleButtonCount < 2/, '移动档要确认至少有投币和开始等可见触控键')
+assert.match(src, /Network\.emulateNetworkConditions/, '弱网档必须节流游戏页面的网络')
+assert.match(src, /Emulation\.setCPUThrottlingRate/, '慢 CPU 档必须节流游戏主线程')
 assert.match(launch, /\{ stdio: 'ignore', detached: true \}/, 'Chrome 必须 detached 自成进程组，整组才能一起停')
 assert.match(launch, /process\.kill\(-proc\.pid, signal\)/, '关 Chrome 时按进程组发信号，渲染 / GPU 子进程一起停')
 const remove = launch.slice(launch.indexOf('const removeProfile'), launch.indexOf('const portFile'))

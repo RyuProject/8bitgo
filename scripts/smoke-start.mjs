@@ -38,6 +38,32 @@ const GAMES = argOf('--games', process.env.SMOKE_GAMES || 'super-mario-bros,cadi
   .split(',').map((s) => s.trim()).filter(Boolean)
 const TIMEOUT_MS = Number(argOf('--timeout', process.env.SMOKE_TIMEOUT_MS || 150_000))
 const DISABLE_WEBGL = process.env.SMOKE_DISABLE_WEBGL === '1'
+/** 3G 弱网档：约 0.5 Mbps 下行、0.13 Mbps 上行、500ms 往返延迟。 */
+export const WEAK_NETWORK_PROFILE = Object.freeze({ latency: 500, downloadThroughput: 64_000, uploadThroughput: 16_000 })
+/** 冒烟环境可重复模拟手机、弱网与慢 CPU；默认档不施加任何节流。 */
+export function smokeProfileOf(argv = [], env = {}) {
+  const has = (flag) => argv.includes(flag)
+  const mobile = has('--mobile') || env.SMOKE_MOBILE === '1'
+  const weakNetwork = has('--weak-network') || env.SMOKE_WEAK_NETWORK === '1'
+  const rawCpuRate = env.SMOKE_CPU_THROTTLE_RATE ?? (has('--slow-cpu') ? '4' : '1')
+  const parsedCpuRate = Number(rawCpuRate)
+  const cpuThrottleRate = Number.isFinite(parsedCpuRate) ? Math.max(1, Math.min(20, parsedCpuRate)) : 1
+  return { mobile, weakNetwork, cpuThrottleRate }
+}
+/** 用当前 Chrome 版本拼出 Android User-Agent，避免桌面 HeadlessChrome 混进移动端验收。 */
+export function mobileUserAgentOf(userAgent) {
+  if (typeof userAgent !== 'string' || !userAgent.trim()) return ''
+  let mobile = userAgent.trim()
+    .replace(/\([^)]*\)/, '(Linux; Android 14; Pixel 7 Build/UP1A.231005.007)')
+    .replace(/HeadlessChrome\//g, 'Chrome/')
+  if (/Chrome\/[\d.]+ Safari\//.test(mobile)) {
+    mobile = mobile.replace(/Chrome\/([\d.]+) Safari\//, 'Chrome/$1 Mobile Safari/')
+  } else if (!/Mobile/i.test(mobile)) {
+    mobile = mobile.replace(/ Safari\//, ' Mobile Safari/')
+  }
+  return mobile
+}
+const SMOKE_PROFILE = smokeProfileOf(args, process.env)
 /** 带大 CHD 的 MAME 柜台不能沿用普通 ROM 的 150 秒预算。 */
 export const MAME_CHD_TIMEOUT_MS = 420_000
 /** DevTools 自己没回应时，不能把测试机问题写成游戏启动失败。 */
@@ -46,7 +72,39 @@ export const CDP_COMMAND_TIMEOUT_MS = 15_000
 const PAGE_NAVIGATION_COMMAND_TIMEOUT_MS = 60_000
 /** 页面必须先确认「不公开」再开局；控件文案没认出来就停测，不能冒险公开推流。 */
 export const PRIVATE_START_TIMEOUT_MS = 90_000
+/** 开局操作后必须收到启动回报；只发出点击事件不足以证明 React 已接收。 */
+export const START_ACTION_TIMEOUT_MS = 8_000
 const TARGET_CLOSE_TIMEOUT_MS = 5_000
+/** 真手机仿真下检查 EmulatorJS 是否真的显示触屏控件，而不只检查页面缩成窄屏。 */
+export const MOBILE_GAMEPAD_SUMMARY_EXPRESSION = String.raw`(() => {
+  const frame = Array.from(document.querySelectorAll('iframe')).find((item) => /模拟器|emulator/i.test(item.title))
+  const win = frame?.contentWindow
+  const doc = frame?.contentDocument
+  const pad = doc?.querySelector('.ejs_virtualGamepad_parent')
+  const buttons = Array.from(pad?.querySelectorAll('.ejs_virtualGamepad_button') ?? [])
+  const visibleButtons = buttons.filter((button) => {
+    const rect = button.getBoundingClientRect()
+    const style = win.getComputedStyle(button)
+    return rect.width > 0 && rect.height > 0 && style.display !== 'none' && style.visibility !== 'hidden' && style.pointerEvents !== 'none'
+  }).length
+  const pointOf = (selector) => {
+    const element = pad?.querySelector(selector)
+    if (!element) return null
+    const rect = element.getBoundingClientRect()
+    return rect.width > 0 && rect.height > 0
+      ? { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }
+      : null
+  }
+  return {
+    touchPoints: win?.navigator.maxTouchPoints ?? 0,
+    mobileUserAgent: /android|mobile|iphone|ipad/i.test(win?.navigator.userAgent ?? ''),
+    touchActive: Boolean(pad?.classList.contains('ejs-vgamepad-active')),
+    buttonCount: buttons.length,
+    visibleButtonCount: visibleButtons,
+    coinPoint: pointOf('.b_arc_coin'),
+    startPoint: pointOf('.b_arc_start'),
+  }
+})()`
 
 /**
  * 在页面内安全开局：新标签默认会自动公开直播，必须先点成不公开并确认状态已翻转。
@@ -54,9 +112,12 @@ const TARGET_CLOSE_TIMEOUT_MS = 5_000
  */
 export const PRIVATE_START_EXPRESSION = String.raw`(() => {
   const normalize = value => String(value || '').toLowerCase().replace(/\s+/g, ' ').trim()
-  const startLabels = ['开始游戏', 'Start game', 'ゲームを開始', 'Lancer le jeu', 'Empezar a jugar', 'Spiel starten', 'Avvia il gioco']
+  const startLabels = ['开始游戏', 'Start game', 'ゲームを開始', 'Lancer le jeu', 'Empezar a jugar', 'Spiel starten', 'Avvia il gioco'].map(normalize)
+  const isStartAction = button => String(button.innerText || '').split(/\n+/).some(line =>
+    startLabels.includes(normalize(line).replace(/^[^\p{L}\p{N}]+/u, '')),
+  )
   const buttons = Array.from(document.querySelectorAll('button'))
-  const startButton = buttons.find(button => !button.disabled && startLabels.some(label => normalize(button.innerText).includes(normalize(label))))
+  const startButton = buttons.find(button => !button.disabled && isStartAction(button))
   if (!startButton) return { state: 'waiting' }
 
   const toggles = buttons.filter(button => button.hasAttribute('aria-pressed'))
@@ -74,9 +135,123 @@ export const PRIVATE_START_EXPRESSION = String.raw`(() => {
   }
 
   if (liveButton && liveButton.getAttribute('aria-pressed') !== 'false') return { state: 'waiting-private' }
-  startButton.click()
-  return { state: 'started-private' }
+  const rect = startButton.getBoundingClientRect()
+  if (rect.width <= 0 || rect.height <= 0) return { state: 'waiting' }
+  return { state: 'ready-for-mouse', point: { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 } }
 })()`
+
+/** 手机开始键用真实触摸事件，才能覆盖 touch pointerenter 对预热的触发路径。 */
+export const MOBILE_PRIVATE_START_EXPRESSION = String.raw`(() => {
+  const normalize = value => String(value || '').toLowerCase().replace(/\s+/g, ' ').trim()
+  const startLabels = ['开始游戏', 'Start game', 'ゲームを開始', 'Lancer le jeu', 'Empezar a jugar', 'Spiel starten', 'Avvia il gioco'].map(normalize)
+  const isStartAction = button => String(button.innerText || '').split(/\n+/).some(line =>
+    startLabels.includes(normalize(line).replace(/^[^\p{L}\p{N}]+/u, '')),
+  )
+  const buttons = Array.from(document.querySelectorAll('button'))
+  const startButton = buttons.find(button => !button.disabled && isStartAction(button))
+  if (!startButton) return { state: 'waiting' }
+
+  const toggles = buttons.filter(button => button.hasAttribute('aria-pressed'))
+  const livePattern = /live|stream|broadcast|直播|配信|ライブ|transmi|diffus|directo|diretta|übertrag/i
+  const liveButton = toggles.find(button => livePattern.test([button.title, button.getAttribute('aria-label'), button.innerText].join(' ')))
+  const enabledUnknownToggle = toggles.some(button => button.getAttribute('aria-pressed') === 'true' && button !== liveButton)
+  if (enabledUnknownToggle) return { state: 'unsafe-toggle' }
+
+  if (liveButton && liveButton.getAttribute('aria-pressed') === 'true') {
+    if (!window.__8bgSmokePrivateRequested) {
+      window.__8bgSmokePrivateRequested = true
+      liveButton.click()
+    }
+    return { state: 'waiting-private' }
+  }
+  if (liveButton && liveButton.getAttribute('aria-pressed') !== 'false') return { state: 'waiting-private' }
+
+  const rect = startButton.getBoundingClientRect()
+  if (rect.width <= 0 || rect.height <= 0) return { state: 'waiting' }
+  const point = { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }
+  const hitTarget = document.elementFromPoint(point.x, point.y)
+  return {
+    state: 'ready-for-touch', point,
+    startText: startButton.innerText.slice(0, 100),
+    hitStartButton: hitTarget?.closest('button') === startButton,
+    hitTargetTag: hitTarget?.tagName ?? '',
+    hitTargetClass: typeof hitTarget?.className === 'string' ? hitTarget.className.slice(0, 120) : '',
+  }
+})()`
+
+/** 只记录输入事件，定位触摸坐标命中后仍未启动的问题；不阻止或改写游戏事件。 */
+export const TOUCH_EVENT_TRACE_SETUP_EXPRESSION = String.raw`(() => {
+  window.__8bgSmokeInputEvents = []
+  for (const type of ['touchstart', 'touchend', 'pointerdown', 'pointerup', 'pointercancel', 'mousedown', 'mouseup', 'click']) {
+    document.addEventListener(type, event => {
+      const target = event.target instanceof Element ? event.target : null
+      const button = target?.closest('button')
+      window.__8bgSmokeInputEvents.push({
+        type,
+        isTrusted: event.isTrusted,
+        targetTag: target?.tagName ?? '',
+        targetClass: typeof target?.className === 'string' ? target.className.slice(0, 80) : '',
+        buttonText: button?.innerText?.slice(0, 80) ?? '',
+      })
+    }, true)
+  }
+  return true
+})()`
+
+/** 开局事件缺席时，只读取舞台上的可见状态，帮助区分未启动、加载中与错误提示。 */
+export const POST_START_STATE_EXPRESSION = String.raw`(() => {
+  const relevantLines = (document.body?.innerText ?? '').split(/\n+/)
+    .map(line => line.trim()).filter(line => /开始游戏|加载|就绪|模拟器|ROM|错误|失败|未开始|正在运行/i.test(line))
+    .slice(0, 16)
+  return {
+    relevantLines,
+    startButtons: Array.from(document.querySelectorAll('button'))
+      .filter(button => /开始游戏|Start game|ゲームを開始/i.test(button.innerText ?? ''))
+      .slice(0, 3)
+      .map(button => {
+        const rect = button.getBoundingClientRect()
+        const style = getComputedStyle(button)
+        return {
+          text: button.innerText.slice(0, 80), disabled: button.disabled,
+          visible: rect.width > 0 && rect.height > 0 && style.display !== 'none' && style.visibility !== 'hidden',
+        }
+      }),
+  }
+})()`
+
+/** 将启动漏斗事件变成可等待信号，避免移动触控只“发出”却没被游戏接收。 */
+export function createStartupEventGate() {
+  const observed = new Set()
+  const waiters = new Map()
+  return {
+    observe(name) {
+      observed.add(name)
+      const pending = waiters.get(name)
+      if (!pending) return
+      waiters.delete(name)
+      for (const waiter of pending) {
+        clearTimeout(waiter.timer)
+        waiter.resolve(name)
+      }
+    },
+    waitFor(name, timeoutMs) {
+      if (observed.has(name)) return Promise.resolve(name)
+      return new Promise((resolve, reject) => {
+        const pending = waiters.get(name) ?? new Set()
+        const waiter = {
+          resolve,
+          timer: setTimeout(() => {
+            pending.delete(waiter)
+            if (pending.size === 0) waiters.delete(name)
+            reject(new Error(`等待游戏输入事件 ${name} 超时（${timeoutMs}ms）`))
+          }, timeoutMs),
+        }
+        pending.add(waiter)
+        waiters.set(name, pending)
+      })
+    },
+  }
+}
 
 export const CHROME_CANDIDATES = [
   '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
@@ -245,17 +420,43 @@ function sendWithin(cdp, method, params = {}, sessionId, timeoutMs = CDP_COMMAND
   return waitWithin(cdp.send(method, params, sessionId), timeoutMs, `Chrome DevTools 在 ${Math.ceil(timeoutMs / 1000)} 秒内没有响应：${method}`)
 }
 
+async function dispatchTouch(cdp, sessionId, point) {
+  const touchPoints = [{ x: point.x, y: point.y, id: 1, radiusX: 4, radiusY: 4, force: 1 }]
+  await sendWithin(cdp, 'Input.dispatchTouchEvent', { type: 'touchStart', touchPoints }, sessionId)
+  await sleep(100)
+  await sendWithin(cdp, 'Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }, sessionId)
+}
+
+/** 桌面端也送真实鼠标事件，覆盖浏览器用户激活与 React pointer/click 路径。 */
+async function dispatchMouseClick(cdp, sessionId, point) {
+  await sendWithin(cdp, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x: point.x, y: point.y }, sessionId)
+  await sendWithin(cdp, 'Input.dispatchMouseEvent', {
+    type: 'mousePressed', x: point.x, y: point.y, button: 'left', clickCount: 1,
+  }, sessionId)
+  await sendWithin(cdp, 'Input.dispatchMouseEvent', {
+    type: 'mouseReleased', x: point.x, y: point.y, button: 'left', clickCount: 1,
+  }, sessionId)
+}
+
 /** 等播放器按钮出现，并在同一页面里先关公开直播，再点开始。 */
-export async function startSmokeGamePrivately(cdp, sessionId, timeoutMs = PRIVATE_START_TIMEOUT_MS) {
+export async function startSmokeGamePrivately(cdp, sessionId, timeoutMs = PRIVATE_START_TIMEOUT_MS, mobile = false) {
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
     const result = await sendWithin(cdp, 'Runtime.evaluate', {
-      expression: PRIVATE_START_EXPRESSION,
+      expression: mobile ? MOBILE_PRIVATE_START_EXPRESSION : PRIVATE_START_EXPRESSION,
       returnByValue: true,
     }, sessionId)
     if (result.exceptionDetails) throw new Error(result.exceptionDetails.text || '无法检查开局隐私状态')
     const state = result.result?.value?.state
-    if (state === 'started-private') return
+    if (state === 'ready-for-touch' || state === 'ready-for-mouse') {
+      const point = result.result?.value?.point
+      if (!Number.isFinite(point?.x) || !Number.isFinite(point?.y)) throw new Error('开始按钮没有可用的鼠标或触点位置')
+      if (state === 'ready-for-touch') {
+        await sendWithin(cdp, 'Runtime.evaluate', { expression: TOUCH_EVENT_TRACE_SETUP_EXPRESSION }, sessionId)
+        await dispatchTouch(cdp, sessionId, point)
+      } else await dispatchMouseClick(cdp, sessionId, point)
+      return { ...result.result?.value, dispatched: state === 'ready-for-touch' ? 'touch' : 'mouse' }
+    }
     if (state === 'unsafe-toggle') throw new Error('页面有未识别的启用开关，已停止冒烟以避免公开开局')
     await sleep(150)
   }
@@ -342,9 +543,11 @@ async function smokeOne(cdp, slug) {
   let sessionId = ''
   const events = []
   const errors = []
+  const startupGate = createStartupEventGate()
   let settle
   let timer = 0
   const done = new Promise((resolve) => { settle = resolve })
+  let startAction = null
   let off = () => {}
   try {
     const target = await sendWithin(cdp, 'Target.createTarget', { url: 'about:blank' })
@@ -376,6 +579,7 @@ async function smokeOne(cdp, slug) {
         const eventsInRequest = startupEventsOf(body)
         const detail = startupDetailOf(body)
         for (const event of eventsInRequest) {
+          startupGate.observe(event)
           events.push(`${event}${detail ? ` (${detail})` : ''}@${Math.round((Date.now() - started) / 1000)}s`)
           const verdict = verdictOf(event)
           if (verdict) settle({ verdict, event })
@@ -403,11 +607,96 @@ async function smokeOne(cdp, slug) {
     }, sessionId)
     await sendWithin(cdp, 'Runtime.enable', {}, sessionId)
     await sendWithin(cdp, 'Page.enable', {}, sessionId)
+    if (SMOKE_PROFILE.mobile || SMOKE_PROFILE.weakNetwork) {
+      await sendWithin(cdp, 'Network.enable', {}, sessionId)
+    }
+    if (SMOKE_PROFILE.mobile) {
+      // 同时设手机视口与触点数；只缩窄桌面窗口不会进入真实触屏布局分支。
+      await sendWithin(cdp, 'Emulation.setDeviceMetricsOverride', {
+        width: 390, height: 844, deviceScaleFactor: 3, mobile: true,
+        screenOrientation: { type: 'portraitPrimary', angle: 0 },
+      }, sessionId)
+      await sendWithin(cdp, 'Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 }, sessionId)
+      const browserVersion = await sendWithin(cdp, 'Browser.getVersion')
+      const mobileUserAgent = mobileUserAgentOf(browserVersion.userAgent)
+      if (!mobileUserAgent) throw new Error('无法从 Chrome 取得 User-Agent，不能验证移动端输入布局')
+      await sendWithin(cdp, 'Network.setUserAgentOverride', { userAgent: mobileUserAgent, platform: 'Android' }, sessionId)
+    }
+    if (SMOKE_PROFILE.weakNetwork) {
+      await sendWithin(cdp, 'Network.emulateNetworkConditions', {
+        offline: false, ...WEAK_NETWORK_PROFILE, connectionType: 'cellular3g',
+      }, sessionId)
+    }
+    if (SMOKE_PROFILE.cpuThrottleRate > 1) {
+      await sendWithin(cdp, 'Emulation.setCPUThrottlingRate', { rate: SMOKE_PROFILE.cpuThrottleRate }, sessionId)
+    }
     await sendWithin(cdp, 'Page.navigate', { url: `${BASE}/games/${encodeURIComponent(slug)}` }, sessionId, PAGE_NAVIGATION_COMMAND_TIMEOUT_MS)
     timer = setTimeout(() => settle({ verdict: 'fail', event: `${Math.round(preflight.timeoutMs / 1000)} 秒内没有首帧` }), preflight.timeoutMs)
-    await startSmokeGamePrivately(cdp, sessionId)
+    startAction = await startSmokeGamePrivately(cdp, sessionId, PRIVATE_START_TIMEOUT_MS, SMOKE_PROFILE.mobile)
+    try {
+      await startupGate.waitFor('start_click', START_ACTION_TIMEOUT_MS)
+    } catch {
+      const touchEvents = SMOKE_PROFILE.mobile
+        ? (await sendWithin(cdp, 'Runtime.evaluate', {
+            expression: 'window.__8bgSmokeInputEvents ?? []',
+            returnByValue: true,
+          }, sessionId).catch(() => null))?.result?.value
+        : undefined
+      const postStartState = (await sendWithin(cdp, 'Runtime.evaluate', {
+        expression: POST_START_STATE_EXPRESSION,
+        returnByValue: true,
+      }, sessionId).catch(() => null))?.result?.value
+      return {
+        slug,
+        verdict: 'fail',
+        event: `${SMOKE_PROFILE.mobile ? '手机触控' : '鼠标点击'}已发送，但开始按钮没有启动游戏`,
+        seconds: Math.round((Date.now() - started) / 1000),
+        events,
+        errors: errors.filter(Boolean).slice(-5),
+        ...(startAction ? { startAction } : {}),
+        ...(touchEvents ? { touchEvents } : {}),
+        ...(postStartState ? { postStartState } : {}),
+      }
+    }
     const result = await done
-    return { slug, ...result, seconds: Math.round((Date.now() - started) / 1000), events, errors: errors.filter(Boolean).slice(-5) }
+    const mobileControls = SMOKE_PROFILE.mobile && result.verdict === 'pass'
+      ? (await sendWithin(cdp, 'Runtime.evaluate', {
+          expression: MOBILE_GAMEPAD_SUMMARY_EXPRESSION,
+          returnByValue: true,
+        }, sessionId)).result?.value ?? null
+      : null
+    const mobileInputMissing = SMOKE_PROFILE.mobile && result.verdict === 'pass' &&
+      (!mobileControls?.mobileUserAgent || !mobileControls?.touchActive || mobileControls.visibleButtonCount < 2 ||
+        !mobileControls.coinPoint || !mobileControls.startPoint)
+    let mobileTouchInput = false
+    let mobileInputFailure = ''
+    if (SMOKE_PROFILE.mobile && !mobileInputMissing && result.verdict === 'pass') {
+      // 开局后真实点一次投币与开始，确认触屏控件能够接收用户输入。
+      await dispatchTouch(cdp, sessionId, mobileControls.coinPoint)
+      await sleep(150)
+      await dispatchTouch(cdp, sessionId, mobileControls.startPoint)
+      try {
+        await startupGate.waitFor('first_interaction', START_ACTION_TIMEOUT_MS)
+        mobileTouchInput = true
+      } catch {
+        mobileInputFailure = '触控已发送，但 8 秒内没有收到游戏输入回报'
+      }
+    }
+    const finalResult = mobileInputMissing
+      ? { verdict: 'fail', event: '首帧已出，但手机端虚拟按键未显示或不可点' }
+      : mobileInputFailure
+        ? { verdict: 'fail', event: mobileInputFailure }
+        : result
+    return {
+      slug,
+      ...finalResult,
+      seconds: Math.round((Date.now() - started) / 1000),
+      events,
+      errors: errors.filter(Boolean).slice(-5),
+      ...(mobileControls ? { mobileControls } : {}),
+      ...(mobileTouchInput ? { mobileTouchInput } : {}),
+      ...(startAction ? { startAction } : {}),
+    }
   } catch (error) {
     return {
       slug,
@@ -434,7 +723,12 @@ async function main() {
     console.error('✖ 这个 Node 没有全局 WebSocket（需要 Node 22+）；跳过开局冒烟')
     process.exit(2)
   }
-  console.log(`开局冒烟：${BASE}，${GAMES.join('、')}（${DISABLE_WEBGL ? '禁用 WebGL；' : ''}普通游戏最多 ${Math.round(TIMEOUT_MS / 1000)} 秒；大 CHD 柜台最多 ${Math.round(MAME_CHD_TIMEOUT_MS / 1000)} 秒）`)
+  const profileLabels = [
+    ...(SMOKE_PROFILE.mobile ? ['手机触屏 390×844'] : []),
+    ...(SMOKE_PROFILE.weakNetwork ? ['弱网 0.5Mbps / 500ms'] : []),
+    ...(SMOKE_PROFILE.cpuThrottleRate > 1 ? [`CPU ×${SMOKE_PROFILE.cpuThrottleRate}`] : []),
+  ]
+  console.log(`开局冒烟：${BASE}，${GAMES.join('、')}（${profileLabels.join('，') || '默认环境'}；${DISABLE_WEBGL ? '禁用 WebGL；' : ''}普通游戏最多 ${Math.round(TIMEOUT_MS / 1000)} 秒；大 CHD 柜台最多 ${Math.round(MAME_CHD_TIMEOUT_MS / 1000)} 秒）`)
   const browser = await launchChrome(chrome)
   const cdp = new Cdp(browser.url)
   let failed = 0
@@ -445,7 +739,19 @@ async function main() {
     for (const slug of GAMES) {
       const r = await smokeOne(cdp, slug)
       const mark = r.verdict === 'pass' ? '✔' : r.verdict === 'skip' ? '○' : r.verdict === 'infrastructure' ? '⚠' : '✖'
-      const line = `${mark} ${slug}：${r.event}（${r.seconds} 秒；漏斗 ${r.events.join(' → ') || '无'}）`
+      const controls = r.mobileControls
+        ? `；手机触控 ${r.mobileControls.touchPoints} 点、${r.mobileControls.visibleButtonCount}/${r.mobileControls.buttonCount} 键可见${r.mobileTouchInput ? '，已点击投币与开始' : ''}`
+        : ''
+      const startTarget = r.startAction
+        ? `；开局${r.startAction.dispatched}命中${r.startAction.hitStartButton === false ? `其他元素 ${r.startAction.hitTargetTag}.${r.startAction.hitTargetClass}` : `游戏按钮「${r.startAction.startText ?? ''}」`}`
+        : ''
+      const touchTrace = r.touchEvents?.length
+        ? `；事件 ${r.touchEvents.map((event) => `${event.type}${event.isTrusted ? '*' : ''}${event.buttonText ? `(${event.buttonText.slice(0, 20)})` : ''}`).join(',')}`
+        : r.touchEvents ? '；未收到 DOM 触摸/点击事件' : ''
+      const postStart = r.postStartState?.relevantLines?.length
+        ? `；页面状态 ${r.postStartState.relevantLines.join(' / ').slice(0, 150)}${r.postStartState.startButtons?.length ? `；候选按钮 ${r.postStartState.startButtons.map((button) => `「${button.text}」${button.disabled ? '禁用' : ''}${button.visible ? '可见' : '隐藏'}`).join('、')}` : ''}`
+        : ''
+      const line = `${mark} ${slug}：${r.event}（${r.seconds} 秒；漏斗 ${r.events.join(' → ') || '无'}${controls}${startTarget}${touchTrace}${postStart}）`
       if (r.verdict === 'pass') console.log(line)
       else if (r.verdict === 'skip') console.log(line)
       else if (r.verdict === 'infrastructure') {
