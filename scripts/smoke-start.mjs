@@ -45,10 +45,38 @@ export function smokeProfileOf(argv = [], env = {}) {
   const has = (flag) => argv.includes(flag)
   const mobile = has('--mobile') || env.SMOKE_MOBILE === '1'
   const weakNetwork = has('--weak-network') || env.SMOKE_WEAK_NETWORK === '1'
+  const traceNetwork = has('--trace-network') || env.SMOKE_TRACE_NETWORK === '1' || weakNetwork
   const rawCpuRate = env.SMOKE_CPU_THROTTLE_RATE ?? (has('--slow-cpu') ? '4' : '1')
   const parsedCpuRate = Number(rawCpuRate)
   const cpuThrottleRate = Number.isFinite(parsedCpuRate) ? Math.max(1, Math.min(20, parsedCpuRate)) : 1
-  return { mobile, weakNetwork, cpuThrottleRate }
+  return { mobile, weakNetwork, traceNetwork, cpuThrottleRate }
+}
+
+/** 网络诊断只保留 host + path，避免把带签名参数的 ROM 地址写进构建日志。 */
+export function smokeNetworkPathOf(rawUrl) {
+  try {
+    const url = new URL(rawUrl)
+    return `${url.host}${url.pathname}`
+  } catch {
+    return ''
+  }
+}
+
+/** 汇总启动期有体积或耗时的大请求；不输出 URL 查询串、请求头或响应内容。 */
+export function summarizeSmokeNetworkRequests(requests, limit = 8) {
+  return requests
+    .filter((request) => request?.path && Number.isFinite(request.startTime) && Number.isFinite(request.endTime))
+    .map((request) => ({
+      path: request.path,
+      status: Number.isFinite(request.status) ? request.status : 0,
+      bytes: Math.max(0, Number(request.bytes) || 0),
+      seconds: Math.max(0, request.endTime - request.startTime),
+      cached: Boolean(request.fromDiskCache || request.fromServiceWorker || request.fromPrefetchCache),
+      failed: String(request.failure || ''),
+    }))
+    .filter((request) => request.bytes >= 256 * 1024 || request.seconds >= 1.5 || request.failed)
+    .sort((a, b) => b.seconds - a.seconds || b.bytes - a.bytes)
+    .slice(0, Math.max(0, Math.floor(limit)))
 }
 /** 用当前 Chrome 版本拼出 Android User-Agent，避免桌面 HeadlessChrome 混进移动端验收。 */
 export function mobileUserAgentOf(userAgent) {
@@ -543,6 +571,7 @@ async function smokeOne(cdp, slug) {
   let sessionId = ''
   const events = []
   const errors = []
+  const networkRequests = new Map()
   const startupGate = createStartupEventGate()
   let settle
   let timer = 0
@@ -596,6 +625,44 @@ async function smokeOne(cdp, slug) {
       errors.push(msg.params.exceptionDetails?.exception?.description?.split('\n')[0] || msg.params.exceptionDetails?.text)
     } else if (msg.method === 'Runtime.consoleAPICalled' && msg.params.type === 'error') {
       errors.push(msg.params.args?.map((a) => a.value ?? a.description ?? '').join(' ').slice(0, 200))
+    } else if (SMOKE_PROFILE.traceNetwork && msg.method === 'Network.requestWillBeSent') {
+      const { requestId, request, timestamp } = msg.params
+      const path = smokeNetworkPathOf(request?.url)
+      if (!path || !Number.isFinite(timestamp)) return
+      const previous = networkRequests.get(requestId)
+      networkRequests.set(requestId, {
+        path,
+        startTime: previous?.startTime ?? timestamp,
+        endTime: null,
+        status: 0,
+        bytes: 0,
+        fromDiskCache: false,
+        fromServiceWorker: false,
+        fromPrefetchCache: false,
+        failure: '',
+      })
+    } else if (SMOKE_PROFILE.traceNetwork && msg.method === 'Network.responseReceived') {
+      const record = networkRequests.get(msg.params.requestId)
+      if (record) {
+        const response = msg.params.response ?? {}
+        record.status = Number(response.status) || 0
+        record.bytes = Math.max(record.bytes, Number(response.encodedDataLength) || 0)
+        record.fromDiskCache = Boolean(response.fromDiskCache)
+        record.fromServiceWorker = Boolean(response.fromServiceWorker)
+        record.fromPrefetchCache = Boolean(response.fromPrefetchCache)
+      }
+    } else if (SMOKE_PROFILE.traceNetwork && msg.method === 'Network.loadingFinished') {
+      const record = networkRequests.get(msg.params.requestId)
+      if (record && Number.isFinite(msg.params.timestamp)) {
+        record.endTime = msg.params.timestamp
+        record.bytes = Math.max(record.bytes, Number(msg.params.encodedDataLength) || 0)
+      }
+    } else if (SMOKE_PROFILE.traceNetwork && msg.method === 'Network.loadingFailed') {
+      const record = networkRequests.get(msg.params.requestId)
+      if (record && Number.isFinite(msg.params.timestamp)) {
+        record.endTime = msg.params.timestamp
+        record.failure = String(msg.params.errorText || 'network failure').slice(0, 100)
+      }
     }
   })
   try {
@@ -607,7 +674,7 @@ async function smokeOne(cdp, slug) {
     }, sessionId)
     await sendWithin(cdp, 'Runtime.enable', {}, sessionId)
     await sendWithin(cdp, 'Page.enable', {}, sessionId)
-    if (SMOKE_PROFILE.mobile || SMOKE_PROFILE.weakNetwork) {
+    if (SMOKE_PROFILE.mobile || SMOKE_PROFILE.weakNetwork || SMOKE_PROFILE.traceNetwork) {
       await sendWithin(cdp, 'Network.enable', {}, sessionId)
     }
     if (SMOKE_PROFILE.mobile) {
@@ -653,6 +720,7 @@ async function smokeOne(cdp, slug) {
         seconds: Math.round((Date.now() - started) / 1000),
         events,
         errors: errors.filter(Boolean).slice(-5),
+        ...(SMOKE_PROFILE.traceNetwork ? { networkSummary: summarizeSmokeNetworkRequests([...networkRequests.values()]) } : {}),
         ...(startAction ? { startAction } : {}),
         ...(touchEvents ? { touchEvents } : {}),
         ...(postStartState ? { postStartState } : {}),
@@ -693,6 +761,7 @@ async function smokeOne(cdp, slug) {
       seconds: Math.round((Date.now() - started) / 1000),
       events,
       errors: errors.filter(Boolean).slice(-5),
+      ...(SMOKE_PROFILE.traceNetwork ? { networkSummary: summarizeSmokeNetworkRequests([...networkRequests.values()]) } : {}),
       ...(mobileControls ? { mobileControls } : {}),
       ...(mobileTouchInput ? { mobileTouchInput } : {}),
       ...(startAction ? { startAction } : {}),
@@ -705,6 +774,7 @@ async function smokeOne(cdp, slug) {
       seconds: Math.round((Date.now() - started) / 1000),
       events,
       errors: errors.filter(Boolean).slice(-5),
+      ...(SMOKE_PROFILE.traceNetwork ? { networkSummary: summarizeSmokeNetworkRequests([...networkRequests.values()]) } : {}),
     }
   } finally {
     if (timer) clearTimeout(timer)
@@ -726,6 +796,7 @@ async function main() {
   const profileLabels = [
     ...(SMOKE_PROFILE.mobile ? ['手机触屏 390×844'] : []),
     ...(SMOKE_PROFILE.weakNetwork ? ['弱网 0.5Mbps / 500ms'] : []),
+    ...(SMOKE_PROFILE.traceNetwork ? ['网络请求诊断（只记 host/path）'] : []),
     ...(SMOKE_PROFILE.cpuThrottleRate > 1 ? [`CPU ×${SMOKE_PROFILE.cpuThrottleRate}`] : []),
   ]
   console.log(`开局冒烟：${BASE}，${GAMES.join('、')}（${profileLabels.join('，') || '默认环境'}；${DISABLE_WEBGL ? '禁用 WebGL；' : ''}普通游戏最多 ${Math.round(TIMEOUT_MS / 1000)} 秒；大 CHD 柜台最多 ${Math.round(MAME_CHD_TIMEOUT_MS / 1000)} 秒）`)
@@ -751,7 +822,10 @@ async function main() {
       const postStart = r.postStartState?.relevantLines?.length
         ? `；页面状态 ${r.postStartState.relevantLines.join(' / ').slice(0, 150)}${r.postStartState.startButtons?.length ? `；候选按钮 ${r.postStartState.startButtons.map((button) => `「${button.text}」${button.disabled ? '禁用' : ''}${button.visible ? '可见' : '隐藏'}`).join('、')}` : ''}`
         : ''
-      const line = `${mark} ${slug}：${r.event}（${r.seconds} 秒；漏斗 ${r.events.join(' → ') || '无'}${controls}${startTarget}${touchTrace}${postStart}）`
+      const network = r.networkSummary?.length
+        ? `；慢 / 大请求 ${r.networkSummary.map((request) => `${request.path} HTTP ${request.status} ${request.bytes ? `${(request.bytes / 1048576).toFixed(1)}MB` : '0MB'} / ${request.seconds.toFixed(1)}s${request.cached ? '（缓存）' : ''}${request.failed ? `（${request.failed}）` : ''}`).join('；')}`
+        : ''
+      const line = `${mark} ${slug}：${r.event}（${r.seconds} 秒；漏斗 ${r.events.join(' → ') || '无'}${controls}${startTarget}${touchTrace}${postStart}${network}）`
       if (r.verdict === 'pass') console.log(line)
       else if (r.verdict === 'skip') console.log(line)
       else if (r.verdict === 'infrastructure') {

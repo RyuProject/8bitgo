@@ -20,6 +20,8 @@ import {
   PRIVATE_START_TIMEOUT_MS,
   TOUCH_EVENT_TRACE_SETUP_EXPRESSION,
   smokeProfileOf,
+  smokeNetworkPathOf,
+  summarizeSmokeNetworkRequests,
   startupDetailOf,
   startupEventOf,
   startupEventsOf,
@@ -70,14 +72,31 @@ assert.equal(START_ACTION_TIMEOUT_MS, 8_000)
   assert.equal(await gate.waitFor('first_interaction', 1), 'first_interaction', '先到达的输入事件也应被记住')
   await assert.rejects(gate.waitFor('first_interaction_missing', 1), /first_interaction_missing/, '没有真实输入回报时必须失败')
 }
-assert.deepEqual(smokeProfileOf(), { mobile: false, weakNetwork: false, cpuThrottleRate: 1 })
-assert.deepEqual(smokeProfileOf(['--mobile', '--weak-network', '--slow-cpu']), { mobile: true, weakNetwork: true, cpuThrottleRate: 4 })
+assert.deepEqual(smokeProfileOf(), { mobile: false, weakNetwork: false, traceNetwork: false, cpuThrottleRate: 1 })
+assert.deepEqual(smokeProfileOf(['--mobile', '--weak-network', '--slow-cpu']), { mobile: true, weakNetwork: true, traceNetwork: true, cpuThrottleRate: 4 })
 assert.deepEqual(smokeProfileOf([], { SMOKE_MOBILE: '1', SMOKE_WEAK_NETWORK: '1', SMOKE_CPU_THROTTLE_RATE: '2.5' }), {
-  mobile: true, weakNetwork: true, cpuThrottleRate: 2.5,
+  mobile: true, weakNetwork: true, traceNetwork: true, cpuThrottleRate: 2.5,
 })
+assert.equal(smokeProfileOf(['--trace-network']).traceNetwork, true)
 assert.equal(smokeProfileOf([], { SMOKE_CPU_THROTTLE_RATE: '99' }).cpuThrottleRate, 20, 'CPU 节流率必须有上限')
 assert.equal(smokeProfileOf([], { SMOKE_CPU_THROTTLE_RATE: 'invalid' }).cpuThrottleRate, 1, '无效节流率回到默认')
 assert.deepEqual(WEAK_NETWORK_PROFILE, { latency: 500, downloadThroughput: 64_000, uploadThroughput: 16_000 })
+assert.equal(
+  smokeNetworkPathOf('https://assets.8bitgo.com/roms/arcade/game.zip?token=secret&sig=private'),
+  'assets.8bitgo.com/roms/arcade/game.zip',
+  '网络诊断只允许记录 host/path，不能输出 ROM 签名参数',
+)
+assert.equal(smokeNetworkPathOf('not a URL'), '')
+assert.deepEqual(summarizeSmokeNetworkRequests([
+  { path: 'assets.8bitgo.com/roms/arcade/game.8bg', startTime: 1, endTime: 4.4, status: 200, bytes: 2 * 1048576, fromDiskCache: true },
+  { path: '8bitgo.com/api/games/demo', startTime: 2, endTime: 4, status: 200, bytes: 200 },
+  { path: 'assets.8bitgo.com/roms/arcade/failed.zip', startTime: 3, endTime: 3.1, status: 0, bytes: 0, failure: 'net::ERR_FAILED' },
+  { path: 'assets.8bitgo.com/tiny.json', startTime: 5, endTime: 5.1, status: 200, bytes: 100 },
+]), [
+  { path: 'assets.8bitgo.com/roms/arcade/game.8bg', status: 200, bytes: 2 * 1048576, seconds: 3.4000000000000004, cached: true, failed: '' },
+  { path: '8bitgo.com/api/games/demo', status: 200, bytes: 200, seconds: 2, cached: false, failed: '' },
+  { path: 'assets.8bitgo.com/roms/arcade/failed.zip', status: 0, bytes: 0, seconds: 0.10000000000000009, cached: false, failed: 'net::ERR_FAILED' },
+], '只汇总大请求、慢请求和失败请求')
 assert.equal(
   mobileUserAgentOf('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/142.0.0.0 Safari/537.36'),
   'Mozilla/5.0 (Linux; Android 14; Pixel 7 Build/UP1A.231005.007) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Mobile Safari/537.36',
@@ -182,6 +201,9 @@ assert.match(POST_START_STATE_EXPRESSION, /startButtons:/)
 assert.match(src, /mobileControls\.coinPoint[\s\S]*?mobileControls\.startPoint/, '手机档要实际触发投币与开始按钮')
 assert.match(src, /mobileControls\.visibleButtonCount < 2/, '移动档要确认至少有投币和开始等可见触控键')
 assert.match(src, /Network\.emulateNetworkConditions/, '弱网档必须节流游戏页面的网络')
+assert.match(src, /Network\.loadingFinished/, '弱网诊断必须统计真实资源传输时长与字节数')
+assert.match(src, /smokeNetworkPathOf\(request\?\.url\)/, '网络诊断不能保留签名 URL 查询串')
+assert.match(src, /HTTP \$\{request\.status\}/, '网络诊断必须保留 HTTP 状态码和下载失败原因')
 assert.match(src, /Emulation\.setCPUThrottlingRate/, '慢 CPU 档必须节流游戏主线程')
 assert.match(launch, /\{ stdio: 'ignore', detached: true \}/, 'Chrome 必须 detached 自成进程组，整组才能一起停')
 assert.match(launch, /process\.kill\(-proc\.pid, signal\)/, '关 Chrome 时按进程组发信号，渲染 / GPU 子进程一起停')
