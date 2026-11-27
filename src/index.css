@@ -179,6 +179,11 @@ html {
   scrollbar-gutter: stable;
 }
 
+/* 已有选择的访客仍需 SSR 横幅供 hydration 对齐，但不应在客户端读取存储前闪现出来。 */
+html[data-clarity-consent-remembered] [data-clarity-consent-banner] {
+  display: none !important;
+}
+
 body {
   @apply bg-bg text-fg font-sans antialiased;
   /* dvh 在旧 iOS 不存在；先写 vh 让整页仍有高度，支持的新浏览器再用动态视口覆盖。 */

@@ -17,6 +17,20 @@
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <!--
+      SSR 会提前输出 Clarity 授权横幅，使首次访问在首绘时就能选择，而不是等 React effect 后才出现、拖后 LCP。
+      已经选择过的访客需要在 CSS 首绘前隐藏 SSR 横幅；只存「已选择」标记，不区分同意 / 拒绝。
+    -->
+    <script>
+      ;(function () {
+        try {
+          var choice = localStorage.getItem('8bit.clarity.consent.v1')
+          if (choice === 'granted' || choice === 'denied') {
+            document.documentElement.setAttribute('data-clarity-consent-remembered', '')
+          }
+        } catch (e) {}
+      })()
+    </script>
+    <!--
       按浏览器语言自动跳到对应语言版本。
 
       为什么必须内联、必须放在这里：这段要在**首屏绘制之前**跑完。写成模块脚本
