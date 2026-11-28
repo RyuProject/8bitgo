@@ -2,7 +2,7 @@ export interface OptimizedCardVideo {
   blob: Blob
   extension: '.mp4' | '.webm'
   transcoded: boolean
-  keptOriginalBecause?: 'already-suitable' | 'transcode-larger'
+  keptOriginalBecause?: 'already-suitable' | 'transcode-larger' | 'transcode-invalid'
   cacheable: boolean
   originalSize: number
   outputSize: number
@@ -75,9 +75,9 @@ function createRecorder(stream: MediaStream, videoBitsPerSecond: number): { reco
   throw new Error('当前浏览器无法启动可用的视频编码器，请更新浏览器后再上传')
 }
 
-function loadVideo(video: HTMLVideoElement, url: string): Promise<void> {
+function loadVideo(video: HTMLVideoElement, url: string, timeoutMs = 20_000): Promise<void> {
   return new Promise((resolve, reject) => {
-    const timeout = window.setTimeout(() => finish(new Error('读取视频信息超时，请检查文件是否损坏')), 20_000)
+    const timeout = window.setTimeout(() => finish(new Error('读取视频信息超时，请检查文件是否损坏')), timeoutMs)
     const finish = (error?: Error) => {
       window.clearTimeout(timeout)
       video.removeEventListener('loadedmetadata', onLoaded)
@@ -111,6 +111,24 @@ function waitForVideoFrame(video: HTMLVideoElement): Promise<void> {
     video.addEventListener('loadeddata', onLoaded, { once: true })
     video.addEventListener('error', onError, { once: true })
   })
+}
+
+/** 某些嵌入式浏览器会返回非空但时间轴损坏的录制结果，上传前必须核对容器元数据。 */
+async function inspectRecordedVideo(blob: Blob): Promise<{ width: number; height: number; duration: number }> {
+  const url = URL.createObjectURL(blob)
+  let probe: HTMLVideoElement | null = null
+  try {
+    probe = document.createElement('video')
+    probe.preload = 'metadata'
+    await loadVideo(probe, url, 10_000)
+    return { width: probe.videoWidth, height: probe.videoHeight, duration: probe.duration }
+  } finally {
+    try {
+      probe?.removeAttribute('src')
+      probe?.load()
+    } catch { /* 媒体元素已被浏览器销毁时仍要释放对象 URL */ }
+    URL.revokeObjectURL(url)
+  }
 }
 
 /**
@@ -198,8 +216,8 @@ export async function optimizeCardVideo(file: File, onProgress?: (percent: numbe
     const output = await new Promise<Blob>((resolve, reject) => {
       let settled = false
       let lastProgress = 0
-      let lastDrawTime = Number.NEGATIVE_INFINITY
-      const frameInterval = 1 / OUTPUT_FPS
+      let lastMediaTime: number | null = null
+      let frameAccumulator = 0
       const timeoutMs = Math.min(30 * 60_000, Math.max(60_000, duration * 4_000 + 30_000))
       const timeout = window.setTimeout(() => finish(new Error('视频转码超时，请缩短视频或换一台设备上传')), timeoutMs)
       const source = video as FrameCallbackVideo
@@ -245,15 +263,24 @@ export async function optimizeCardVideo(file: File, onProgress?: (percent: numbe
         try { recorder.stop() } catch { finish(new Error('视频编码器无法正常结束，请重试')) }
       }
       const onVideoError = () => finish(new Error('视频解码在转码过程中失败，请换成 MP4 或 WebM 后重试'))
-      const draw = () => {
+      const draw = (_now?: number, metadata?: { mediaTime: number }) => {
         animationFrame = 0
         videoFrameCallback = 0
         if (stopped || settled) return
+        const mediaTime = metadata?.mediaTime ?? video.currentTime
+        if (lastMediaTime === null) lastMediaTime = mediaTime
+        else {
+          // 直接比较“两帧是否相隔 1/24 秒”会把 30fps 源降到约 15fps；累计时间才能稳定抽到目标 24fps。
+          frameAccumulator += Math.max(0, mediaTime - lastMediaTime) * OUTPUT_FPS
+          lastMediaTime = mediaTime
+        }
         if (video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA &&
-          (video.ended || video.currentTime - lastDrawTime >= frameInterval)) {
+          (video.ended || frameAccumulator >= 1 - 1e-6)) {
           try {
             context.drawImage(video, 0, 0, width, height)
-            lastDrawTime = video.currentTime
+            frameAccumulator = frameAccumulator >= 1
+              ? frameAccumulator - Math.max(1, Math.floor(frameAccumulator))
+              : 0
             const percent = Math.min(99, Math.floor((video.currentTime / duration) * 100))
             if (percent !== lastProgress) {
               lastProgress = percent
@@ -281,9 +308,10 @@ export async function optimizeCardVideo(file: File, onProgress?: (percent: numbe
       video.addEventListener('ended', stop, { once: true })
 
       try {
-        recorder!.start(1000)
-        // start() 会同步进入 recording；首帧已在录制前写入画布，因此短片也不会先结束再启动编码。
-        void video.play().then(draw, () => finish(new Error('无法播放所选视频，转码已取消')))
+        // 小于 2 秒的素材必须更早刷出分段；否则结束事件可能先于首个 dataavailable，MP4 会只留下空 Blob。
+        recorder!.start(duration < 2 ? 100 : 1000)
+        // start() 会同步进入 recording；首帧已在录制前写入画布，短片不会在首帧捕获前结束。
+        void video.play().then(() => draw(), () => finish(new Error('无法播放所选视频，转码已取消')))
       } catch {
         finish(new Error('无法启动视频编码器，请更新浏览器后重试'))
       }
@@ -291,7 +319,19 @@ export async function optimizeCardVideo(file: File, onProgress?: (percent: numbe
 
     const mimeType = recorder?.mimeType || recorderMimeType
     const ext = mimeType.toLowerCase().includes('webm') ? '.webm' : recorderExtension
-    const useOriginal = output.size >= file.size && sourceIsBrowserFriendly
+    let outputIsValid = false
+    try {
+      const encoded = await inspectRecordedVideo(output)
+      const durationTolerance = Math.max(0.05, Math.min(0.25, duration * 0.04))
+      outputIsValid = Number.isFinite(encoded.duration)
+        && Math.abs(encoded.duration - duration) <= durationTolerance
+        && encoded.width === width
+        && encoded.height === height
+    } catch { /* 非空 Blob 也可能不能解码；用原片回退或拒绝损坏输出 */ }
+    if (!outputIsValid && !sourceIsBrowserFriendly) {
+      throw new Error('浏览器生成的视频时间轴不完整，请使用最新版 Chrome、Edge 或 Safari 重试')
+    }
+    const useOriginal = sourceIsBrowserFriendly && (!outputIsValid || output.size >= file.size)
     const blob = useOriginal ? file : output
     const extension = useOriginal ? sourceExtension(file) : ext
     onProgress?.(100)
@@ -299,7 +339,7 @@ export async function optimizeCardVideo(file: File, onProgress?: (percent: numbe
       blob,
       extension,
       transcoded: !useOriginal,
-      keptOriginalBecause: useOriginal ? 'transcode-larger' : undefined,
+      keptOriginalBecause: useOriginal ? outputIsValid ? 'transcode-larger' : 'transcode-invalid' : undefined,
       cacheable: blob.size <= VIDEO_EDGE_CACHE_MAX_BYTES,
       originalSize: file.size,
       outputSize: blob.size,
@@ -319,10 +359,14 @@ export async function optimizeCardVideo(file: File, onProgress?: (percent: numbe
     if (recorder && recorder.state !== 'inactive') {
       try { recorder.stop() } catch { /* 失败收尾时编码器可能已自行停止 */ }
     }
-    for (const track of stream?.getTracks() ?? []) track.stop()
-    video.pause()
-    video.removeAttribute('src')
-    video.load()
+    for (const track of stream?.getTracks() ?? []) {
+      try { track.stop() } catch { /* 单条媒体轨异常不能阻断其余资源释放 */ }
+    }
+    try { video.pause() } catch { /* 页面卸载期间媒体元素可能已失效 */ }
+    try {
+      video.removeAttribute('src')
+      video.load()
+    } catch { /* 清理失败不能让对象 URL 留在内存 */ }
     URL.revokeObjectURL(objectUrl)
   }
 }

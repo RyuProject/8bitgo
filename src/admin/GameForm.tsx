@@ -5622,7 +5622,9 @@ function MediaField({
               ? `（已转码为 ${optimizedVideo.width}×${optimizedVideo.height} / 24fps：${human(optimizedVideo.originalSize)} → ${human(optimizedVideo.outputSize)}，无声预览）`
               : optimizedVideo.keptOriginalBecause === 'already-suitable'
                 ? `（尺寸与码率已适合卡片，保留原文件：${human(optimizedVideo.outputSize)}）`
-                : `（转码版未减小体积，保留原文件：${human(optimizedVideo.outputSize)}）`
+                : optimizedVideo.keptOriginalBecause === 'transcode-invalid'
+                  ? `（浏览器转码校验未通过，保留可播放原视频：${human(optimizedVideo.outputSize)}）`
+                  : `（转码版未减小体积，保留原文件：${human(optimizedVideo.outputSize)}）`
             : ''
         setMsg({
           ok: true,
