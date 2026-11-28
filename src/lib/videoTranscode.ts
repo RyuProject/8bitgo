@@ -94,6 +94,25 @@ function loadVideo(video: HTMLVideoElement, url: string): Promise<void> {
   })
 }
 
+/** 有些浏览器只有画布已产出首帧后才派发 MediaRecorder 的 start；先拿到解码帧避免短片空录。 */
+function waitForVideoFrame(video: HTMLVideoElement): Promise<void> {
+  if (video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) return Promise.resolve()
+  return new Promise((resolve, reject) => {
+    const timeout = window.setTimeout(() => finish(new Error('读取视频首帧超时，请检查文件是否损坏')), 20_000)
+    const finish = (error?: Error) => {
+      window.clearTimeout(timeout)
+      video.removeEventListener('loadeddata', onLoaded)
+      video.removeEventListener('error', onError)
+      if (error) reject(error)
+      else resolve()
+    }
+    const onLoaded = () => finish()
+    const onError = () => finish(new Error('视频首帧解码失败，请换成 MP4 或 WebM 后重试'))
+    video.addEventListener('loadeddata', onLoaded, { once: true })
+    video.addEventListener('error', onError, { once: true })
+  })
+}
+
 /**
  * 上传前在管理员浏览器里压成适合卡片显示的无声短片。
  * 长边不超过 640px / 24fps 足够覆盖约 288px 的卡片封面及高密度屏，同时把弱网下载量压下来；
@@ -164,6 +183,13 @@ export async function optimizeCardVideo(file: File, onProgress?: (percent: numbe
     if (!context) throw new Error('无法创建视频转码画布')
 
     stream = canvas.captureStream(OUTPUT_FPS)
+    await waitForVideoFrame(video)
+    try {
+      // 首帧先写进 Canvas 再启动 MediaRecorder，防止短片结束早于浏览器开始派发录制事件。
+      context.drawImage(video, 0, 0, width, height)
+    } catch {
+      throw new Error('读取视频画面失败，请换成 MP4 或 WebM 后重试')
+    }
     // 卡片预览静音播放，不复制原音轨；按输出像素数设码率，避免小分辨率也背上高码率。
     const { recorder: activeRecorder, extension: recorderExtension, mimeType: recorderMimeType } = createRecorder(stream, targetBitrate)
     recorder = activeRecorder
@@ -256,6 +282,7 @@ export async function optimizeCardVideo(file: File, onProgress?: (percent: numbe
 
       try {
         recorder!.start(1000)
+        // start() 会同步进入 recording；首帧已在录制前写入画布，因此短片也不会先结束再启动编码。
         void video.play().then(draw, () => finish(new Error('无法播放所选视频，转码已取消')))
       } catch {
         finish(new Error('无法启动视频编码器，请更新浏览器后重试'))

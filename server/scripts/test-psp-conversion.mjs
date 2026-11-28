@@ -22,6 +22,7 @@ const {
   validObjectKey,
   writeAllAt,
 } = await import('../src/psp-conversion.js')
+const { assertOptionalResponseLength, parseResponseContentLength } = await import('../src/bounded-response.js')
 const { isTransientConversionPollError, waitForConversionJob } = await import('../../src/services/conversionPoll.js')
 
 const env = { PSP_CONVERT_MAX_ISO_MB: '2560' }
@@ -62,6 +63,9 @@ assert.deepEqual(hashRomIntegrityBlocks(chdIntegrityFixture), [
   createHash('sha256').update(chdIntegrityFixture.subarray(ROM_INTEGRITY_BLOCK_BYTES * 2)).digest('hex'),
 ], 'CHD manifest hashes must match Worker block boundaries, including the final partial block')
 assert.throws(() => hashRomIntegrityBlocks(new Uint8Array()), /不能为空/)
+assert.equal(parseResponseContentLength(new Response('123')), null, '流式响应可以没有传输长度头')
+assert.equal(assertOptionalResponseLength(new Response('123'), 3, 'ISO 长度不符'), null)
+assert.throws(() => assertOptionalResponseLength(new Response('123', { headers: { 'Content-Length': '2' } }), 3, 'ISO 长度不符'), /ISO 长度不符/)
 
 const written = Buffer.alloc(7)
 let writeCalls = 0

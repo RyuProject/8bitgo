@@ -261,9 +261,13 @@ export function rememberRomHostForUrl(url: string, base = ENV_ROM_BASE, mirror =
     rememberRomHostFromDownload(base, mirror, 'mirror')
     // 明文 ROM 和 8BG 密文分别以下载域、基础域为主；共享镜像成功时两组后续都能复用这条结论。
     if (ENV_ROM_DOWNLOAD && ENV_ROM_DOWNLOAD !== base) rememberRomHostFromDownload(ENV_ROM_DOWNLOAD, mirror, 'mirror')
-  } else if (url.startsWith(`${base}/`)) {
+    return
+  }
+  if (url.startsWith(`${base}/`)) {
     rememberRomHostFromDownload(base, mirror, 'primary')
-  } else if (ENV_ROM_DOWNLOAD && url.startsWith(`${ENV_ROM_DOWNLOAD}/`)) {
+    return
+  }
+  if (ENV_ROM_DOWNLOAD && url.startsWith(`${ENV_ROM_DOWNLOAD}/`)) {
     rememberRomHostFromDownload(ENV_ROM_DOWNLOAD, mirror, 'primary')
   }
 }
