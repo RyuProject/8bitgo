@@ -35,10 +35,12 @@ check('移动端封面视频不进入首屏下载队列', () => {
   assert.doesNotMatch(src, /preload=\{priority \? 'metadata'/)
 })
 
-check('首屏优先封面同步解码，其它封面异步解码', () => {
+check('首屏优先封面通过高优先级下载、异步解码减少主线程绘制等待', () => {
   const src = read('src/components/game/GameCover.tsx')
-  const priorityDecoders = src.match(/decoding=\{priority \? 'sync' : 'async'\}/g) ?? []
-  assert.equal(priorityDecoders.length, 2, '静态封面和视频 poster 都应只对 LCP 优先图同步解码')
+  const asyncDecoders = src.match(/decoding="async"/g) ?? []
+  assert.equal(asyncDecoders.length, 2, '静态封面和视频 poster 都异步解码')
+  assert.equal((src.match(/fetchPriority=\{priority \? 'high' : 'auto'\}/g) ?? []).length, 2,
+    '只有调用方指定的首屏封面提升网络优先级')
 })
 
 check('游戏库和专题只把首张 LCP 封面提升到高优先级，首页延后加载下方栏目封面', () => {
