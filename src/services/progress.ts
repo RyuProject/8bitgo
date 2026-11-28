@@ -34,7 +34,7 @@ const TRICKLE_EVERY = 220
 const CEILING = 0.9
 /**
  * 满格之后停留多久再淡出，让人看得见「满了」而不是凭空消失。
- * 必须大于 .progress-bar 的 width transition（200ms）：淡出时会把宽度过渡摘掉，
+ * 必须大于 .progress-bar 的 transform transition（200ms）：淡出时会摘掉进度过渡，
  * 摘早了那一下没跑完的动画会直接跳到 100%，在还看得见的时候闪一下。
  */
 const HOLD_AT_FULL = 220

@@ -6,8 +6,7 @@ import { useProgress } from '@/services/progress'
  * 位置：fixed 在视口最顶上，盖住 Topbar 的头 3px —— 和 YouTube 一样贴着浏览器地址栏下沿。
  * 想改成贴在窗口底部的话，把下面的 top-0 换成 bottom-0 就行。
  *
- * 用 width 而不是 transform: scaleX：条上带发光阴影，scaleX 会把阴影一起横向拉扁，
- * 看起来像糊了。就一个 3px 的元素、每秒几次更新，width 的开销可以忽略。
+ * 用 scaleX 更新进度，避免每次请求回报都触发布局；发光阴影不跟着缩放，改成干净的实色边缘。
  *
  * data-active：只有条露着的时候才给宽度加过渡。收尾归零那一下要是也走过渡，
  * 会看到条从满格往回缩 —— 归零必须瞬间完成（那时候已经透明了，看不见）。
@@ -21,12 +20,11 @@ export function TopProgressBar() {
   return (
     <div aria-hidden="true" className="pointer-events-none fixed inset-x-0 top-0 z-[100] h-[3px]">
       <div
-        className="progress-bar h-full rounded-r-full bg-brand"
+        className="progress-bar h-full w-full origin-left rounded-r-full bg-brand"
         data-active={visible ? 'true' : 'false'}
         style={{
-          width: `${(value * 100).toFixed(1)}%`,
+          transform: `scaleX(${value.toFixed(4)})`,
           opacity: visible ? 1 : 0,
-          boxShadow: '0 0 8px var(--color-brand), 0 0 2px var(--color-brand)',
         }}
       />
     </div>
