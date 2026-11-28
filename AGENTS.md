@@ -1876,6 +1876,10 @@ auto 下街机按 ROM 短名（或 RomData 的 `DrvName`）查 `shared/arcade-pl
   按了没反应）。`effectiveArcadeButtons` 现在按 slug 认铁拳 / 灵魂之刃 / 灵魂能力（`NAMCO_FOUR_BUTTON_SLUG`），
   后台显式配置仍优先。回归：`npm run test:arcade-performance`。
 
+### 2.22.2 jsnes 信令连接必须由服务端探测半开状态
+
+jsnes 的页面应用层 ping 会随标签页冻结而停止，不能用它判断手机切网后的 WebSocket 是否仍活着。`server/src/jsnes-netplay.js` 每 30 秒发 WebSocket 协议 ping；下一轮仍未收到 pong 就终止连接，让统一的 close 清理释放房间、每 IP 配额和全站连接名额。协议 ping 也给代理连接提供双向活动，避免空闲信令通道先被边缘超时关闭。HTTP server 或 WebSocketServer 关闭时都要清理定时器。回归：`cd server && npm run test:jsnes-netplay`。
+
 ### 2.23 成人游戏直播的年龄门必须守在服务端
 
 后台标为 `games.adult = 1` 的游戏，直播和游戏本体执行同一条规则：有效注册账号、已填写出生日期、

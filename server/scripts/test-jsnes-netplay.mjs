@@ -44,13 +44,13 @@ for (const directive of [
 
 const app = express()
 const server = createServer(app)
-attachJsnesNetplay(server, ['https://8bitgo.com'])
+const wss = attachJsnesNetplay(server, ['https://8bitgo.com'], { heartbeatMs: 80 })
 await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
 const port = server.address().port
 const base = `ws://127.0.0.1:${port}/jsnes-netplay`
 
-const connect = (origin = 'https://8bitgo.com') => new Promise((resolve, reject) => {
-  const ws = new WebSocket(base, { origin })
+const connect = (origin = 'https://8bitgo.com', options = {}) => new Promise((resolve, reject) => {
+  const ws = new WebSocket(base, { origin, ...options })
   ws.once('open', () => resolve(ws))
   ws.once('error', reject)
 })
@@ -124,5 +124,26 @@ await Promise.all([
 await new Promise((resolve) => setTimeout(resolve, 30))
 assert.equal((await fetch(`http://127.0.0.1:${port}/api/jsnes-netplay/rooms`)).status, 404)
 
+// 标签页挂起时客户端 JS 心跳会停；服务端 ping 必须能回收不再回应控制帧的半开访客。
+const heartbeatHost = await connect()
+send(heartbeatHost, { type: 'host' })
+const heartbeatRoom = await next(heartbeatHost)
+const staleGuest = await connect('https://8bitgo.com', { autoPong: false })
+send(staleGuest, { type: 'join', roomId: heartbeatRoom.roomId })
+assert.equal((await next(staleGuest)).type, 'joined')
+const leftAfterHeartbeat = next(heartbeatHost)
+await new Promise((resolve) => staleGuest.once('close', resolve))
+assert.equal((await leftAfterHeartbeat).type, 'peer-left', '半开访客被 ping 判死后通知房主释放座位')
+assert.equal(wss.clients.size, 1, '半开访客被终止后会从全站连接配额中回收')
+const replacement = await connect()
+send(replacement, { type: 'join', roomId: heartbeatRoom.roomId })
+assert.equal((await next(replacement)).type, 'joined', '回收半开访客后原房间座位可再次使用')
+heartbeatHost.close()
+replacement.close()
+await Promise.all([
+  new Promise((resolve) => heartbeatHost.once('close', resolve)),
+  new Promise((resolve) => replacement.once('close', resolve)),
+])
+
 await new Promise((resolve) => server.close(resolve))
-console.log('jsnes 信令自测通过：来源限制、加入、同房转发、跨房拦截与房间回收')
+console.log('jsnes 信令自测通过：来源限制、加入、同房转发、跨房拦截、半开回收与房间清理')
