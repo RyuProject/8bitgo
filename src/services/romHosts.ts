@@ -254,8 +254,21 @@ export async function reachableRomAssetUrl(
 /** 已在 ROM / 光盘的真实 Range 请求中验证或回退成功的线路，短时供下一局和系统资源复用。 */
 export function rememberRomHostForUrl(url: string, base = ENV_ROM_BASE, mirror = ENV_ROM_MIRROR): void {
   if (!url || typeof window === 'undefined' || !base || !mirror) return
-  if (url.startsWith(`${mirror}/`)) rememberRomHostFromDownload(base, mirror, 'mirror')
-  else if (url.startsWith(`${base}/`)) rememberRomHostFromDownload(base, mirror, 'primary')
+  if (url.startsWith(`${mirror}/`)) {
+    // 镜像同时服务基础域与明文下载域，成功一次就更新两个域名对的短期结论。
+    rememberRomHostFromDownload(base, mirror, 'mirror')
+    if (ENV_ROM_DOWNLOAD && ENV_ROM_DOWNLOAD !== base) {
+      rememberRomHostFromDownload(ENV_ROM_DOWNLOAD, mirror, 'mirror')
+    }
+    return
+  }
+  if (url.startsWith(`${base}/`)) {
+    rememberRomHostFromDownload(base, mirror, 'primary')
+    return
+  }
+  if (ENV_ROM_DOWNLOAD && url.startsWith(`${ENV_ROM_DOWNLOAD}/`)) {
+    rememberRomHostFromDownload(ENV_ROM_DOWNLOAD, mirror, 'primary')
+  }
 }
 
 /**
