@@ -20,6 +20,11 @@ const MAX_BITRATE = 750_000
 const VIDEO_EDGE_CACHE_MAX_BYTES = 32 * 1024 * 1024
 const VIDEO_EDGE_CACHE_TARGET_BYTES = 30 * 1024 * 1024
 
+type FrameCallbackVideo = HTMLVideoElement & {
+  requestVideoFrameCallback?: (callback: (now: number, metadata: { mediaTime: number }) => void) => number
+  cancelVideoFrameCallback?: (handle: number) => void
+}
+
 function sourceExtension(file: File): '.mp4' | '.webm' {
   const fromMime = file.type.toLowerCase().split(';', 1)[0]
   if (fromMime === 'video/mp4') return '.mp4'
@@ -103,6 +108,7 @@ export async function optimizeCardVideo(file: File, onProgress?: (percent: numbe
   let stream: MediaStream | null = null
   let recorder: MediaRecorder | null = null
   let animationFrame = 0
+  let videoFrameCallback = 0
   let stopped = false
 
   try {
@@ -125,7 +131,9 @@ export async function optimizeCardVideo(file: File, onProgress?: (percent: numbe
     const pixelBitrate = Math.min(MAX_BITRATE, Math.round(width * height * 2.2))
     // Worker 整段缓存上限是 32 MiB；按片长预留余量，长预览会适当降低码率以增加弱网命中缓存的机会。
     const cacheBitrate = Math.floor((VIDEO_EDGE_CACHE_TARGET_BYTES * 8) / duration)
-    const targetBitrate = Math.max(MIN_BITRATE, Math.min(pixelBitrate, cacheBitrate))
+    // 小画布的像素预算可能低于通用下限；不能为了“保底”反而给低分辨率视频过量码率。
+    const minimumBitrate = Math.min(MIN_BITRATE, pixelBitrate)
+    const targetBitrate = Math.max(minimumBitrate, Math.min(pixelBitrate, cacheBitrate))
     const sourceBitrate = file.size * 8 / duration
     // 已经适合卡片的常见 MP4 / WebM 不再做一次实时编码，避免管理员等待并避免有损重压。
     // 文件平均码率包含可能存在的音轨，按整体体积保守判断；卡片仍会静音播放。
@@ -168,10 +176,31 @@ export async function optimizeCardVideo(file: File, onProgress?: (percent: numbe
       const frameInterval = 1 / OUTPUT_FPS
       const timeoutMs = Math.min(30 * 60_000, Math.max(60_000, duration * 4_000 + 30_000))
       const timeout = window.setTimeout(() => finish(new Error('视频转码超时，请缩短视频或换一台设备上传')), timeoutMs)
+      const source = video as FrameCallbackVideo
+      const scheduleDraw = () => {
+        if (typeof source.requestVideoFrameCallback === 'function') {
+          try {
+            videoFrameCallback = source.requestVideoFrameCallback(draw)
+            return
+          } catch { /* 个别浏览器暴露了接口却无法调度时退回 rAF，不能让整段转码挂住 */ }
+        }
+        animationFrame = window.requestAnimationFrame(draw)
+      }
+      const cancelScheduledDraw = () => {
+        if (videoFrameCallback && typeof source.cancelVideoFrameCallback === 'function') {
+          try { source.cancelVideoFrameCallback(videoFrameCallback) } catch { /* 收尾不能被浏览器取消接口的异常阻断 */ }
+          videoFrameCallback = 0
+        }
+        if (animationFrame) {
+          window.cancelAnimationFrame(animationFrame)
+          animationFrame = 0
+        }
+      }
       const finish = (error?: Error) => {
         if (settled) return
         settled = true
         window.clearTimeout(timeout)
+        cancelScheduledDraw()
         video.removeEventListener('error', onVideoError)
         video.removeEventListener('ended', stop)
         if (error) reject(error)
@@ -191,6 +220,8 @@ export async function optimizeCardVideo(file: File, onProgress?: (percent: numbe
       }
       const onVideoError = () => finish(new Error('视频解码在转码过程中失败，请换成 MP4 或 WebM 后重试'))
       const draw = () => {
+        animationFrame = 0
+        videoFrameCallback = 0
         if (stopped || settled) return
         if (video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA &&
           (video.ended || video.currentTime - lastDrawTime >= frameInterval)) {
@@ -208,7 +239,7 @@ export async function optimizeCardVideo(file: File, onProgress?: (percent: numbe
           }
         }
         if (video.ended) stop()
-        else animationFrame = window.requestAnimationFrame(draw)
+        else scheduleDraw()
       }
 
       recorder!.ondataavailable = (event) => {
@@ -251,6 +282,12 @@ export async function optimizeCardVideo(file: File, onProgress?: (percent: numbe
     }
   } finally {
     stopped = true
+    if (videoFrameCallback) {
+      const source = video as FrameCallbackVideo
+      if (typeof source.cancelVideoFrameCallback === 'function') {
+        try { source.cancelVideoFrameCallback(videoFrameCallback) } catch { /* 资源清理继续完成 */ }
+      }
+    }
     if (animationFrame) window.cancelAnimationFrame(animationFrame)
     if (recorder && recorder.state !== 'inactive') {
       try { recorder.stop() } catch { /* 失败收尾时编码器可能已自行停止 */ }

@@ -95,11 +95,57 @@ function parseJarRange(header, size) {
 const store = new TemporaryJarStore({ directory: TMP_DIR, maxBytes: MAX_TOTAL_MB * 1024 * 1024, ttlMs: TTL_MS })
 const MAX_UPLOADS = envNumber('J2ME_UPLOAD_CONCURRENCY', 4, { max: 64 })
 const MAX_PROXIES = envNumber('J2ME_PROXY_CONCURRENCY', 4, { max: 64 })
+// CheerpJ 冷启动会并发发出多条 Range；给短暂的回源拥挤留有界等待空间，避免单局的第五条请求被瞬时 503 打断。
+const MAX_PROXY_WAITERS = Math.min(Math.max(MAX_PROXIES * 4, 8), 128)
 const PROXY_BYTES = Math.floor(envNumber('J2ME_PROXY_MAX_MB', 64, { integer: false, min: 0.001, max: 512 }) * 1024 * 1024)
 const PROXY_TIMEOUT = envNumber('J2ME_PROXY_TIMEOUT_MS', 30000, { max: 300000 })
 const UPLOAD_LEASE = Symbol('j2meUploadLease')
 let activeUploads = 0
 let activeProxies = 0
+const proxyWaiters = []
+
+function proxySlotRelease() {
+  let released = false
+  return () => {
+    if (released) return
+    released = true
+    while (proxyWaiters.length) {
+      const waiter = proxyWaiters.shift()
+      waiter.signal.removeEventListener('abort', waiter.onAbort)
+      if (waiter.signal.aborted) {
+        waiter.reject(waiter.signal.reason ?? new Error('aborted'))
+        continue
+      }
+      // 名额直接移交给等待者，避免释放与重新占用之间插入无界的新请求。
+      waiter.resolve(proxySlotRelease())
+      return
+    }
+    activeProxies--
+  }
+}
+
+/** 代理满载时短暂排队；客户端断开或达到本请求时限后会立即从队列移除。 */
+function acquireProxySlot(signal) {
+  if (signal.aborted) return Promise.reject(signal.reason ?? new Error('aborted'))
+  if (activeProxies < MAX_PROXIES) {
+    activeProxies++
+    return Promise.resolve(proxySlotRelease())
+  }
+  if (proxyWaiters.length >= MAX_PROXY_WAITERS) return Promise.resolve(null)
+  return new Promise((resolve, reject) => {
+    const waiter = { signal, resolve, reject, onAbort: null }
+    waiter.onAbort = () => {
+      const index = proxyWaiters.indexOf(waiter)
+      if (index >= 0) proxyWaiters.splice(index, 1)
+      signal.removeEventListener('abort', waiter.onAbort)
+      reject(signal.reason ?? new Error('aborted'))
+    }
+    proxyWaiters.push(waiter)
+    signal.addEventListener('abort', waiter.onAbort, { once: true })
+    // 防止刚检查完 signal 就被同步取消的请求留在队列里。
+    if (signal.aborted) waiter.onAbort()
+  })
+}
 
 // 改完整性策略时换这一代代理 ETag，让更新前可能缓存了坏字节的浏览器先完整重取一次。
 function verifiedJarEtag(sourceEtag) {
@@ -292,6 +338,12 @@ const packedCache = new Map()
 const packedInflight = new Map()
 let packedCacheBytes = 0
 
+/** 返回仍可立即复用的已校验字节；一次性读时间，避免缓存刚过期时误绕过回源名额。 */
+function freshPackedJar(keyName, now = Date.now()) {
+  const entry = packedCache.get(keyName)
+  return entry && now - entry.checkedAt < PACKED_FRESH_MS ? entry : null
+}
+
 function packedCacheSet(keyName, entry) {
   const old = packedCache.get(keyName)
   if (old) packedCacheBytes -= old.bytes.length
@@ -356,7 +408,7 @@ function startPackedJarTask(keyName, cached) {
   const signal = AbortSignal.timeout(PROXY_TIMEOUT)
   return (async () => {
     const target = `${ROM_BASE}/${ROM_PREFIX}/java/${encodeURIComponent(keyName)}`
-    // Node fetch 会自动解压 gzip / br；要求 identity，避免把解压后的字节数和压缩前的 Content-Length 比较。
+    // Node fetch 会自动解压 gzip / br；要求 identity，避免额外编码改变服务端拿到的传输形态。
     const headers = {
       'X-8BG-Verify-Full': 'sha256-v1',
       'accept-encoding': 'identity',
@@ -383,11 +435,11 @@ function startPackedJarTask(keyName, cached) {
       throw new Error('上游 8BG JAR 缺少完整 SHA-256 校验标记')
     }
     const packed = await readResponseBuffer(upstream, PROXY_BYTES, signal)
-    const contentEncoding = String(upstream.headers.get('content-encoding') || '').trim().toLowerCase()
-    // Worker 已在压缩前对完整 R2 正文逐块验过 SHA-256。若代理仍返回编码正文，Node fetch
-    // 交给这里的可能已是解压数据，Content-Length 仍属于线上压缩字节，不能再直接对比。
-    if ((!contentEncoding || contentEncoding === 'identity') &&
-        packed.length !== Number(upstream.headers.get('content-length'))) {
+    // Worker 的校验流会被边缘层改成 chunked 并移除标准 Content-Length；它在同一份响应里
+    // 返回已绑定 R2 ETag 的原始对象长度，避免拿压缩长度或缺失头误判完整包。
+    const verifiedLength = Number(upstream.headers.get('x-8bg-verified-content-length'))
+    if (!Number.isSafeInteger(verifiedLength) || verifiedLength <= 0 || verifiedLength > PROXY_BYTES ||
+        packed.length !== verifiedLength) {
       throw new Error('上游 8BG JAR 下载长度不完整')
     }
     const bytes = await decryptPackedJar(packed)
@@ -405,17 +457,23 @@ function startPackedJarTask(keyName, cached) {
 async function servePackedJar(req, res, keyName) {
   if (!ROM_BASE) return res.status(404).send('ROM_BASE_URL 未配置')
   if (!isRomPackConfigured()) return res.status(503).send('服务端没有配置 ROM_PACK_SECRET，无法解包')
-  if (activeProxies >= MAX_PROXIES && !packedCache.has(keyName)) {
-    res.setHeader('Retry-After', '1')
-    return res.status(503).send('jar 代理繁忙')
-  }
-  activeProxies++
   const controller = new AbortController()
   const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(PROXY_TIMEOUT)])
   const onClose = () => { if (!res.writableEnded) controller.abort(new Error('Client disconnected')) }
   res.once('close', onClose)
+  let releaseProxy
   try {
-    const entry = await loadPackedJar(keyName, signal)
+    let entry
+    if (activeProxies >= MAX_PROXIES) entry = freshPackedJar(keyName)
+    if (!entry) {
+      // 只有新鲜缓存可不占回源名额立即返回；过期缓存排入有界队列，避免冷启动 Range 被瞬时 503 截断。
+      releaseProxy = await acquireProxySlot(signal)
+      if (!releaseProxy) {
+        res.setHeader('Retry-After', '1')
+        return res.status(503).send('jar 代理繁忙')
+      }
+      entry = await loadPackedJar(keyName, signal)
+    }
     const size = entry.bytes.length
     // 解包后的明文 ETag 跟着 8BG 对象走：重传 ROM 后 R2 的 ETag 变了，这里也跟着变
     const etag = verifiedJarEtag(entry.etag)
@@ -445,14 +503,14 @@ async function servePackedJar(req, res, keyName) {
     if (req.method === 'HEAD' || length === 0) return res.status(status).end()
     return res.status(status).end(entry.bytes.subarray(start, end + 1))
   } catch (e) {
-    console.error(`[j2me] 8BG JAR 解包失败 ${keyName}:`, e.message)
+    if (!controller.signal.aborted) console.error(`[j2me] 8BG JAR 解包失败 ${keyName}:`, e.message)
     if (!res.destroyed && !res.headersSent) {
       const status = e.status || (signal.aborted && !controller.signal.aborted ? 504 : 502)
       res.status(status).send(status === 404 ? 'jar 不存在' : 'jar 获取失败')
     }
   } finally {
     res.off('close', onClose)
-    activeProxies--
+    releaseProxy?.()
   }
 }
 
@@ -536,16 +594,17 @@ export async function j2meJarProxy(req, res) {
   // 3. 对象存储里的明文 JAR
   if (!ROM_BASE) return res.status(404).send('ROM_BASE_URL 未配置')
   const target = `${ROM_BASE}/${ROM_PREFIX}/java/${encodeURIComponent(name)}`
-  if (activeProxies >= MAX_PROXIES) {
-    res.setHeader('Retry-After', '1')
-    return res.status(503).send('jar 代理繁忙')
-  }
-  activeProxies++
   const controller = new AbortController()
   const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(PROXY_TIMEOUT)])
   const onClose = () => { if (!res.writableEnded) controller.abort(new Error('Client disconnected')) }
   res.once('close', onClose)
+  let releaseProxy
   try {
+    releaseProxy = await acquireProxySlot(signal)
+    if (!releaseProxy) {
+      res.setHeader('Retry-After', '1')
+      return res.status(503).send('jar 代理繁忙')
+    }
     /*
       J2ME 适配器会丢掉播放地址上的 `?romv=<etag>`（freej2me-web 只接受纯文件名），
       因此代理响应必须每次重验证，避免管理员替换 ROM 后玩家还拿到旧缓存。
@@ -668,11 +727,11 @@ export async function j2meJarProxy(req, res) {
     res.setHeader('Cache-Control', 'public, max-age=0, must-revalidate')
     res.end(body)
   } catch (e) {
-    console.error('[j2me] jar 代理失败：', e.message)
+    if (!controller.signal.aborted) console.error('[j2me] jar 代理失败：', e.message)
     if (!res.destroyed && !res.headersSent) res.status(signal.aborted && !controller.signal.aborted ? 504 : 502).send('jar 获取失败')
   } finally {
     res.off('close', onClose)
-    activeProxies--
+    releaseProxy?.()
   }
 }
 

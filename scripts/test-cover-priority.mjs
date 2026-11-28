@@ -16,8 +16,8 @@ assert.match(cover, /sizes=\{srcSet \? coverSizes \|\| \(priority \|\| eager \? 
   '响应式图片优先使用实际尺寸，否则保留按优先级选择的默认尺寸')
 assert.match(cover, /sizes=\{srcSet && !sourceMedia \? coverSizes \|\| \(priority \|\| eager \? '100vw' : 'auto, 100vw'\) : undefined\}/,
   'picture 的主图与 source 必须使用同一组尺寸策略')
-assert.equal((cover.match(/decoding=\{priority \? 'sync' : 'async'\}/g) ?? []).length, 2,
-  '首屏优先图与视频海报同步解码，其它封面异步解码')
+assert.equal((cover.match(/decoding="async"/g) ?? []).length, 2,
+  '封面与视频海报都异步解码，首屏优先级由 fetchPriority 控制')
 assert.match(cover, /deferMedia\?: boolean/)
 assert.match(cover, /const mediaDeferred = deferMedia && !mediaVisible/)
 assert.match(cover, /videoSrc && !mediaDeferred/)
@@ -44,8 +44,8 @@ assert.match(collectionPage, /coverSizes=\{GAME_CARD_IMAGE_SIZES\}/)
 assert.match(collectionsPage, /eager=\{i < 4\} priority=\{i === 0\}/)
 assert.match(
   read('src/components/home/sections.tsx'),
-  /GameCard key=\{g\.slug\} game=\{g\} priority=\{i === 0\} eager=\{i < 3\} deferCover=\{i >= 3\}/,
-  '精选栏只提升 LCP 候选的优先级，首三张立即加载，其余封面延迟挂载',
+  /GameCard key=\{g\.slug\} game=\{g\} priority=\{i === 0\} eager=\{i === 0\} deferCover=\{i !== 0\} videoMode="visible"/,
+  '首张 LCP 封面优先加载，其余封面延迟到接近视口，视频等可见后播放',
 )
 assert.match(
   read('src/components/home/sections.tsx'),

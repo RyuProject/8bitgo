@@ -938,7 +938,8 @@ function responseMatchesRomv(response, url) {
   const etag = String(response.headers.get('ETag') || '').replace(/^W\//, '').replaceAll('"', '').trim()
   return Boolean(romvVersion(url)) && etag === romv
 }
-const PREVIEW_VIDEO_PATH = /^\/videos\/[^/]+\.(?:mp4|webm)$/i
+// 管理端允许把素材放进子目录；所有封面视频都必须走同一套 Range 流与缓存预算。
+const PREVIEW_VIDEO_PATH = /^\/videos\/.+\.(?:mp4|webm)$/i
 const PREVIEW_VIDEO_CACHE_MAX_BYTES = 32 * 1024 * 1024
 const previewVideoFills = new Set()
 export function edgeCacheEligible(request, url, cors) {
@@ -1600,6 +1601,8 @@ async function verifyIntegrityFullResponse(request, env, response, cors) {
   }
   const headers = new Headers(response.headers)
   headers.set('X-8BG-Integrity-Verified', 'sha256-v1')
+  // Cloudflare 会对 TransformStream 响应移除 Content-Length；把已绑定 ETag / 清单的源长度显式传给 J2ME 服务端。
+  headers.set('X-8BG-Verified-Content-Length', String(size))
   if (!required) headers.set('X-8BitGo-Integrity-Required', 'sha256-v1')
   let total = 0
   let blockIndex = 0

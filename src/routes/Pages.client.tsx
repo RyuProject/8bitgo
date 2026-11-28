@@ -1,12 +1,11 @@
 import { lazyNamed } from './lazy'
-import { loadLegalLocale } from '@/locales'
+import { loadLegalPages } from '@/locales/legal'
 import { getLang } from '@/services/lang'
 import { onTvHost } from '@/services/tvHost'
 
 /**
- * 客户端按路由下载页面：首页区块不塞进所有页面共用的入口，避免首屏先解析整批首页代码。
- * 法律正文和页面组件也只在访问对应页面时下载。
- * 服务端使用同名的 Pages.tsx 同步渲染，水合时由 Layout 的 Suspense 留住已渲染的页面。
+ * 客户端按路由下载页面；服务端仍从 Pages.tsx 同步取组件，保证搜索引擎拿到完整 SSR。
+ * 首次加载时并行预取匹配路由的页面模块和语言包，避免水合前出现串行等待。
  */
 const loadHomePage = () => import('@/pages/HomePage')
 const loadGamesPage = () => import('@/pages/GamesPage')
@@ -34,6 +33,8 @@ const loadOpenAuthorizePage = () => import('@/pages/OpenAuthorizePage')
 const loadTvPage = () => import('@/pages/TvPage')
 const loadSymbianPage = () => import('@/pages/SymbianPage')
 const loadPokecatchSaveSyncPage = () => import('@/pages/PokecatchSaveSyncPage')
+const loadTermsPage = () => Promise.all([import('@/pages/TermsPage'), loadLegalPages(getLang())]).then(([page]) => page)
+const loadPrivacyPage = () => Promise.all([import('@/pages/PrivacyPage'), loadLegalPages(getLang())]).then(([page]) => page)
 
 export const HomePage = lazyNamed(loadHomePage, 'HomePage')
 export const GamesPage = lazyNamed(loadGamesPage, 'GamesPage')
@@ -55,10 +56,6 @@ export const PostPage = lazyNamed(loadPostPage, 'PostPage')
 export const LoginPage = lazyNamed(loadLoginPage, 'LoginPage')
 export const ProfilePage = lazyNamed(loadProfilePage, 'ProfilePage')
 export const AboutPage = lazyNamed(loadAboutPage, 'AboutPage')
-/** 法律正文与页面同批预载，避免懒组件渲染时拿不到文案。 */
-const loadTermsPage = () => Promise.all([import('@/pages/TermsPage'), loadLegalLocale(getLang())]).then(([page]) => page)
-const loadPrivacyPage = () => Promise.all([import('@/pages/PrivacyPage'), loadLegalLocale(getLang())]).then(([page]) => page)
-
 export const TermsPage = lazyNamed(loadTermsPage, 'TermsPage')
 export const PrivacyPage = lazyNamed(loadPrivacyPage, 'PrivacyPage')
 export const SubmitGamePage = lazyNamed(loadSubmitGamePage, 'SubmitGamePage')
@@ -72,7 +69,7 @@ export const TvPage = lazyNamed(loadTvPage, 'TvPage')
 export const SymbianPage = lazyNamed(loadSymbianPage, 'SymbianPage')
 export const PokecatchSaveSyncPage = lazyNamed(loadPokecatchSaveSyncPage, 'PokecatchSaveSyncPage')
 
-/** 首次加载时提前并行取当前路由模块，避免先等语言包、再等页面代码的串行瀑布。 */
+/** 首次加载时提前取当前路由组件；后台维持它自己的外壳和子页懒加载。 */
 export function preloadInitialPage(pathname: string): Promise<unknown> | undefined {
   const path = pathname.replace(/\/+$/, '') || '/'
   if (path === '/') return (onTvHost() ? loadTvPage() : loadHomePage())
@@ -105,7 +102,6 @@ export function preloadInitialPage(pathname: string): Promise<unknown> | undefin
   if (path === '/open/authorize') return loadOpenAuthorizePage()
   if (path === '/tv') return loadTvPage()
   if (/^\/play\/(?:psp|ps2|gamecube|wii|arcade)\/[^/]+$/.test(path) || /^\/embed\/[^/]+$/.test(path)) return loadEmbedPage()
-  // 后台本来就不走 SSR；让它继续由自己的 AdminLayout / 子页懒加载接管。
   if (path === '/admin' || path.startsWith('/admin/')) return undefined
   return loadNotFoundPage()
 }

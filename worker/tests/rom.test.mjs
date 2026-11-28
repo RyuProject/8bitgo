@@ -794,28 +794,28 @@ test('preview video Range requests fill the edge cache once and are then sliced 
   } }
   const context = { waitUntil(promise) { waits.push(promise) } }
   try {
-    const e = environment(); e.ROMS.seed('videos/kof.mp4', '0123456789')
-    const first = await worker.fetch(req('/videos/kof.mp4', 'GET', undefined, { Range: 'bytes=0-3' }), e, context)
+    const e = environment(); e.ROMS.seed('videos/arcade/kof.mp4', '0123456789')
+    const first = await worker.fetch(req('/videos/arcade/kof.mp4', 'GET', undefined, { Range: 'bytes=0-3' }), e, context)
     assert.equal(first.status, 206)
     assert.equal(await first.text(), '0123')
     await Promise.all(waits)
     assert.equal(store.size, 1)
     const gets = count(e.ROMS, 'get')
 
-    const second = await worker.fetch(req('/videos/kof.mp4', 'GET', undefined, { Range: 'bytes=4-' }), e, context)
+    const second = await worker.fetch(req('/videos/arcade/kof.mp4', 'GET', undefined, { Range: 'bytes=4-' }), e, context)
     assert.equal(second.status, 206)
     assert.equal(second.headers.get('X-8BitGo-Edge-Cache'), 'HIT')
     assert.equal(second.headers.get('Content-Range'), 'bytes 4-9/10')
     assert.equal(second.headers.get('Content-Length'), '6')
     assert.equal(await second.text(), '456789')
 
-    const tail = await worker.fetch(req('/videos/kof.mp4', 'GET', undefined, { Range: 'bytes=-2' }), e, context)
+    const tail = await worker.fetch(req('/videos/arcade/kof.mp4', 'GET', undefined, { Range: 'bytes=-2' }), e, context)
     assert.equal(await tail.text(), '89')
-    const beyond = await worker.fetch(req('/videos/kof.mp4', 'GET', undefined, { Range: 'bytes=20-' }), e, context)
+    const beyond = await worker.fetch(req('/videos/arcade/kof.mp4', 'GET', undefined, { Range: 'bytes=20-' }), e, context)
     assert.equal(beyond.status, 416)
     assert.equal(beyond.headers.get('Content-Range'), 'bytes */10')
 
-    const full = await worker.fetch(req('/videos/kof.mp4'), e, context)
+    const full = await worker.fetch(req('/videos/arcade/kof.mp4'), e, context)
     assert.equal(full.headers.get('X-8BitGo-Edge-Cache'), 'HIT')
     assert.equal(await full.text(), '0123456789')
     assert.equal(count(e.ROMS, 'get'), gets)

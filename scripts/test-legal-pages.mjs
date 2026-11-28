@@ -39,6 +39,10 @@ const check = (name, fn) => {
 const { termsZhHans, privacyZhHans } = await import('../src/locales/legal/zh-Hans.ts')
 const { termsZhHant, privacyZhHant } = await import('../src/locales/legal/zh-Hant.ts')
 const { termsEnglish, privacyEnglish } = await import('../src/locales/legal/en.ts')
+const { loadLegalPages } = await import('../src/locales/legal/index.ts')
+const LOADED_PAGES = Object.fromEntries(await Promise.all(
+  ['zh-Hans', 'zh-Hant', 'en', 'es', 'fr', 'it', 'de', 'ja'].map(async (lang) => [lang, await loadLegalPages(lang)]),
+))
 
 const DOCS = {
   'terms/zh-Hans': termsZhHans,
@@ -97,6 +101,17 @@ check('最后更新是合法日期，且不在未来', () => {
     assert.match(d.updated, /^\d{4}-\d{2}-\d{2}$/, `${k} 的 updated 不是 YYYY-MM-DD`)
     assert.equal(new Date(d.updated + 'T00:00:00Z').toISOString().slice(0, 10), d.updated, `${k} 的 updated 是个不存在的日期`)
     assert.ok(d.updated <= today, `${k} 的 updated（${d.updated}）在未来 —— 生效日期不能往后写`)
+  }
+})
+
+check('按需加载仍对应简体、繁体正文，其他语言继续复用英文正文', () => {
+  assert.equal(LOADED_PAGES['zh-Hans'].terms, termsZhHans)
+  assert.equal(LOADED_PAGES['zh-Hans'].privacy, privacyZhHans)
+  assert.equal(LOADED_PAGES['zh-Hant'].terms, termsZhHant)
+  assert.equal(LOADED_PAGES['zh-Hant'].privacy, privacyZhHant)
+  for (const lang of ['en', 'es', 'fr', 'it', 'de', 'ja']) {
+    assert.equal(LOADED_PAGES[lang].terms, termsEnglish, `${lang} 条款没有复用既有英文正文`)
+    assert.equal(LOADED_PAGES[lang].privacy, privacyEnglish, `${lang} 隐私政策没有复用既有英文正文`)
   }
 })
 
@@ -193,15 +208,19 @@ check('法律正文不进入普通语言包，法律路由按需加载且 SSR �
   const clientPages = read('src/routes/Pages.client.tsx')
   const serverEntry = read('src/entry-server.tsx')
   const clientEntry = read('src/entry-client.tsx')
+  const termsPage = read('src/pages/TermsPage.tsx')
+  const privacyPage = read('src/pages/PrivacyPage.tsx')
   for (const name of ['TermsPage', 'PrivacyPage']) {
     assert.ok(serverPages.includes(`export { ${name} } from '@/pages/${name}'`), `${name} 服务端没有静态导出`)
     assert.ok(clientPages.includes(`export const ${name} = lazyNamed`), `${name} 客户端没有按需加载`)
-    assert.ok(clientPages.includes('loadLegalLocale(getLang())'), `${name} 没有和法律正文一起预载`)
+    assert.ok(clientPages.includes('loadLegalPages(getLang())'), `${name} 没有和法律正文一起预载`)
     assert.ok(routes.includes(`${name},`), `${name} 没有从 Pages 入口注册`)
+    assert.ok(!new RegExp(`^import \\{ ${name} \\} from '@/pages/${name}'$`, 'm').test(routes), `${name} 仍从 AppRoutes 静态引入`)
   }
-  const directLegalPreload = "if (routePath === '/terms' || routePath === '/privacy') await loadLegalLocale(lang)"
-  assert.ok(serverEntry.includes(directLegalPreload), '服务端直达法律页没有在 SSR 前预载正文')
-  assert.ok(clientEntry.includes(directLegalPreload), '客户端直达法律页没有在水合前预载正文')
+  assert.match(serverEntry, /if \(renderPath === '\/terms' \|\| renderPath === '\/privacy'\) await loadLegalPages\(lang\)/, '服务端直达法律页没有在 SSR 前预载正文')
+  assert.match(clientEntry, /if \(routePath === '\/terms' \|\| routePath === '\/privacy'\) startupLoads\.push\(loadLegalPages\(lang\)\)/, '客户端直达法律页没有在水合前预载正文')
+  assert.match(termsPage, /useLegalPageCopy\('terms'\)/)
+  assert.match(privacyPage, /useLegalPageCopy\('privacy'\)/)
 
   for (const file of ['en', 'es', 'fr', 'it', 'de', 'ja', 'zh-Hans', 'zh-Hant']) {
     const locale = read(`src/locales/${file}.ts`)

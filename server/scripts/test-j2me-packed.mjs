@@ -18,6 +18,7 @@ const directory = await mkdtemp(path.join(os.tmpdir(), '8bitgo-j2me-packed-'))
 const SECRET = 'test-secret-for-j2me-packed-jar-0123456789abcdef'
 process.env.J2ME_TMP_DIR = directory
 process.env.ROM_PACK_SECRET = SECRET
+process.env.J2ME_PROXY_CONCURRENCY = '1'
 delete process.env.ROM_PACK_KEY_ID
 
 register('data:text/javascript,' + encodeURIComponent(`
@@ -50,12 +51,13 @@ globalThis.fetch = async (url, init = {}) => {
   if (init.headers?.['if-none-match'] === etag) return new Response(null, { status: 304, headers: { etag } })
   return new Response(packed, { status: 200, headers: {
     etag, 'content-length': String(packed.length), 'x-8bg-integrity-verified': 'sha256-v1',
+    'x-8bg-verified-content-length': String(packed.length),
   } })
 }
 
 const { j2meJarProxy, packedJarKeyName } = await import(pathToFileURL(path.join(root, 'server/src/j2me.js')).href)
 
-async function request(name, { range, method = 'GET', ifNoneMatch } = {}) {
+async function request(name, { range, method = 'GET', ifNoneMatch, onResponse } = {}) {
   const res = new PassThrough()
   const chunks = []
   const headers = new Map()
@@ -68,6 +70,7 @@ async function request(name, { range, method = 'GET', ifNoneMatch } = {}) {
   const reqHeaders = {}
   if (range) reqHeaders.range = range
   if (ifNoneMatch) reqHeaders['if-none-match'] = ifNoneMatch
+  onResponse?.(res)
   await j2meJarProxy({ params: { name }, headers: reqHeaders, method }, res)
   await finished(res)
   return { statusCode, headers, body: Buffer.concat(chunks) }
@@ -104,21 +107,92 @@ try {
     assert.equal(fetches, 2, '缓存过期时发一次带 If-None-Match 的验证请求')
   } finally { Date.now = realNow }
 
+  // 过期缓存仍要回源校验；拥挤时进有界队列，不借陈旧字节绕过闸，也不让单条 Range 瞬间 503。
+  let releaseBlockedFetch
+  let markBlockedFetchStarted
+  const blockedFetchStarted = new Promise((resolve) => { markBlockedFetchStarted = resolve })
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = async (url, init = {}) => {
+    if (String(url).endsWith('/blocked.jar.8bg')) {
+      markBlockedFetchStarted()
+      return await new Promise((resolve) => { releaseBlockedFetch = resolve })
+    }
+    return originalFetch(url, init)
+  }
+  let blockedRequest
+  let queuedRequests = []
+  let queuedSettled = 0
+  const enqueueStaleRange = () => request('minimal.8bg.jar', { range: 'bytes=0-9' }).then((result) => {
+    queuedSettled++
+    return result
+  })
+  Date.now = () => realNow()
+  try {
+    blockedRequest = request('blocked.8bg.jar')
+    await blockedFetchStarted
+    const freshCached = await request('minimal.8bg.jar', { range: 'bytes=0-9' })
+    assert.equal(freshCached.statusCode, 206, '代理已满时，新鲜缓存仍可直接服务')
+    Date.now = () => realNow() + 122_000
+    for (let index = 0; index < 7; index++) {
+      queuedRequests.push(enqueueStaleRange())
+    }
+    let canceledResponse
+    const canceledRequest = request('minimal.8bg.jar', {
+      range: 'bytes=0-9',
+      onResponse: (res) => { canceledResponse = res },
+    })
+    await new Promise((resolve) => setImmediate(resolve))
+    canceledResponse.emit('close')
+    const canceled = await canceledRequest
+    assert.equal(canceled.statusCode, 502, '模拟客户端断开后等待者立即退出队列')
+    queuedRequests.push(enqueueStaleRange())
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.equal(queuedSettled, 0, '过期缓存满载时等待回源名额，不使用陈旧字节')
+    const overflow = await request('minimal.8bg.jar', { range: 'bytes=0-9' })
+    assert.equal(overflow.statusCode, 503, '等待队列满后有界拒绝，避免无限堆积')
+    releaseBlockedFetch?.(new Response(packed, { status: 200, headers: {
+      etag, 'content-length': String(packed.length), 'x-8bg-integrity-verified': 'sha256-v1',
+      'x-8bg-verified-content-length': String(packed.length),
+    } }))
+    const queuedResults = await Promise.all(queuedRequests)
+    assert.ok(queuedResults.every((result) => result.statusCode === 206), '释放回源名额后，排队中的 Range 全部完成')
+    assert.equal(queuedSettled, 8, '等待队列被完整排空')
+  } finally {
+    releaseBlockedFetch?.(new Response(packed, { status: 200, headers: {
+      etag, 'content-length': String(packed.length), 'x-8bg-integrity-verified': 'sha256-v1',
+      'x-8bg-verified-content-length': String(packed.length),
+    } }))
+    if (blockedRequest) {
+      const blocked = await blockedRequest
+      assert.equal(blocked.statusCode, 200, '释放并发槽后，正常的 8BG 请求仍可完成')
+    }
+    if (queuedRequests.length) await Promise.all(queuedRequests)
+    Date.now = realNow
+    globalThis.fetch = originalFetch
+  }
+
   // 有些边缘层仍会压缩响应。Node fetch 可能把正文解压，但保留线上压缩长度；这不能误杀完整 JAR。
   globalThis.fetch = async () => new Response(packed, { status: 200, headers: {
     etag: '"encoded-v1"', 'content-length': String(packed.length + 17),
     'content-encoding': 'br', 'x-8bg-integrity-verified': 'sha256-v1',
+    'x-8bg-verified-content-length': String(packed.length),
   } })
   const encoded = await request('encoded.8bg.jar')
   assert.equal(encoded.statusCode, 200, '透明解压后的字节不能与压缩长度比较')
   assert.ok(encoded.body.equals(fixture), '编码响应解压后仍交付完整 JAR')
 
+  globalThis.fetch = async () => new Response(packed, { status: 200, headers: {
+    etag: '"no-length-v1"', 'x-8bg-integrity-verified': 'sha256-v1',
+  } })
+  const noVerifiedLength = await request('no-verified-length.8bg.jar')
+  assert.equal(noVerifiedLength.statusCode, 502, '缺少 Worker 已校验长度时必须失败关闭')
   // 包坏了：不能把垃圾交给 JVM
   etag = '"v2"'
   const broken = Buffer.from(packed)
   broken[broken.length - 5] ^= 0xff
   globalThis.fetch = async () => new Response(broken, { status: 200, headers: {
     etag, 'content-length': String(broken.length), 'x-8bg-integrity-verified': 'sha256-v1',
+    'x-8bg-verified-content-length': String(broken.length),
   } })
   const bad = await request('other.8bg.jar')
   assert.equal(bad.statusCode, 502, '解密 / 校验失败回 502')
@@ -133,7 +207,7 @@ try {
   const missing = await request('missing.8bg.jar')
   assert.equal(missing.statusCode, 404)
 
-  console.log('✔ J2ME 8BG 服务端解包：SHA-256 / HEAD / 整包 / Range / 304 / 缓存复用 / 坏包 / 缺失')
+  console.log('✔ J2ME 8BG 服务端解包：SHA-256 / HEAD / 整包 / Range / 304 / 有界并发队列 / 坏包 / 缺失')
 } finally {
   await rm(directory, { recursive: true, force: true })
 }

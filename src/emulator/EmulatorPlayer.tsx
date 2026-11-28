@@ -70,9 +70,8 @@ import {
   rememberNdsPerformanceCore,
 } from './ndsAdaptivePerformance'
 import { psxChdSaveSlug, psxCoreForTransfer } from './psxChd'
-import { prewarmMameChdMediaOnHover, prewarmRuntime } from './prewarm'
 import { observeEjsCoreLoadEvent, observeEjsCoreWarmEvent } from './ejsStartWarm'
-import { defaultDos71SystemUrl, prewarmSystemCache } from './systemSource'
+import { defaultDos71SystemUrl } from './systemImageDefaults'
 import { canRestartInPlace } from './sessionRestart'
 import {
   canTryManualCoreRecovery,
@@ -1522,39 +1521,28 @@ export function EmulatorPlayer({
   }, [playMode])
 
   /**
-   * 手机上游戏一开始跑，就顺手进沉浸模式并把画面滚到视口顶上。
-   *
-   * 为什么要自动：390pt 宽的屏幕上，顶栏 + 面包屑 + 大标题在画面上方吃掉一大截可视高度。
-   * 玩家点完「开始游戏」，游戏其实已经在跑了，但他看到的还是页面上半部分 ——
-   * 得自己往下滑才找得到画面。沉浸模式本来就是为这个场景做的，只是以前得手动点一下。
-   *
-   * 三条约束，缺一条就会变成骚扰：
-   *  · **只在手机上做**（isCompactViewport：窄屏，或者「矮 + 触屏」的横屏手机）。
-   *    桌面端播放器本来就是个够高的 16:9 框，自动把侧边栏收掉毫无道理。
-   *  · **只在「刚开始跑」这一下做**（拿 prevStatus 比对），不是每次 render 都推一把 ——
-   *    否则玩家自己点「退出沉浸」会被我们立刻按回去，按钮看起来像坏的。
-   *  · **我们开的我们关**：停下来 / 离开这个组件时恢复原样；玩家自己开的沉浸不去动它
-   *    （所以进来时先看 immersiveRef，已经开着就不认领）。
+   * 手机开局时马上进入游玩布局，避免核心下载完成后才把整页突然切到全屏。
+   * 这一步由 begin / 直播入口在启动动作里执行；状态变成 running 可能晚十几秒，
+   * 那时再切会产生大幅布局位移。玩家已经手动开启沉浸时不认领，停止 / 失败时只恢复我们开启的状态。
    */
   const immersiveRef = useRef(immersive)
   immersiveRef.current = immersive
-  const prevStatusRef = useRef(status)
   /** 这一局的沉浸是我们自动开的（而不是玩家手动开的），只有这种才由我们负责关掉 */
   const autoImmersiveRef = useRef(false)
+  const enterAutoImmersive = useCallback(() => {
+    if (!shellAvailable || !isCompactViewport() || immersiveRef.current) return
+    autoImmersiveRef.current = true
+    // 同步 ref，后续 status effect 不能再把同一布局延迟切换一次。
+    immersiveRef.current = true
+    setImmersive(true)
+  }, [shellAvailable, setImmersive])
   useEffect(() => {
-    const was = prevStatusRef.current
-    prevStatusRef.current = status
-    // 现场再问一次而不是读上面那些 state：这里要的是「跳变发生的这一刻」的尺寸，
-    // 不受 state 更新时序影响
-    if (status === 'running' && was !== 'running') {
-      if (!isCompactViewport() || immersiveRef.current) return
-      autoImmersiveRef.current = true
-      // 手机上沉浸 = 铺满视口的游玩布局（见 playMode），舞台是 fixed 的，不用再滚到它那儿
-      setImmersive(true)
-      return
-    }
-    if (status !== 'running' && was === 'running' && autoImmersiveRef.current) {
+    if (
+      autoImmersiveRef.current &&
+      (status === 'error' || status === 'idle')
+    ) {
       autoImmersiveRef.current = false
+      immersiveRef.current = false
       setImmersive(false)
     }
   }, [status, setImmersive])
@@ -1965,18 +1953,14 @@ export function EmulatorPlayer({
   }, [dosSockdriveUrl, pageRuntime?.id])
 
   /**
-   * 玩家点击前预取本局最可能使用的适配器：播放器壳和适配器并行到达，避免把新代码块的网络往返
-   * 加到真正开局之后。直播 / 云端邀请分别预取自己的运行时；未选中的平台适配器不下载。
+   * 确定玩家即将启动的运行时。不要在详情页一打开就导入它：只是浏览时解析适配器会占主线程；
+   * 鼠标悬停 / 聚焦操作区时再预取，真正开局仍由 loadMountOf 兜底并复用同一在途 Promise。
    */
   const runtimeToPreload = liveInvite
     ? liveViewMeta
     : cloudInviteId && cloudOk
       ? cloudGameMeta
       : pageRuntime
-  useEffect(() => {
-    if (session || !runtimeToPreload) return
-    void loadMountOf(runtimeToPreload.id).catch(() => {})
-  }, [session, runtimeToPreload?.id])
 
   /** NES 的 mapper 与 NES / GB / GBC 的 WebGL 结论都确定后再开放启动，避免自动播放抢先挂载错误引擎。 */
   const engineReady = (!shouldProbeNes || Boolean(currentNesProbe?.ready)) &&
@@ -2148,6 +2132,8 @@ export function EmulatorPlayer({
       core: coreOverride ?? coreRef.current,
       localFile: typeof game !== 'string',
     })
+    // 在切到 loading 和挂载运行时之前响应开局动作；等核心下载完再切会制造 CLS。
+    enterAutoImmersive()
     sessionCounter.current += 1
     const sessionId = sessionCounter.current
     resolvedCoreRef.current = null
@@ -3713,6 +3699,7 @@ export function EmulatorPlayer({
    */
   const startWatchLive = useCallback(
     (roomId: string) => {
+      enterAutoImmersive()
       setError(null)
       setNotice(null)
       setLiveViewers(0)
@@ -3764,7 +3751,7 @@ export function EmulatorPlayer({
       })
       setStatus('loading')
     },
-    [platform.id],
+    [enterAutoImmersive, platform.id],
   )
 
   // 观看链接进来就直接开看，不用再点一次。
@@ -4974,10 +4961,11 @@ export function EmulatorPlayer({
 
   /**
    * “检查在线版本”期间按钮是 disabled，CSS 会把它的 pointer-events 关掉，原来绑在按钮上的
-   * hover 预热因此永远不触发。把意图监听放到外层后，ROM HEAD 与模拟器入口可以重叠下载；
-   * 仍只在玩家真的把指针移到开始区时做，不让只是浏览详情页的人白下几十 MB 核心。
+   * hover 预热因此永远不触发。把意图监听放到外层；适配器和核心都等到玩家靠近开局入口才预取，
+   * 不让只是浏览详情页的人先执行整份模拟器逻辑。开局路径仍会按需加载并复用在途模块。
    */
   const prewarmPrimaryAction = (aggressive: boolean) => {
+    if (runtimeToPreload) void loadMountOf(runtimeToPreload.id).catch(() => {})
     if (online) return
     // 这两个独立运行时没有无 WebGL 后备；不为无法启动的局提前下载几十 MB 核心。
     if ((pageRuntime?.id === 'ppsspp' || pageRuntime?.id === 'play') && !canCreateWebgl()) return
@@ -4994,15 +4982,22 @@ export function EmulatorPlayer({
     const warmCore = pageRuntime?.id === 'emulatorjs' && romUrl
       ? psxCoreForTransfer(platform.id, selectedCore, romUrl)
       : selectedCore
-    prewarmRuntime(pageRuntime?.id, warmCore, aggressive)
-    if (aggressive && platform.id === 'arcade' && pageRuntime?.id === 'emulatorjs') {
-      // 只在已经走到“开始游戏”这个明确意图点才碰媒体盘；列表浏览、触屏 focus 和成人门之前
-      // 都不会提前下载。URL 来自已绑定的内容寻址对象，热区片可由正式开局安全续传。
-      prewarmMameChdMediaOnHover((arcadeMameDisksRef.current ?? [])
-        .map((disk) => ({ ...disk, url: romUrlForKey(disk.key) }))
-        .filter((disk) => Boolean(disk.url)))
+    // 预热只改善“已经靠近开局”的体验；把缓存与各引擎预热代码留到这个意图点，避免详情页空闲时下载。
+    void import('./prewarm').then(({ prewarmMameChdMediaOnHover, prewarmRuntime }) => {
+      prewarmRuntime(pageRuntime?.id, warmCore, aggressive)
+      if (aggressive && platform.id === 'arcade' && pageRuntime?.id === 'emulatorjs') {
+        // 只在已经走到“开始游戏”这个明确意图点才碰媒体盘；列表浏览、触屏 focus 和成人门之前
+        // 都不会提前下载。URL 来自已绑定的内容寻址对象，热区片可由正式开局安全续传。
+        prewarmMameChdMediaOnHover((arcadeMameDisksRef.current ?? [])
+          .map((disk) => ({ ...disk, url: romUrlForKey(disk.key) }))
+          .filter((disk) => Boolean(disk.url)))
+      }
+    }).catch(() => {})
+    if (pageRuntime?.id === 'jsdos' && effectiveDosSystemUrl) {
+      void import('./systemSource')
+        .then(({ prewarmSystemCache }) => prewarmSystemCache(effectiveDosSystemUrl))
+        .catch(() => {})
     }
-    if (pageRuntime?.id === 'jsdos' && effectiveDosSystemUrl) prewarmSystemCache(effectiveDosSystemUrl)
     if (pageRuntime?.id === 'jsdos' && dosSockdriveUrl) {
       // 不要为了 DOS 的悬停预热静态引入整份适配器；选中 js-dos 时适配器已并行预取。
       void import('./adapters/jsdos')
@@ -5353,6 +5348,7 @@ export function EmulatorPlayer({
                 2. 广告用 horizontal，理由见下面那一格。
               */}
               <div className="absolute inset-0 flex flex-col items-center overflow-x-hidden overflow-y-auto overscroll-contain px-6 py-3 text-center">
+                {/* ROM 探测结束会补上就绪提示和下载入口；固定实测所需的最小高度，避免 m-auto 把整组控件向上推。 */}
               <div className={cx('m-auto flex w-full flex-col items-center gap-4', pagePresentation && 'min-h-48')}>
               {!engineReady ? (
                 <>
@@ -5443,15 +5439,22 @@ export function EmulatorPlayer({
                       className="mb-1 max-sm:hidden"
                     />
                   )}
-                  {!online && romUrl && status === 'idle' && !romChecking && !romUnavailable && (
-                    <p
-                      role="status"
-                      aria-live="polite"
-                      className="inline-flex items-center gap-2 rounded-full border border-emerald-200/25 bg-emerald-950/55 px-3 py-1.5 text-xs font-semibold text-emerald-50 shadow-sm backdrop-blur"
-                    >
-                      <span aria-hidden className="size-2 rounded-full bg-brand shadow-[0_0_10px_var(--color-brand)]" />
-                      {t.player.readyToPlay}
-                    </p>
+                  {/* 即使 ROM 还没探完或不可用，也保留提示槽；否则下面的开始按钮会随状态上下跳。 */}
+                  {pagePresentation && !online && status === 'idle' && (
+                    <div className="flex min-h-[30px] items-center justify-center">
+                      <p
+                        role={romUrl && !romChecking && !romUnavailable ? 'status' : undefined}
+                        aria-live={romUrl && !romChecking && !romUnavailable ? 'polite' : undefined}
+                        aria-hidden={!romUrl || romChecking || romUnavailable}
+                        className={cx(
+                          'inline-flex items-center gap-2 rounded-full border border-emerald-200/25 bg-emerald-950/55 px-3 py-1.5 text-xs font-semibold text-emerald-50 shadow-sm backdrop-blur',
+                          (!romUrl || romChecking || romUnavailable) && 'invisible',
+                        )}
+                      >
+                        <span aria-hidden className="size-2 rounded-full bg-brand shadow-[0_0_10px_var(--color-brand)]" />
+                        {t.player.readyToPlay}
+                      </p>
+                    </div>
                   )}
                   <span
                     className={cx('inline-flex flex-wrap items-center justify-center', pagePresentation ? 'gap-4' : 'gap-2')}
@@ -5487,7 +5490,8 @@ export function EmulatorPlayer({
                       下载仍是原来那颗「下载 ROM」的同一个动作（downloadCurrentRom），只是从下面那个说明框挪上来；
                       联机模式下没有本机 ROM 可下，不画。两颗都在时左右拼成一块，中间描边重叠 1px。
                     */}
-                    {pagePresentation && (onShare || (!online && romUrl)) && (
+                    {/* 下载入口出现前先占住同宽位置，防止分享按钮组被重新居中。 */}
+                    {pagePresentation && (onShare || (!online && (romUrl || romChecking))) && (
                       <span className="inline-flex items-stretch">
                         {onShare && (
                           <button
@@ -5500,7 +5504,7 @@ export function EmulatorPlayer({
                             <img src={shareIcon} alt="" width={23} height={22} draggable={false} />
                           </button>
                         )}
-                        {!online && romUrl && (
+                        {!online && romUrl ? (
                           <button
                             type="button"
                             disabled={romDownloadBusy}
@@ -5519,7 +5523,14 @@ export function EmulatorPlayer({
                               className={romDownloadBusy ? 'animate-pulse' : undefined}
                             />
                           </button>
-                        )}
+                        ) : !online && romChecking ? (
+                          <span
+                            aria-hidden
+                            className={cx(PAGE_ICON_BUTTON, 'invisible pointer-events-none', onShare ? 'rounded-r-2xl' : 'rounded-2xl')}
+                          >
+                            <img src={downloadIcon} alt="" width={20} height={20} draggable={false} />
+                          </span>
+                        ) : null}
                       </span>
                     )}
                     {!online && romUrl && pageRuntime?.id === 'ppsspp' && (

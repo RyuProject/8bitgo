@@ -7,7 +7,8 @@ import { apiEnabled } from '@/services/api'
 import { hydrateAuth } from '@/services/auth'
 import { setLangForRender, syncHtmlLang } from '@/services/lang'
 import { langFromPath, langPrefix, stripLang } from '@/config/languages'
-import { loadLegalLocale, loadLocale } from '@/locales'
+import { loadLocale } from '@/locales'
+import { loadLegalPages } from '@/locales/legal'
 import { initClarity } from '@/services/clarity'
 import { installRouteReport } from '@/services/romRouteReport'
 import { consumeOriginAssetsParam } from '@/services/moduleLinkRecovery'
@@ -37,8 +38,8 @@ setLangForRender(lang)
 syncHtmlLang()
 const routePath = stripLang(window.location.pathname).replace(/\/+$/, '') || '/'
 // 先启动当前页面代码请求；不等它完成才开始水合，让 React 先接管已到手的 SSR 外壳。
-const initialPageLoad = preloadInitialPage(routePath)
-if (initialPageLoad) void initialPageLoad.catch(() => undefined)
+const routePreload = preloadInitialPage(routePath)
+if (routePreload) void routePreload.catch(() => undefined)
 
 const root = document.getElementById('root')!
 
@@ -54,7 +55,7 @@ const root = document.getElementById('root')!
  */
 async function start() {
   const startupLoads: Promise<unknown>[] = [loadLocale(lang)]
-  if (routePath === '/terms' || routePath === '/privacy') startupLoads.push(loadLegalLocale(lang))
+  if (routePath === '/terms' || routePath === '/privacy') startupLoads.push(loadLegalPages(lang))
   await Promise.all(startupLoads)
 
   const tree = (

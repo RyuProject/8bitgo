@@ -1,10 +1,9 @@
 import { LegalDoc } from './LegalDoc'
-import { getLoadedLegalLocale } from '@/locales'
-import { getLang } from '@/services/lang'
+import { PageSkeleton } from '@/components/ui/PageSkeleton'
+import { useLegalPageCopy } from '@/services/legalPageCopy'
 
 /** 隐私政策。内容全在 src/locales/legal/ 里，这里只挑语言。 */
 export function PrivacyPage() {
-  const copy = getLoadedLegalLocale(getLang())?.privacyPage
-  if (!copy) throw new Error('隐私政策文案未预载')
-  return <LegalDoc copy={copy} path="/privacy" />
+  const copy = useLegalPageCopy('privacy')
+  return copy ? <LegalDoc copy={copy} path="/privacy" /> : <PageSkeleton />
 }

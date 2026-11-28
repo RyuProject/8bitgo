@@ -9,7 +9,8 @@ import { getCoverBase } from '@/services/roms'
 import { setLangForRender } from '@/services/lang'
 import { beginHeadCollection, endHeadCollection, setSsrPath, splitHoistedHead, takeSsrNotFound, type CollectedHead } from '@/services/seo'
 import { langFromPath, langPrefix, stripLang } from '@/config/languages'
-import { loadLegalLocale, loadLocale } from '@/locales'
+import { loadLocale } from '@/locales'
+import { loadLegalPages } from '@/locales/legal'
 
 export interface RenderInput {
   /** 完整请求路径（含语言前缀），例如 /en/games/mario */
@@ -62,14 +63,15 @@ export async function render({ url, data, tvHost = false, cnSite = false, coverH
   const pathname = url.split('?')[0].split('#')[0]
   const lang = langFromPath(pathname)
 
-  const routePath = stripLang(pathname).replace(/\/+$/, '') || '/'
+  const renderPath = stripLang(pathname).replace(/\/+$/, '') || '/'
 
   // —— 所有可能等待网络的语言包都必须在设置模块级状态之前加载 ——
   await loadLocale(lang)
-  if (routePath === '/terms' || routePath === '/privacy') await loadLegalLocale(lang)
+  // 法律正文只在对应页面预热，避免几万字正文随着每个语言包进入普通页面的首屏链。
+  if (renderPath === '/terms' || renderPath === '/privacy') await loadLegalPages(lang)
 
   setLangForRender(lang)
-  setSsrPath(stripLang(pathname))
+  setSsrPath(renderPath)
   // 必须在 renderToString 之前、且这条线以下不能有 await（理由同上）
   setSsrTvHost(tvHost)
   setSsrCnSite(cnSite, coverHint)

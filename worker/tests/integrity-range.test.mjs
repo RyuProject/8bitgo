@@ -46,6 +46,7 @@ test('J2ME full JAR verification streams only ETag-bound SHA-256 blocks and bypa
   const response = await worker.fetch(request, e, { waitUntil() { throw new Error('full JAR verification must not use edge cache') } })
   assert.equal(response.status, 200)
   assert.equal(response.headers.get('X-8BG-Integrity-Verified'), 'sha256-v1')
+  assert.equal(response.headers.get('X-8BG-Verified-Content-Length'), String(content.byteLength))
   assert.deepEqual(new Uint8Array(await response.arrayBuffer()), content)
 })
 
