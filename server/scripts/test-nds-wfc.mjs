@@ -4,7 +4,7 @@ import { createServer } from 'node:http'
 import net from 'node:net'
 import express from 'express'
 import { WebSocket } from 'ws'
-import { createNdsWfcService, dnsAReply, dnsAnswerIps, dnsQueryName, dnsRefusedReply, dnsServFailReply, gpTraceSummary, natnegConnectPeer, ndsWfcFrameFits, resolveDns4Tcp, wfcDnsStaticIp, wfcDnsUpstream } from '../src/nds-wfc.js'
+import { createNdsWfcService, dnsAReply, dnsAnswerIps, dnsQueryName, dnsRefusedReply, dnsServFailReply, gpTraceSummary, natnegConnectPeer, ndsWfcFrameFits, rememberSessionDns, resolveDns4Tcp, wfcDnsStaticIp, wfcDnsUpstream } from '../src/nds-wfc.js'
 
 assert.equal(ndsWfcFrameFits({ bufferedAmount: 512 * 1024 - 4 }, Buffer.alloc(4)), true,
   'NDS 中继队列恰好达到上限时最后一帧仍能发送')
@@ -12,6 +12,15 @@ assert.equal(ndsWfcFrameFits({ bufferedAmount: 512 * 1024 - 3 }, Buffer.alloc(4)
   'NDS 中继必须把待发帧计入预算，不能越过 512 KiB')
 assert.equal(ndsWfcFrameFits({ bufferedAmount: Number.NaN }, Buffer.alloc(4)), false,
   '未知队列长度不能被当作安全发送')
+
+const dnsAuthSession = { allowedIps: new Map(), allowedNatnegIps: new Map() }
+for (let i = 0; i < 129; i++) {
+  rememberSessionDns(dnsAuthSession, 'natneg1.gs.nintendowifi.net', [`8.8.${i >> 8}.${i & 0xff}`], i)
+}
+assert.equal(dnsAuthSession.allowedIps.size, 128, 'DNS 出站白名单按会话保持有界 LRU')
+assert.equal(dnsAuthSession.allowedNatnegIps.size, 128, 'NATNEG 撮合信任不能绕开 DNS 白名单的内存上限')
+assert.equal(dnsAuthSession.allowedIps.has('8.8.0.0'), false, '旧 DNS 目标被白名单淘汰')
+assert.equal(dnsAuthSession.allowedNatnegIps.has('8.8.0.0'), false, '被淘汰的 NATNEG 目标同时失去撮合授权')
 
 const labels = 'nas.nintendowifi.net'.split('.')
 const name = Buffer.concat([...labels.map((label) => Buffer.concat([Buffer.from([label.length]), Buffer.from(label)])), Buffer.from([0])])

@@ -983,6 +983,7 @@ GP 登录还可能被拒（61020 的候选原因之一）。适配器在 callMai
 - NATNEG 对端只按可信撮合服务器（本局 DNS 授权过的 IP）发来的 CONNECT 包授权**精确 IP:端口**，
   10 分钟有效（`natnegConnectPeer`）；CONNECT 的端口取自 QR2 心跳看到的公网端口，所以 QR2 / NATNEG /
   对战必须共用同一个中继 UDP 源端口（已按 socketId 分组）。
+- `allowedNatnegIps` 必须是 `allowedIps` 的有界子集：DNS 目标 LRU 淘汰 IP 时同步撤掉 NATNEG 信任；否则长会话遇到轮换 DNS 答案会积累过期地址，还能让旧撮合节点继续签发对端地址。回归覆盖 129 个轮换地址下两张表都保持 128 项。
 ⚠️ **线上 20100 / 52100 的真实时序问题（2026-10-22 生产实测）。** DS 的解析器约每 2 秒换一个新 UDP
 socket 重查，TCP connect 也只等约 2 秒；而浏览器每个 SOCKFS socket 都是一条新 WSS，经 Cloudflare 握手
 1.5～3 秒、约四分之一直接失败，生产机到 Kaeru 的 UDP DNS 又从不回（只能走 TCP，3～9 秒）。结果是 DNS

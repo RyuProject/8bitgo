@@ -384,6 +384,29 @@ export function wfcDnsStaticIp(value = process.env.NDS_WFC_DNS_STATIC_IP) {
   return ip && publicIpv4(ip) ? ip : null
 }
 
+/** 把 DNS 授权按域名用途拆开，并让 NATNEG 信任始终是有界 DNS 白名单的子集。 */
+export function rememberSessionDns(session, name, ips, now = Date.now()) {
+  const expiresAt = now + DNS_IP_MS
+  for (const ip of ips) {
+    if (!session.allowedIps.has(ip) && session.allowedIps.size >= MAX_ALLOWED_DNS_IPS) {
+      const oldestIp = session.allowedIps.keys().next().value
+      session.allowedIps.delete(oldestIp)
+      // NATNEG 授权是 DNS 白名单的子集；被 LRU 淘汰后不能继续保留过期的撮合信任。
+      session.allowedNatnegIps.delete(oldestIp)
+    }
+    // Map 同时作为有界 LRU：最近实际用过的目标不应被大量旧 DNS 答案挤掉。
+    session.allowedIps.delete(ip)
+    session.allowedIps.set(ip, expiresAt)
+    if (NATNEG_DNS_NAMES.has(name)) {
+      if (!session.allowedNatnegIps.has(ip) && session.allowedNatnegIps.size >= MAX_ALLOWED_DNS_IPS) {
+        session.allowedNatnegIps.delete(session.allowedNatnegIps.keys().next().value)
+      }
+      session.allowedNatnegIps.delete(ip)
+      session.allowedNatnegIps.set(ip, expiresAt)
+    }
+  }
+}
+
 export function createNdsWfcService({
   enabled = process.env.NDS_WFC_ENABLED === '1',
   udpSocketFactory = () => dgram.createSocket('udp4'),
@@ -469,20 +492,6 @@ export function createNdsWfcService({
       for (const [ip, expiresAt] of session.allowedNatnegIps) if (expiresAt <= now) session.allowedNatnegIps.delete(ip)
       for (const [peer, expiresAt] of session.allowedPeers) if (expiresAt <= now) session.allowedPeers.delete(peer)
       for (const [name, entry] of session.dnsCache) if (entry.expiresAt <= now) session.dnsCache.delete(name)
-    }
-  }
-
-  /** 把 DNS 授权按域名用途拆开：普通 WFC 主机可连接，只有 NATNEG 名字的答案能发起撮合授权。 */
-  function rememberSessionDns(session, name, ips, now = Date.now()) {
-    const expiresAt = now + DNS_IP_MS
-    for (const ip of ips) {
-      if (!session.allowedIps.has(ip) && session.allowedIps.size >= MAX_ALLOWED_DNS_IPS) {
-        session.allowedIps.delete(session.allowedIps.keys().next().value)
-      }
-      // Map 同时作为有界 LRU：最近实际用过的目标不应被大量旧 DNS 答案挤掉。
-      session.allowedIps.delete(ip)
-      session.allowedIps.set(ip, expiresAt)
-      if (NATNEG_DNS_NAMES.has(name)) session.allowedNatnegIps.set(ip, expiresAt)
     }
   }
 
