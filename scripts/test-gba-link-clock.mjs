@@ -51,14 +51,8 @@ assert.equal(gbaLinkRemoteWaitExpired(1_000, 1_000 + GBA_LINK_REMOTE_WAIT_TIMEOU
 assert.equal(gbaLinkRemoteWaitExpired(1_000, 1_000 + GBA_LINK_REMOTE_WAIT_TIMEOUT_MS, true), true,
   '信令仍连接但输入永久停住时最终退出锁步，避免无限冻结')
 assert.equal(gbaLinkRemoteWaitExpired(1_000, 100_000, false), false,
-  '后台标签页暂停期间不累计对端输入超时')
-
-assert.equal(gbaLinkRemoteWaitExpired(null, 20_000, true), false, '尚未开始等帧时不触发超时')
-assert.equal(gbaLinkRemoteWaitExpired(1_000, 1_000 + GBA_LINK_REMOTE_WAIT_TIMEOUT_MS - 1, true), false,
-  '正常等待窗口内允许弱网延迟输入')
-assert.equal(gbaLinkRemoteWaitExpired(1_000, 1_000 + GBA_LINK_REMOTE_WAIT_TIMEOUT_MS, true), true,
-  '信令仍连接但输入永久停住时最终退出锁步，避免无限冻结')
-assert.equal(gbaLinkRemoteWaitExpired(1_000, 100_000, false), false,
-  '后台标签页暂停期间不累计对端输入超时')
+  '后台或失焦窗口暂停期间不累计对端输入超时')
+assert.equal(gbaLinkRemoteWaitExpired(1_000, 100_000, true), true,
+  '页面仍在前台且输入永久停住时最终退出锁步，避免无限冻结')
 
 console.log('GBA 联机时钟通过：30/60/120Hz 一致、缺输入锁步、恢复追帧有界')
