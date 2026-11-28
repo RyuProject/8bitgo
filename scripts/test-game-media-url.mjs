@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { cnPreviewVideoUrl, coverImageUrl, coverPosterWidth, coverQualityForSizes, coverSrcSet, gameMediaUrl } from '../src/services/roms.ts'
+import { cnPreviewVideoUrl, coverImageUrl, coverPosterWidth, coverQualityForSizes, coverSrcSet, gameMediaUrl, saveRomConfig } from '../src/services/roms.ts'
 import { coverTransformationsAllowed, reportCoverTransformFailure } from '../src/services/coverCdn.ts'
 import { isCnHost, isCnRequest } from '../shared/cn-host.js'
 
@@ -7,6 +7,35 @@ import { isCnHost, isCnRequest } from '../shared/cn-host.js'
 const local = { slug: 'kof-97', cover: '/covers/kof.webp', video: '/videos/kof.mp4' }
 assert.equal(gameMediaUrl(local, 'cover'), '/covers/kof.webp')
 assert.equal(gameMediaUrl(local, 'video'), '/videos/kof.mp4')
+
+// R2 封面能安全长缓存的前提是覆盖对象时 URL 随游戏记录更新时间改变。
+const storage = new Map()
+globalThis.localStorage = {
+  getItem: (key) => storage.get(key) ?? null,
+  setItem: (key, value) => storage.set(key, value),
+  removeItem: (key) => storage.delete(key),
+}
+globalThis.window = { localStorage: globalThis.localStorage }
+globalThis.document = { querySelector: () => null }
+saveRomConfig({ base: 'https://image.8bitgo.com' })
+const keyedCover = { slug: 'kof-97', cover: 'covers/kof.webp', updatedAt: '2026-11-29T12:00:00.000Z' }
+const versionedCoverUrl = gameMediaUrl(keyedCover, 'cover')
+assert.match(versionedCoverUrl, /^https:\/\/image\.8bitgo\.com\/covers\/kof\.webp\?v=[0-9a-z]+$/)
+assert.match(
+  coverSrcSet(versionedCoverUrl, 'https://image.8bitgo.com', 'auto', '120px'),
+  /\/covers\/kof\.webp\?v=[0-9a-z]+ 96w.*\/covers\/kof\.webp\?v=[0-9a-z]+ 240w$/,
+  '每个 CDN 变换档都必须保留源图版本，避免命中上一版封面',
+)
+assert.notEqual(
+  versionedCoverUrl,
+  gameMediaUrl({ ...keyedCover, updatedAt: '2026-11-29T12:00:01.000Z' }, 'cover'),
+  '同一个 R2 key 的封面更新后必须换缓存 URL',
+)
+assert.equal(
+  gameMediaUrl({ slug: 'kof-97', cover: 'covers/kof.webp' }, 'cover'),
+  'https://image.8bitgo.com/covers/kof.webp',
+  '缺更新时间时保留短缓存 URL，不能猜一个长期有效版本',
+)
 
 const remote = {
   slug: '别名/episode',

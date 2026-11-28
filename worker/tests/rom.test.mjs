@@ -164,6 +164,8 @@ test('versioned URL gets the long-lived policy, unversioned does not', async () 
   const covers=environment(); covers.ROMS.seed('covers/g.webp','x')
   const plain=await worker.fetch(req('/covers/g.webp'),covers)
   assert.equal(plain.headers.get('Cache-Control'),'public, max-age=300, s-maxage=600, must-revalidate')
+  const versionedCover=await worker.fetch(req('/covers/g.webp?v=cover-version-1'),covers)
+  assert.equal(versionedCover.headers.get('Cache-Control'),'public, max-age=86400, s-maxage=2592000, stale-while-revalidate=86400')
 })
 test('versioned public GET is stored in edge cache without blocking the response path', async () => {
   const previous = globalThis.caches
@@ -193,6 +195,45 @@ test('versioned public GET is stored in edge cache without blocking the response
     assert.equal(await second.text(), 'abcdef')
     assert.equal(count(e.ROMS, 'get'), 1)
     assert.equal(matches, 2)
+  } finally {
+    if (previous === undefined) delete globalThis.caches
+    else globalThis.caches = previous
+  }
+})
+test('versioned covers get transform-friendly TTL and a distinct edge entry after replacement', async () => {
+  const previous = globalThis.caches
+  const stored = new Map()
+  const waits = []
+  globalThis.caches = { default: {
+    async match(request) { return stored.get(request.url)?.clone() },
+    async put(request, response) {
+      const copy = response.clone()
+      await response.arrayBuffer()
+      stored.set(request.url, copy)
+    },
+  } }
+  const context = { waitUntil(promise) { waits.push(promise) } }
+  try {
+    const e = environment()
+    e.COVERS.seed('covers/g.webp', 'old-cover')
+    const oldUrl = '/covers/g.webp?v=revision-1'
+    const first = await worker.fetch(req(oldUrl), e, context)
+    assert.equal(first.headers.get('X-8BitGo-Edge-Cache'), 'MISS')
+    assert.equal(first.headers.get('Cache-Control'), 'public, max-age=86400, s-maxage=2592000, stale-while-revalidate=86400')
+    assert.equal(await first.text(), 'old-cover')
+    await Promise.all(waits.splice(0))
+
+    e.COVERS.seed('covers/g.webp', 'new-cover')
+    const newUrl = '/covers/g.webp?v=revision-2'
+    const second = await worker.fetch(req(newUrl), e, context)
+    assert.equal(second.headers.get('X-8BitGo-Edge-Cache'), 'MISS')
+    assert.equal(await second.text(), 'new-cover')
+    await Promise.all(waits.splice(0))
+
+    const third = await worker.fetch(req(newUrl), e, context)
+    assert.equal(third.headers.get('X-8BitGo-Edge-Cache'), 'HIT')
+    assert.equal(await third.text(), 'new-cover')
+    assert.equal(count(e.COVERS, 'get'), 2, '新版本只回源一次，旧版本缓存不会污染新 URL')
   } finally {
     if (previous === undefined) delete globalThis.caches
     else globalThis.caches = previous

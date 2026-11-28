@@ -26,14 +26,11 @@ const PART_NUMBER_HEADER = 'X-8BG-Part-Number'
 /*
  * 缓存策略分两档，判据是**请求 URL 有没有版本戳** —— 这两类素材在本站的行为完全不同：
  *
- *   带 `?romv=<etag>` / `?v=<…>`：内容寻址。站点拼播放地址时会把对象 ETag 拼进去
- *     （src/services/roms.ts 的 probeRomUrl → src/emulator/romCache.ts 的 romCacheKey），
- *     覆盖 R2 上同一个 key 之后 etag 变、URL 跟着变 —— 所以长缓存是**安全**的。
+ *   带 `?romv=<etag>` / `?v=<…>`：版本化地址。ROM 用对象 ETag；游戏封面用记录更新时间生成版本，
+ *     同一个封面 key 被覆盖后 URL 跟着变 —— 所以长缓存是**安全**的。
  *
- *   不带版本戳：可变 key。封面 / 视频 / logo 走的就是这条路（romUrlForKey 只拼
- *     `covers/xxx.webp`），而且后台替换封面时**故意复用同一个 key**（GameForm 里
- *     baseKey 的注释）。这种 URL 给长 max-age 的后果是「管理员换了封面，
- *     玩家半个月看到的还是旧图」，所以只能短缓存 + 重验证。
+ *   不带版本戳：可变 key。尚未带更新时间的封面、视频和 logo 走的就是这条路。
+ *     这种 URL 给长 max-age 的后果是「管理员换了素材，玩家仍看到旧图」，所以只能短缓存 + 重验证。
  *
  * 为什么不是 max-age=0：首页一屏十几张封面（有的还是自动播的视频），每次导航都重验证
  * 会把这些小图拖成一串串行往返，正好抵消掉封面预加载那套优化。300s/600s 这个窗口

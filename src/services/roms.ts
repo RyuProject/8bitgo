@@ -356,6 +356,18 @@ function mediaVersion(value: string, updatedAt?: string): string {
   return (hash >>> 0).toString(36)
 }
 
+/** 在不破坏原有相对路径、查询参数和片段的前提下追加缓存版本。 */
+function withQueryParam(url: string, name: string, value: string): string {
+  const hashAt = url.indexOf('#')
+  const hash = hashAt < 0 ? '' : url.slice(hashAt)
+  const withoutHash = hashAt < 0 ? url : url.slice(0, hashAt)
+  const queryAt = withoutHash.indexOf('?')
+  const pathname = queryAt < 0 ? withoutHash : withoutHash.slice(0, queryAt)
+  const params = new URLSearchParams(queryAt < 0 ? '' : withoutHash.slice(queryAt + 1))
+  params.set(name, value)
+  return `${pathname}?${params.toString()}${hash}`
+}
+
 /**
  * 游戏封面 / 视频专用地址。
  *
@@ -371,7 +383,12 @@ export function gameMediaUrl(
   if (!value) return ''
   if (!/^https?:\/\//i.test(value)) {
     if (kind === 'video') return cnPreviewVideoUrl(value, coverCdnHint(), getRomMirrorBase()) || romUrlForKey(value)
-    return romUrlForKey(value)
+    const url = romUrlForKey(value)
+    // 封面上传会覆盖同一个 R2 key。用游戏更新时间换 URL，才能安全给图片源和变换结果长缓存，
+    // 否则 Cloudflare 因源图只有 10 分钟 TTL 而降低变换力度；更新游戏时新 URL 自动拿到新图。
+    return value.startsWith('covers/') && game.updatedAt && url
+      ? withQueryParam(url, 'v', mediaVersion(value, game.updatedAt))
+      : url
   }
   return `/api/games/${encodeURIComponent(game.slug)}/media/${kind}?v=${mediaVersion(value, game.updatedAt)}`
 }

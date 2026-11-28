@@ -337,7 +337,7 @@ export function GameCover({
   const mediaDeferred = deferMedia && !mediaVisible
   const coverSrc = useMemo(
     () => gameMediaUrl(game, 'cover'),
-    // 外链媒体用 updatedAt 生成版本 URL；记录更新后必须换地址，才能安全复用长缓存。
+    // 封面和外链媒体用 updatedAt 生成版本 URL；记录更新后必须换地址，才能安全复用长缓存。
     [game.slug, game.cover, game.updatedAt, coverCdnRevision],
   )
   const videoSrc = useMemo(
