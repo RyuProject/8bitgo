@@ -393,6 +393,8 @@ interface Props {
    * 要玩家自己选本地 ROM 的那一路它什么都不做（也不会把「自动开过了」这个标记消耗掉）。
    */
   autoStart?: boolean
+  /** 轻量详情页启动壳收到下载点击后，播放器 chunk 到货即执行 ROM 下载。 */
+  initialAction?: 'download'
   /** 调试模式（玩本地 ROM 页开启）：在界面上展示解密/识别/启动各阶段的成败与模拟器日志。 */
   debug?: boolean
   /** 邀请链接带进来的 P2P 房间 id（详情页 ?p2p=） */
@@ -740,6 +742,7 @@ export function EmulatorPlayer({
   onLocalFileSelected,
   retryRequest,
   autoStart,
+  initialAction,
   debug = false,
 }: Props) {
   const navigate = useNavigate()
@@ -798,7 +801,7 @@ export function EmulatorPlayer({
   const { immersive, setImmersive, toggleImmersive, available: shellAvailable } = useShell()
 
   /** 明文只在浏览器生成，继续让云端 ROM 对象保持 8BG 加密，不新增公开明文接口。 */
-  const downloadCurrentRom = async () => {
+  const downloadCurrentRom = useCallback(async () => {
     if (!romUrl || romDownloadBusyRef.current) return
     romDownloadBusyRef.current = true
     setRomDownloadBusy(true)
@@ -820,7 +823,14 @@ export function EmulatorPlayer({
       romDownloadBusyRef.current = false
       setRomDownloadBusy(false)
     }
-  }
+  }, [gameName, romUrl])
+
+  const initialActionHandledRef = useRef(false)
+  useEffect(() => {
+    if (initialAction !== 'download' || initialActionHandledRef.current || !romUrl) return
+    initialActionHandledRef.current = true
+    void downloadCurrentRom()
+  }, [downloadCurrentRom, initialAction, romUrl])
 
   /* ---------------- 联机 ---------------- */
   // 联机需要云端 ROM：房主和访客都得能拿到同一个 ROM
@@ -5362,9 +5372,52 @@ export function EmulatorPlayer({
               {/* ROM 探测结束会补上就绪提示和下载入口；固定实测所需的最小高度，避免 m-auto 把整组控件向上推。 */}
               <div className={cx('m-auto flex w-full flex-col items-center gap-4', pagePresentation && 'min-h-48')}>
               {!engineReady ? (
-                <Button size="lg" disabled>
-                  {t.player.loadingEngine}
-                </Button>
+                <>
+                  {pagePresentation && status === 'idle' && !joining && (stagePoster || displayTitle) && (
+                    <div className="flex max-w-full flex-col items-center gap-3 lg:mb-2 lg:gap-4">
+                      {stagePoster && (
+                        <div
+                          aria-hidden
+                          className="size-[72px] overflow-hidden rounded-[7px] drop-shadow-[0_4px_3.35px_rgba(0,0,0,0.1)] max-sm:hidden lg:size-[111px]"
+                        >
+                          {stagePoster}
+                        </div>
+                      )}
+                      {displayTitle && (
+                        <p className="max-w-full truncate text-xl font-extrabold leading-tight tracking-[-0.35px] text-[#f2f4f8] lg:text-[30px] lg:leading-9">
+                          {displayTitle}
+                        </p>
+                      )}
+                    </div>
+                  )}
+                  {pagePresentation && !online && status === 'idle' && (
+                    <div className="flex min-h-[30px] items-center justify-center">
+                      <p aria-hidden className="invisible inline-flex items-center gap-2 rounded-full border border-emerald-200/25 bg-emerald-950/55 px-3 py-1.5 text-xs font-semibold text-emerald-50 shadow-sm backdrop-blur">
+                        <span aria-hidden className="size-2 rounded-full bg-brand shadow-[0_0_10px_var(--color-brand)]" />
+                        {t.player.readyToPlay}
+                      </p>
+                    </div>
+                  )}
+                  <span className={cx('inline-flex flex-wrap items-center justify-center', pagePresentation ? 'gap-4' : 'gap-2')}>
+                    <Button size="lg" disabled>
+                      {t.player.loadingEngine}
+                    </Button>
+                    {pagePresentation && (onShare || (!online && (romUrl || romChecking))) && (
+                      <span className="inline-flex items-stretch" aria-hidden>
+                        {onShare && (
+                          <span className={cx(PAGE_ICON_BUTTON, !online && romUrl ? '-mr-px rounded-l-2xl' : 'rounded-2xl', 'invisible pointer-events-none')}>
+                            <img src={shareIcon} alt="" width={23} height={22} draggable={false} className="block h-[22px] w-[23px] shrink-0" />
+                          </span>
+                        )}
+                        {!online && (romUrl || romChecking) && (
+                          <span className={cx(PAGE_ICON_BUTTON, onShare ? 'rounded-r-2xl' : 'rounded-2xl', 'invisible pointer-events-none')}>
+                            <img src={downloadIcon} alt="" width={20} height={20} draggable={false} className="block h-5 w-5 shrink-0" />
+                          </span>
+                        )}
+                      </span>
+                    )}
+                  </span>
+                </>
               ) : supported ? (
                 <>
                   {/*
@@ -5469,7 +5522,7 @@ export function EmulatorPlayer({
                             title={t.game.share}
                             className={cx(PAGE_ICON_BUTTON, !online && romUrl ? '-mr-px rounded-l-2xl' : 'rounded-2xl')}
                           >
-                            <img src={shareIcon} alt="" width={23} height={22} draggable={false} />
+                            <img src={shareIcon} alt="" width={23} height={22} draggable={false} className="block h-[22px] w-[23px] shrink-0" />
                           </button>
                         )}
                         {!online && romUrl ? (
@@ -5488,7 +5541,7 @@ export function EmulatorPlayer({
                               width={20}
                               height={20}
                               draggable={false}
-                              className={romDownloadBusy ? 'animate-pulse' : undefined}
+                              className={cx('block h-5 w-5 shrink-0', romDownloadBusy && 'animate-pulse')}
                             />
                           </button>
                         ) : !online && romChecking ? (
@@ -5496,7 +5549,7 @@ export function EmulatorPlayer({
                             aria-hidden
                             className={cx(PAGE_ICON_BUTTON, 'invisible pointer-events-none', onShare ? 'rounded-r-2xl' : 'rounded-2xl')}
                           >
-                            <img src={downloadIcon} alt="" width={20} height={20} draggable={false} />
+                            <img src={downloadIcon} alt="" width={20} height={20} draggable={false} className="block h-5 w-5 shrink-0" />
                           </span>
                         ) : null}
                       </span>
