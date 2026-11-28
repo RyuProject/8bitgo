@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import type { CollectionPage } from '@/types'
 import { listCollections } from '@/services/collections'
@@ -14,6 +14,7 @@ import { useCurrentUser } from '@/services/auth'
 import { openAuthModal } from '@/services/authModal'
 
 const PAGE_SIZE = 24
+const MAX_PAGE = 500
 
 /**
  * /collections —— 全站合集列表。
@@ -25,25 +26,43 @@ export function CollectionsPage() {
   const t = useT()
   const user = useCurrentUser()
   const [params, setParams] = useSearchParams()
-  const page = Math.max(1, Number(params.get('page')) || 1)
+  const rawPage = Number(params.get('page'))
+  const page = Number.isFinite(rawPage) ? Math.min(MAX_PAGE, Math.max(1, Math.trunc(rawPage) || 1)) : 1
 
   const state = usePageData<CollectionsData>('/collections', { page }, 'collections')
   /** 新建后只覆盖当前页；正常首屏与翻页始终以统一的 SSR / page API 数据为准。 */
   const [refreshed, setRefreshed] = useState<CollectionPage | null>(null)
   const [refreshError, setRefreshError] = useState<string | null>(null)
   const [creating, setCreating] = useState(false)
+  const refreshController = useRef<AbortController | null>(null)
 
   // URL 翻页时旧的手动刷新结果已经不属于当前页，不能盖住 usePageData 的新数据。
   useEffect(() => {
+    refreshController.current?.abort()
+    refreshController.current = null
     setRefreshed(null)
     setRefreshError(null)
+    return () => {
+      refreshController.current?.abort()
+      refreshController.current = null
+    }
   }, [page])
 
   const refresh = useCallback(() => {
+    refreshController.current?.abort()
+    const controller = new AbortController()
+    refreshController.current = controller
     setRefreshError(null)
-    return listCollections(page, PAGE_SIZE)
-      .then(setRefreshed)
-      .catch((e: unknown) => setRefreshError(e instanceof Error ? e.message : String(e)))
+    return listCollections(page, PAGE_SIZE, controller.signal)
+      .then((data) => {
+        if (!controller.signal.aborted) setRefreshed(data)
+      })
+      .catch((e: unknown) => {
+        if (!controller.signal.aborted) setRefreshError(e instanceof Error ? e.message : String(e))
+      })
+      .finally(() => {
+        if (refreshController.current === controller) refreshController.current = null
+      })
   }, [page])
 
   const list = refreshed ?? state.data?.list
@@ -80,7 +99,16 @@ export function CollectionsPage() {
         }
       />
 
-      {error && <p className="rounded-card border border-line bg-surface px-4 py-3 text-sm text-live">{error}</p>}
+      {error && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-card border border-line bg-surface px-4 py-3 text-sm" role="alert">
+          <p className="text-live">{error}</p>
+          {refreshError ? (
+            <Button variant="secondary" size="sm" onClick={() => void refresh()}>{t.common.retry}</Button>
+          ) : state.status === 'error' && state.retry ? (
+            <Button variant="secondary" size="sm" onClick={state.retry}>{t.common.retry}</Button>
+          ) : null}
+        </div>
+      )}
 
       {/* 骨架用和真卡片同样的格子，数据回来时不会整页跳动 */}
       {loading ? (

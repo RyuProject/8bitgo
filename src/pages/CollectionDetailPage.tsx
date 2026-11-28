@@ -4,11 +4,13 @@ import type { CollectionDetail, Game } from '@/types'
 import {
   deleteCollection,
   getCollection,
+  getCollectionAccess,
   removeGameFromCollection,
   reorderCollectionGames,
   reportCollectionView,
   setCollectionHidden,
 } from '@/services/collections'
+import { ApiError } from '@/services/api'
 import { CollectionFormDialog } from '@/components/game/CollectionFormDialog'
 import { CollectionAddGamesDialog } from '@/components/game/CollectionAddGamesDialog'
 import { SortableGameGrid } from '@/components/game/SortableGameGrid'
@@ -30,19 +32,21 @@ export function CollectionDetailPage() {
   const pageState = usePageData<CollectionData>(`/collections/${encodeURIComponent(id)}`, undefined, 'collection')
   const initial = pageState.data?.detail ?? null
   const [data, setData] = useState<CollectionDetail | null>(initial)
-  const [loading, setLoading] = useState(pageState.status !== 'ready')
-  const [missing, setMissing] = useState(pageState.status === 'ready' && !initial)
+  const [loading, setLoading] = useState(pageState.status !== 'ready' || !initial)
+  const [missing, setMissing] = useState(false)
+  const [loadError, setLoadError] = useState<string | null>(null)
   const [editing, setEditing] = useState(false)
   const [adding, setAdding] = useState(false)
   const [busy, setBusy] = useState(false)
   /** 排序没存上时给一句话；存上了就静默 */
   const [sortError, setSortError] = useState<string | null>(null)
   const saveOrderTimer = useRef(0)
+  const activeLoad = useRef<AbortController | null>(null)
   /**
-   * SSR 已经给了公开正文时，水合后仍要静默请求一次带登录态的接口：作者的 mine 与管理员的
-   * canReview 不能写进公共 HTML 缓存。静默刷新保留现有正文，不把完整页面又闪回骨架。
+   * SSR 已经给了公开正文时，只静默取一次访问权限：作者的 mine 与管理员的 canReview
+   * 不能写进公共 HTML 缓存，也不必把最多 500 款游戏再下载一遍。
    */
-  const ssrId = useRef(pageState.status === 'ready' ? id : '')
+  const ssrId = useRef(pageState.status === 'ready' && initial ? id : '')
 
   /**
    * silent=true 时不切骨架屏：已经有数据、只是要和服务端对一下账（关掉「添加游戏」弹窗之后）。
@@ -51,21 +55,44 @@ export function CollectionDetailPage() {
   // 最近一次 load 的序号：/collections/1 → /collections/2 快速切换时，1 的响应晚到不能把 2 盖掉
   const loadSeq = useRef(0)
   const load = useCallback(
-    (silent = false) => {
+    (silent = false, accessOnly = false) => {
       const seq = ++loadSeq.current
-      if (!silent) setLoading(true)
-      getCollection(id)
-        .then((d) => {
-          if (loadSeq.current !== seq) return
-          setData(d)
-          setMissing(false)
-        })
-        .catch(() => {
-          if (loadSeq.current !== seq) return
-          if (!silent) setMissing(true)
+      activeLoad.current?.abort()
+      const controller = new AbortController()
+      activeLoad.current = controller
+      setLoadError(null)
+      if (!silent) {
+        setLoading(true)
+        setMissing(false)
+      }
+      const request = accessOnly
+        ? getCollectionAccess(id, controller.signal).then((access) => {
+            if (loadSeq.current !== seq) return
+            setData((prev) => prev ? {
+              ...prev,
+              collection: { ...prev.collection, mine: access.mine || undefined },
+              canReview: access.canReview,
+            } : prev)
+          })
+        : getCollection(id, controller.signal).then((d) => {
+            if (loadSeq.current !== seq) return
+            setData(d)
+            setMissing(false)
+          })
+      request
+        .catch((e: unknown) => {
+          if (loadSeq.current !== seq || controller.signal.aborted) return
+          if (e instanceof ApiError && e.status === 404) {
+            setMissing(true)
+            return
+          }
+          setLoadError(e instanceof Error ? e.message : String(e))
         })
         .finally(() => {
-          if (loadSeq.current === seq && !silent) setLoading(false)
+          if (loadSeq.current === seq) {
+            activeLoad.current = null
+            if (!silent) setLoading(false)
+          }
         })
     },
     [id],
@@ -74,7 +101,13 @@ export function CollectionDetailPage() {
   useEffect(() => {
     const hasSsr = ssrId.current === id
     ssrId.current = ''
-    load(hasSsr)
+    load(hasSsr, hasSsr)
+    return () => {
+      loadSeq.current++
+      activeLoad.current?.abort()
+      activeLoad.current = null
+      window.clearTimeout(saveOrderTimer.current)
+    }
   }, [id, load])
 
   /**
@@ -104,15 +137,14 @@ export function CollectionDetailPage() {
     window.clearTimeout(saveOrderTimer.current)
     saveOrderTimer.current = window.setTimeout(() => {
       if (!data) return
+      const seq = loadSeq.current
       reorderCollectionGames(data.collection.id, next.map((g) => g.slug)).catch(() => {
+        if (loadSeq.current !== seq) return
         setSortError(t.collections.sortFailed)
         load(true)
       })
     }, SAVE_ORDER_DELAY_MS)
   }
-  // 离开页面时别让飞着的定时器往一个已经卸载的组件上 setState
-  useEffect(() => () => window.clearTimeout(saveOrderTimer.current), [])
-
   /** 已在合集里的 slug，给「添加游戏」弹窗把那些卡片标成「已加入」 */
   const existingSlugs = useMemo(() => new Set((data?.games ?? []).map((g) => g.slug)), [data?.games])
 
@@ -122,6 +154,8 @@ export function CollectionDetailPage() {
    * added=false 是服务端说「早就在里面了」（另一个标签页先加的）—— 数量别重复加。
    */
   const onAdded = (game: Game, added: boolean) => {
+    // 服务端明确说已存在时不要把它在本地挪到最前面；那种顺序并没有写入数据库。
+    if (!added) return
     setData((prev) => {
       if (!prev) return prev
       const rest = prev.games.filter((g) => g.slug !== game.slug)
@@ -131,7 +165,7 @@ export function CollectionDetailPage() {
         games: [game, ...rest],
         collection: {
           ...prev.collection,
-          gameCount: prev.collection.gameCount + (added && !already ? 1 : 0),
+          gameCount: prev.collection.gameCount + (already ? 0 : 1),
         },
       }
     })
@@ -160,6 +194,15 @@ export function CollectionDetailPage() {
   })
 
   if (missing) return <NotFoundPage />
+
+  if (!data?.collection && loadError) {
+    return (
+      <div className="container-x py-8">
+        <p className="mb-3 text-sm text-live">{loadError}</p>
+        <Button variant="secondary" size="sm" onClick={() => load(false)}>{t.common.retry}</Button>
+      </div>
+    )
+  }
 
   if (loading || !c) {
     return (
@@ -193,6 +236,8 @@ export function CollectionDetailPage() {
     try {
       await deleteCollection(c.id)
       navigate('/collections')
+    } catch (e) {
+      window.alert(e instanceof Error ? e.message : String(e))
     } finally {
       setBusy(false)
     }
@@ -216,6 +261,13 @@ export function CollectionDetailPage() {
         <p className="mb-4 rounded-card border border-coin/50 bg-coin/10 px-4 py-2 text-xs text-fg">
           {t.collections.hiddenNotice}
         </p>
+      )}
+
+      {loadError && (
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-card border border-line bg-surface px-4 py-3 text-sm">
+          <p className="text-live">{loadError}</p>
+          <Button variant="secondary" size="sm" onClick={() => load(true)}>{t.common.retry}</Button>
+        </div>
       )}
 
       <SectionHeader

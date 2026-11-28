@@ -43,13 +43,14 @@ export function CollectionAddGamesDialog({ collection, existing, onAdded, onClos
   const [total, setTotal] = useState(0)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [busySlug, setBusySlug] = useState<string | null>(null)
+  const [busySlugs, setBusySlugs] = useState<Set<string>>(new Set())
   /** 这次弹窗里加进去的。和 existing 合起来决定按钮显示「已加入」 */
   const [added, setAdded] = useState<Set<string>>(new Set())
   const inputRef = useRef<HTMLInputElement>(null)
   /** 请求序号：慢的旧请求回来时不能盖掉新的结果（连着敲字最容易出这个） */
   const seq = useRef(0)
   const debounce = useRef(0)
+  const searchController = useRef<AbortController | null>(null)
   /**
    * onClose 走 ref：父组件每次重渲染都会传一个新函数进来（加一款游戏父组件就渲染一次），
    * 直接放进 effect 依赖里，每加一款就会把「卸载清理」跑一遍 —— 飞着的搜索请求被作废、
@@ -61,6 +62,8 @@ export function CollectionAddGamesDialog({ collection, existing, onAdded, onClos
   const search = async (text: string, nextPage = 1) => {
     const term = text.trim()
     window.clearTimeout(debounce.current)
+    searchController.current?.abort()
+    searchController.current = null
     if (!term) {
       seq.current++
       setResults(null)
@@ -73,10 +76,12 @@ export function CollectionAddGamesDialog({ collection, existing, onAdded, onClos
       return
     }
     const mine = ++seq.current
+    const controller = new AbortController()
+    searchController.current = controller
     setLoading(true)
     setError(null)
     try {
-      const res = await searchGamesForCollection(term, nextPage)
+      const res = await searchGamesForCollection(term, nextPage, controller.signal)
       if (mine !== seq.current) return
       setResults((prev) => (nextPage > 1 && prev ? [...prev, ...res.items] : res.items))
       setTerm(term)
@@ -84,16 +89,30 @@ export function CollectionAddGamesDialog({ collection, existing, onAdded, onClos
       setTotalPages(res.totalPages)
       setTotal(res.total)
     } catch (e) {
-      if (mine !== seq.current) return
+      if (mine !== seq.current || controller.signal.aborted) return
       setError(e instanceof Error ? e.message : t.collections.searchFailed)
     } finally {
-      if (mine === seq.current) setLoading(false)
+      if (mine === seq.current) {
+        searchController.current = null
+        setLoading(false)
+      }
     }
   }
 
   const onInput = (value: string) => {
     setQ(value)
     window.clearTimeout(debounce.current)
+    searchController.current?.abort()
+    searchController.current = null
+    seq.current++
+    setLoading(false)
+    setError(null)
+    // 输入框已是新词时不能继续展示旧词的可添加结果。
+    setResults(null)
+    setTerm('')
+    setPage(1)
+    setTotalPages(1)
+    setTotal(0)
     debounce.current = window.setTimeout(() => void search(value), DEBOUNCE_MS)
   }
 
@@ -109,11 +128,12 @@ export function CollectionAddGamesDialog({ collection, existing, onAdded, onClos
       window.clearTimeout(debounce.current)
       // 卸载后飞着的请求一律作废
       seq.current++
+      searchController.current?.abort()
     }
   }, [])
 
   const add = async (game: Game) => {
-    setBusySlug(game.slug)
+    setBusySlugs((prev) => new Set(prev).add(game.slug))
     setError(null)
     try {
       const res = await addGameToCollection(collection.id, game.slug)
@@ -122,7 +142,11 @@ export function CollectionAddGamesDialog({ collection, existing, onAdded, onClos
     } catch (e) {
       setError(e instanceof Error ? e.message : t.collections.saveFailed)
     } finally {
-      setBusySlug(null)
+      setBusySlugs((prev) => {
+        const next = new Set(prev)
+        next.delete(game.slug)
+        return next
+      })
     }
   }
 
@@ -202,7 +226,7 @@ export function CollectionAddGamesDialog({ collection, existing, onAdded, onClos
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
               {results.map((g) => {
                 const done = inCollection(g.slug)
-                const busy = busySlug === g.slug
+                const busy = busySlugs.has(g.slug)
                 const platform = platformMap[g.platform]
                 return (
                   <div key={g.slug} className={cx('relative overflow-hidden rounded-card border border-line bg-surface', done && 'opacity-70')}>
