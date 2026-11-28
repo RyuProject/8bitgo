@@ -339,10 +339,13 @@ check('法律页的结构化面包屑跟随同一条 canonical', () => {
 
 console.log('七、跨平台同名游戏必须有唯一搜索标题')
 
-check('详情页的 title 带平台缩写，H1 仍保持干净的游戏名', () => {
+check('跨平台同名游戏的 title 带平台名，H1 仍保持干净的游戏名', () => {
   const page = code('src/pages/GameDetailPage.tsx')
   const i18n = code('src/services/i18nData.ts')
-  assert.match(page, /gameSeoTitle\(seoTitle, seoPlatform\?\.shortName \?\? '', lang\)/, '没有用平台缩写生成搜索标题')
+  assert.match(page, /dosGuestPlatformName = game\?\.platform === 'dos'/, 'DOS 客体平台名称缺少与运行配置的对应')
+  assert.match(page, /game\.dosWindowsVersion === '9x'[\s\S]*?'Windows 95\/98'[\s\S]*?game\.dosWindowsVersion === '3x'[\s\S]*?'Windows 3\.x'/, 'Windows 客体游戏没有使用真实 Windows 版本名')
+  assert.match(page, /seoPlatform\?\.shortName \?\? ''/, '普通平台标题没有保留平台缩写')
+  assert.match(page, /gameSeoTitle\(seoTitle, seoPlatformVersion, lang\)/, 'meta title 没有使用正确的平台版本名')
   assert.match(page, /title: fmt\(t\.game\.docTitle, \{ title: seoDocumentTitle \}\)/, 'meta title 没有使用唯一标题')
   assert.match(page, /aria-label=\{`\$\{t\.player\.start\} · \$\{localizedTitle\}`\}/, '外链启动按钮的无障碍名称没有使用当前 UI 语言标题')
   // H1 在 GameDetailHeading 里画，页面传进去的必须是干净的 seoTitle，不是带平台后缀的 seoDocumentTitle
