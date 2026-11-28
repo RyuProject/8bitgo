@@ -1126,13 +1126,17 @@ function knownLength(stream, length) {
 }
 
 /** 后台把整份预览视频写进边缘缓存；同一隔离环境里同一地址只填一次 */
-function fillPreviewVideo(edgeCache, key, env, cors, context) {
+function fillPreviewVideo(edgeCache, key, env, cors, context, expectedSize, expectedEtag) {
+  // Range 响应已经告诉我们对象总长；大视频直接走流式 R2 Range，不能为判断缓存资格再拉整份文件。
+  if (!Number.isSafeInteger(expectedSize) || expectedSize <= 0 || expectedSize > PREVIEW_VIDEO_CACHE_MAX_BYTES) return
   if (previewVideoFills.has(key.url)) return
   previewVideoFills.add(key.url)
   context.waitUntil((async () => {
     try {
       const full = await handle(key, env, new URL(key.url), cors)
-      if (cacheablePreviewVideo(full)) await edgeCache.put(key, full)
+      const sameObject = Number(full.headers.get('Content-Length')) === expectedSize &&
+        (!expectedEtag || full.headers.get('ETag') === expectedEtag)
+      if (cacheablePreviewVideo(full) && sameObject) await edgeCache.put(key, full)
       else await full.body?.cancel().catch(() => {})
     } catch (error) {
       console.warn('[video-cache] fill failed', error instanceof Error ? error.message : String(error))
@@ -2199,7 +2203,6 @@ export default {
       } catch (error) {
         console.warn('[video-cache] edge match failed', error instanceof Error ? error.message : String(error))
       }
-      fillPreviewVideo(videoCache, videoRangeKey, env, cors, context)
     }
     const rangePlan = romRangeCachePlan(request, url, cors)
     let edgeCache = (edgeCacheEligible(request, url, cors) || rangePlan) && context?.waitUntil
@@ -2247,6 +2250,11 @@ export default {
     catch (error) { response = storageFailure(error, cors) }
     try { response = await verifyIntegrityRangeResponse(request, env, response) }
     catch (error) { response = storageFailure(error, cors) }
+    if (videoCache && videoRangeKey && response.status === 206) {
+      const contentRange = /^bytes \d+-\d+\/(\d+)$/.exec(response.headers.get('Content-Range') || '')
+      const total = contentRange ? Number(contentRange[1]) : 0
+      fillPreviewVideo(videoCache, videoRangeKey, env, cors, context, total, response.headers.get('ETag') || '')
+    }
     const rangeContent = rangePlan && verifiedRangeHeaders(response, rangePlan)
     if (edgeCache && rangePlan && rangeContent) {
       context.waitUntil(

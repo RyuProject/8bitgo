@@ -824,6 +824,30 @@ test('preview video Range requests fill the edge cache once and are then sliced 
     else globalThis.caches = previous
   }
 })
+test('oversized preview video Range requests stay streaming and never start a doomed full-object cache fill', async () => {
+  const previous = globalThis.caches
+  const store = new Map()
+  const waits = []
+  globalThis.caches = { default: {
+    async match(request) { return store.get(request.url)?.clone() },
+    async put(request, response) { store.set(request.url, response) },
+  } }
+  const context = { waitUntil(promise) { waits.push(promise) } }
+  try {
+    const e = environment()
+    e.ROMS.seed('videos/long.mp4', new Uint8Array(32 * 1024 * 1024 + 1))
+    const first = await worker.fetch(req('/videos/long.mp4', 'GET', undefined, { Range: 'bytes=0-3' }), e, context)
+    assert.equal(first.status, 206)
+    assert.equal(first.headers.get('Content-Range'), `bytes 0-3/${32 * 1024 * 1024 + 1}`)
+    assert.equal((await first.arrayBuffer()).byteLength, 4)
+    assert.equal(count(e.ROMS, 'get'), 1, 'only the requested range should be read from R2')
+    assert.equal(waits.length, 0, 'oversized objects should not schedule a full download')
+    assert.equal(store.size, 0)
+  } finally {
+    if (previous === undefined) delete globalThis.caches
+    else globalThis.caches = previous
+  }
+})
 test('preview video requests with conditional headers bypass the slicing cache', async () => {
   const previous = globalThis.caches
   let calls = 0
