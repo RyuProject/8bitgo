@@ -83,12 +83,23 @@ assert.equal(
 )
 assert.equal(
   coverSrcSet(`${base}/covers/kof.webp`, base, 'auto', '(min-width: 1280px) 211px, (min-width: 1024px) 158px, 141px'),
-  `${base}/cdn-cgi/image/width=160,quality=75,format=auto,fit=scale-down/covers/kof.webp 160w, ` +
+  `${base}/cdn-cgi/image/width=96,quality=75,format=auto,fit=scale-down/covers/kof.webp 96w, ` +
+    `${base}/cdn-cgi/image/width=160,quality=75,format=auto,fit=scale-down/covers/kof.webp 160w, ` +
     `${base}/cdn-cgi/image/width=240,quality=75,format=auto,fit=scale-down/covers/kof.webp 240w, ` +
     `${base}/cdn-cgi/image/width=320,quality=75,format=auto,fit=scale-down/covers/kof.webp 320w, ` +
     `${base}/cdn-cgi/image/width=480,quality=75,format=auto,fit=scale-down/covers/kof.webp 480w`,
-  '媒体断点值不能混入图宽，卡片实际宽度决定生成的响应档位',
+  '各媒体断点分别生成并合并候选，手机和桌面能按实际槽宽挑档',
 )
+assert.equal(
+  coverSrcSet(`${base}/covers/kof.webp`, base, 'auto', 'auto, (min-width: 1400px) 160px, (min-width: 640px) 120px, 88px'),
+  `${base}/cdn-cgi/image/width=96,quality=75,format=auto,fit=scale-down/covers/kof.webp 96w, ` +
+    `${base}/cdn-cgi/image/width=160,quality=75,format=auto,fit=scale-down/covers/kof.webp 160w, ` +
+    `${base}/cdn-cgi/image/width=240,quality=75,format=auto,fit=scale-down/covers/kof.webp 240w, ` +
+    `${base}/cdn-cgi/image/width=320,quality=75,format=auto,fit=scale-down/covers/kof.webp 320w`,
+  '自动尺寸加响应式回退应提供小屏 96px 档和桌面 320px 高密度档',
+)
+assert.equal(coverPosterWidth('auto, (min-width: 1400px) 160px, (min-width: 640px) 120px, 88px'), 320,
+  '合集小格的最大候选应覆盖桌面 160px 槽位的 2x 屏')
 assert.equal(coverPosterWidth('111px'), 240, '视频 poster 应按实际卡片尺寸生成并吸附到不低于目标的共享 2x 宽度')
 assert.equal(coverQualityForSizes('120px'), 60, '240px 小卡片候选使用实测更省流量的 q60')
 assert.equal(coverQualityForSizes('160px'), 60, '320px 以内候选仍使用 q60')

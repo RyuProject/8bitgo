@@ -54,6 +54,7 @@ assert.match(
 )
 assert.match(collectionCard, /priority=\{priority && i === 0\}/)
 assert.match(collectionCard, /eager=\{\(eager && !incoming\) \|\| swapped\}/)
-assert.match(collectionCard, /sizes="120px"/)
+assert.match(collectionCard, /COLLECTION_TILE_IMAGE_SIZES = 'auto, \(min-width: 1400px\) 160px, \(min-width: 640px\) 120px, 88px'/)
+assert.match(collectionCard, /sizes=\{COLLECTION_TILE_IMAGE_SIZES\}/)
 
 console.log('✅ 游戏列表和合集封面按真实展示尺寸加载，详情页相关推荐仅在进入视口后请求媒体')

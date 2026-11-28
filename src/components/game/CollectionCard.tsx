@@ -13,6 +13,11 @@ const ROTATE_MS = 4_000
 const FADE_MS = 500
 /** 四宫格摆几张 */
 const SHOWN = 4
+/**
+ * 每格宽度是合集卡片的一半。lazy 图片优先让浏览器按真实格子宽度选档；
+ * 后面的 px 项给 eager 图和不支持 sizes="auto" 的浏览器提供接近各断点的回退值。
+ */
+const COLLECTION_TILE_IMAGE_SIZES = 'auto, (min-width: 1400px) 160px, (min-width: 640px) 120px, 88px'
 
 interface Props {
   collection: Collection
@@ -212,7 +217,7 @@ function Tile({ game, eager, priority, deferCover, still }: { game: CoverGame; e
         still={still}
         priority={priority && !incoming}
         eager={(eager && !incoming) || swapped}
-        sizes="120px"
+        sizes={COLLECTION_TILE_IMAGE_SIZES}
         onImageLoad={onCurLoaded}
         className="h-full w-full"
         deferMedia={deferCover && !priority}

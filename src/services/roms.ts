@@ -444,8 +444,11 @@ function coverWidthsForSizes(sizes = ''): number[] {
       return match ? Number(match[1]) : 0
     })
     .filter((width) => Number.isFinite(width) && width > 0)
-  const slotWidth = slotWidths.length ? Math.max(...slotWidths) : DEFAULT_COVER_SLOT_WIDTH
-  const widths = COVER_WIDTH_SCALES.map((scale) => coverWidthBucket(Math.max(1, Math.ceil(slotWidth * scale))))
+  // 每个媒体断点都要有合适候选：只按最大槽宽生成，会让手机端也只能从桌面档里挑。
+  const slots = slotWidths.length ? slotWidths : [DEFAULT_COVER_SLOT_WIDTH]
+  const widths = slots.flatMap((slotWidth) =>
+    COVER_WIDTH_SCALES.map((scale) => coverWidthBucket(Math.max(1, Math.ceil(slotWidth * scale)))),
+  )
   return [...new Set(widths)].sort((a, b) => a - b)
 }
 
