@@ -17,7 +17,7 @@ assert.match(cover, /sizes=\{srcSet \? coverSizes \|\| \(priority \|\| eager \? 
 assert.match(cover, /sizes=\{srcSet && !sourceMedia \? coverSizes \|\| \(priority \|\| eager \? '100vw' : 'auto, 100vw'\) : undefined\}/,
   'picture 的主图与 source 必须使用同一组尺寸策略')
 assert.equal((cover.match(/decoding=\{priority \? 'sync' : 'async'\}/g) ?? []).length, 2,
-  '封面与视频海报只对首屏 LCP 优先图同步解码，其余仍异步')
+  '只有首屏优先封面与视频海报同步解码，其余仍异步解码')
 assert.match(cover, /deferMedia\?: boolean/)
 assert.match(cover, /const mediaDeferred = deferMedia && !mediaVisible/)
 assert.match(cover, /videoSrc && !mediaDeferred/)

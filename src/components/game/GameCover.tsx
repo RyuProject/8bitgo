@@ -281,7 +281,7 @@ function CoverVideo({ src: primarySrc, fallbackSrc, poster, fallbackPoster, post
           aria-hidden
           loading={priority ? 'eager' : 'lazy'}
           fetchPriority={priority ? 'high' : 'auto'}
-          // PSI 显示优先 poster 很快下载、绘制却仍晚约 2 秒；小尺寸首图同步解码，非首屏保持异步。
+          // PSI 显示优先 poster 下载很快、绘制仍延迟；只让首屏优先图同步解码，普通卡片保持异步。
           decoding={priority ? 'sync' : 'async'}
           onError={(event) => {
             reportCoverLoadFailure(event.currentTarget.currentSrc || event.currentTarget.src)
@@ -487,7 +487,7 @@ export function GameCover({
             // 等于让浏览器先跳过它、发现完别的资源再回头下，LCP 反而更慢
             loading={priority || eager ? 'eager' : 'lazy'}
             fetchPriority={priority ? 'high' : 'auto'}
-            // PSI 显示优先封面很快下载、绘制却仍晚约 2 秒；小尺寸首图同步解码，非首屏保持异步。
+            // PSI 的 LCP 细分显示首屏图片主要耗在元素渲染延迟；仅优先图同步解码，普通封面保持异步。
             decoding={priority ? 'sync' : 'async'}
             onLoad={onImageLoad}
             // 变换图失败先退回源图；源图也失败时再显示程序化渐变背景

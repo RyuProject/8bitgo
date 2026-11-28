@@ -290,8 +290,17 @@ export function GameDetailPage() {
   }, [game?.platform, game?.slug])
   const seoTitle = game ? gameTitle(game, lang) : ''
   const seoPlatform = game ? platformMap[game.platform] : undefined
-  const seoPlatformName = seoPlatform ? platformLabel(t, seoPlatform.id, seoPlatform.name) : ''
-  const seoDocumentTitle = game ? gameSeoTitle(seoTitle, seoPlatform?.shortName ?? '', lang) : ''
+  // `dos` 是运行时分类，也承载 Windows 客体；详情 SEO 信号要显示实际客体版本，不能把 Win95 游戏写成 DOS。
+  const dosGuestPlatformName = game?.platform === 'dos'
+    ? game.dosWindowsVersion === '9x'
+      ? 'Windows 95/98'
+      : game.dosWindowsVersion === '3x'
+        ? 'Windows 3.x'
+        : ''
+    : ''
+  const seoPlatformName = dosGuestPlatformName || (seoPlatform ? platformLabel(t, seoPlatform.id, seoPlatform.name) : '')
+  const seoPlatformVersion = dosGuestPlatformName || (seoPlatform?.shortName ?? '')
+  const seoDocumentTitle = game ? gameSeoTitle(seoTitle, seoPlatformVersion, lang) : ''
   // CS1.6 的联机房间由嵌入页自己的浏览器服务器提供，不走站点通用的 4 人 P2P 字段。
   // 生产数据因此仍是 multiplayer=false / players=1；详情页若照抄会把眼前可用的 16 人房宣传成单机。
   const hasEmbeddedCs16Rooms = game?.slug === 'counter-strike-16'

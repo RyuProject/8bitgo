@@ -35,10 +35,10 @@ check('移动端封面视频不进入首屏下载队列', () => {
   assert.doesNotMatch(src, /preload=\{priority \? 'metadata'/)
 })
 
-check('首屏优先封面通过高优先级和同步解码尽早绘制，非首屏仍异步解码', () => {
+check('首屏优先封面同步解码以缩短 LCP 绘制等待，其余封面异步解码', () => {
   const src = read('src/components/game/GameCover.tsx')
   const priorityDecoders = src.match(/decoding=\{priority \? 'sync' : 'async'\}/g) ?? []
-  assert.equal(priorityDecoders.length, 2, '静态封面和视频 poster 只对 LCP 优先图同步解码')
+  assert.equal(priorityDecoders.length, 2, '静态封面和视频 poster 都只对首屏优先图同步解码')
   assert.equal((src.match(/fetchPriority=\{priority \? 'high' : 'auto'\}/g) ?? []).length, 2,
     '只有调用方指定的首屏封面提升网络优先级')
 })
@@ -186,6 +186,7 @@ check('Clarity 授权横幅进入 SSR 首屏，已选择过的访客首次绘制
   const css = read('src/index.css')
   assert.match(component, /const \[open, setOpen\] = useState\(true\)/, '横幅必须和 SSR 首帧一起渲染')
   assert.match(component, /clarity-consent-banner fixed/, '横幅应保持固定定位，不推移页面内容')
+  assert.match(css, /@supports \(bottom: calc\(100dvh - 100svh \+ 0\.75rem\)\)[\s\S]*?\.clarity-consent-banner\s*\{\s*bottom: calc\(100dvh - 100svh \+ 0\.75rem\)/, '动态浏览器工具栏变化不能推动固定授权横幅')
   assert.match(component, /clarity-consent-banner[^\n]+bg-surface p-4/, 'LCP 横幅应使用不透明底色减少首屏合成')
   assert.doesNotMatch(component, /backdrop-blur/, 'LCP 横幅不能在首屏用 backdrop-filter 采样背景')
   assert.match(html, /localStorage\.getItem\('8bit\.clarity\.consent\.v1'\)/, '首绘脚本必须读取原有本地授权键')
