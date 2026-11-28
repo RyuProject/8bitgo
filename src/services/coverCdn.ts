@@ -97,7 +97,9 @@ const failedBases = new Set<string>()
 const recentFailures = new Map<string, { url: string; at: number }[]>()
 
 export function reportCoverCdnFailure(url: string, candidates: string[]): void {
-  if (!url) return
+  // 变换请求可能因为额度、格式或单个变体失败；它们不代表源图 CDN 故障。
+  // GameCover 会在这种情况下回退到原图，只有原图也失败才参与域名故障切换。
+  if (!url || url.includes('/cdn-cgi/image/')) return
   const base = candidates.find((candidate) => url.startsWith(`${candidate}/`))
   if (!base || failedBases.has(base)) return
   const now = Date.now()

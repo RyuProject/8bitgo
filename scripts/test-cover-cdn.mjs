@@ -57,6 +57,10 @@ await new Promise((resolve) => setTimeout(resolve, 10))
 assert.equal(probeCount, 2, 'decided 时不发探测')
 
 // 故障切换：同一域名三张不同的图失败才切；同一张图反复失败不算
+reportCoverCdnFailure(`${cn}/cdn-cgi/image/width=96,quality=75,format=webp,fit=scale-down/covers/a.webp`, candidates)
+reportCoverCdnFailure(`${cn}/cdn-cgi/image/width=160,quality=75,format=webp,fit=scale-down/covers/b.webp`, candidates)
+reportCoverCdnFailure(`${cn}/cdn-cgi/image/width=240,quality=75,format=webp,fit=scale-down/covers/c.webp`, candidates)
+assert.equal(selectedCoverCdn(candidates), cn, '变换图失败不能误判整个 CDN 域故障')
 reportCoverCdnFailure(`${cn}/covers/a.webp`, candidates)
 reportCoverCdnFailure(`${cn}/covers/a.webp`, candidates)
 reportCoverCdnFailure(`${cn}/covers/b.webp`, candidates)
