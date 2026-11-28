@@ -92,6 +92,14 @@ function parseJarRange(header, size) {
   return { start, end }
 }
 
+/** Worker 的完整 SHA-256 流式响应没有可靠的 HTTP 长度头，只认随校验结果返回的对象长度。 */
+function verifiedFullJarLength(response) {
+  const raw = response.headers.get('x-8bg-verified-content-length')
+  if (raw === null || !/^\d+$/.test(raw)) return null
+  const length = Number(raw)
+  return Number.isSafeInteger(length) && length > 0 && length <= PROXY_BYTES ? length : null
+}
+
 const store = new TemporaryJarStore({ directory: TMP_DIR, maxBytes: MAX_TOTAL_MB * 1024 * 1024, ttlMs: TTL_MS })
 const MAX_UPLOADS = envNumber('J2ME_UPLOAD_CONCURRENCY', 4, { max: 64 })
 const MAX_PROXIES = envNumber('J2ME_PROXY_CONCURRENCY', 4, { max: 64 })
@@ -434,12 +442,15 @@ function startPackedJarTask(keyName, cached) {
       await upstream.body?.cancel().catch(() => {})
       throw new Error('上游 8BG JAR 缺少完整 SHA-256 校验标记')
     }
-    const packed = await readResponseBuffer(upstream, PROXY_BYTES, signal)
     // Worker 的校验流会被边缘层改成 chunked 并移除标准 Content-Length；它在同一份响应里
     // 返回已绑定 R2 ETag 的原始对象长度，避免拿压缩长度或缺失头误判完整包。
-    const verifiedLength = Number(upstream.headers.get('x-8bg-verified-content-length'))
-    if (!Number.isSafeInteger(verifiedLength) || verifiedLength <= 0 || verifiedLength > PROXY_BYTES ||
-        packed.length !== verifiedLength) {
+    const verifiedLength = verifiedFullJarLength(upstream)
+    if (verifiedLength === null) {
+      await upstream.body?.cancel().catch(() => {})
+      throw new Error('上游 8BG JAR 缺少有效的完整长度校验结果')
+    }
+    const packed = await readResponseBuffer(upstream, PROXY_BYTES, signal)
+    if (packed.length !== verifiedLength) {
       throw new Error('上游 8BG JAR 下载长度不完整')
     }
     const bytes = await decryptPackedJar(packed)
@@ -700,8 +711,14 @@ export async function j2meJarProxy(req, res) {
       console.error(`[j2me] 上游 JAR Range 缺少完整性校验标记 ${name}`)
       return res.status(502).send('上游 JAR Range 未通过 SHA-256 完整性校验')
     }
+    const verifiedLength = verifiedFullJarResponse ? verifiedFullJarLength(upstream) : null
+    if (verifiedFullJarResponse && verifiedLength === null) {
+      await upstream.body?.cancel().catch(() => {})
+      return res.status(502).send('上游 JAR 缺少有效的完整长度校验结果')
+    }
     const body = await readResponseBuffer(upstream, PROXY_BYTES, signal)
-    if (verifiedFullJarResponse && body.length !== Number(upstream.headers.get('content-length'))) {
+    if (verifiedFullJarResponse && body.length !== verifiedLength) {
+      // Worker 的完整校验响应由流式边缘代理返回，只接受与清单绑定且和实收字节相等的原始长度。
       return res.status(502).send('上游 JAR 下载长度不完整')
     }
     // 普通完整响应在转给 FreeJ2ME 前先验一次；Range 响应只有局部字节，不能冒充完整 JAR 去验。
