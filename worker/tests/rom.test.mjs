@@ -824,6 +824,81 @@ test('preview video Range requests fill the edge cache once and are then sliced 
     else globalThis.caches = previous
   }
 })
+test('truncated preview cache resumes the missing range from the same R2 ETag', async () => {
+  const previous = globalThis.caches
+  const store = new Map()
+  const waits = []
+  globalThis.caches = { default: {
+    async match(request) { return store.get(request.url)?.clone() },
+    async put(request, response) { store.set(request.url, new Response(await response.arrayBuffer(), { status: response.status, headers: response.headers })) },
+  } }
+  const context = { waitUntil(promise) { waits.push(promise) } }
+  try {
+    const e = environment()
+    const source = e.ROMS.seed('videos/truncated-cache.mp4', '0123456789')
+    const first = await worker.fetch(req('/videos/truncated-cache.mp4', 'GET', undefined, { Range: 'bytes=0-3' }), e, context)
+    assert.equal(await first.text(), '0123')
+    await Promise.all(waits)
+    const cacheKey = [...store.keys()][0]
+    store.set(cacheKey, new Response('0123456', {
+      status: 200,
+      headers: { 'Content-Length': '10', 'Content-Type': 'video/mp4', ETag: source.httpEtag },
+    }))
+
+    const resumed = await worker.fetch(req('/videos/truncated-cache.mp4', 'GET', undefined, { Range: 'bytes=4-' }), e, context)
+    assert.equal(resumed.status, 206)
+    assert.equal(resumed.headers.get('X-8BitGo-Edge-Cache'), 'HIT')
+    assert.equal(resumed.headers.get('Content-Range'), 'bytes 4-9/10')
+    assert.equal(await resumed.text(), '456789')
+
+    e.ROMS.seed('videos/truncated-cache.mp4', 'abcdefghij')
+    const staleResume = await worker.fetch(req('/videos/truncated-cache.mp4', 'GET', undefined, { Range: 'bytes=4-' }), e, context)
+    await assert.rejects(staleResume.text(), /R2 preview video range did not match cached object/)
+  } finally {
+    if (previous === undefined) delete globalThis.caches
+    else globalThis.caches = previous
+  }
+})
+test('preview cache without a strong ETag is bypassed instead of serving an unrepairable truncated range', async () => {
+  const previous = globalThis.caches
+  const store = new Map()
+  const waits = []
+  globalThis.caches = { default: {
+    async match(request) { return store.get(request.url)?.clone() },
+    async put(request, response) { store.set(request.url, new Response(await response.arrayBuffer(), { status: response.status, headers: response.headers })) },
+  } }
+  const context = { waitUntil(promise) { waits.push(promise) } }
+  try {
+    const e = environment()
+    const source = e.ROMS.seed('videos/no-etag-cache.mp4', '0123456789')
+    const first = await worker.fetch(req('/videos/no-etag-cache.mp4', 'GET', undefined, { Range: 'bytes=0-3' }), e, context)
+    assert.equal(await first.text(), '0123')
+    await Promise.all(waits)
+    const cacheKey = [...store.keys()][0]
+    store.set(cacheKey, new Response('0123456', {
+      status: 200,
+      headers: { 'Content-Length': '10', 'Content-Type': 'video/mp4' },
+    }))
+
+    const repaired = await worker.fetch(req('/videos/no-etag-cache.mp4', 'GET', undefined, { Range: 'bytes=4-' }), e, context)
+    assert.equal(repaired.status, 206)
+    assert.notEqual(repaired.headers.get('X-8BitGo-Edge-Cache'), 'HIT')
+    assert.equal(repaired.headers.get('Content-Range'), 'bytes 4-9/10')
+    assert.equal(await repaired.text(), '456789')
+
+    store.set(cacheKey, new Response('0123456', {
+      status: 200,
+      headers: { 'Content-Length': '10', 'Content-Type': 'video/mp4', ETag: `W/${source.httpEtag}` },
+    }))
+    const weakEtag = await worker.fetch(req('/videos/no-etag-cache.mp4', 'GET', undefined, { Range: 'bytes=4-' }), e, context)
+    assert.equal(weakEtag.status, 206)
+    assert.notEqual(weakEtag.headers.get('X-8BitGo-Edge-Cache'), 'HIT')
+    assert.equal(await weakEtag.text(), '456789')
+  } finally {
+    if (previous === undefined) delete globalThis.caches
+    else globalThis.caches = previous
+  }
+})
 test('oversized preview video Range requests stay streaming and never start a doomed full-object cache fill', async () => {
   const previous = globalThis.caches
   const store = new Map()

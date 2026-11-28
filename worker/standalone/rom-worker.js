@@ -1056,7 +1056,8 @@ function previewVideoRangeKey(request, url, cors) {
 function cacheablePreviewVideo(response) {
   if (response.status !== 200 || !response.body || response.headers.get('Content-Encoding') || response.headers.has('Content-Range')) return false
   const length = Number(response.headers.get('Content-Length'))
-  return Number.isSafeInteger(length) && length > 0 && length <= PREVIEW_VIDEO_CACHE_MAX_BYTES
+  const etag = response.headers.get('ETag')
+  return Number.isSafeInteger(length) && length > 0 && length <= PREVIEW_VIDEO_CACHE_MAX_BYTES && /^"[^"\r\n]+"$/.test(etag || '')
 }
 
 /**
@@ -1066,8 +1067,13 @@ function cacheablePreviewVideo(response) {
  * Worker 内存，首页一屏几个预览视频同时播放就可能撞上 128MB 的隔离内存上限，
  * 把同一隔离里的其它请求一起带崩。现在边读边丢弃前缀、只转发需要的那段，内存只占一个块。
  */
-async function slicedPreviewVideo(hit, rangeHeader) {
-  if (!cacheablePreviewVideo(hit)) { await hit.body?.cancel().catch(() => {}); return null }
+async function slicedPreviewVideo(hit, rangeHeader, rangeRecovery) {
+  if (!cacheablePreviewVideo(hit)) {
+    // Cache API 命中可能是 tee 的一支；await cancel 会等另一支（缓存副本）结束，令请求永久挂住。
+    // 缺少强 ETag 时无法安全续取短读区间，直接回 R2，避免把不同代视频拼在一起。
+    hit.body?.cancel().catch(() => {})
+    return null
+  }
   const size = Number(hit.headers.get('Content-Length'))
   const range = parseRange(rangeHeader, size)
   const headers = new Headers(hit.headers)
@@ -1082,26 +1088,45 @@ async function slicedPreviewVideo(hit, rangeHeader) {
   const end = range.offset + range.length - 1
   headers.set('Content-Range', `bytes ${range.offset}-${end}/${size}`)
   headers.set('Content-Length', String(range.length))
-  return edgeCacheHeader(new Response(knownLength(sliceStream(hit.body, range.offset, range.length), range.length), r2BodyResponseInit(headers, 206)), 'HIT')
+  return edgeCacheHeader(new Response(knownLength(sliceStream(hit.body, range.offset, range.length, rangeRecovery), range.length), r2BodyResponseInit(headers, 206)), 'HIT')
 }
 
-/** 从流里跳过 offset 字节、只放出 length 字节，其余直接取消读取 */
-export function sliceStream(body, offset, length) {
-  const reader = body.getReader()
+/** 从流里跳过 offset 字节、只放出 length 字节；边缘副本短读时续读同一 ETag 的 R2 区间。 */
+export function sliceStream(body, offset, length, rangeRecovery) {
+  let reader = body.getReader()
   let skipped = 0
   let sent = 0
+  let readingRecoveredRange = false
+  let recoveryUsed = false
   const finish = (controller) => {
     controller.close()
     reader.cancel().catch(() => {})
+  }
+  const recover = async () => {
+    if (recoveryUsed || typeof rangeRecovery !== 'function') throw new Error('cached preview video range is incomplete')
+    recoveryUsed = true
+    await reader.cancel().catch(() => {})
+    const remainder = await rangeRecovery(offset + sent, length - sent)
+    reader = remainder.getReader()
+    readingRecoveredRange = true
   }
   return new ReadableStream({
     async pull(controller) {
       while (true) {
         if (sent >= length) return finish(controller)
-        const { done, value } = await reader.read()
-        if (done) return controller.error(new Error('cached preview video is shorter than declared'))
+        let part
+        try { part = await reader.read() }
+        catch (error) {
+          if (!recoveryUsed && rangeRecovery) { await recover(); continue }
+          return controller.error(error)
+        }
+        const { done, value } = part
+        if (done) {
+          if (!recoveryUsed && rangeRecovery) { await recover(); continue }
+          return controller.error(new Error('cached preview video is shorter than declared'))
+        }
         let chunk = value
-        if (skipped < offset) {
+        if (!readingRecoveredRange && skipped < offset) {
           const need = offset - skipped
           if (chunk.byteLength <= need) { skipped += chunk.byteLength; continue }
           chunk = chunk.subarray(need)
@@ -1465,6 +1490,26 @@ function integrityManifestHeader(request) {
   } catch {
     throw new HttpError(400, '上传的 ROM 完整性清单无法解析', 'invalid_integrity_manifest')
   }
+}
+
+/** 缓存正文中途断开后只续取缺失尾段，且以缓存 ETag 锁定版本，防止拼接新旧视频。 */
+async function recoverPreviewVideoRange(url, env, cors, etag, total, offset, length) {
+  if (!etag || !Number.isSafeInteger(offset) || !Number.isSafeInteger(length) || length <= 0) {
+    throw new Error('cached preview video cannot be safely resumed')
+  }
+  const end = offset + length - 1
+  const headers = new Headers({ Range: `bytes=${offset}-${end}`, 'If-Match': etag })
+  const response = await handle(new Request(url.toString(), { method: 'GET', headers }), env, url, cors)
+  const contentRange = response.headers.get('Content-Range') || ''
+  const expectedRange = `bytes ${offset}-${end}/${total}`
+  const valid = response.status === 206 && contentRange === expectedRange &&
+    response.headers.get('Content-Length') === String(length) && response.headers.get('ETag') === etag &&
+    !response.headers.has('Content-Encoding') && Boolean(response.body)
+  if (!valid) {
+    await response.body?.cancel().catch(() => {})
+    throw new Error('R2 preview video range did not match cached object')
+  }
+  return response.body
 }
 /**
  * 光盘核心里有同步 XHR，调用页来不及再用 WebCrypto 验证后才交给核心。
@@ -2203,7 +2248,8 @@ export default {
     if (videoCache) {
       try {
         const hit = await videoCache.match(videoRangeKey)
-        const sliced = hit && await slicedPreviewVideo(hit, request.headers.get('Range'))
+        const sliced = hit && await slicedPreviewVideo(hit, request.headers.get('Range'), (offset, length) =>
+          recoverPreviewVideoRange(url, env, cors, hit.headers.get('ETag'), Number(hit.headers.get('Content-Length')), offset, length))
         if (sliced) return ['GET', 'HEAD', 'PUT'].includes(request.method) ? responseTiming(sliced, startedAt) : sliced
       } catch (error) {
         console.warn('[video-cache] edge match failed', error instanceof Error ? error.message : String(error))
