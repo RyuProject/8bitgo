@@ -281,8 +281,8 @@ function CoverVideo({ src: primarySrc, fallbackSrc, poster, fallbackPoster, post
           aria-hidden
           loading={priority ? 'eager' : 'lazy'}
           fetchPriority={priority ? 'high' : 'auto'}
-          // 下载优先级负责抢到图片；异步解码避免首屏 poster 占住绘制主线程。
-          decoding="async"
+          // LCP poster 很小，先同步解码可避免图片已下载却等异步解码排队才绘制；普通卡片仍异步解码。
+          decoding={priority ? 'sync' : 'async'}
           onError={(event) => {
             reportCoverLoadFailure(event.currentTarget.currentSrc || event.currentTarget.src)
             if (poster && fallbackPoster && poster !== fallbackPoster && posterSrc === poster) setFailedPoster(poster)
@@ -487,8 +487,8 @@ export function GameCover({
             // 等于让浏览器先跳过它、发现完别的资源再回头下，LCP 反而更慢
             loading={priority || eager ? 'eager' : 'lazy'}
             fetchPriority={priority ? 'high' : 'auto'}
-            // 下载优先级负责抢到图片；异步解码避免首屏封面占住绘制主线程。
-            decoding="async"
+            // PSI 的 LCP 细分显示首屏图片主要耗在元素渲染延迟；小尺寸优先图同步解码，普通封面仍不阻塞绘制。
+            decoding={priority ? 'sync' : 'async'}
             onLoad={onImageLoad}
             // 变换图失败先退回源图；源图也失败时再显示程序化渐变背景
             onError={(event) => {
