@@ -1133,7 +1133,9 @@ function fillPreviewVideo(edgeCache, key, env, cors, context, expectedSize, expe
   previewVideoFills.add(key.url)
   context.waitUntil((async () => {
     try {
-      const full = await handle(key, env, new URL(key.url), cors)
+      // If-Match 把 Range 响应和整段回填锁到同一对象版本；并发替换时在读正文前返回 412。
+      const fillRequest = new Request(key.url, { method: 'GET', ...(expectedEtag ? { headers: { 'If-Match': expectedEtag } } : {}) })
+      const full = await handle(fillRequest, env, new URL(key.url), cors)
       const sameObject = Number(full.headers.get('Content-Length')) === expectedSize &&
         (!expectedEtag || full.headers.get('ETag') === expectedEtag)
       if (cacheablePreviewVideo(full) && sameObject) await edgeCache.put(key, full)

@@ -848,6 +848,38 @@ test('oversized preview video Range requests stay streaming and never start a do
     else globalThis.caches = previous
   }
 })
+test('preview video cache fill is ETag-pinned and skips a replacement before reading its body', async () => {
+  const previous = globalThis.caches
+  const store = new Map()
+  const waits = []
+  globalThis.caches = { default: {
+    async match(request) { return store.get(request.url)?.clone() },
+    async put(request, response) { store.set(request.url, response) },
+  } }
+  const context = { waitUntil(promise) { waits.push(promise) } }
+  try {
+    const e = environment()
+    e.ROMS.seed('videos/replaced.mp4', '0123456789')
+    const originalHead = e.ROMS.head.bind(e.ROMS)
+    let headCalls = 0
+    e.ROMS.head = async (key) => {
+      headCalls++
+      if (headCalls === 2) e.ROMS.seed(key, new Uint8Array(32 * 1024 * 1024 + 1))
+      return originalHead(key)
+    }
+
+    const first = await worker.fetch(req('/videos/replaced.mp4', 'GET', undefined, { Range: 'bytes=0-3' }), e, context)
+    assert.equal(first.status, 206)
+    assert.equal(await first.text(), '0123')
+    await Promise.all(waits)
+    assert.equal(headCalls, 2, 'the second metadata check belongs to the guarded cache fill')
+    assert.equal(count(e.ROMS, 'get'), 1, 'If-Match must reject the replacement before a full-object GET')
+    assert.equal(store.size, 0)
+  } finally {
+    if (previous === undefined) delete globalThis.caches
+    else globalThis.caches = previous
+  }
+})
 test('preview video requests with conditional headers bypass the slicing cache', async () => {
   const previous = globalThis.caches
   let calls = 0
