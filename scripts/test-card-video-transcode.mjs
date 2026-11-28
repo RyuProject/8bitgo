@@ -18,6 +18,17 @@ async function withFakeBrowser(options, run) {
       this.videoWidth = isProbe ? state.outputWidth ?? Math.floor(sourceWidth * scale / 2) * 2 : sourceWidth
       this.videoHeight = isProbe ? state.outputHeight ?? Math.floor(sourceHeight * scale / 2) * 2 : sourceHeight
       this.duration = isProbe ? state.outputDuration ?? state.duration ?? 4 : state.duration ?? 4
+      let currentTime = 0
+      Object.defineProperty(this, 'currentTime', {
+        get: () => currentTime,
+        set: (value) => {
+          currentTime = value
+          if (isProbe) queueMicrotask(() => {
+            this.readyState = state.outputTailUndecodable ? 1 : 2
+            this.dispatchEvent(new Event('seeked'))
+          })
+        },
+      })
       this.currentTime = 0
       this.readyState = 2
       this.ended = false
@@ -234,6 +245,15 @@ test('编码时长有一个可接受的小误差时仍使用压缩版', async ()
     const result = await optimizeCardVideo(source)
     assert.equal(result.transcoded, true)
     assert.equal(result.outputSize, 200_000)
+  })
+})
+
+test('容器时长正常但末尾无法解码时保留浏览器可播放原片', async () => {
+  await withFakeBrowser({ outputTailUndecodable: true, outputSize: 200_000 }, async () => {
+    const source = new File([new Uint8Array(500_000)], 'game.mp4', { type: 'video/mp4' })
+    const result = await optimizeCardVideo(source)
+    assert.equal(result.blob, source)
+    assert.equal(result.keptOriginalBecause, 'transcode-invalid')
   })
 })
 

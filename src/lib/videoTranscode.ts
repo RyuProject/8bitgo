@@ -113,14 +113,43 @@ function waitForVideoFrame(video: HTMLVideoElement): Promise<void> {
   })
 }
 
+/** 元数据完整不代表文件尾部可解码；定位到末段，避免把被截断的容器当作成功转码。 */
+function waitForSeekedFrame(video: HTMLVideoElement, time: number): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const timeout = window.setTimeout(() => finish(new Error('读取转码视频末帧超时')), 10_000)
+    const finish = (error?: Error) => {
+      window.clearTimeout(timeout)
+      video.removeEventListener('seeked', onSeeked)
+      video.removeEventListener('error', onError)
+      if (error) reject(error)
+      else resolve()
+    }
+    const onSeeked = () => {
+      if (video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) {
+        finish(new Error('转码视频末帧无法解码'))
+        return
+      }
+      finish()
+    }
+    const onError = () => finish(new Error('转码视频末帧无法解码'))
+    video.addEventListener('seeked', onSeeked, { once: true })
+    video.addEventListener('error', onError, { once: true })
+    try { video.currentTime = time } catch { finish(new Error('转码视频末帧无法定位')) }
+  })
+}
+
 /** 某些嵌入式浏览器会返回非空但时间轴损坏的录制结果，上传前必须核对容器元数据。 */
 async function inspectRecordedVideo(blob: Blob): Promise<{ width: number; height: number; duration: number }> {
   const url = URL.createObjectURL(blob)
   let probe: HTMLVideoElement | null = null
   try {
     probe = document.createElement('video')
-    probe.preload = 'metadata'
+    probe.preload = 'auto'
     await loadVideo(probe, url, 10_000)
+    if (Number.isFinite(probe.duration) && probe.duration > 0) {
+      const tailWindow = Math.min(0.1, probe.duration * 0.1)
+      await waitForSeekedFrame(probe, Math.max(0, probe.duration - tailWindow))
+    }
     return { width: probe.videoWidth, height: probe.videoHeight, duration: probe.duration }
   } finally {
     try {
