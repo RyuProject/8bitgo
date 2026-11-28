@@ -14,7 +14,7 @@
 | 前端 | Vite + React 19 + TypeScript，带 SSR（`vite.config.server.ts` → `dist/server`） |
 | 后端 | `server/`，Express + MySQL，和前端**同源**（一个进程同时提供 `/api` 和静态资源） |
 | 存储 | Cloudflare R2 + Worker（`worker/`），普通公开读取走 `assets.8bitgo.com`，站内明文 ROM 优选 `rom.8bitgo.com`，开放平台授权下载走 `download.8bitgo.com` |
-| 部署 | SSH：`ssh root@38.76.186.225`；发布执行 `cd /var/www/8bitgo && ./deploy/redeploy.sh`，前面挂 Cloudflare（部署形态见 §2.30） |
+| 部署 | SSH：`ssh root@38.76.186.225`；发布执行 `cd /var/www/8bitgo && BRANCH=main ./deploy/redeploy.sh`，前面挂 Cloudflare（部署形态见 §2.30） |
 | 模拟器 | EmulatorJS（主机/掌机/街机）、Ruffle（Flash）、js-dos、jsnes、webretro、FreeJ2ME、Play!（PS2） |
 | 登录 | 邮箱验证码（**Resend** 发信）/ 密码 / Google，JWT 30 天，见 §2.13–2.14 |
 
@@ -3499,7 +3499,7 @@ ROM 存储和其它站级入口全部是管理员权限。后台列表统一带 
 
 - **本机 SSH 登录生产机**：使用 `ssh root@38.76.186.225`（22 端口）。省略 `root@` 会套用本机用户名，
   生产机不会接受该账号的密钥。2026-11-28 复核 root 登录成功，远端主机名为 `ecskbvbd`；不要把私钥、密码或 token 写进仓库。
-- **人工发布入口**：登录后执行 `cd /var/www/8bitgo && ./deploy/redeploy.sh`。该脚本负责备份、拉取当前分支、构建、健康检查和失败回滚；
+- **人工发布入口**：登录后执行 `cd /var/www/8bitgo && BRANCH=main ./deploy/redeploy.sh`。该脚本负责备份、拉取指定分支、构建、健康检查和失败回滚；生产常规发布显式使用 `BRANCH=main`，避免其他发布会话把服务器切到临时分支后误发布临时分支。确需发布其他分支时，再明确设置相应 `BRANCH`。
   不要用简化的 `git pull && npm install && npm run build && systemctl restart 8bitgo` 替代它。
 
 - **进程守护是 systemd `8bitgo.service`，不是 pm2**（§1 那行 pm2 是历史遗留，已改）。
