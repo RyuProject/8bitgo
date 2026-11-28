@@ -186,6 +186,7 @@ check('Clarity 授权横幅进入 SSR 首屏，已选择过的访客首次绘制
   const css = read('src/index.css')
   assert.match(component, /const \[open, setOpen\] = useState\(true\)/, '横幅必须和 SSR 首帧一起渲染')
   assert.match(component, /clarity-consent-banner fixed/, '横幅应保持固定定位，不推移页面内容')
+  assert.match(css, /@supports \(bottom: calc\(100dvh - 100svh \+ 0\.75rem\)\)[\s\S]*?\.clarity-consent-banner\s*\{\s*bottom: calc\(100dvh - 100svh \+ 0\.75rem\)/, '动态浏览器工具栏变化不能推动固定授权横幅')
   assert.match(component, /clarity-consent-banner[^\n]+bg-surface p-4/, 'LCP 横幅应使用不透明底色减少首屏合成')
   assert.doesNotMatch(component, /backdrop-blur/, 'LCP 横幅不能在首屏用 backdrop-filter 采样背景')
   assert.match(html, /localStorage\.getItem\('8bit\.clarity\.consent\.v1'\)/, '首绘脚本必须读取原有本地授权键')
