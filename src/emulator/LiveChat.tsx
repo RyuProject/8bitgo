@@ -510,7 +510,10 @@ export function LiveChatBar({
             )}
             {live && <PageLiveButton t={live} liveNowLabel={tt.liveNow} />}
             {match && (
-              <PageToggleButton t={match} icon={<img src={netplayIcon} alt="" width={13} height={12} draggable={false} />} />
+              <PageToggleButton
+                t={match}
+                icon={<img src={netplayIcon} alt="" width={13} height={12} draggable={false} className="block h-3 w-[13px] shrink-0" />}
+              />
             )}
             {coop && <PageToggleButton t={coop} icon={<span aria-hidden>👥</span>} />}
           </div>
