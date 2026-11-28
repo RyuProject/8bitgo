@@ -161,8 +161,8 @@ export function LatestSection({ games }: { games: Game[] }) {
       <SectionHeader title={t.sections.latestTitle} subtitle={t.sections.latestSubtitle} icon="✨" moreTo="/games?sort=newest" />
       <HScroll itemClassName="w-64 sm:w-72">
         {games.map((g, i) => (
-          // PSI 实测手机会把最新栏首张横卡选作 LCP；只提升这张，其余封面仍靠近视口再挂载。
-          <GameCardWide key={g.slug} game={g} isNew={i < 3} priority={i === 0} deferCover={i !== 0} />
+          // 手机实测此栏首张封面在首屏下方约 770px；不预取它，避免与真正首屏图争高优先级带宽。
+          <GameCardWide key={g.slug} game={g} isNew={i < 3} deferCover />
         ))}
       </HScroll>
     </section>

@@ -16,8 +16,6 @@ interface Props {
   className?: string
   /** 显示「新」角标 */
   isNew?: boolean
-  /** 首屏 LCP 候选；首页只给第一张封面。 */
-  priority?: boolean
   /** 首页长列表的封面靠近视口时才挂载，避免原生 lazy 提前下载几屏后的资源。 */
   deferCover?: boolean
 }
@@ -28,7 +26,7 @@ interface Props {
  * 封面上不叠播放按钮：视频只在鼠标悬停卡片时加载播放，动起来的画面本身已经足够
  * 说明「这里有视频」，中间压一个圆钮只会挡住画面中心。
  */
-export function GameCardWide({ game, className, isNew, priority, deferCover }: Props) {
+export function GameCardWide({ game, className, isNew, deferCover }: Props) {
   const [previewActive, setPreviewActive] = useState(false)
   const lang = useLang()
   const t = useT()
@@ -59,7 +57,6 @@ export function GameCardWide({ game, className, isNew, priority, deferCover }: P
           iconSize="md"
           videoMode="hover"
           videoPreviewActive={previewActive ? true : undefined}
-          priority={priority}
           deferMedia={deferCover}
           // 首页横卡宽度固定为 256/288px，避免把 100vw 误当成图片展示宽度。
           sizes="(min-width: 640px) 288px, 256px"

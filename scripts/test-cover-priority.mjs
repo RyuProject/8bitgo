@@ -49,8 +49,8 @@ assert.match(
 )
 assert.match(
   read('src/components/home/sections.tsx'),
-  /GameCardWide key=\{g\.slug\} game=\{g\} isNew=\{i < 3\} priority=\{i === 0\} deferCover=\{i !== 0\}/,
-  '首页宽卡片只提升首张可见封面的优先级，并延后其余媒体',
+  /GameCardWide key=\{g\.slug\} game=\{g\} isNew=\{i < 3\} deferCover \/>/,
+  '首页最新栏目低于首屏，所有横卡封面都等接近视口再挂载',
 )
 assert.match(collectionCard, /priority=\{priority && i === 0\}/)
 assert.match(collectionCard, /eager=\{\(eager && !incoming\) \|\| swapped\}/)
