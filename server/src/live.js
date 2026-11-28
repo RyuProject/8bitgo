@@ -146,16 +146,10 @@ function takeOpenToken(socket) {
 /** P2P 单场上限；SRS 使用独立上限，但仍需考虑每位观众的协作 DataChannel。 */
 const MAX_VIEWERS = envNumberOrZero('LIVE_MAX_VIEWERS', 12, { max: 100 })
 /** SRS 把一路上行扇出给观众；上限仍保守设置，避免观众数反过来压垮信令和协作通道。 */
-const configuredSrsViewers = Number(process.env.LIVE_SRS_MAX_VIEWERS || 100)
-const MAX_SRS_VIEWERS = Number.isSafeInteger(configuredSrsViewers) && configuredSrsViewers > 0
-  ? Math.min(configuredSrsViewers, 500)
-  : 100
-/** 单房上限挡不住多房间同时挤满；全局观众预算用来保护 SRS 出口带宽与会话数。 */
-const configuredSrsTotalViewers = Number(process.env.LIVE_SRS_MAX_TOTAL_VIEWERS || 50)
-const MAX_SRS_TOTAL_VIEWERS = Number.isSafeInteger(configuredSrsTotalViewers) && configuredSrsTotalViewers > 0
-  // SRS 的 max_connections=1000 还要容纳每间活跃房的一条发布连接，故应用层总观众最多 400。
-  ? Math.min(configuredSrsTotalViewers, 400)
-  : 50
+const MAX_SRS_VIEWERS = envNumber('LIVE_SRS_MAX_VIEWERS', 100, { max: 500 })
+/** 单房上限挡不住多房间同时挤满；全局观众预算用来保护 SRS 出口带宽与会话数。
+ * SRS 的 max_connections=1000 还要容纳每间活跃房的一条发布连接，故应用层总观众最多 400。 */
+const MAX_SRS_TOTAL_VIEWERS = envNumber('LIVE_SRS_MAX_TOTAL_VIEWERS', 50, { max: 400 })
 /**
  * 主播断线后房间保留多久。socket.io 判掉线本身要 pingInterval + pingTimeout（约 30 秒），
  * 这个数是在那之后再等的。太长会让大厅挂着一堆「主播不在」的房间，太短又护不住一次 4G 切换。

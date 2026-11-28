@@ -281,7 +281,7 @@ assert.equal(isolatedEmbedFor('diablo'), undefined, 'Diablo 不需要 COOP/COEP�
   const response = () => new Response(new Uint8Array(1024), { status: 206 })
   const fetchImpl = async (url, init) => {
     if (new URL(url).hostname.startsWith('primary-')) {
-      // 主源始终等取消信号；这样每组只缓存已完成的备用源样本，容量边界不受计时器调度影响。
+      // 主源始终等选路器取消，不用 100ms 定时模拟慢路；避免调度暂停把两个样本都写进测速缓存并污染容量边界。
       return await new Promise((_, reject) => {
         const abort = () => reject(new Error('aborted'))
         if (init.signal.aborted) abort()

@@ -63,10 +63,11 @@ const SERIAL = new Set([
   'test:r2-upload-client', // 异步指标发送与并发闸门对事件循环时序敏感，并行负载会扰动顺序断言
   'test:ppsspp', // 多个 Worker / Wasm 回归在并行读盘时会超过单项时限
   'test:ruffle-runtime', // 大型压缩 SWF 的流式扫描受并行 CPU 争用影响
-  'test:capture-worker', // 首帧种子依赖短时 ReadableStream 调度，避免并行负载制造假失败
-  'test:psx-lowmem', // 解压并校验多份大型核心归档，和 CS 包同时读盘会触发单项超时
+  'server:test:ipx', // WebSocket close 回调负责回收房间；并行拥塞可能超过固定等待窗口
+  'test:rompack', // AES-GCM 并发解包回归使用真实计时器；并行压缩任务会放大调度抖动并打乱故障先后
   'test:rom-probe', // 用真实计时器比较线路速度；并行 CPU 负载会把快慢响应挤进同一轮事件循环
   'test:rom-route-health', // 线路对冲有真实毫秒上限；并行 CPU 负载会把模拟线路延迟放大成假失败
+  'test:cover-cdn', // 通过真实定时器模拟两条线路的响应先后；并行 CPU 负载会让快慢计时落到同一轮
 ])
 
 /** 只在特定平台能跑的 */

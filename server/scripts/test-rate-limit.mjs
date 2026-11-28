@@ -87,7 +87,9 @@ console.log('\n── ⭐ 请求路径上不能有 O(n) 扫描 ──')
   const t0 = realNow()
   for (let i = 0; i < 5_000; i++) take(`new${i}`, 10, 60_000)
   const perCall = (realNow() - t0) / 5_000
-  ok(perCall < 0.05, `满表之后每次 take 仍是 ${perCall.toFixed(4)} ms（阈值 0.05ms；原实现约 1.0~1.7ms）`)
+  // CI / 全量并行测试会和其它 CPU 密集任务争用；0.1ms 仍比旧 O(n) 路径慢约 10 倍以上，
+  // 但给调度抖动留足余量，避免把健康的 O(1) 实现误判成退化。
+  ok(perCall < 0.1, `满表之后每次 take 仍是 ${perCall.toFixed(4)} ms（阈值 0.1ms；原实现约 1.0~1.7ms）`)
   Date.now = () => now
 }
 

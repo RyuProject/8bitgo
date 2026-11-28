@@ -17,6 +17,8 @@ import { clientIpFrom, isPrivateIp } from './presence.js'
 
 const IPX_PORT = 1900
 const IPX_PATH = '/ipx/'
+/** 让手机切网或睡眠留下的半开 WebSocket 有界释放房间与每 IP 名额。 */
+const HEARTBEAT_INTERVAL_MS = 30_000
 /** IPX 头固定 30 字节：校验和(2) 长度(2) 传输控制(1) 类型(1) + 目标(12) + 源(12) */
 const HEADER_SIZE = 30
 
@@ -178,7 +180,7 @@ function totalConnections() {
   return n
 }
 
-export function attachIpxToServer(httpServer, { publicHost = 'ipx', allowedOrigins = ['*'] } = {}) {
+export function attachIpxToServer(httpServer, { publicHost = 'ipx', allowedOrigins = ['*'], heartbeatMs = HEARTBEAT_INTERVAL_MS } = {}) {
   const wss = new WebSocketServer({ noServer: true, handleProtocols, maxPayload: MAX_PAYLOAD })
   wss.on('error', (e) => console.warn('[ipx] server error:', e.message))
 
@@ -194,13 +196,13 @@ export function attachIpxToServer(httpServer, { publicHost = 'ipx', allowedOrigi
     }
   })
 
-  wire(wss, `${publicHost}:${IPX_PORT}`)
+  wire(wss, `${publicHost}:${IPX_PORT}`, heartbeatMs)
   console.log(`[ipx] DOS 联机中继已启用（与主站同端口）：/ipx/<房间名>`)
   return wss
 }
 
 /** 独立端口模式：不打补丁、用原版 js-dos 时走这条 */
-export function attachIpx({ port = IPX_PORT, host = '127.0.0.1', allowedOrigins = ['*'] } = {}) {
+export function attachIpx({ port = IPX_PORT, host = '127.0.0.1', allowedOrigins = ['*'], heartbeatMs = HEARTBEAT_INTERVAL_MS } = {}) {
   const wss = new WebSocketServer({
     port,
     handleProtocols,
@@ -208,12 +210,29 @@ export function attachIpx({ port = IPX_PORT, host = '127.0.0.1', allowedOrigins 
     verifyClient: ({ req }, done) => done(originAllowed(req, allowedOrigins), 403, 'origin denied'),
   })
   wss.on('error', (e) => console.warn('[ipx] server error:', e.message))
-  wire(wss, `${host}:${port}`)
+  wire(wss, `${host}:${port}`, heartbeatMs)
   console.log(`[ipx] DOS 联机中继已启用：ws://…:${port}${IPX_PATH}<房间名>`)
   return wss
 }
 
-function wire(wss, serverAddress) {
+function wire(wss, serverAddress, heartbeatMs) {
+  const heartbeat = setInterval(() => {
+    for (const clients of rooms.values()) {
+      for (const peer of clients.values()) {
+        if (peer.readyState !== peer.OPEN) continue
+        if (peer.__8bgAlive === false) {
+          // 不回应上一轮 ping 的连接多半已断网；只终止它，房间其余玩家继续通信。
+          peer.terminate()
+          continue
+        }
+        peer.__8bgAlive = false
+        try { peer.ping() } catch { peer.terminate() }
+      }
+    }
+  }, Math.max(1, Number(heartbeatMs) || HEARTBEAT_INTERVAL_MS))
+  heartbeat.unref?.()
+  wss.once('close', () => clearInterval(heartbeat))
+
   wss.on('connection', (ws, req) => {
     const parts = (req.url || '').split('/')
     // 路径必须是 /ipx/<room>
@@ -241,6 +260,8 @@ function wire(wss, serverAddress) {
     clients.get(address)?.close()
     clients.set(address, ws)
     if (ip) perIp.set(ip, (perIp.get(ip) || 0) + 1)
+    ws.__8bgAlive = true
+    ws.on('pong', () => { ws.__8bgAlive = true })
     ws.on('error', (e) => console.warn('[ipx] socket error:', e.message))
 
     ws.on('message', (data) => {

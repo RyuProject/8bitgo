@@ -154,7 +154,7 @@ const service = createNdsWfcService({ enabled: true, udpSocketFactory: () => {
 }, dnsResolver: async (host, name) => {
   resolverCalls.push(`${host}|${name}`)
   return name.startsWith('natneg') ? ['95.217.77.152'] : ['95.217.77.151']
-} })
+}, maxSessionBytesPerSecond: 64 * 1024 })
 app.use('/api/nds-wfc', service.router)
 const server = createServer(app)
 service.attach(server)
@@ -367,6 +367,66 @@ try {
     deniedSocket.once('error', () => resolve(0))
   })
   assert.equal(status, 403)
+
+  // 多条客体 socket 共享同一个会话预算；不能把单条连接的 1 MiB/s 上限乘成 48 倍。
+  const budgetClientA = await openSocket(28000, 'c'.repeat(16))
+  const budgetClientB = await openSocket(28001, 'd'.repeat(16))
+  const budgetUdpA = udpSockets.at(-2)
+  const budgetUdpB = udpSockets.at(-1)
+  const forwardedBefore = budgetUdpB.sent.length
+  budgetClientA.send(Buffer.alloc(48 * 1024, 0x11))
+  for (let i = 0; i < 50 && budgetUdpA.sent.length === 0; i++) await new Promise((resolve) => setTimeout(resolve, 2))
+  assert.equal(budgetUdpA.sent[0]?.message.length, 48 * 1024)
+  const clientRateLimited = new Promise((resolve) => budgetClientB.once('close', resolve))
+  budgetClientB.send(Buffer.alloc(24 * 1024, 0x22))
+  await clientRateLimited
+  assert.equal(budgetUdpB.sent.length, forwardedBefore, '超出会话上行预算的第二条 socket 不能把数据送给上游')
+  assert.equal(budgetClientA.readyState, WebSocket.OPEN, '超限只关闭触发超限的 socket，不踢掉同局其它连接')
+  budgetClientA.close()
+  await new Promise((resolve) => budgetClientA.once('close', resolve))
+
+  const budgetServerA = await openSocket(28002, 'e'.repeat(16))
+  const budgetServerB = await openSocket(28003, 'f'.repeat(16))
+  const budgetServerUdpA = udpSockets.at(-2)
+  const budgetServerUdpB = udpSockets.at(-1)
+  const firstServerReply = new Promise((resolve) => budgetServerA.once('message', resolve))
+  budgetServerUdpA.emit('message', Buffer.alloc(48 * 1024, 0x33), { address: '95.217.77.151', port: 28002 })
+  assert.equal(Buffer.from(await firstServerReply).length, 48 * 1024)
+  const serverRateLimited = new Promise((resolve) => budgetServerB.once('close', resolve))
+  budgetServerUdpB.emit('message', Buffer.alloc(24 * 1024, 0x44), { address: '95.217.77.151', port: 28003 })
+  await serverRateLimited
+  assert.equal(budgetServerA.readyState, WebSocket.OPEN, '超限的下行 socket 关闭不能影响同局其它连接')
+  budgetServerA.close()
+  await new Promise((resolve) => budgetServerA.once('close', resolve))
+
+  // TCP 回包也必须和 UDP DNS 共用下行预算；否则多条 NAS / GP socket 仍可绕过会话上限。
+  const tcpBudgetSessionResponse = await fetch(`${base}/api/nds-wfc/session`, {
+    method: 'POST', headers: { Origin: base, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ gameSlug: 'call-of-duty-world-at-war', clientId: '9'.repeat(32) }),
+  })
+  assert.equal(tcpBudgetSessionResponse.status, 200)
+  const tcpBudgetSession = await tcpBudgetSessionResponse.json()
+  const tcpBudgetUrl = `${base.replace('http:', 'ws:')}${tcpBudgetSession.path}${tcpBudgetSession.token}/tcp/95.217.77.151/29900`
+  const openTcpBudgetSocket = async () => {
+    const ws = new WebSocket(tcpBudgetUrl, { headers: { Origin: base } })
+    await new Promise((resolve, reject) => { ws.once('open', resolve); ws.once('error', reject) })
+    return ws
+  }
+  const tcpBudgetA = await openTcpBudgetSocket()
+  const tcpBudgetB = await openTcpBudgetSocket()
+  const tcpBudgetUpstreamA = tcpSockets.at(-2)
+  const tcpBudgetUpstreamB = tcpSockets.at(-1)
+  tcpBudgetUpstreamA.emit('connect')
+  tcpBudgetUpstreamB.emit('connect')
+  const firstTcpReply = new Promise((resolve) => tcpBudgetA.once('message', resolve))
+  tcpBudgetUpstreamA.emit('data', Buffer.alloc(48 * 1024, 0x55))
+  assert.equal(Buffer.from(await firstTcpReply).length, 48 * 1024)
+  const tcpRateLimited = new Promise((resolve) => tcpBudgetB.once('close', resolve))
+  tcpBudgetUpstreamB.emit('data', Buffer.alloc(24 * 1024, 0x66))
+  await tcpRateLimited
+  assert.equal(tcpBudgetA.readyState, WebSocket.OPEN, 'TCP 超限只关闭触发超限的 socket')
+  tcpBudgetA.close()
+  await new Promise((resolve) => tcpBudgetA.once('close', resolve))
 } catch (error) {
   // 升级后的 WebSocket 不归 http.Server 管，server.close 会一直等；失败时先把原因打印出来再退出。
   console.error(error)
