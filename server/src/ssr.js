@@ -13,7 +13,7 @@ import { loadForRoute } from './content.js'
 import { CACHE } from './cache.js'
 import { HTML_CACHE_TAG, edgePurgeEnabled } from './edge-purge.js'
 import { earlyHintLinks, promoteSsrStylesheet, retargetCoverHints } from './early-hints.js'
-import { localePreloadTag } from './locale-preload.js'
+import { homePagePreloadTag, localePreloadTag } from './locale-preload.js'
 import { coverBaseUrl, publicSiteUrl } from './site-urls.js'
 import { requestHostname } from './url-normalize.js'
 import { tvRenderPath } from '../../shared/tv-host.js'
@@ -292,9 +292,12 @@ export async function renderPage(req, res, next) {
     const { html, head, lang, notFound, coverBase } = await render({ url, data, tvHost, cnSite, coverHint })
 
     const templatePage = retargetCoverHints(getTemplate(), originOf(coverBaseUrl()), originOf(coverBase))
-    const localePreload = localePreloadTag(templatePage, lang, CLIENT_DIR)
-    let page = localePreload
-      ? injectOnce(templatePage, SSR_HEAD_MARKER, `${localePreload}\n${SSR_HEAD_MARKER}`)
+    const headPreloads = [
+      localePreloadTag(templatePage, lang, CLIENT_DIR),
+      homePagePreloadTag(templatePage, data?.route === 'home' && !tvHost, CLIENT_DIR),
+    ].filter(Boolean).join('\n')
+    let page = headPreloads
+      ? injectOnce(templatePage, SSR_HEAD_MARKER, `${headPreloads}\n${SSR_HEAD_MARKER}`)
       : templatePage
     // 8bitgo.com 上的大陆访客：JS / CSS / 字体也从 EdgeOne 取（cn-edge.js）；大陆入口本身已经同源。
     // 带 __assets=origin 的是兜底页在 EdgeOne 取不下来 chunk 后的重新载入：这次整页留在主站（shared/cover-cdn-hint.js）
