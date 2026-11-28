@@ -206,6 +206,7 @@
     "test:edge-route": "node scripts/test-edge-route.mjs",
     "test:vite-static-exclusions": "node scripts/test-vite-static-exclusions.mjs",
     "test:video-tuning": "node --experimental-strip-types --import ./scripts/helpers/ts-register.mjs scripts/test-video-tuning.mjs",
+    "test:card-video-transcode": "node --experimental-strip-types --import ./scripts/helpers/ts-register.mjs scripts/test-card-video-transcode.mjs",
     "test:chunked-fetch": "node --experimental-strip-types --import ./scripts/helpers/ts-register.mjs scripts/test-chunked-fetch.mjs",
     "test:download-resume-quota": "node --experimental-strip-types --import ./scripts/helpers/ts-register.mjs scripts/test-download-resume-quota.mjs",
     "test:remote-disc": "node --experimental-strip-types --import ./scripts/helpers/ts-register.mjs scripts/test-remote-disc.mjs",
