@@ -121,6 +121,27 @@ test('HTML base injection drops stale length/encoding/validators and keeps isola
   for(const h of ['Content-Length','Content-Encoding','ETag','X-Frame-Options'])assert.equal(r.headers.get(h),null)
   assert.equal(r.headers.get('Cross-Origin-Opener-Policy'),'same-origin');assert.equal(r.headers.get('Cross-Origin-Embedder-Policy'),'require-corp')
 })
+test('HTML root-relative media URLs stay under the same-origin Worker prefix',async()=>{
+  const e=env();e.ASSETS.fetch=async()=>new Response('<head></head><video src="/intro.mp4"></video><script src="//cdn.test/app.js"></script><style>.wasted{background-image:url(https://cdn.dos.zone/vcsky/wasted.png)}</style>',{headers:{'Content-Type':'text/html'}})
+  const html=await(await worker.fetch(req('/embed/vc/'),e)).text()
+  assert(html.includes('src="/embed/vc/intro.mp4"'))
+  assert(html.includes('src="//cdn.test/app.js"'),'协议相对外链不应被改写')
+  assert(html.includes('url(/embed/vc/vcsky/wasted.png)'),'游戏 CDN 静态资源也必须经过同源代理')
+})
+test('game loader proxy paths follow BASE_PATH and invalidate transformed validators',async()=>{
+  const e=env();e.ASSETS.fetch=async request=>{
+    assert.equal(new URL(request.url).pathname,'/game.js')
+    assert.equal(request.headers.get('Accept-Encoding'),null,'改写前请求未压缩脚本，避免把压缩字节当文本')
+    assert.equal(request.headers.get('If-None-Match'),null)
+    return new Response('const a="/vcsky/"; const b=\'/vcbr/\'; const c="https://cdn.dos.zone/vcsky/"',{headers:{'Content-Type':'application/javascript','Content-Length':'77','ETag':'"old"','Content-Encoding':'gzip'}})
+  }
+  const r=await worker.fetch(req('/embed/vc/game.js'),e);const script=await r.text()
+  assert(script.includes('"/embed/vc/vcsky/"'))
+  assert(script.includes("'/embed/vc/vcbr/'"))
+  assert(script.includes('"https://cdn.dos.zone/vcsky/"'),'外部 CDN 地址必须原样保留')
+  for(const name of ['Content-Length','Content-Encoding','ETag','Accept-Ranges'])assert.equal(r.headers.get(name),null)
+  assert.equal(r.headers.get('Cache-Control'),'no-cache')
+})
 test('existing explicit base element remains unchanged',async()=>{
   const e=env();e.ASSETS.fetch=async()=>new Response('<head><base href="/custom/"></head>',{headers:{'Content-Type':'text/html'}})
   const s=await(await worker.fetch(req('/embed/vc/'),e)).text();assert(s.includes('/custom/'));assert.equal((s.match(/<base /g)||[]).length,1)

@@ -15,6 +15,7 @@ const STRIP_HEADERS = new Set([
 ])
 const REDIRECTS = new Set([301, 302, 303, 307, 308])
 const HTML_LIMIT = 1024 * 1024
+const SCRIPT_LIMIT = 2 * 1024 * 1024
 class ProxyError extends Error {
   constructor(status, message) { super(message); this.status = status }
 }
@@ -192,9 +193,9 @@ async function proxy(request, upstreamBase, rest, ttl, timeout, bodyIdleTimeout,
     status: upstream.status, statusText: upstream.statusText, headers: out,
   })
 }
-async function boundedHtml(response) {
+async function boundedText(response, limit, label) {
   const length = Number(response.headers.get('Content-Length'))
-  if (length > HTML_LIMIT) { await cancelBody(response); throw new ProxyError(502, 'HTML 超过处理上限') }
+  if (length > limit) { await cancelBody(response); throw new ProxyError(502, `${label}超过处理上限`) }
   if (!response.body) return ''
   const reader = response.body.getReader()
   const decoder = new TextDecoder()
@@ -204,7 +205,7 @@ async function boundedHtml(response) {
       const { done, value } = await reader.read()
       if (done) break
       size += value.byteLength
-      if (size > HTML_LIMIT) throw new ProxyError(502, 'HTML 超过处理上限')
+      if (size > limit) throw new ProxyError(502, `${label}超过处理上限`)
       result += decoder.decode(value, { stream: true })
     }
     return result + decoder.decode()
@@ -212,6 +213,30 @@ async function boundedHtml(response) {
     try { await reader.cancel(error) } catch { /* keep original error */ }
     throw error
   } finally { reader.releaseLock() }
+}
+async function boundedHtml(response) { return boundedText(response, HTML_LIMIT, 'HTML') }
+function prefixRootSrcAttributes(html, base) {
+  const withSameOriginGameAssets = html.replaceAll('https://cdn.dos.zone/vcsky/', `${base}/vcsky/`)
+  return withSameOriginGameAssets.replace(/(\bsrc\s*=\s*)(["'])\/(?!\/)([^"']*)\2/gi, (match, prefix, quote, path) => {
+    if (path === base.slice(1) || path.startsWith(`${base.slice(1)}/`)) return match
+    return `${prefix}${quote}${base}/${path}${quote}`
+  })
+}
+async function rewriteGameScript(response, base, method) {
+  const headers = new Headers(response.headers)
+  for (const name of ['Content-Length', 'Content-Encoding', 'ETag', 'Last-Modified', 'Content-MD5', 'Digest', 'Content-Digest', 'Repr-Digest', 'Accept-Ranges']) headers.delete(name)
+  headers.set('Cache-Control', 'no-cache')
+  if (method === 'HEAD') {
+    await cancelBody(response)
+    return new Response(null, { status: response.status, headers })
+  }
+  if ([204, 205, 304].includes(response.status)) return new Response(null, { status: response.status, headers })
+  // reVCDOS 的资源代理地址写在脚本根目录；同源挂载时必须随 BASE_PATH 走，才能命中本 Worker。
+  let script = await boundedText(response, SCRIPT_LIMIT, '游戏脚本')
+  for (const path of ['/vcsky/', '/vcbr/']) {
+    script = script.replaceAll(`"${path}"`, `"${base}${path}"`).replaceAll(`'${path}'`, `'${base}${path}'`)
+  }
+  return new Response(script, { status: response.status, headers })
 }
 async function decorateHtml(response, base, method) {
   const headers = new Headers(response.headers)
@@ -226,6 +251,7 @@ async function decorateHtml(response, base, method) {
   if ([204, 205, 304].includes(response.status)) return new Response(null, { status: response.status, headers })
   // Keep existing <base> unchanged (same public behavior as the original Worker).
   let html = await boundedHtml(response)
+  html = prefixRootSrcAttributes(html, base)
   if (!/<base\s/i.test(html)) html = html.replace(/<head([^>]*)>/i, `<head$1><base href="${base}/">`)
   return new Response(html, { status: response.status, headers })
 }
@@ -248,9 +274,11 @@ async function handle(request, env) {
   assetURL.search = url.search
   const headers = new Headers(request.headers)
   const likelyHtml = path.endsWith('/') || /\.html?$/i.test(path) || !path.split('/').pop().includes('.')
-  if (base && likelyHtml) {
+  const rewriteGameLoader = Boolean(base && path === '/game.js')
+  if (base && (likelyHtml || rewriteGameLoader)) {
     for (const name of ['If-None-Match', 'If-Modified-Since', 'If-Match', 'If-Unmodified-Since', 'Range', 'If-Range']) headers.delete(name)
   }
+  if (rewriteGameLoader) headers.delete('Accept-Encoding')
   let response = await env.ASSETS.fetch(new Request(assetURL, { method: request.method, headers }))
   let type = response.headers.get('Content-Type') || ''
   // Unknown SPA routes can also produce HTML 304s. Re-fetch before transformation.
@@ -259,6 +287,7 @@ async function handle(request, env) {
     type = response.headers.get('Content-Type') || ''
   }
   if (type.toLowerCase().includes('text/html')) return decorateHtml(response, base, request.method)
+  if (rewriteGameLoader && /(?:java|ecma)script/i.test(type)) return rewriteGameScript(response, base, request.method)
   return response
 }
 export default {
