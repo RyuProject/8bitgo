@@ -59,7 +59,7 @@ export function localePreloadTag(template, lang, clientDir) {
 
 /**
  * 首页 HTML 已经带有完整 SSR 内容，但客户端要等入口执行后才会请求懒加载首页模块。
- * 只在首页提前预载它的模块图，让水合和图片解码并行；低优先级避免抢 LCP 图片带宽。
+ * 只在首页提前预载它的模块图，让水合和图片解码并行；由浏览器按默认优先级协调脚本与高优先级 LCP 图片。
  */
 export function homePagePreloadTag(template, isHomePage, clientDir) {
   if (!isHomePage) return ''
@@ -70,5 +70,5 @@ export function homePagePreloadTag(template, isHomePage, clientDir) {
     /^HomePage-[A-Za-z0-9_-]+\.js$/.test(name) && manifest.files?.[name],
   )
   if (!asset) return ''
-  return `<link rel="modulepreload" crossorigin fetchpriority="low" data-8bitgo-homepage-preload="true" href="/assets/${asset}">`
+  return `<link rel="modulepreload" crossorigin data-8bitgo-homepage-preload="true" href="/assets/${asset}">`
 }

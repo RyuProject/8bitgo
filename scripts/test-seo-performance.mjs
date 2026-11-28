@@ -352,7 +352,7 @@ check('SSR 预载当前语言 chunk，失败或旧构建时安全退回现有按
   assert.match(ssr, /headPreloads\n\s*\? injectOnce\(templatePage, SSR_HEAD_MARKER/, '预载链接在大陆线路改写前通过固定槽位注入')
 })
 
-check('SSR 只在普通首页低优先级预载首页模块图，避免入口执行后的懒加载等待', () => {
+check('SSR 只在普通首页预载首页模块图，避免入口执行后的懒加载等待', () => {
   const clientDir = mkdtempSync(path.join(tmpdir(), '8bitgo-homepage-preload-'))
   try {
     mkdirSync(path.join(clientDir, 'assets'))
@@ -364,7 +364,7 @@ check('SSR 只在普通首页低优先级预载首页模块图，避免入口执
       imports: { 'HomePage-QWER5678.js': ['GameCard-UIOP1234.js'] },
     }))
     const template = '<script type="module" crossorigin src="/assets/index-ABCD1234.js"></script>'
-    const tag = '<link rel="modulepreload" crossorigin fetchpriority="low" data-8bitgo-homepage-preload="true" href="/assets/HomePage-QWER5678.js">'
+    const tag = '<link rel="modulepreload" crossorigin data-8bitgo-homepage-preload="true" href="/assets/HomePage-QWER5678.js">'
     assert.equal(homePagePreloadTag(template, true, clientDir), tag)
     assert.equal(homePagePreloadTag(template, false, clientDir), '', '其它路由不下载首页代码')
     assert.match(retargetStaticToCnEdge(tag, 'https://cn.8bitgo.com'), /href="https:\/\/cn\.8bitgo\.com\/_cn\/assets\/HomePage-QWER5678\.js"/)
