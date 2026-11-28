@@ -12,7 +12,7 @@ import path from 'node:path'
 import { createContext, runInContext } from 'node:vm'
 import { CACHE } from '../server/src/cache.js'
 import { earlyHintLinks, retargetCoverHints } from '../server/src/early-hints.js'
-import { localePreloadTag } from '../server/src/locale-preload.js'
+import { homePagePreloadTag, localePreloadTag } from '../server/src/locale-preload.js'
 import { retargetStaticToCnEdge, retargetStaticToOrigin } from '../shared/cover-cdn-hint.js'
 
 const read = (relative) => readFileSync(new URL(`../${relative}`, import.meta.url), 'utf8')
@@ -349,7 +349,47 @@ check('SSR 预载当前语言 chunk，失败或旧构建时安全退回现有按
 
   const ssr = read('server/src/ssr.js')
   assert.match(ssr, /localePreloadTag\(templatePage, lang, CLIENT_DIR\)/, 'SSR 按本页语言生成 preload')
-  assert.match(ssr, /localePreload\n\s*\? injectOnce\(templatePage, SSR_HEAD_MARKER/, '预载链接在大陆线路改写前通过固定槽位注入')
+  assert.match(ssr, /headPreloads\n\s*\? injectOnce\(templatePage, SSR_HEAD_MARKER/, '预载链接在大陆线路改写前通过固定槽位注入')
+})
+
+check('SSR 只在普通首页低优先级预载首页模块图，避免入口执行后的懒加载等待', () => {
+  const clientDir = mkdtempSync(path.join(tmpdir(), '8bitgo-homepage-preload-'))
+  try {
+    mkdirSync(path.join(clientDir, 'assets'))
+    writeFileSync(path.join(clientDir, 'assets', 'integrity-ABCD1234.json'), JSON.stringify({
+      v: 2,
+      alg: 'sha256',
+      entry: 'index-ABCD1234.js',
+      files: { 'HomePage-QWER5678.js': 'sha256' },
+      imports: { 'HomePage-QWER5678.js': ['GameCard-UIOP1234.js'] },
+    }))
+    const template = '<script type="module" crossorigin src="/assets/index-ABCD1234.js"></script>'
+    const tag = '<link rel="modulepreload" crossorigin fetchpriority="low" data-8bitgo-homepage-preload="true" href="/assets/HomePage-QWER5678.js">'
+    assert.equal(homePagePreloadTag(template, true, clientDir), tag)
+    assert.equal(homePagePreloadTag(template, false, clientDir), '', '其它路由不下载首页代码')
+    assert.match(retargetStaticToCnEdge(tag, 'https://cn.8bitgo.com'), /href="https:\/\/cn\.8bitgo\.com\/_cn\/assets\/HomePage-QWER5678\.js"/)
+    assert.match(retargetStaticToOrigin(tag, 'https://8bitgo.com'), /href="https:\/\/8bitgo\.com\/assets\/HomePage-QWER5678\.js"/)
+
+    writeFileSync(path.join(clientDir, 'assets', 'integrity-MNOP3456.json'), JSON.stringify({
+      v: 2,
+      alg: 'sha256',
+      entry: 'index-MNOP3456.js',
+      files: { 'HomePage-QWER5678.js': 'sha256' },
+      imports: { '../private.js': [] },
+    }))
+    assert.equal(
+      homePagePreloadTag('<script type="module" src="/assets/index-MNOP3456.js"></script>', true, clientDir),
+      '',
+      '清单里没有合法首页模块时不生成坏链接',
+    )
+  } finally {
+    rmSync(clientDir, { recursive: true, force: true })
+  }
+
+  const ssr = read('server/src/ssr.js')
+  assert.match(ssr, /homePagePreloadTag\(templatePage, data\?\.route === 'home' && !tvHost, CLIENT_DIR\)/,
+    '只为真正的首页 SSR 生成预载，不影响 TV 根页')
+  assert.match(ssr, /filter\(Boolean\)\.join\('\\n'\)/, '语言与首页两个预载走统一的 head 注入槽')
 })
 
 check('大陆入口：封面 preconnect / dns-prefetch 换成 EdgeOne 封面域，其余不动', () => {
