@@ -408,7 +408,7 @@ function startPackedJarTask(keyName, cached) {
   const signal = AbortSignal.timeout(PROXY_TIMEOUT)
   return (async () => {
     const target = `${ROM_BASE}/${ROM_PREFIX}/java/${encodeURIComponent(keyName)}`
-    // Node fetch 会自动解压 gzip / br；要求 identity，避免把解压后的字节数和压缩前的 Content-Length 比较。
+    // Node fetch 会自动解压 gzip / br；要求 identity，避免额外编码改变服务端拿到的传输形态。
     const headers = {
       'X-8BG-Verify-Full': 'sha256-v1',
       'accept-encoding': 'identity',
@@ -435,11 +435,11 @@ function startPackedJarTask(keyName, cached) {
       throw new Error('上游 8BG JAR 缺少完整 SHA-256 校验标记')
     }
     const packed = await readResponseBuffer(upstream, PROXY_BYTES, signal)
-    const contentEncoding = String(upstream.headers.get('content-encoding') || '').trim().toLowerCase()
-    // Worker 已在压缩前对完整 R2 正文逐块验过 SHA-256。若代理仍返回编码正文，Node fetch
-    // 交给这里的可能已是解压数据，Content-Length 仍属于线上压缩字节，不能再直接对比。
-    if ((!contentEncoding || contentEncoding === 'identity') &&
-        packed.length !== Number(upstream.headers.get('content-length'))) {
+    // Worker 的校验流会被边缘层改成 chunked 并移除标准 Content-Length；它在同一份响应里
+    // 返回已绑定 R2 ETag 的原始对象长度，避免拿压缩长度或缺失头误判完整包。
+    const verifiedLength = Number(upstream.headers.get('x-8bg-verified-content-length'))
+    if (!Number.isSafeInteger(verifiedLength) || verifiedLength <= 0 || verifiedLength > PROXY_BYTES ||
+        packed.length !== verifiedLength) {
       throw new Error('上游 8BG JAR 下载长度不完整')
     }
     const bytes = await decryptPackedJar(packed)

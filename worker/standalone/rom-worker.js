@@ -1594,6 +1594,8 @@ async function verifyIntegrityFullResponse(request, env, response, cors) {
   }
   const headers = new Headers(response.headers)
   headers.set('X-8BG-Integrity-Verified', 'sha256-v1')
+  // Cloudflare 会对 TransformStream 响应移除 Content-Length；把已绑定 ETag / 清单的源长度显式传给 J2ME 服务端。
+  headers.set('X-8BG-Verified-Content-Length', String(size))
   if (!required) headers.set('X-8BitGo-Integrity-Required', 'sha256-v1')
   let total = 0
   let blockIndex = 0

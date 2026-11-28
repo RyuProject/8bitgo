@@ -50,6 +50,7 @@ globalThis.fetch = async (url, init = {}) => {
   if (init.headers?.['if-none-match'] === etag) return new Response(null, { status: 304, headers: { etag } })
   return new Response(packed, { status: 200, headers: {
     etag, 'content-length': String(packed.length), 'x-8bg-integrity-verified': 'sha256-v1',
+    'x-8bg-verified-content-length': String(packed.length),
   } })
 }
 
@@ -150,6 +151,7 @@ try {
     assert.equal(overflow.statusCode, 503, '等待队列满后有界拒绝，避免无限堆积')
     releaseBlockedFetch?.(new Response(packed, { status: 200, headers: {
       etag, 'content-length': String(packed.length), 'x-8bg-integrity-verified': 'sha256-v1',
+      'x-8bg-verified-content-length': String(packed.length),
     } }))
     const queuedResults = await Promise.all(queuedRequests)
     assert.ok(queuedResults.every((result) => result.statusCode === 206), '释放回源名额后，排队中的 Range 全部完成')
@@ -157,6 +159,7 @@ try {
   } finally {
     releaseBlockedFetch?.(new Response(packed, { status: 200, headers: {
       etag, 'content-length': String(packed.length), 'x-8bg-integrity-verified': 'sha256-v1',
+      'x-8bg-verified-content-length': String(packed.length),
     } }))
     if (blockedRequest) {
       const blocked = await blockedRequest
@@ -171,10 +174,17 @@ try {
   globalThis.fetch = async () => new Response(packed, { status: 200, headers: {
     etag: '"encoded-v1"', 'content-length': String(packed.length + 17),
     'content-encoding': 'br', 'x-8bg-integrity-verified': 'sha256-v1',
+    'x-8bg-verified-content-length': String(packed.length),
   } })
   const encoded = await request('encoded.8bg.jar')
   assert.equal(encoded.statusCode, 200, '透明解压后的字节不能与压缩长度比较')
   assert.ok(encoded.body.equals(fixture), '编码响应解压后仍交付完整 JAR')
+
+  globalThis.fetch = async () => new Response(packed, { status: 200, headers: {
+    etag: '"no-length-v1"', 'x-8bg-integrity-verified': 'sha256-v1',
+  } })
+  const noVerifiedLength = await request('no-verified-length.8bg.jar')
+  assert.equal(noVerifiedLength.statusCode, 502, '缺少 Worker 已校验长度时必须失败关闭')
 
   // 包坏了：不能把垃圾交给 JVM
   etag = '"v2"'
