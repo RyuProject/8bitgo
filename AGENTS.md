@@ -972,11 +972,13 @@ DNS 和可用性检查的 UDP socket 一直开着，所以每秒有上千个 ICM
 GP 登录还可能被拒（61020 的候选原因之一）。适配器在 callMain 前按 MAC 从 localStorage 恢复，
 运行中每 5 秒、退出时各抄回一次（`loadNdsWfcSettings` / `saveNdsWfcSettings`）。
 
-中继三条硬规则（2026-10-21 复查后修正）：
+中继硬规则（2026-10-21 复查后修正，2026-11-28 补会话级带宽上限）：
 - 白名单外的 DNS 查询回 `REFUSED`，**不能关 WebSocket**。客体那边的 UDP socket 还活着，关掉之后同一
   socket 后续的 NAS / GameSpy 查询全部无声丢失，表现为 20100。待处理过多、上游未就绪时同理只丢包。
 - 每会话 socket 上限 48：DNS 每次查询一个 socket（slirp 10 秒才回收），且 SOCKFS 没有 shutdown，
   客体发完 FIN 的 HTTPS 连接要等服务器关；24 条在重试时会被顶满成 429。
+- 每条 WebSocket 的 1 MiB/s 仍须叠加每会话、上下行各 4 MiB/s 的总预算；否则把流量拆到 48 条 socket
+  就能放大单连接限额。WFC 是小型控制 / 游戏包，这个总限额留有充足余量；`test-nds-wfc-rate-limit.mjs` 守边界。
 - NATNEG 对端只按可信撮合服务器（本局 DNS 授权过的 IP）发来的 CONNECT 包授权**精确 IP:端口**，
   10 分钟有效（`natnegConnectPeer`）；CONNECT 的端口取自 QR2 心跳看到的公网端口，所以 QR2 / NATNEG /
   对战必须共用同一个中继 UDP 源端口（已按 socketId 分组）。
@@ -2225,6 +2227,8 @@ PUT / PATCH 前按关联表的真实重写语义校验；启动时 `schema-check
 
 ### 2.24.1.1 J2ME 的 8BG JAR 由服务端解包，不再经玩家浏览器上传（2026-11-10）
 
+代理满载时，仍在新鲜期内且可立即从内存返回的 JAR 可以绕过名额；过期缓存必须占用回源配额，并在有界队列里等候。队列按各请求自己的超时 / 断开信号及时清理，避免 CheerpJ 冷启动的多条 Range 因短时拥挤直接 503；队列满后仍带 Retry-After 拒绝，防止无限堆积。
+
 线上 49 款 J2ME 全是 `roms/java/*.jar.8bg`。以前适配器要在玩家浏览器里下载、解密，再 POST 回
 `/api/j2me/upload` 才能交给 CheerpJ（freej2me 只认 `<J2ME_PATH>jar/<纯文件名>`）；大陆实测光上传就
 23 秒，《寂静岭2》有玩家两分钟都没起来。现在适配器把本站 ROM 根下的 `roms/java/X.jar.8bg` 写成
@@ -2279,6 +2283,7 @@ embed 开局 2 秒内的未捕获 Java 异常报 error，不报 ready（以前�
 实测结果：能进菜单 / 游戏 —— 帝国时代 2 / 3 / 亚洲王朝、Anarchy 2087、Asphalt 4 / 6 / Nitro / Urban GT / Urban GT 2、仙剑 2004、
 辐射、寂静岭 1 / 2、模拟人生 2；**仍不行** —— 3D（M3G，不打算支持）的 Asphalt 3 3D / Urban GT 3D / Rally / 模拟人生 3 冬季版，
 以及停在片头的 Asphalt 3、模拟人生 3、逆转裁判、寂静岭 3（游戏线程 NPE）。`warcraft-iii` 的 JAR 与帝国时代 3 逐字节相同，是数据错（同 §2.27）。
+2026-11-28 补充：备用 JVM 注册 WMA 2.0 的消息类型与常量，避免可选联网分支仅因缺类就导致整局失败；浏览器兜底仍不提供 SMS/MMS 传输，`Connector.open()` 明确按无网络失败。M3G 需要实际 3D API 与渲染后端，继续保持不支持，不能加空实现冒充可玩。
 复测方法：静态扫描用 javap 列出游戏引用的平台方法、对照 `allNatives` 找缺口；运行用无头 Chromium 在本地 dev 服务器里
 iframe 嵌 `/j2me-web/embed.html` 发 start 消息、按键并比对画面。端到端（CheerpJ loader 404 / 卡死 → 自动换 j2me-web → 出画面）
 两种都实测通过（卡死那种约 48 秒出画面）。回归：`node scripts/test-j2me-web.mjs`（已并入 `npm run test:j2me`）。
@@ -2940,8 +2945,8 @@ Worker 路由 `rom.8bitgo.com/*`），目前站内代码还没有引用它。两
 连每个 IP 以我们的 Host 取 64KB 探针并核对 ETag；连续 3 次不健康才从 BestCF 列表 + 内置保底里换一个健康的，
 健康时不因源站测速而换（源站在香港，代表不了大陆）。别手改这两条记录的目标后忘了它会被换掉；
 要固定某个目标就停掉 timer。回归：`npm run test:cname-optimizer`。
-**2026-11-22 起体检也看大陆玩家的真实回报**：浏览器线路记分板对这两个域名的成败经 `romRouteReport.ts` 每分钟（或离页）
-sendBeacon 到 `POST /api/route-health`，`server/src/route-report.js` 只收大陆访客、按 IP 的 HMAC 一人一票、只在内存留 30 分钟；
+**2026-11-22 起体检也看大陆玩家的真实回报**：浏览器线路记分板对这两个域名的成败，以及大陆镜像 `cn-assets.8bitgo.com` 的对照数据，经 `romRouteReport.ts` 每分钟（或离页）
+sendBeacon 到 `POST /api/route-health`；`cn-assets` 不参与 DNS 决策。上报按域名聚合成败次数和达到阈值的正文总字节 / 总耗时，不含 ROM 地址、游戏名或账号。`server/src/route-report.js` 只收大陆访客、按 IP 的 HMAC 一人一票、只在内存留 30 分钟；
 优选任务从本机读 `GET /api/internal/route-health`（带任何反代头一律 404）。≥5 个访客且 ≥60% 只失败就判不健康（源站看不到的
 「香港通、大陆不通」），玩家都连得上则不因源站连通性抖动换线；因回报换掉的目标 6 小时不选回来。隐私政策「下载线路回报」一节写明了，
 改上报内容要同步三种语言（`test:legal` 的 `route-reports`）。回归：`cd server && npm run test:route-report && cd .. && npm run test:rom-route-health`。
@@ -4159,7 +4164,7 @@ EdgeOne 只能用境外（香港）节点。主站、ROM、Pages 子域都不受
     `cn-edge.js` 的窄白名单按路径模式覆盖，但仍只允许 `Play.wasm`。Dolphin 仍未接入：它的 iframe 消息校验要求同源，
     核心 JS / Worker 又按相对路径互相加载；不能只加白名单或把 iframe 整体改到 EdgeOne。
   - 回归：`cd server && npm run test:cn-edge`。
-- **ROM 线路：所有平台开局前选一次 assets / cn-assets**（2026-11-07，`romRoute.ts` 的 `chooseRomHost`）：
+- **ROM 线路：所有平台开局前按同一对象的首选域 / cn-assets 选一次**（2026-11-07，`romRoute.ts` 的 `chooseRomHost`）：
   两边取同一个 64KB 固定探针 `roms/_route-probe/v1.bin?v=1`（R2 上的随机字节，两边边缘都长缓存），
   不再拿 ROM 自己的前 128KB 测——冷门 ROM 在 EdgeOne 上第一次必然 MISS，测到的是回源，会系统性偏向主域。
   大陆访客（`coverCdnHint() === 'cn'`）**不跑小探针、默认走镜像**，其他人默认主域、镜像要快 15% 才赢；两边都测不出或
@@ -4168,8 +4173,9 @@ EdgeOne 只能用境外（香港）节点。主站、ROM、Pages 子域都不受
   往大陆的吞吐，和下面运行时线路是同一个坑。首段 256KiB 低于 3Mbps 时会测另一域同 ROM 的 64KiB；
   只有备用实测速率至少快 15%（ROM ≥512KiB，且非 2G / 省流量），或下载重试用尽时，`alternateUrl` 才整局换域。
   诊断包记录所选线路、首段吞吐、备用线路速度和切换原因。
-  仅 ROM ≥512KiB 且非 2G / 省流量时比较线路；实际下载证明的线路短时覆盖探针结论 5 分钟，其余探针结论仍按域名对存 30 分钟
-  （内存 + localStorage `8bitgo.rom-host.v1`）。
+  明文 ROM 以 `rom.8bitgo.com` 为首选域，`.8bg` 以 `download.8bitgo.com` 为首选域；两者各自与 `cn-assets` 选路，不能拿一组域名的测速结论替代另一组。
+  仅 ROM ≥512KiB 且非 2G / 省流量时比较线路；实际下载证明的线路短时覆盖对应域名对的探针结论 5 分钟，其余探针结论仍按域名对存 30 分钟
+  （内存按 LRU、localStorage `8bitgo.rom-host.v1` 各最多 32 对；兼容旧版单对格式）。镜像成功可同时更新明文与密文的镜像结论。
   探针上限 8 秒（详情页刚打开时要和封面 / 脚本抢连接，实测 2.5 秒会两边一起超时），但开局只在 HEAD 之后
   再等 `ROM_HOST_WAIT_MS`（1.5 秒），没结论先用默认，测速在后台跑完并缓存给下一局。
   ROM 本体仍走 8MB 对齐 Range（带 romv 的都是），实测 EdgeOne 免费版按片缓存 98MB 的大包，不会因整包大被拒。
@@ -4178,6 +4184,7 @@ EdgeOne 只能用境外（香港）节点。主站、ROM、Pages 子域都不受
   `platformBios.ts` 的地址和播放器收到的 `dosSystemUrl` 经 `routeRomAssetUrl` 换到已测线路（没测完时大陆默认镜像）。
   - ⚠️ 凡是拿 URL 当身份的地方都要先 `canonicalRomUrl()` 换回主域写法：`romCacheKey`（ROM / 系统盘的 IndexedDB 缓存，
     否则换一次线路整份重下）、`sockdriveVersionedSaveKey`（否则存档键变了）。
+  - ROM 缓存库 `8bitgo-roms` 遇到 `blocked` / 打开超时要快速降级成网络未命中；打开请求可能随后才 `success`，迟到连接必须关闭，失败结果不能永久缓存，下次读取允许重试。正常连接还要在 `versionchange` 时关闭并清空模块级连接缓存，避免跨标签页升级被老页卡住。`npm run test:romcache` 守住这些行为。
   - ⚠️ Sockdrive 存档包里**写着盘的 URL**（js-dos `traverseSockdriveChanges`：`[u32 LE 长度][URL][u32 LE 长度][扇区差异]` 重复），
     开机只认完全相同的地址。读档时 `retargetSockdriveChanges` 把同一块盘的另一种写法改成当前地址；漏了就是换线路后存档静默消失。
   - Sockdrive 每块盘在每个浏览器里**钉死一条线路**（`pinnedSockdriveUrl`，localStorage `8bitgo.sockdrive-host.v1`，30 天）：
@@ -4218,6 +4225,7 @@ EmulatorJS 引擎日志与加载阶段文字（`diagLog`）、下载器的重试
 - **回填必须带故障发生时间**（2026-11-21）：第一次回填没传，1150 条旧现场的 `created_at` 全写成了回填那一刻，后台「最近出现」挤在同一分钟，
   聚集报警 / AI 分诊的时间窗和 30 天清理也跟着错。`recordStartupDiagnostics(..., { occurredAt })` 在真插入后把 `created_at` 改成漏斗事件时间
   （只接受过去 30 天内）；回填脚本传 `row.createdAt`。已有错位数据用 `game_startup_events` 按 (visit_id, attempt_id, event) 对回。
+- **ROM 阶段耗时不能当作纯网络耗时**：`rom_load_start` 到 `rom_load_complete` 包含缓存、完整性验证、准备与 8BG 解包。8BG 的开始 / 成功完成另记 `rom_unpack_start` / `rom_unpack_complete`，失败或离页没有完成事件时不得进入解包均值；解包细分只从 `LoadProgress.detail` 的专用标记映射，分块进度不得提前结束 ROM 阶段。街机 ROM 与 CHD 合并进度也必须把 `rom-pack*` 帧当作活跃状态，不推进字节计数。前后端事件白名单、聚合 SQL、后台字段和批量请求白名单必须同步更新；`npm run test:startup-metrics` 与 `npm run test:mame-arcade-media` 守住阶段配对和进度语义。
 - **2026-11-21 逐组复查的结论与修补**（详见提交说明）：
   - 120 秒看门狗只**上报**超时、不拆局（《经典食人花》在超时后 35 秒出画面）。慢但仍在推进的阶段必须报 `onStartupActivity`：js-dos 被压住的系统盘 / ROM 进度、
     Windows 客体建盘与开机（`startAdapterOwnedTimeout`，前台每 15 秒心跳，真卡死仍按适配器自己的阶段超时报错）、Ruffle 核心预热的字节进度、PPSSPP mount 期间。

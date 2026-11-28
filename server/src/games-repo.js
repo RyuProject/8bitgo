@@ -137,6 +137,21 @@ const CARD_COLUMNS = [
   'EXISTS(SELECT 1 FROM game_roms gr WHERE gr.game_id = g.id) AS has_rom',
 ].join(', ')
 
+/**
+ * 按主键批量取游戏卡片数据。合集详情按作者顺序最多装 500 张卡片，不能再装配 ROM / 标签 / 长简介。
+ * 返回主键和展示对象分开，调用方可恢复输入顺序，又不会把数据库 id 暴露到公开 Game 形状。
+ */
+export async function getGameCardsByIds(ids) {
+  if (!ids.length) return []
+  const holes = ids.map(() => '?').join(',')
+  const rows = await query(
+    `SELECT ${CARD_COLUMNS} FROM games g WHERE g.hidden = 0 AND g.id IN (${holes})`,
+    ids,
+  )
+  const games = await attachCardRelations(rows)
+  return rows.map((row, index) => ({ id: row.id, game: games[index] }))
+}
+
 /** 把 ?sort= 翻成 ORDER BY。带 g. 前缀是因为按类型筛选时要 join。 */
 function orderBy(sort) {
   switch (sort) {

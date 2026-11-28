@@ -2,8 +2,8 @@
  * 把「优选线路连没连上」回报给服务端，让 deploy/cname-optimizer 换线时有大陆玩家的真实视角。
  *
  * 优选任务从源站（香港）体检 rom.8bitgo.com / download.8bitgo.com 的 CNAME 目标，看不出「香港通、大陆不通」。
- * 线路记分板（romRouteHealth.ts）本来就在记每次 HEAD / 分片的成败，这里只是旁听这两个域名的记录，
- * 攒一会儿再用 sendBeacon 发一个小包（每个域名两个计数），不带 ROM 地址、游戏、账号。
+ * 线路记分板（romRouteHealth.ts）本来就在记每次 HEAD / 分片的成败，这里旁听两个托管域和 EdgeOne 镜像的记录，
+ * 攒一会儿再用 sendBeacon 发一个小包：每个域名合并成败次数与达到阈值的正文总字节 / 总耗时，不带 ROM 地址、游戏、账号。
  *
  * 只在大陆访客（或边缘没给结论时）上报：海外访客的成败对「大陆连不连得上」没有意义，服务端也会丢掉。
  * 详见 server/src/route-report.js。
@@ -12,8 +12,8 @@ import { apiBase, apiEnabled } from '@/services/api'
 import { coverCdnHint } from '@/services/cnHost'
 import { setRomRouteListener } from '@/services/romRouteHealth'
 
-/** 被优选任务托管的域名（DNS-only CNAME 到第三方优选域名） */
-export const REPORTED_ROUTE_HOSTS = ['rom.8bitgo.com', 'download.8bitgo.com']
+/** 两个由优选任务维护的域名，加上只用于对比的大陆 EdgeOne 镜像 */
+export const REPORTED_ROUTE_HOSTS = ['rom.8bitgo.com', 'download.8bitgo.com', 'cn-assets.8bitgo.com']
 /** 第一次有记录后多久发一次；离开页面 / 切后台时立即发 */
 const FLUSH_DELAY_MS = 60_000
 const MAX_EVENTS = 50

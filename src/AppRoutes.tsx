@@ -3,21 +3,18 @@ import { Layout } from '@/components/layout/Layout'
 import { TopProgressBar } from '@/components/layout/TopProgressBar'
 import { RouteChunk, lazyNamed } from '@/routes/lazy'
 import { useAutoInclude } from '@/services/autoInclude'
-import { HomePage } from '@/pages/HomePage'
 import { onTvHost } from '@/services/tvHost'
 import {
-  GamesPage, GameDetailPage, PlayLocalPage, RoomsPage, CollectionsPage, CollectionDetailPage,
+  HomePage, GamesPage, GameDetailPage, PlayLocalPage, RoomsPage, CollectionsPage, CollectionDetailPage,
   DevelopersPage, GenresPage, PlatformsPage, GenrePage, PlatformPage, ComingSoonPage,
   NotFoundPage, BlogPage, PostPage, LoginPage, ProfilePage, AboutPage, SubmitGamePage, RomLanguagePage,
   EmbedPage, AppsPage, OAuthCallbackPage, OpenPlatformPage, OpenDevicePage,
-  OpenAuthorizePage, TvPage, SymbianPage, PokecatchSaveSyncPage,
+  OpenAuthorizePage, TvPage, SymbianPage, PokecatchSaveSyncPage, TermsPage, PrivacyPage,
 } from '@/routes/Pages'
-import { TermsPage } from '@/pages/TermsPage'
-import { PrivacyPage } from '@/pages/PrivacyPage'
 
 /**
  * 前台与后台按页面加载。前台使用同一路由声明，但 Pages.tsx 在服务端同步导出页面、
- * 客户端构建替换为 Pages.client.tsx 的懒组件；首页与法律页仍在主包中。
+ * 客户端构建替换为 Pages.client.tsx 的懒组件；首页与法律页都不进入通用入口包。
  *
  * 后台不做 SSR（见 server/src/ssr.js），它原本的 lazyNamed 路由继续保持原样。
  */

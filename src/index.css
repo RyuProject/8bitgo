@@ -15,6 +15,23 @@ html[data-clarity-consent] .clarity-consent-banner {
   pointer-events: none;
 }
 
+/*
+  固定横幅不能跟着手机浏览器地址栏伸缩：底部工具栏收起时，fixed 的底边会随动态视口下移，
+  横幅整块跟着移动并计入 CLS。把动态视口比最小视口多出的部分加到底边偏移上，
+  让它始终贴着地址栏展开时的屏幕底部；旧浏览器不认识 svh/dvh 时保留 Tailwind 的像素间距。
+*/
+@supports (bottom: calc(100dvh - 100svh + 0.75rem)) {
+  .clarity-consent-banner {
+    bottom: calc(100dvh - 100svh + 0.75rem);
+  }
+
+  @media (min-width: 640px) {
+    .clarity-consent-banner {
+      bottom: calc(100dvh - 100svh + 1.25rem);
+    }
+  }
+}
+
 /* ---------- 字体 ----------
  * 中文界面可用 ZeoSeven FontsAPI 的 Sarasa UI SC；英文等非中文页面直接用系统字体。
  * index.html 只在中文、非首页、非游戏页、非弱网且页面空闲后加载；玩家进入模拟器时不为字体
@@ -842,15 +859,15 @@ body {
   animation: marquee 28s linear infinite;
 }
 
-/* 顶部加载条。transition 放在 CSS 里而不是内联 style：
-   内联 style 优先级更高，写在那儿的话 prefers-reduced-motion 就覆盖不掉了。
-   宽度过渡只在条露着时给（data-active），否则收尾归零会看到它往回缩。 */
+/* 顶部加载条用合成层缩放，避免 width 动画触发布局和主线程绘制。transition 放在 CSS 里，
+   这样 prefers-reduced-motion 可以覆盖；只有可见时才过渡，收尾归零不再反向缩回。 */
 .progress-bar {
+  transform-origin: left center;
   transition: opacity 260ms ease;
 }
 .progress-bar[data-active='true'] {
   transition:
-    width 200ms ease-out,
+    transform 200ms ease-out,
     opacity 260ms ease;
 }
 @media (prefers-reduced-motion: reduce) {

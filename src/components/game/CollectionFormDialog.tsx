@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { Collection } from '@/types'
 import { createCollection, updateCollection, KIND_SUGGESTIONS } from '@/services/collections'
 import { Button } from '@/components/ui/Button'
@@ -23,11 +23,21 @@ const input =
  */
 export function CollectionFormDialog({ collection, onClose, onSaved }: Props) {
   const t = useT()
+  const onCloseRef = useRef(onClose)
+  onCloseRef.current = onClose
   const [title, setTitle] = useState(collection?.title ?? '')
   const [kind, setKind] = useState(collection?.kind ?? '')
   const [description, setDescription] = useState(collection?.description ?? '')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !busy) onCloseRef.current()
+    }
+    document.addEventListener('keydown', onKeyDown)
+    return () => document.removeEventListener('keydown', onKeyDown)
+  }, [busy])
 
   const submit = async () => {
     const clean = title.trim()
@@ -48,9 +58,14 @@ export function CollectionFormDialog({ collection, onClose, onSaved }: Props) {
 
   return (
     // z-[80] 和登录弹窗同层：这两个不会同时出现（没登录点新建会先弹登录）
-    <div className="fixed inset-0 z-[80] flex items-center justify-center overflow-y-auto bg-black/50 p-4 backdrop-blur-sm">
-      <div className="my-auto w-full max-w-md rounded-2xl border border-line bg-surface p-5 shadow-2xl">
-        <h2 className="text-lg font-bold">{collection ? t.collections.editTitle : t.collections.create}</h2>
+    <div
+      className="fixed inset-0 z-[80] flex items-center justify-center overflow-y-auto bg-black/50 p-4 backdrop-blur-sm"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="collection-form-title"
+    >
+      <div className="my-auto max-h-[calc(100vh-2rem)] w-full max-w-md overflow-y-auto rounded-2xl border border-line bg-surface p-5 shadow-2xl supports-[height:100dvh]:max-h-[calc(100dvh-2rem)]">
+        <h2 id="collection-form-title" className="text-lg font-bold">{collection ? t.collections.editTitle : t.collections.create}</h2>
 
         <label className="mt-4 block">
           <span className="text-xs font-semibold text-muted">{t.collections.fieldTitle}</span>

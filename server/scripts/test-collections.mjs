@@ -11,7 +11,6 @@
  * 不连数据库：用 node:module 的 register() 钩子把 src/db.js 换成假实现。
  * 用法：cd server && npm run test:collections
  */
-import assert from 'node:assert/strict'
 import express from 'express'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -75,6 +74,13 @@ globalThis.__fakeDb = {
     if (q.startsWith('SELECT COUNT(*) AS n FROM collection_items WHERE collection_id')) {
       return [{ n: items.filter((i) => i.collection_id === Number(params[0])).length }]
     }
+    if (q.startsWith('SELECT c.id, c.title, (SELECT COUNT(*) FROM collection_items ci WHERE ci.collection_id = c.id) AS game_count FROM collections c')) {
+      return collections
+        .filter((c) => c.user_id === params[0])
+        .sort((a, b) => b.updated_at - a.updated_at || b.id - a.id)
+        .slice(0, Number(params[1]))
+        .map((c) => ({ id: c.id, title: c.title, game_count: items.filter((i) => i.collection_id === c.id).length }))
+    }
     if (q.startsWith('SELECT c.*, u.nickname, u.avatar, COALESCE(public_count.visible_game_count, 0) AS visible_game_count FROM collections c')) {
       const rows = collections
         .filter((c) => !c.hidden)
@@ -115,6 +121,9 @@ globalThis.__fakeDb = {
     if (q.startsWith('SELECT * FROM collections WHERE id')) {
       return collections.filter((c) => c.id === Number(params[0])).map((c) => ({ ...c }))
     }
+    if (q.startsWith('SELECT id, user_id, hidden FROM collections WHERE id')) {
+      return collections.filter((c) => c.id === Number(params[0])).map((c) => ({ id: c.id, user_id: c.user_id, hidden: c.hidden }))
+    }
     if (q.startsWith('SELECT id, user_id FROM collections WHERE id')) {
       return collections.filter((c) => c.id === Number(params[0])).map((c) => ({ id: c.id, user_id: c.user_id }))
     }
@@ -144,19 +153,34 @@ globalThis.__fakeDb = {
       const g = games.find((x) => x.slug === params[0] && (!q.includes('hidden = 0') || !x.hidden))
       return g ? [{ id: g.id }] : []
     }
-    // 封面用的瘦身查询（列名对齐 coverGame()）
-    if (q.startsWith('SELECT id, slug, title, title_zh, title_i18n, title_localized, platform, icon, cover, video FROM games WHERE id IN')) {
+    // 合集详情卡片查询：不附加 ROM、长描述与标签关系。
+    if (q.startsWith('SELECT g.id, g.slug, g.title')) {
       const ids = params.map(String)
-      return games
-        .filter((g) => ids.includes(String(g.id)) && !g.hidden)
-        .map((g) => ({ id: g.id, slug: g.slug, title: g.title, title_zh: g.title_zh ?? null, title_i18n: g.title_i18n ?? null, title_localized: g.title_localized ?? null, platform: g.platform, icon: g.icon ?? '🎮', cover: g.cover ?? null, video: g.video ?? null }))
+      return games.filter((g) => ids.includes(String(g.id)) && !g.hidden).map((g) => ({
+        ...g,
+        title_zh: g.title_zh ?? null,
+        title_i18n: g.title_i18n ?? null,
+        title_localized: g.title_localized ?? null,
+        year: g.year ?? null,
+        developer: g.developer ?? '',
+        plays: g.plays ?? 0,
+        players: g.players ?? 1,
+        multiplayer: g.multiplayer ?? 0,
+        coin_reward: g.coin_reward ?? 0,
+        icon: g.icon ?? '🎮',
+        video: g.video ?? null,
+        added_at: g.added_at ?? null,
+        created_at: g.created_at ?? new Date('2026-01-01T00:00:00Z'),
+        updated_at: g.updated_at ?? new Date('2026-01-01T00:00:00Z'),
+        adult: g.adult ?? 0,
+        home_rank: g.home_rank ?? null,
+        rating_sum: g.rating_sum ?? 0,
+        rating_weight: g.rating_weight ?? 0,
+        rating_count: g.rating_count ?? 0,
+        has_rom: 0,
+      }))
     }
-    if (q.startsWith('SELECT * FROM games WHERE id IN')) {
-      const ids = params.slice(0, params.length).map(String)
-      return games.filter((g) => ids.includes(String(g.id)) && !g.hidden).map((g) => ({ ...g }))
-    }
-    // 详情复用 games-repo 的批量关联查询；ROM 关系为空也必须有真实的空表响应。
-    if (q.startsWith('SELECT * FROM game_roms WHERE game_id IN')) return []
+    if (q.startsWith('SELECT * FROM game_roms WHERE game_id IN')) throw new Error('合集卡片查询不应读取 ROM 关系')
     /*
       浏览量的两条。viewsBroken 打开时抛错，模拟「collection_views 还没迁移」——
       读写两侧都必须容错（读按 0、写按没数到），页面不能因为一个装饰性的数字挂掉。
@@ -183,6 +207,11 @@ globalThis.__fakeDb = {
         .filter((c) => c.id === Number(params[0]))
         .map((c) => ({ id: c.id, user_id: c.user_id, hidden: c.hidden }))
     }
+    if (q.startsWith('SELECT game_id FROM collection_items WHERE collection_id = ? AND game_id = ?')) {
+      return items.some((i) => i.collection_id === Number(params[0]) && i.game_id === Number(params[1]))
+        ? [{ game_id: Number(params[1]) }]
+        : []
+    }
     if (q.startsWith('INSERT IGNORE INTO collection_items')) {
       const [cid, gid] = [Number(params[0]), Number(params[1])]
       if (items.some((i) => i.collection_id === cid && i.game_id === gid)) return { affectedRows: 0 }
@@ -203,7 +232,7 @@ globalThis.__fakeDb = {
         .sort((a, b) => pos(a) - pos(b) || b.created_at - a.created_at || b.game_id - a.game_id)
         .map((i) => ({ game_id: i.game_id, created_at: i.created_at, position: i.position ?? null }))
     }
-    if (q.startsWith('SELECT game_id FROM collection_items WHERE collection_id')) {
+    if (q.startsWith('SELECT game_id FROM collection_items WHERE collection_id') && !q.includes('AND game_id = ?')) {
       return items.filter((i) => i.collection_id === Number(params[0])).map((i) => ({ game_id: i.game_id }))
     }
     if (q.startsWith('SELECT id, slug FROM games WHERE slug IN')) {
@@ -225,7 +254,7 @@ globalThis.__fakeDb = {
       return { affectedRows: touched }
     }
     // 封面：窗口函数那条
-    if (q.includes('ROW_NUMBER() OVER (PARTITION BY collection_id')) {
+    if (q.includes('ROW_NUMBER() OVER (PARTITION BY ci.collection_id')) {
       const limit = Number(params[params.length - 1])
       const ids = params.slice(0, -1).map(Number)
       const out = []
@@ -233,8 +262,12 @@ globalThis.__fakeDb = {
         const top = items
           .filter((i) => i.collection_id === cid)
           .sort((a, b) => b.created_at - a.created_at || b.game_id - a.game_id)
+          .filter((i) => games.some((g) => g.id === i.game_id && !g.hidden))
           .slice(0, limit)
-        for (const i of top) out.push({ collection_id: cid, game_id: i.game_id })
+        for (const i of top) {
+          const g = games.find((game) => game.id === i.game_id)
+          out.push({ collection_id: cid, game_id: i.game_id, slug: g.slug, title: g.title, title_zh: g.title_zh ?? null, title_i18n: g.title_i18n ?? null, title_localized: g.title_localized ?? null, platform: g.platform, icon: g.icon ?? '🎮', cover: g.cover ?? null, video: g.video ?? null })
+        }
       }
       return out
     }
@@ -242,7 +275,7 @@ globalThis.__fakeDb = {
       const ids = params.map(Number)
       return ids.map((cid) => ({ collection_id: cid, n: items.filter((i) => i.collection_id === cid).length })).filter((r) => r.n)
     }
-    // attachRelations 的三条
+    // 卡片关联只装类型；标签和 ROM 查询在这个接口上不应发生。
     if (/^SELECT game_id, (genre_id|tag|lang)/.test(q)) return []
     /*
       拿锁用的两条 SELECT ... FOR UPDATE（建合集锁 users 那一行、加游戏锁 collections 那一行）。
@@ -270,7 +303,7 @@ try {
       'export const query = (sql, params) => globalThis.__fakeDb.query(sql, params)',
       'export const queryOne = (sql, params) => globalThis.__fakeDb.queryOne(sql, params)',
       'export const pool = { query: () => { throw new Error("测试不该直接用 pool") } }',
-      // games-repo.js 会 import 它（合集详情要用 attachRelations），少一个导出整个模块就加载不了
+      // games-repo.js 会 import 它（合集详情使用卡片列装配），少一个导出整个模块就加载不了
       /*
         ⚠️ 2026-09-12 修：这个假的**签名本来是错的**。
 
@@ -410,10 +443,27 @@ process.on('exit', () => {
   ok((await call('DELETE', '/1')).status === 401, '没登录不能删')
   ok((await call('POST', '/1/games', { body: { gameSlug: 'contra' } })).status === 401, '没登录不能加游戏')
   ok((await call('GET', '/')).status === 200, '但列表是公开的')
+  {
+    const normalized = await (await call('GET', '/?page=1.5&pageSize=2.8')).json()
+    ok(normalized.page === 1 && normalized.pageSize === 2, '分页小数被收敛为有限整数')
+    const capped = await (await call('GET', '/?page=999999&pageSize=999')).json()
+    ok(capped.page === 500 && capped.pageSize === 48, '列表页码与页大小都有硬上限')
+    const infinite = await (await call('GET', '/?page=1e309')).json()
+    ok(infinite.page === 1, 'Infinity 页码回退到安全默认值')
+  }
   ok((await call('GET', '/1')).status === 200, '详情也是公开的')
+  {
+    const access = await (await call('GET', '/1/access')).json()
+    ok(access.mine === false && access.canReview === false, '轻量权限接口不给访客泄露作者或审核权限')
+    const mine = await (await call('GET', '/1/access', { as: AUTHOR })).json()
+    ok(mine.mine === true && mine.canReview === false, '轻量权限接口识别作者')
+    const review = await (await call('GET', '/1/access', { as: ADMIN })).json()
+    ok(review.canReview === true, '轻量权限接口识别审核权限')
+  }
   const ssrDetail = await getPublicCollectionDetail(1)
   ok(ssrDetail?.collection.title === '合金弹头', 'SSR 公开详情拿得到合集正文')
   ok(ssrDetail?.games.map((g) => g.slug).join(',') === 'metal-slug', 'SSR 公开详情带按展示顺序装配的游戏')
+  ok(Array.isArray(ssrDetail?.games[0]?.genres) && !('roms' in (ssrDetail?.games[0] ?? {})) && !('tags' in (ssrDetail?.games[0] ?? {})), '详情卡片只回展示字段，不装配 ROM 与标签关系')
   ok(ssrDetail?.canReview === false && !ssrDetail?.collection.mine, 'SSR 公共缓存不混入登录权限')
 
   console.log('\n── 作者本人 ──')
@@ -447,6 +497,7 @@ process.on('exit', () => {
   reset()
   collections[0].hidden = 1
   ok((await call('GET', '/1')).status === 404, '下架的合集对外人是 404，不是 403（403 等于承认它存在）')
+  ok((await call('GET', '/1/access')).status === 404, '轻量权限接口也不暴露下架合集是否存在')
   ok((await call('GET', '/1', { as: AUTHOR })).status === 200, '作者本人仍看得到自己的')
   ok((await call('GET', '/1', { as: ADMIN })).status === 200, '有审核权的人看得到')
   ok((await (await call('GET', '/')).json()).items.length === 0, '公开列表里不出现')
@@ -474,6 +525,15 @@ process.on('exit', () => {
   ok(items.length === 1, '没有插出第二条')
   ok(items[0].created_at === firstAt, '⭐ 也没有刷新时间 —— 刷了封面顺序会莫名其妙地变')
 
+  console.log('\n── 满额合集重复添加仍幂等 ──')
+  reset()
+  items = []
+  for (let i = 0; i < 500; i++) items.push({ collection_id: 1, game_id: i === 0 ? 10 : 1000 + i, created_at: new Date(Date.UTC(2026, 0, i + 1)), position: null })
+  const fullDuplicate = await call('POST', '/1/games', { as: AUTHOR, body: { gameSlug: 'metal-slug' } })
+  ok(fullDuplicate.status === 201 && (await fullDuplicate.json()).added === false, '500 款时重复添加现有游戏仍返回幂等成功')
+  const fullNew = await call('POST', '/1/games', { as: AUTHOR, body: { gameSlug: 'contra' } })
+  ok(fullNew.status === 400 && items.length === 500, '500 款时新游戏被拒绝且数据不超限')
+
   console.log('\n── 封面：最新放入的在前，最多给 12 张（前 4 张摆四宫格，其余给卡片轮播） ──')
   reset()
   collections.push({ id: 2, user_id: AUTHOR, title: '空的', kind: '', description: '', hidden: 0, updated_at: new Date(), created_at: new Date() })
@@ -482,12 +542,13 @@ process.on('exit', () => {
     games.push({ id: 100 + i, slug: `g${i}`, title: `G${i}`, platform: 'nes', hidden: 0, cover: `covers/g${i}.jpg` })
     items.push({ collection_id: 2, game_id: 100 + i, created_at: new Date(Date.UTC(2026, 2, i + 1)) })
   }
+  games.find((g) => g.id === 104).hidden = 1
   const detail = await (await call('GET', '/2')).json()
-  ok(detail.collection.covers.length === 5, '5 款全给（不到 12 张上限）')
-  ok(detail.collection.covers.slice(0, 4).map((g) => g.slug).join(',') === 'g4,g3,g2,g1', '⭐ 前四张是最新放入的四款，最新的在最前')
+  ok(detail.collection.covers.length === 4, '隐藏游戏不占封面位，继续从更早的可见游戏补足')
+  ok(detail.collection.covers.slice(0, 4).map((g) => g.slug).join(',') === 'g3,g2,g1,g0', '⭐ 封面顺序稳定且只按可见游戏排名')
   ok(detail.collection.gameCount === 5, '游戏数报的是全部，不是封面的张数')
   const cover0 = detail.collection.covers[0]
-  ok(cover0.cover === 'covers/g4.jpg' && cover0.platform === 'nes' && !('description' in cover0) && !('genres' in cover0), '⭐ 封面是瘦身版：有 cover / platform，没有简介和类型（首页那一栏的数据量）')
+  ok(cover0.cover === 'covers/g3.jpg' && cover0.platform === 'nes' && !('description' in cover0) && !('genres' in cover0), '⭐ 封面是瘦身版：有 cover / platform，没有简介和类型（首页那一栏的数据量）')
   // 再塞到 13 款：封面上限 12
   for (let i = 5; i < 13; i++) {
     games.push({ id: 100 + i, slug: `g${i}`, title: `G${i}`, platform: 'nes', hidden: 0 })
@@ -547,6 +608,10 @@ process.on('exit', () => {
   ok((await call('POST', '/1/games', { as: AUTHOR, body: { gameSlug: '不存在的游戏' } })).status === 404, '加不存在的游戏 404')
   ok((await call('GET', '/999')).status === 404, '不存在的合集 404')
   ok((await call('GET', '/mine', { as: AUTHOR })).status === 200, '⭐ /mine 没有被 /:id 抢走（路由顺序）')
+  {
+    const compact = await (await call('GET', '/mine?summary=1', { as: AUTHOR })).json()
+    ok(compact.items[0]?.id === 2 && compact.items[0]?.gameCount === 0 && !('covers' in compact.items[0]), '加入合集菜单拿到精简列表，不下载封面池')
+  }
 
   console.log('\n── 浏览量（多少人看过，按人去重） ──')
   reset()

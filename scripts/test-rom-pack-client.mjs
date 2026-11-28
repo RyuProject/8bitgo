@@ -309,8 +309,10 @@ try {
   const loaded = await loadGameBytes(blob, (progress) => loadProgress.push(progress))
   assert.deepEqual(new Uint8Array(loaded.data), source)
   assert.ok(loadProgress.length >= 3, '通用加载器应在进入解包和每个分块完成时续报活动')
-  assert.ok(loadProgress.every((progress) => progress.detail === 'rom-pack'),
-    '8BG 原始字节到齐后不能先报 ROM 阶段完成')
+  const localUnpackStart = loadProgress.findIndex((progress) => progress.detail === 'rom-pack-unpack-start')
+  const localUnpackComplete = loadProgress.findIndex((progress) => progress.detail === 'rom-pack-unpack-complete')
+  assert.ok(localUnpackStart >= 0 && localUnpackComplete > localUnpackStart, '本地 8BG 应报告实际解包起止')
+  assert.equal(loadProgress.at(-1).detail, undefined, '本地 ROM 只在解包与格式校验后报告完整准备')
 
   const remoteProgress = []
   const remote = await loadGameBytes(`https://assets.example.test${assetPath}`,
@@ -318,6 +320,9 @@ try {
   assert.deepEqual(new Uint8Array(remote.data), source)
   assert.ok(remoteProgress.some((progress) => progress.detail === 'rom-pack'),
     '远端 .8bg 下载完成时要抑制误报 ROM 完成，并切换到解包活动')
+  assert.ok(remoteProgress.some((progress) => progress.detail === 'rom-pack-unpack-start') &&
+    remoteProgress.some((progress) => progress.detail === 'rom-pack-unpack-complete'), '远端 8BG 应单独报告解包起止')
+  assert.equal(remoteProgress.at(-1).detail, undefined, '远端 ROM 只在解包与格式校验后报告完整准备')
 
   const oldWorkerDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'Worker')
   const oldWindowDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'window')

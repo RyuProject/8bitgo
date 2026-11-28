@@ -62,6 +62,12 @@ const settled = async (path) => {
   return r.accepted && r.ws.readyState === WebSocket.OPEN
 }
 
+const waitFor = async (predicate, timeoutMs = 2_000) => {
+  const deadline = Date.now() + timeoutMs
+  while (!predicate() && Date.now() < deadline) await new Promise((s) => setTimeout(s, 10))
+  return predicate()
+}
+
 console.log('\u2500\u2500 正常中继还能用（先守住 happy path）\u2500\u2500')
 {
   const a = await open('/ipx/room1')
@@ -70,8 +76,8 @@ console.log('\u2500\u2500 正常中继还能用（先守住 happy path）\u2500\
   ok(ipxStats().some((r) => r.room === 'room1' && r.players === 2), 'ipxStats 报得出 2 个人')
   a.ws.close()
   b.ws.close()
-  await new Promise((s) => setTimeout(s, 60))
-  ok(!ipxStats().some((r) => r.room === 'room1'), '人走光之后房间被回收')
+  const roomReclaimed = await waitFor(() => !ipxStats().some((r) => r.room === 'room1'))
+  ok(roomReclaimed, '人走光之后房间被回收')
 }
 
 console.log('\n── 包身份不能冒充 ──')

@@ -39,6 +39,10 @@ const check = (name, fn) => {
 const { termsZhHans, privacyZhHans } = await import('../src/locales/legal/zh-Hans.ts')
 const { termsZhHant, privacyZhHant } = await import('../src/locales/legal/zh-Hant.ts')
 const { termsEnglish, privacyEnglish } = await import('../src/locales/legal/en.ts')
+const { loadLegalPages } = await import('../src/locales/legal/index.ts')
+const LOADED_PAGES = Object.fromEntries(await Promise.all(
+  ['zh-Hans', 'zh-Hant', 'en', 'es', 'fr', 'it', 'de', 'ja'].map(async (lang) => [lang, await loadLegalPages(lang)]),
+))
 
 const DOCS = {
   'terms/zh-Hans': termsZhHans,
@@ -97,6 +101,17 @@ check('最后更新是合法日期，且不在未来', () => {
     assert.match(d.updated, /^\d{4}-\d{2}-\d{2}$/, `${k} 的 updated 不是 YYYY-MM-DD`)
     assert.equal(new Date(d.updated + 'T00:00:00Z').toISOString().slice(0, 10), d.updated, `${k} 的 updated 是个不存在的日期`)
     assert.ok(d.updated <= today, `${k} 的 updated（${d.updated}）在未来 —— 生效日期不能往后写`)
+  }
+})
+
+check('按需加载仍对应简体、繁体正文，其他语言继续复用英文正文', () => {
+  assert.equal(LOADED_PAGES['zh-Hans'].terms, termsZhHans)
+  assert.equal(LOADED_PAGES['zh-Hans'].privacy, privacyZhHans)
+  assert.equal(LOADED_PAGES['zh-Hant'].terms, termsZhHant)
+  assert.equal(LOADED_PAGES['zh-Hant'].privacy, privacyZhHant)
+  for (const lang of ['en', 'es', 'fr', 'it', 'de', 'ja']) {
+    assert.equal(LOADED_PAGES[lang].terms, termsEnglish, `${lang} 条款没有复用既有英文正文`)
+    assert.equal(LOADED_PAGES[lang].privacy, privacyEnglish, `${lang} 隐私政策没有复用既有英文正文`)
   }
 })
 
@@ -187,13 +202,15 @@ check('/terms 和 /privacy 已经不是「即将上线」占位页', () => {
   assert.ok(!read('src/pages/ComingSoonPage.tsx').includes("'/terms'"), 'ComingSoonPage 里还留着 /terms 的条目')
 })
 
-check('⚠️ 两个页面是静态 import —— lazy 会把 SSR 打挂', () => {
-  // AppRoutes.tsx 顶部那段注释：renderToString 是同步的，碰上没解析完的 lazy 直接抛。
-  // 前台页面一律静态 import。
+check('法律页只在客户端按路由加载，服务端仍同步渲染以保留 SSR', () => {
   const routes = read('src/AppRoutes.tsx')
+  const serverPages = read('src/routes/Pages.tsx')
+  const clientPages = read('src/routes/Pages.client.tsx')
   for (const name of ['TermsPage', 'PrivacyPage']) {
-    assert.match(routes, new RegExp(`^import \\{ ${name} \\} from '@/pages/${name}'$`, 'm'), `${name} 不是静态 import`)
-    assert.ok(!new RegExp(`lazyNamed[^\\n]*${name}`).test(routes), `${name} 用了 lazyNamed`)
+    assert.match(routes, new RegExp(`\\b${name}\\b`), `${name} 没注册路由`)
+    assert.match(serverPages, new RegExp(`export \\{ ${name} \\} from '@/pages/${name}'`), `${name} 没有供 SSR 同步导出`)
+    assert.match(clientPages, new RegExp(`${name} = lazyNamed\\(\\(\\) => import\\('@/pages/${name}'\\), '${name}'\\)`), `${name} 没有从客户端主包拆出`)
+    assert.ok(!new RegExp(`^import \\{ ${name} \\} from '@/pages/${name}'$`, 'm').test(routes), `${name} 仍从 AppRoutes 静态引入`)
   }
 })
 
@@ -360,11 +377,18 @@ const FACTS = [
     id: 'route-reports',
     where: 'no-account',
     doc: 'privacy',
-    what: '大陆访客回报优选下载线路的成败次数：只在内存按 IP 摘要区分访客、不存 IP、保留 30 分钟',
-    probe: ['server/src/route-report.js', 'REPORT_WINDOW_MS = 30 * 60 * 1000'],
+    what: '大陆访客回报下载线路的成败次数和合格传输的汇总字节/耗时：只在内存按 IP 摘要区分访客、不存 IP、保留 30 分钟',
+    probes: [
+      ['server/src/route-report.js', "DEFAULT_REPORT_HOSTS = ['rom.8bitgo.com', 'download.8bitgo.com', 'cn-assets.8bitgo.com']"],
+      ['server/src/route-report.js', 'REPORT_WINDOW_MS = 30 * 60 * 1000'],
+      ['src/services/romRouteReport.ts', '...(c.samples ? { b: c.bytes, ms: c.elapsedMs, n: c.samples } : {})'],
+    ],
     say: {
-      zh: ['下载线路回报|下載線路回報', '不保存 IP', '30 分钟|30 分鐘'],
-      en: ['Download route reports', 'does not store the IP address', '30 minutes'],
+      zh: [
+        '下载线路回报|下載線路回報', 'cn-assets.8bitgo.com', '正文总字节数|正文總位元組數',
+        '不参与 DNS 切换|不參與 DNS 切換', '不保存 IP', '30 分钟|30 分鐘',
+      ],
+      en: ['Download route reports', 'cn-assets.8bitgo.com', 'response-body bytes', 'does not take part in DNS changes', 'does not store the IP address', '30 minutes'],
     },
   },
   {
@@ -544,8 +568,7 @@ check('披露表本身没有重复 id', () => {
 for (const f of FACTS) {
   check(`${f.id} —— ${f.what}`, () => {
     // 1. 代码里这件事还成立吗
-    if (f.probe) {
-      const [file, needle] = f.probe
+    for (const [file, needle] of f.probes ?? (f.probe ? [f.probe] : [])) {
       assert.ok(
         read(file).includes(needle),
         `探针失效：${file} 里找不到「${needle}」。代码可能已经改了 —— ` +

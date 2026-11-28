@@ -22,13 +22,22 @@ import os from 'node:os'
 import path from 'node:path'
 import { load } from './helpers/target.mjs'
 
-const { readResponseBuffer } = await load('src/bounded-response.js')
+const { readResponseBuffer, parseResponseContentLength, assertOptionalResponseLength } = await load('src/bounded-response.js')
 const { TemporaryJarStore } = await load('src/temporary-jar-store.js')
 
 /* ---------------- bounded-response（F05） ---------------- */
 
 test('恰好等于上限的响应可以接受', async () => {
   assert.equal((await readResponseBuffer(new Response('12345'), 5)).toString(), '12345')
+})
+
+test('缺少 Content-Length 时让流式计数负责核验，存在时仍严格核对', async () => {
+  const missing = new Response('12345')
+  assert.equal(parseResponseContentLength(missing), null)
+  assert.equal(assertOptionalResponseLength(missing, 5, '长度不符'), null)
+  assert.equal(assertOptionalResponseLength(new Response('12345', { headers: { 'Content-Length': '5' } }), 5, '长度不符'), 5)
+  assert.throws(() => assertOptionalResponseLength(new Response('12345', { headers: { 'Content-Length': '4' } }), 5, '长度不符'), /长度不符/)
+  assert.throws(() => parseResponseContentLength(new Response('12345', { headers: { 'Content-Length': 'NaN' } })), /Content-Length 无效/)
 })
 
 test('声明长度超限时在读数据之前就拒绝', async () => {

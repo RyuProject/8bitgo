@@ -35,3 +35,17 @@ test('standalone bundle supports the one-upload Sockdrive staging copy',async()=
 test('standalone embed blocks absolute upstream input',async()=>{
   assert.equal((await embed.fetch(req('/vcsky/https://untrusted.test/a'),{VCSKY_UPSTREAM:'https://trusted.test/vcsky/'})).status,400)
 })
+test('standalone embed keeps reVCDOS root assets under BASE_PATH',async()=>{
+  const env={BASE_PATH:'/embed/vc',VCSKY_UPSTREAM:'https://trusted.test/vcsky/',VCBR_UPSTREAM:'https://br.trusted.test/vcsky/',ASSETS:{fetch:async request=>{
+    const path=new URL(request.url).pathname
+    if(path==='/')return new Response('<head></head><video src="/intro.mp4"></video><style>.wasted{background-image:url(https://cdn.dos.zone/vcsky/wasted.png)}</style>',{headers:{'Content-Type':'text/html'}})
+    if(path==='/game.js')return new Response('const a="/vcsky/";const b="/vcbr/"',{headers:{'Content-Type':'application/javascript'}})
+    return new Response('missing',{status:404})
+  }}}
+  const page=await(await embed.fetch(req('/embed/vc/'),env)).text()
+  const script=await(await embed.fetch(req('/embed/vc/game.js'),env)).text()
+  assert(page.includes('src="/embed/vc/intro.mp4"'))
+  assert(page.includes('url(/embed/vc/vcsky/wasted.png)'))
+  assert(script.includes('"/embed/vc/vcsky/"'))
+  assert(script.includes('"/embed/vc/vcbr/"'))
+})

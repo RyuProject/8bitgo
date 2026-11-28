@@ -13,7 +13,12 @@ process.env.J2ME_TMP_DIR = directory
 process.env.J2ME_TMP_TOTAL_MB = '1'
 
 const fixture = await readFile(new URL('./fixtures/minimal.jar', import.meta.url))
-let upstreamHeaders = { etag: '"jar-v1"', 'content-length': String(fixture.length), 'x-8bg-integrity-verified': 'sha256-v1' }
+let upstreamHeaders = {
+  etag: '"jar-v1"',
+  'content-length': String(fixture.length),
+  'x-8bg-integrity-verified': 'sha256-v1',
+  'x-8bg-verified-content-length': String(fixture.length),
+}
 let upstreamRangeVerified = true
 let lastUpstreamRequest
 globalThis.fetch = async (url, init = {}) => {
@@ -119,6 +124,30 @@ try {
   assert.deepEqual(remote.body, fixture)
   const expectedProxyEtag = `"8bg-sha256-v1-${Buffer.from(upstreamHeaders.etag).toString('base64url')}"`
   assert.equal(remote.headers.get('etag'), expectedProxyEtag)
+
+  upstreamHeaders = {
+    etag: '"jar-no-content-length"',
+    'x-8bg-integrity-verified': 'sha256-v1',
+    'x-8bg-verified-content-length': String(fixture.length),
+  }
+  const verifiedWithoutTransportLength = await request('verified-without-content-length.jar')
+  assert.equal(verifiedWithoutTransportLength.statusCode, 200, '边缘层移除传输长度时使用 Worker 的可信清单长度')
+  assert.deepEqual(verifiedWithoutTransportLength.body, fixture)
+
+  upstreamHeaders = {
+    etag: '"jar-wrong-verified-length"',
+    'x-8bg-integrity-verified': 'sha256-v1',
+    'x-8bg-verified-content-length': String(fixture.length + 1),
+  }
+  const wrongVerifiedLength = await request('wrong-verified-length.jar')
+  assert.equal(wrongVerifiedLength.statusCode, 502, 'Worker 可信长度与实际流不符时必须失败关闭')
+
+  upstreamHeaders = {
+    etag: '"jar-v1"',
+    'content-length': String(fixture.length),
+    'x-8bg-integrity-verified': 'sha256-v1',
+    'x-8bg-verified-content-length': String(fixture.length),
+  }
 
   const legacyCache = await request('remote.jar', { ifNoneMatch: upstreamHeaders.etag })
   assert.equal(legacyCache.statusCode, 200, '旧版原始 ETag 缓存必须重取完整 JAR，不能直接 304')

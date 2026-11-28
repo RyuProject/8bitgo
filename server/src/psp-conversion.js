@@ -20,6 +20,7 @@ import { Readable, Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { query, queryOne, withTransaction } from './db.js'
 import { invalidateContent } from './content.js'
+import { assertOptionalResponseLength, parseResponseContentLength } from './bounded-response.js'
 
 const ACTIVE = new Set(['queued', 'downloading', 'converting', 'verifying', 'uploading'])
 const INTERRUPTED = ['downloading', 'converting', 'verifying', 'uploading']
@@ -286,9 +287,9 @@ async function remoteHead(config, key) {
   const response = await workerRequest(config, key, { method: 'HEAD' })
   if (response.status === 404) return null
   if (!response.ok) throw new Error(`对象存储 HEAD ${key} 失败：HTTP ${response.status}`)
-  const size = Number(response.headers.get('content-length'))
+  const size = parseResponseContentLength(response)
   const etag = response.headers.get('etag') || ''
-  if (!Number.isSafeInteger(size) || size < 0 || !etag) throw new Error(`对象存储没有返回 ${key} 的完整大小或 ETag`)
+  if (!Number.isSafeInteger(size) || size <= 0 || !etag) throw new Error(`对象存储没有返回 ${key} 的完整大小或 ETag`)
   return { size, etag }
 }
 
@@ -689,8 +690,7 @@ async function downloadSource(job, config, destination) {
       await rm(destination, { force: true })
       received = 0
     }
-    const declared = Number(response.headers.get('content-length'))
-    if (declared !== sourceSize - received) throw new Error('下载响应的 ISO 大小与任务记录不一致')
+    assertOptionalResponseLength(response, sourceSize - received, '下载响应的 ISO 大小与任务记录不一致')
 
     const start = received
     const meter = new Transform({

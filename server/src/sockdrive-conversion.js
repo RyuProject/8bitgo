@@ -15,6 +15,7 @@ import { pipeline } from 'node:stream/promises'
 import { fileURLToPath } from 'node:url'
 import { query, queryOne, withTransaction } from './db.js'
 import { invalidateContent } from './content.js'
+import { assertOptionalResponseLength, parseResponseContentLength } from './bounded-response.js'
 import { SITE_LANGUAGES } from '../../shared/site-languages.js'
 import { listSockdriveFiles } from '../../scripts/lib/sockdrive-pipeline.mjs'
 
@@ -144,9 +145,9 @@ async function remoteHead(config, key, timeoutMs = FETCH_TIMEOUT_MS) {
   const response = await workerRequest(config, key, { method: 'HEAD', timeoutMs })
   if (response.status === 404) return null
   if (!response.ok) throw new Error(`对象存储 HEAD ${key} 失败：HTTP ${response.status}`)
-  const size = Number(response.headers.get('content-length'))
+  const size = parseResponseContentLength(response)
   const etag = response.headers.get('etag') || ''
-  if (!Number.isSafeInteger(size) || size < 0 || !etag) throw new Error(`对象存储没有返回 ${key} 的完整大小或 ETag`)
+  if (!Number.isSafeInteger(size) || size <= 0 || !etag) throw new Error(`对象存储没有返回 ${key} 的完整大小或 ETag`)
   return { size, etag }
 }
 
@@ -633,7 +634,7 @@ async function downloadSource(job, config, destination) {
     })
     if (response.status === 412) throw new Error('临时 ZIP 在任务创建后被覆盖，已停止转换')
     if (!response.ok || !response.body) throw new Error(`下载临时 ZIP 失败：HTTP ${response.status}`)
-    if (Number(response.headers.get('content-length')) !== Number(job.source_size)) throw new Error('下载响应大小与任务记录不一致')
+    assertOptionalResponseLength(response, Number(job.source_size), '下载响应大小与任务记录不一致')
     const countAndValidate = new Transform({
       transform(chunk, _encoding, callback) {
         armIdle()

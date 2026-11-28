@@ -17,16 +17,8 @@ import {
   romRouteOrigin,
   romRouteRate,
 } from './romRouteHealth'
-
-const trim = (value: string | undefined) => {
-  const raw = String(value ?? '').trim().replace(/\/+$/, '')
-  if (!raw) return ''
-  return /^https?:\/\//i.test(raw) ? raw : `https://${raw}`
-}
-
-export const ENV_ROM_BASE = trim(import.meta.env.VITE_ROM_BASE_URL)
-export const ENV_ROM_MIRROR = trim(import.meta.env.VITE_ROM_MIRROR_URL)
-export const ENV_ROM_DOWNLOAD = trim(import.meta.env.VITE_ROM_DOWNLOAD_URL)
+import { canonicalRomUrl, ENV_ROM_BASE, ENV_ROM_DOWNLOAD, ENV_ROM_MIRROR } from './romHostConfig'
+export { canonicalRomUrl, ENV_ROM_BASE, ENV_ROM_DOWNLOAD, ENV_ROM_MIRROR } from './romHostConfig'
 
 /** 将本站 R2 对象改写到下载优选域；外站和自定义存储地址保持原样。 */
 export function downloadRomUrl(url: string, base = ENV_ROM_BASE, mirror = ENV_ROM_MIRROR, download = ENV_ROM_DOWNLOAD): string {
@@ -39,20 +31,59 @@ export function downloadRomUrl(url: string, base = ENV_ROM_BASE, mirror = ENV_RO
   return ''
 }
 
-/** 镜像或下载域地址换回主域写法；其它地址原样返回 */
-export function canonicalRomUrl(url: string, base = ENV_ROM_BASE, mirror = ENV_ROM_MIRROR): string {
-  if (!url || !base) return url
-  if (mirror && base !== mirror && url.startsWith(`${mirror}/`)) return `${base}${url.slice(mirror.length)}`
-  if (ENV_ROM_DOWNLOAD && base !== ENV_ROM_DOWNLOAD && url.startsWith(`${ENV_ROM_DOWNLOAD}/`)) {
-    return `${base}${url.slice(ENV_ROM_DOWNLOAD.length)}`
+/** 按 ROM 类型选择测速与回退时的主域；明文保留下载优选域，8BG 密文回到基础域。 */
+export function primaryRomUrl(
+  url: string,
+  preferDownload = false,
+  base = ENV_ROM_BASE,
+  mirror = ENV_ROM_MIRROR,
+  download = ENV_ROM_DOWNLOAD,
+): string {
+  if (!url) return ''
+  const canonical = canonicalRomUrl(url, base, mirror)
+  return preferDownload ? downloadRomUrl(canonical, base, mirror, download) || canonical : canonical
+}
+
+export interface RomHostRoute {
+  choice: Promise<RomHost>
+  primary: string
+  mirror: string
+}
+
+/**
+ * 同一对域名只共用一次测速，但每个 ROM 必须保留自己的完整路径。
+ * 只缓存域名结论；若把首个 URL 一并缓存，后续游戏会被错误地改写成首个游戏的对象地址。
+ */
+export function createRomHostRouteResolver(
+  selectHost: (primaryOrigin: string, mirrorOrigin: string) => Promise<RomHost>,
+): (primary: string, mirror: string) => RomHostRoute | null {
+  const choices = new Map<string, Promise<RomHost>>()
+  return (primary, mirror) => {
+    if (!primary || !mirror) return null
+    let primaryOrigin: string
+    let mirrorOrigin: string
+    try {
+      primaryOrigin = new URL(primary).origin
+      mirrorOrigin = new URL(mirror).origin
+    } catch {
+      return null
+    }
+    const pair = `${primaryOrigin}|${mirrorOrigin}`
+    let choice = choices.get(pair)
+    if (!choice) {
+      choice = selectHost(primaryOrigin, mirrorOrigin)
+      choices.set(pair, choice)
+    }
+    return { choice, primary, mirror }
   }
-  return url
 }
 
 /** 主域地址换成镜像写法；不在主域上的地址返回空串 */
 export function mirrorRomUrl(url: string, base = ENV_ROM_BASE, mirror = ENV_ROM_MIRROR): string {
-  if (!url || !base || !mirror || base === mirror || !url.startsWith(`${base}/`)) return ''
-  return `${mirror}${url.slice(base.length)}`
+  if (!url || !base || !mirror || base === mirror) return ''
+  const canonical = canonicalRomUrl(url, base, mirror)
+  if (!canonical.startsWith(`${base}/`)) return ''
+  return `${mirror}${canonical.slice(base.length)}`
 }
 
 /**
@@ -223,8 +254,21 @@ export async function reachableRomAssetUrl(
 /** 已在 ROM / 光盘的真实 Range 请求中验证或回退成功的线路，短时供下一局和系统资源复用。 */
 export function rememberRomHostForUrl(url: string, base = ENV_ROM_BASE, mirror = ENV_ROM_MIRROR): void {
   if (!url || typeof window === 'undefined' || !base || !mirror) return
-  if (url.startsWith(`${mirror}/`)) rememberRomHostFromDownload(base, mirror, 'mirror')
-  else if (url.startsWith(`${base}/`)) rememberRomHostFromDownload(base, mirror, 'primary')
+  if (url.startsWith(`${mirror}/`)) {
+    // 镜像同时服务基础域与明文下载域，成功一次就更新两个域名对的短期结论。
+    rememberRomHostFromDownload(base, mirror, 'mirror')
+    if (ENV_ROM_DOWNLOAD && ENV_ROM_DOWNLOAD !== base) {
+      rememberRomHostFromDownload(ENV_ROM_DOWNLOAD, mirror, 'mirror')
+    }
+    return
+  }
+  if (url.startsWith(`${base}/`)) {
+    rememberRomHostFromDownload(base, mirror, 'primary')
+    return
+  }
+  if (ENV_ROM_DOWNLOAD && url.startsWith(`${ENV_ROM_DOWNLOAD}/`)) {
+    rememberRomHostFromDownload(ENV_ROM_DOWNLOAD, mirror, 'primary')
+  }
 }
 
 /**

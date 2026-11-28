@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import worker from '../embed-vc/src/index.js'
 import { req } from './fixtures.mjs'
 const env=()=>({ BASE_PATH:'/embed/vc', VCSKY_UPSTREAM:'https://trusted.test/vcsky/', VCBR_UPSTREAM:'https://br.trusted.test/vcsky/', UPSTREAM_CACHE_TTL:'86400',
+  UPSTREAM_BODY_IDLE_TIMEOUT_MS:'60000',
   ASSETS:{fetch:async r=>new Response('<html><head><title>Fixture</title></head><body>ok</body></html>',{headers:{'Content-Type':'text/html','Content-Length':'64','ETag':'"original"','Content-Encoding':'gzip','X-Frame-Options':'DENY'}})} })
 async function mockFetch(fn, callback) {
   const old=globalThis.fetch;globalThis.fetch=fn
@@ -66,6 +67,47 @@ test('upstream header timeout produces 504, not an endless pending request',asyn
     assert.equal((await worker.fetch(req('/vcsky/a'),e)).status,504)
   })
 })
+test('upstream body idle timeout aborts a stalled asset after headers',async()=>{
+  const e=env();e.UPSTREAM_BODY_IDLE_TIMEOUT_MS='20'
+  let signal
+  await mockFetch(async(url,opts)=>{
+    signal=opts.signal
+    return new Response(new ReadableStream({pull(){return new Promise(()=>{})}}))
+  },async()=>{
+    const response=await worker.fetch(req('/vcsky/large-game.wasm'),e)
+    assert.equal(response.status,200,'响应头仍会先行返回，正文继续流式处理')
+    await assert.rejects(response.text())
+    assert.equal(signal.aborted,true,'正文失速时要中止上游请求')
+  })
+})
+test('持续有字节的慢速大资源没有总下载时限',async()=>{
+  const e=env();e.UPSTREAM_BODY_IDLE_TIMEOUT_MS='20'
+  await mockFetch(async()=>{
+    let index=0
+    return new Response(new ReadableStream({async pull(output){
+      if(index>=4){output.close();return}
+      await new Promise(resolve=>setTimeout(resolve,12))
+      output.enqueue(new TextEncoder().encode(String(index++)))
+    }}))
+  },async()=>{
+    const response=await worker.fetch(req('/vcsky/slow-large-game.bin'),e)
+    assert.equal(await response.text(),'0123','各块持续到达时即使总时长超过空档上限也应完成')
+  })
+})
+test('下游取消读取会立即中止代理的上游请求',async()=>{
+  let signal
+  await mockFetch(async(url,opts)=>{
+    signal=opts.signal
+    return new Response(new ReadableStream({pull(){return new Promise(()=>{})}}))
+  },async()=>{
+    const response=await worker.fetch(req('/vcsky/cancelled-game.bin'),env())
+    const reader=response.body.getReader()
+    const pending=reader.read().catch(()=>{})
+    await reader.cancel('player left')
+    await pending
+    assert.equal(signal.aborted,true,'玩家离页后不能继续占用上游下载')
+  })
+})
 test('HEAD proxy output never carries a body',async()=>{
   await mockFetch(async()=>new Response('accidental upstream body'),async()=>{assert.equal((await worker.fetch(req('/vcsky/a','HEAD'),env())).body,null)})
 })
@@ -78,6 +120,27 @@ test('HTML base injection drops stale length/encoding/validators and keeps isola
   const r=await worker.fetch(req('/embed/vc/'),env());assert.equal(r.status,200);assert((await r.text()).includes('<base href="/embed/vc/">'))
   for(const h of ['Content-Length','Content-Encoding','ETag','X-Frame-Options'])assert.equal(r.headers.get(h),null)
   assert.equal(r.headers.get('Cross-Origin-Opener-Policy'),'same-origin');assert.equal(r.headers.get('Cross-Origin-Embedder-Policy'),'require-corp')
+})
+test('HTML root-relative media URLs stay under the same-origin Worker prefix',async()=>{
+  const e=env();e.ASSETS.fetch=async()=>new Response('<head></head><video src="/intro.mp4"></video><script src="//cdn.test/app.js"></script><style>.wasted{background-image:url(https://cdn.dos.zone/vcsky/wasted.png)}</style>',{headers:{'Content-Type':'text/html'}})
+  const html=await(await worker.fetch(req('/embed/vc/'),e)).text()
+  assert(html.includes('src="/embed/vc/intro.mp4"'))
+  assert(html.includes('src="//cdn.test/app.js"'),'协议相对外链不应被改写')
+  assert(html.includes('url(/embed/vc/vcsky/wasted.png)'),'游戏 CDN 静态资源也必须经过同源代理')
+})
+test('game loader proxy paths follow BASE_PATH and invalidate transformed validators',async()=>{
+  const e=env();e.ASSETS.fetch=async request=>{
+    assert.equal(new URL(request.url).pathname,'/game.js')
+    assert.equal(request.headers.get('Accept-Encoding'),null,'改写前请求未压缩脚本，避免把压缩字节当文本')
+    assert.equal(request.headers.get('If-None-Match'),null)
+    return new Response('const a="/vcsky/"; const b=\'/vcbr/\'; const c="https://cdn.dos.zone/vcsky/"',{headers:{'Content-Type':'application/javascript','Content-Length':'77','ETag':'"old"','Content-Encoding':'gzip'}})
+  }
+  const r=await worker.fetch(req('/embed/vc/game.js'),e);const script=await r.text()
+  assert(script.includes('"/embed/vc/vcsky/"'))
+  assert(script.includes("'/embed/vc/vcbr/'"))
+  assert(script.includes('"https://cdn.dos.zone/vcsky/"'),'外部 CDN 地址必须原样保留')
+  for(const name of ['Content-Length','Content-Encoding','ETag','Accept-Ranges'])assert.equal(r.headers.get(name),null)
+  assert.equal(r.headers.get('Cache-Control'),'no-cache')
 })
 test('existing explicit base element remains unchanged',async()=>{
   const e=env();e.ASSETS.fetch=async()=>new Response('<head><base href="/custom/"></head>',{headers:{'Content-Type':'text/html'}})

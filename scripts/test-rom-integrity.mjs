@@ -497,11 +497,13 @@ try {
   const optionalWaitManifest = { ...tinyManifest, key: optionalWaitKey, etag: optionalWaitEtag }
   const optionalWaitUrl = `https://rom.8bitgo.com/${optionalWaitKey}?romv=optional-wait-v1`
   const optionalUnverified = new Uint8Array([9, 9, 9, 9])
+  let lateManifestVerified
   let releaseOptionalManifest
   globalThis.fetch = () => new Promise((resolve) => { releaseOptionalManifest = resolve })
   const optionalWaitBlobTask = fetchBlobWithProgress(optionalWaitUrl, {
     chunkBytes: tiny.byteLength,
     retries: 0,
+    onIntegrityManifestVerified: (value) => { lateManifestVerified = value },
     fetchImpl: async () => new Response(optionalUnverified, { headers: { ETag: optionalWaitEtag } }),
   })
   let optionalWaitTimer
@@ -514,6 +516,7 @@ try {
   const optionalWaitBlob = await optionalWaitBlobTask
   assert.deepEqual(new Uint8Array(await optionalWaitBlob.arrayBuffer()), optionalUnverified,
     '可选清单超时仍保持兼容，不阻塞当前 ROM 交付')
+  assert.equal(lateManifestVerified, undefined, '超出下载器等待窗口的清单不能被误报成已验证')
   releaseOptionalManifest(new Response(JSON.stringify({ etag: optionalWaitEtag, size: tiny.byteLength,
     manifest: optionalWaitManifest }), { headers: { 'Content-Type': 'application/json' } }))
   assert.deepEqual(await fetchRomIntegrityManifest(optionalWaitUrl), optionalWaitManifest,
@@ -528,6 +531,7 @@ try {
   const optionalRepairUrl = `https://rom.8bitgo.com/${optionalRepairKey}?romv=optional-repair-v1`
   const optionalCorrupt = new Uint8Array([9, 9, 9, 9])
   let optionalRepairRequests = 0
+  let optionalRepairVerified
   globalThis.fetch = async (input, init = {}) => {
     if (init.headers?.Range) {
       optionalRepairRequests++
@@ -542,11 +546,14 @@ try {
   const repairedOptionalBlob = await fetchBlobWithProgress(optionalRepairUrl, {
     chunkBytes: tiny.byteLength,
     retries: 0,
+    onIntegrityManifestVerified: (value) => { optionalRepairVerified = value },
     fetchImpl: async () => new Response(optionalCorrupt, { headers: { ETag: optionalRepairEtag } }),
   })
   assert.deepEqual(new Uint8Array(await repairedOptionalBlob.arrayBuffer()), tiny,
     '可选清单及时到达时仍须验证并修复 ROM')
   assert.equal(optionalRepairRequests, 1)
+  assert.deepEqual(optionalRepairVerified, optionalRepairManifest,
+    '清单及时到达且坏块已修复后，应把这次已验证的清单交给 ROM 缓存层复用')
   assert.equal(romBlobIntegrityTag(repairedOptionalBlob), await romIntegrityManifestTag(optionalRepairManifest),
     '只有按及时到达的清单校验并修复后才记录可信印记')
 

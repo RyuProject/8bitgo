@@ -35,10 +35,12 @@ check('移动端封面视频不进入首屏下载队列', () => {
   assert.doesNotMatch(src, /preload=\{priority \? 'metadata'/)
 })
 
-check('首屏优先封面同步解码，其它封面异步解码', () => {
+check('首屏优先封面同步解码以缩短 LCP 绘制等待，其余封面异步解码', () => {
   const src = read('src/components/game/GameCover.tsx')
   const priorityDecoders = src.match(/decoding=\{priority \? 'sync' : 'async'\}/g) ?? []
-  assert.equal(priorityDecoders.length, 2, '静态封面和视频 poster 都应只对 LCP 优先图同步解码')
+  assert.equal(priorityDecoders.length, 2, '静态封面和视频 poster 都只对首屏优先图同步解码')
+  assert.equal((src.match(/fetchPriority=\{priority \? 'high' : 'auto'\}/g) ?? []).length, 2,
+    '只有调用方指定的首屏封面提升网络优先级')
 })
 
 check('游戏库和专题只把首张 LCP 封面提升到高优先级，首页延后加载下方栏目封面', () => {
@@ -59,11 +61,11 @@ check('游戏库和专题只把首张 LCP 封面提升到高优先级，首页�
   assert.match(wideCard, /deferMedia=\{deferCover\}/, '首页宽卡没有把延迟挂载策略传给封面')
   assert.match(games, /priority=\{i === 0\}/, '游戏库没有只提升首张封面')
   assert.match(collections, /priority=\{i === 0\}/, '平台、类型与 ROM 语言专题没有只提升首张封面')
-  assert.match(home, /<GameCard key=\{g\.slug\} game=\{g\} priority=\{i === 0\} eager=\{i < 3\} deferCover=\{i >= 3\}/, '首页精选栏前三张立即加载以保持首屏完整，但只有实际 LCP 封面占用高优先级')
+  assert.match(home, /<GameCard key=\{g\.slug\} game=\{g\} priority=\{i === 0\} eager=\{i === 0\} deferCover=\{i !== 0\}/, '首页只立即加载首张 LCP 封面，其余封面接近视口后再挂载')
   assert.match(homeBanner, /sourceMedia=\{HERO_STACK_QUERY\}/, '桌面 Hero 封面没有按桌面断点选源，移动端会下载隐藏图片')
   assert.match(cover, /<source\s+media=\{sourceMedia\}\s+srcSet=\{srcSet \|\| imgSrc\}/, '响应式 Hero 图片源没有绑定桌面媒体条件')
   assert.match(cover, /src=\{sourceMedia \? undefined : imgSrc\}/, '媒体条件不匹配时 img 仍提供了移动端回退源')
-  assert.match(home, /priority=\{i === 0\} eager=\{i < 3\} deferCover=\{i >= 3\}/, '精选区前三张立即加载避免空白，只有第一张 LCP 图使用高优先级，其余封面靠近视口后再挂载')
+  assert.match(home, /priority=\{i === 0\} eager=\{i === 0\} deferCover=\{i !== 0\}/, '精选区只让第一张 LCP 图立即下载，其余封面交给视口观察器')
   assert.match(home, /<GameCardWide key=\{g\.slug\} game=\{g\} isNew=\{i < 3\} priority=\{i === 0\} deferCover=\{i !== 0\}/, '首页最新栏只将 PSI 实测的手机 LCP 首图提升优先级，其余封面延后挂载')
   assert.match(wideCard, /sizes="\(min-width: 640px\) 288px, 256px"/, '首页宽卡必须按真实展示宽度挑选封面档位')
   assert.match(home, /rank=\{i \+ 1\}\s+deferCover/, '首页榜单封面没有延后挂载')
@@ -106,6 +108,20 @@ check('登录弹窗等到用户打开时才加载，不挤首页首屏脚本', (
   assert.match(layout, /function DeferredAuthModal\(\)[\s\S]*useAuthModalOpen\(\)[\s\S]*if \(!open\) return null[\s\S]*<Suspense/)
 })
 
+check('首页语言包不携带长篇法律正文，SSR 与直达水合只在法律路由预热', () => {
+  const locales = ['en', 'es', 'fr', 'it', 'de', 'ja', 'zh-Hans', 'zh-Hant']
+  for (const lang of locales) {
+    assert.doesNotMatch(read(`src/locales/${lang}.ts`), /from ['"]\.\/legal\//, `${lang} 语言包静态引入法律正文`)
+  }
+  const legal = read('src/locales/legal/index.ts')
+  const server = read('src/entry-server.tsx')
+  const client = read('src/entry-client.tsx')
+  assert.match(legal, /import\('\.\/en'\)/, '法律正文没有保持独立动态块')
+  assert.match(server, /renderPath === ['"]\/terms['"] \|\| renderPath === ['"]\/privacy['"][\s\S]*await loadLegalPages\(lang\)/, 'SSR 法律页没有先加载正文，可能输出空壳')
+  assert.match(client, /pagePath === ['"]\/terms['"] \|\| pagePath === ['"]\/privacy['"][\s\S]*await loadLegalPages\(lang\)/, '直达法律页没有先加载正文，可能与 SSR 水合不一致')
+  assert.match(read('src/services/legalPageCopy.ts'), /loadLegalPages\(lang\)[\s\S]*setCopy\(pages\[page\]\)/, '站内跳到法律页时没有按需加载正文')
+})
+
 check('首页各个区块的“查看全部”链接有不同的可访问名称', () => {
   const header = read('src/components/ui/SectionHeader.tsx')
   assert.match(header, /aria-label=\{`\$\{moreLabel \?\? t\.common\.viewAll\}: \$\{title\}`\}/, '相同可见文字的区块链接应在读屏名称中说明各自标题')
@@ -114,6 +130,7 @@ check('首页各个区块的“查看全部”链接有不同的可访问名称'
 check('桌面端封面视频等页面加载完、空闲后才自动拉流，弱网不自动拉', () => {
   const src = read('src/components/game/GameCover.tsx')
   // 2026-11-20 首页：两段预览 3.5MB 水合后就下载，和 32 张封面抢带宽，最后一张封面 11.9 秒才到
+  assert.match(src, /function canHoverPreview\(\): boolean \{\s*return typeof matchMedia === 'function' && matchMedia\('\(hover: hover\) and \(pointer: fine\)'\)\.matches/)
   assert.match(src, /window\.addEventListener\('load', idle, \{ once: true \}\)/)
   assert.match(src, /whenIdle\(resolve, \{ timeout: 3000, fallbackMs: 1500 \}\)/)
   assert.match(src, /if \(!previewAutoplayAllowed\(\)\) return/)
@@ -122,7 +139,8 @@ check('桌面端封面视频等页面加载完、空闲后才自动拉流，弱�
   assert.match(src, /else if \(settled\) start\(\)/)
   assert.match(src, /settled = true\s*\n\s*if \(visible\) start\(\)/)
   // 悬停是玩家自己要看的，不受这两条限制
-  assert.match(src, /onMouseEnter=\{\(\) => void ref\.current\?\.play\(\)/)
+  assert.match(src, /if \(mode !== 'hover'\) \{\s*void ref\.current\?\.play\(\)\.catch\(\(\) => \{\}\)/)
+  assert.match(src, /if \(!canHoverPreview\(\)\) return/)
 })
 
 check('侧栏微型封面不在开局时下载和解码宣传视频', () => {
@@ -136,6 +154,7 @@ check('侧栏微型封面不在开局时下载和解码宣传视频', () => {
 check('首页轮播只在可轮换时预热，并复用封面转码档与实际尺寸', () => {
   const src = read('src/components/home/HomeBanner.tsx')
   assert.match(src, /const HERO_STACK_QUERY = '\(min-width: 768px\)'/, '轮播断点必须和 CSS 的 md 卡堆一致')
+  assert.match(src, /useGamesBySlugs\(games\?\.length \|\| !heroStackVisible \? NO_SLUGS : HERO_FALLBACK\)/, '移动端不应为隐藏的封面堆请求兜底游戏')
   assert.match(src, /if \(!heroStackVisible \|\| reduced \|\| paused \|\| pool\.length < 2\)/, '卡堆隐藏时不应轮换标题')
   assert.match(src, /const HERO_COVER_SIZES = '\(min-width: 1280px\) 211px, \(min-width: 1024px\) 158px, 141px'/)
   assert.match(src, /if \(!heroStackVisible \|\| pool\.length < 2 \|\| \(base\.length > 1/)
@@ -145,6 +164,13 @@ check('首页轮播只在可轮换时预热，并复用封面转码档与实际�
   assert.match(src, /if \(srcSet\) img\.srcset = srcSet/)
   assert.match(src, /sizes=\{HERO_COVER_SIZES\}/, '实际卡片与预热的 sizes 必须一致')
   assert.doesNotMatch(src, /romUrlForKey/, '预热不能绕过游戏媒体地址与缩放图路径')
+})
+
+check('移动端关闭的侧栏不请求稍后玩和最近游戏', () => {
+  const src = read('src/components/layout/Sidebar.tsx')
+  assert.match(src, /return !immersive && \(desktop \|\| mobileOpen\)/, '只有可见的侧栏内容才需要游戏详情')
+  assert.match(src, /useGamesBySlugs\(sidebarContentVisible \? favoriteSlugs : EMPTY_GAME_SLUGS\)/)
+  assert.match(src, /useGamesBySlugs\(sidebarContentVisible \? recentSlugs : EMPTY_GAME_SLUGS\)/)
 })
 
 check('首页所有尺寸的轮换游戏名固定两行，避免长标题周期性推移正文', () => {
@@ -160,6 +186,7 @@ check('Clarity 授权横幅进入 SSR 首屏，已选择过的访客首次绘制
   const css = read('src/index.css')
   assert.match(component, /const \[open, setOpen\] = useState\(true\)/, '横幅必须和 SSR 首帧一起渲染')
   assert.match(component, /clarity-consent-banner fixed/, '横幅应保持固定定位，不推移页面内容')
+  assert.match(css, /@supports \(bottom: calc\(100dvh - 100svh \+ 0\.75rem\)\)[\s\S]*?\.clarity-consent-banner\s*\{\s*bottom: calc\(100dvh - 100svh \+ 0\.75rem\)/, '动态浏览器工具栏变化不能推动固定授权横幅')
   assert.match(component, /clarity-consent-banner[^\n]+bg-surface p-4/, 'LCP 横幅应使用不透明底色减少首屏合成')
   assert.doesNotMatch(component, /backdrop-blur/, 'LCP 横幅不能在首屏用 backdrop-filter 采样背景')
   assert.match(html, /localStorage\.getItem\('8bit\.clarity\.consent\.v1'\)/, '首绘脚本必须读取原有本地授权键')

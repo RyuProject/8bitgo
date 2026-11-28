@@ -20,7 +20,7 @@ import { Router } from 'express'
 import { query, queryOne, withTransaction } from '../db.js'
 import { playIdentity } from '../playcount.js'
 import { requireUser, optionalUser, hasAbility } from '../auth.js'
-import { attachRelations } from '../games-repo.js'
+import { getGameCardsByIds } from '../games-repo.js'
 import { readI18nMap } from '../mappers.js'
 import { take, takeAnonymous, clientKey, isMeaningfulIp } from '../rateLimit.js'
 import { shouldIndexCollection } from '../../../shared/collection-seo.js'
@@ -53,6 +53,8 @@ const MAX_PER_USER = 100
 const MAX_ITEMS = 500
 const DEFAULT_PAGE_SIZE = 24
 const MAX_PAGE_SIZE = 48
+/** 页码上限和 SSR 内容缓存一致，避免恶意超大 OFFSET 扫描数据库 */
+const MAX_COLLECTION_PAGE = 500
 /** 按游戏反查合集时最多翻到第几页（详情页只取第一页，这里只是给未认证入口一个上界） */
 const MAX_GAME_FILTER_PAGE = 20
 
@@ -74,35 +76,30 @@ function idOf(raw) {
  * 最新的在最前，所以四宫格永远是最新放入的四款 —— 这条规则没变。
  *
  * 用窗口函数一次查完，而不是每个合集查一次 —— 首页那一栏有十几个合集，
- * 循环查就是十几个来回。MySQL 8.0+ / MariaDB 10.2+ 都支持 ROW_NUMBER()
- * （games-repo.js 的开发商统计已经在用了）。
+ * 循环查就是十几个来回。先连上架游戏再排名，避免最近几款都下架时封面缺格；
+ * MySQL 8.0+ / MariaDB 10.2+ 都支持 ROW_NUMBER()（games-repo.js 的开发商统计已经在用了）。
  */
 async function coversFor(ids) {
   const out = new Map(ids.map((id) => [String(id), []]))
   if (!ids.length) return out
   const holes = ids.map(() => '?').join(',')
   const rows = await query(
-    `SELECT collection_id, game_id FROM (
-       SELECT collection_id, game_id,
-              ROW_NUMBER() OVER (PARTITION BY collection_id ORDER BY created_at DESC, game_id DESC) AS rn
-       FROM collection_items
-       WHERE collection_id IN (${holes})
-     ) t WHERE rn <= ?`,
+    `SELECT collection_id, game_id, slug, title, title_zh, title_i18n, title_localized,
+            platform, icon, cover, video
+       FROM (
+         SELECT ci.collection_id, ci.game_id, g.slug, g.title, g.title_zh, g.title_i18n,
+                g.title_localized, g.platform, g.icon, g.cover, g.video,
+                ROW_NUMBER() OVER (PARTITION BY ci.collection_id ORDER BY ci.created_at DESC, ci.game_id DESC) AS rn
+         FROM collection_items ci
+         JOIN games g ON g.id = ci.game_id AND g.hidden = 0
+         WHERE ci.collection_id IN (${holes})
+       ) t
+      WHERE rn <= ?
+      ORDER BY collection_id, rn`,
     [...ids, COVER_POOL],
   )
-  if (!rows.length) return out
-  // 下架的游戏不该出现在封面上，但它仍然留在合集里（作者的整理不该被我们悄悄改掉）
-  const gameIds = [...new Set(rows.map((r) => String(r.game_id)))]
-  const gholes = gameIds.map(() => '?').join(',')
-  // 只取画封面要用的几列（形状对齐 src/types.ts 的 CoverGame），不走 attachRelations
-  const gameRows = await query(
-    `SELECT id, slug, title, title_zh, title_i18n, title_localized, platform, icon, cover, video FROM games WHERE id IN (${gholes}) AND hidden = 0`,
-    gameIds,
-  )
-  const byId = new Map(gameRows.map((r) => [String(r.id), coverGame(r)]))
   for (const r of rows) {
-    const g = byId.get(String(r.game_id))
-    if (g) out.get(String(r.collection_id))?.push(g)
+    out.get(String(r.collection_id))?.push(coverGame(r))
   }
   return out
 }
@@ -250,8 +247,8 @@ export async function topCollections(limit = 8) {
  * 永远不报 `mine`），以及分页参数由调用方给定。
  */
 export async function listPublicCollections(page, pageSize) {
-  const size = Math.min(MAX_PAGE_SIZE, Math.max(1, Number(pageSize) || DEFAULT_PAGE_SIZE))
-  const p = Math.max(1, Number(page) || 1)
+  const size = boundedInteger(pageSize, DEFAULT_PAGE_SIZE, 1, MAX_PAGE_SIZE)
+  const p = boundedInteger(page, 1, 1, MAX_COLLECTION_PAGE)
   // 总数与本页互不依赖（页码不按总数夹），并行查
   const [countRow, rows] = await Promise.all([
     queryOne('SELECT COUNT(*) AS n FROM collections WHERE hidden = 0'),
@@ -313,12 +310,19 @@ async function gamesForCollection(id) {
   )
   if (!itemRows.length) return []
   const ids = itemRows.map((r) => String(r.game_id))
-  const holes = ids.map(() => '?').join(',')
-  const gameRows = await query(`SELECT * FROM games WHERE id IN (${holes}) AND hidden = 0`, ids)
-  const list = await attachRelations(gameRows)
-  const byId = new Map(list.map((g, i) => [String(gameRows[i].id), g]))
+  // 详情页只画 GameCard；ROM、长简介、标签等完整详情关系会让 500 款的响应变得很大。
+  const list = await getGameCardsByIds(ids)
+  const byId = new Map(list.map(({ id: gameId, game }) => [String(gameId), game]))
   // IN 查询不承诺顺序，必须按 collection_items 的结果重新排一遍。
   return ids.map((gid) => byId.get(gid)).filter(Boolean)
+}
+
+/** 把不可信分页输入统一收敛成有限整数，避免小数 / Infinity 进入 SQL LIMIT 和 OFFSET。 */
+function boundedInteger(raw, fallback, min, max) {
+  if (raw == null || (typeof raw === 'string' && !raw.trim())) return fallback
+  const value = Number(raw)
+  if (!Number.isFinite(value)) return fallback
+  return Math.min(max, Math.max(min, Math.trunc(value)))
 }
 
 /**
@@ -345,8 +349,8 @@ export async function getPublicCollectionDetail(id) {
  */
 collectionsRouter.get('/', optionalUser, async (req, res, next) => {
   try {
-    const size = Math.min(MAX_PAGE_SIZE, Math.max(1, Number(req.query.pageSize) || DEFAULT_PAGE_SIZE))
-    const page = Math.max(1, Number(req.query.page) || 1)
+    const size = boundedInteger(req.query.pageSize, DEFAULT_PAGE_SIZE, 1, MAX_PAGE_SIZE)
+    const page = boundedInteger(req.query.page, 1, 1, MAX_COLLECTION_PAGE)
     /*
       ?game=<slug>：游戏详情页「推荐合集」——只列收录了这款游戏的公开合集。
       走 collection_items 的 idx_ci_game 索引，只读、不改任何状态。
@@ -394,11 +398,46 @@ collectionsRouter.get('/', optionalUser, async (req, res, next) => {
  */
 collectionsRouter.get('/mine', requireUser, async (req, res, next) => {
   try {
+    if (req.query.summary === '1') {
+      const rows = await query(
+        `SELECT c.id, c.title,
+                (SELECT COUNT(*) FROM collection_items ci WHERE ci.collection_id = c.id) AS game_count
+         FROM collections c
+         WHERE c.user_id = ? ORDER BY c.updated_at DESC, c.id DESC LIMIT ?`,
+        [req.user.id, MAX_PER_USER],
+      )
+      return res.json({ items: rows.map((r) => ({ id: Number(r.id), title: r.title, gameCount: Number(r.game_count) || 0 })) })
+    }
     const rows = await query(
       `${SELECT_WITH_AUTHOR} WHERE c.user_id = ? ORDER BY c.updated_at DESC, c.id DESC LIMIT ?`,
       [req.user.id, MAX_PER_USER],
     )
     res.json({ items: await decorate(rows, req.user.id) })
+  } catch (e) {
+    next(e)
+  }
+})
+
+/**
+ * SSR 已提供公开正文时，只补当前访客权限，避免水合后再次下载最多 500 款游戏。
+ * 下架合集仍按详情接口相同的 404 规则处理，不能借轻量接口探测隐藏内容。
+ */
+collectionsRouter.get('/:id/access', optionalUser, async (req, res, next) => {
+  try {
+    const id = idOf(req.params.id)
+    if (!id) return res.status(404).json({ error: '合集不存在' })
+    if (!req.user) {
+      const gate = takeAnonymous(req, 'collection-access', { perIp: 120, global: 3000 })
+      if (!gate.ok) return res.status(429).json({ error: '请求太频繁，请稍后再试', retryAfter: gate.retryAfter })
+    }
+    const row = await queryOne('SELECT id, user_id, hidden FROM collections WHERE id = ?', [id])
+    if (!row) return res.status(404).json({ error: '合集不存在' })
+    const viewerId = req.user?.id ?? null
+    const canReview = await hasAbility(req, 'collections:review')
+    if (Number(row.hidden) && row.user_id !== viewerId && !canReview) {
+      return res.status(404).json({ error: '合集不存在' })
+    }
+    res.json({ mine: Boolean(viewerId && row.user_id === viewerId), canReview })
   } catch (e) {
     next(e)
   }
@@ -671,6 +710,9 @@ collectionsRouter.post('/:id/games', requireUser, async (req, res, next) => {
     */
     const added = await withTransaction(async (run) => {
       await run('SELECT id FROM collections WHERE id = ? FOR UPDATE', [row.id])
+      // 满额时也要先识别已存在条目；重复添加是幂等操作，不应被容量上限误拒。
+      const existing = await run('SELECT game_id FROM collection_items WHERE collection_id = ? AND game_id = ?', [row.id, game.id])
+      if (existing.length) return { over: false, affected: 0 }
       const n =
         Number((await run('SELECT COUNT(*) AS n FROM collection_items WHERE collection_id = ?', [row.id]))[0]?.n) || 0
       if (n >= MAX_ITEMS) return { over: true }

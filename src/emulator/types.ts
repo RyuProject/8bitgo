@@ -232,8 +232,8 @@ export interface MountOptions {
   onStartupActivity?: () => void
   /** 只把核心预热阶段回传给播放器，避免把资源 URL 带进启动统计。 */
   onCoreWarmEvent?: (event: 'start' | 'first-byte' | 'complete' | 'cached', coreKey: string) => void
-  /** 模拟器真正读取核心数据文件时回传阶段；核心文件名只在内存中用于配对。 */
-  onCoreLoadEvent?: (event: 'start' | 'first-byte' | 'complete', coreKey: string) => void
+  /** 模拟器真正读取核心数据文件时回传阶段；仅开始事件附带脱敏后的线路类别。 */
+  onCoreLoadEvent?: (event: 'start' | 'first-byte' | 'complete', coreKey: string, route?: 'edge' | 'same-origin' | 'remote' | 'unknown') => void
   /**
    * 旧 Flash 游戏的在线存档会话到期时间（毫秒）；0 = 游客模式 / 没拿到会话。
    *
@@ -402,7 +402,7 @@ export type LoadPhase = 'engine' | 'assets' | 'rom' | 'starting'
 export interface LoadProgress {
   phase: LoadPhase
   /** 阶段内可见的重活；例如大 8BG 下载完后仍在逐块解密，不能再假装只是“卡在启动”。 */
-  detail?: 'rom-pack'
+  detail?: 'rom-pack' | 'rom-pack-unpack-start' | 'rom-pack-unpack-complete'
   /** 0~1。拿不到总量时为 undefined —— UI 会结合已下载字节与阶段计时给出渐进估算。 */
   ratio?: number
   /**
@@ -419,13 +419,12 @@ export interface LoadProgress {
   /** 总字节数。服务器没给 Content-Length、或响应被压缩过时没有 */
   total?: number
   /**
-   * 这一帧的字节来自本地缓存，没有走网络。
-   *
-   * 只有光盘那条路会报（见 adapters/emulatorjs.ts 的 prepareRemoteDiscRom）。
-   * 加载遮罩靠它把「本局需下载 620 MB」换成「已缓存，无需下载」——
-   * 几百 MB 的盘第二次开局是瞬间的，不说一声玩家只会以为进度条坏了。
+   * 这一帧不代表本局还需要整份 ROM 网络下载；可以是持久缓存、本地文件或按需 Range 光盘占位。
+   * 加载遮罩靠它避免把 ROM 容量误写成待下载量。它不能用来推断持久缓存命中，后者单独看 romCacheHit。
    */
   cached?: boolean
+  /** 仅本地持久 ROM 缓存校验成功后设置；与 File、本地光盘或流式盘的进度占位区分。 */
+  romCacheHit?: boolean
   /**
    * 总量是光盘容量，不是本局必须下载的字节数；运行时会按需读取 Range，且读取位置可能重复。
    * UI 据此禁用“已下载 / 总容量 = 完成度”的错误解释，并明确告诉玩家无需等完整镜像。

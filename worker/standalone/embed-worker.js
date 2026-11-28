@@ -15,6 +15,7 @@ const STRIP_HEADERS = new Set([
 ])
 const REDIRECTS = new Set([301, 302, 303, 307, 308])
 const HTML_LIMIT = 1024 * 1024
+const SCRIPT_LIMIT = 2 * 1024 * 1024
 class ProxyError extends Error {
   constructor(status, message) { super(message); this.status = status }
 }
@@ -82,7 +83,64 @@ function safeRedirect(location, current, root) {
 async function cancelBody(response) {
   if (response.body && !response.body.locked) { try { await response.body.cancel() } catch { /* already closed */ } }
 }
-async function proxy(request, upstreamBase, rest, ttl, timeout, search) {
+/** 正文只设置无进展上限；慢但持续有字节的大游戏资源不会被总时长限制误杀。 */
+function bodyWithIdleTimeout(body, abortController, timeout, onFinish) {
+  if (!body) { onFinish(); return null }
+  if (timeout <= 0) { onFinish(); return body }
+  const reader = body.getReader()
+  let timer
+  let finished = false
+  const finish = () => {
+    if (finished) return
+    finished = true
+    clearTimeout(timer)
+    onFinish()
+  }
+  const release = () => { try { reader.releaseLock() } catch { /* 仍有 read() 时由 cancel 收尾 */ } }
+  return new ReadableStream({
+    async pull(output) {
+      if (finished) return
+      clearTimeout(timer)
+      timer = setTimeout(() => {
+        const error = new Error('上游响应正文长时间没有新字节')
+        if (finished) return
+        finished = true
+        abortController.abort(error)
+        try { output.error(error) } catch { /* 下游已取消 */ }
+        void reader.cancel(error).catch(() => {}).finally(release)
+        onFinish()
+      }, timeout)
+      try {
+        const result = await reader.read()
+        if (finished) return
+        clearTimeout(timer)
+        if (result.done) {
+          output.close()
+          finish()
+          release()
+          return
+        }
+        output.enqueue(result.value)
+      } catch (error) {
+        if (finished) return
+        clearTimeout(timer)
+        try { output.error(error) } catch { /* 下游已取消 */ }
+        finish()
+        release()
+      }
+    },
+    async cancel(reason) {
+      if (finished) return
+      finished = true
+      clearTimeout(timer)
+      abortController.abort(reason)
+      try { await reader.cancel(reason) } catch { /* 上游可能已失败 */ }
+      onFinish()
+      release()
+    },
+  })
+}
+async function proxy(request, upstreamBase, rest, ttl, timeout, bodyIdleTimeout, search) {
   let { root, url } = upstreamURL(upstreamBase, rest, search)
   const headers = new Headers()
   for (const name of FORWARD_HEADERS) {
@@ -90,10 +148,10 @@ async function proxy(request, upstreamBase, rest, ttl, timeout, search) {
   }
   const controller = new AbortController()
   const onAbort = () => controller.abort(request.signal.reason)
+  const cleanupAbort = () => request.signal.removeEventListener('abort', onAbort)
   if (request.signal.aborted) onAbort()
   else request.signal.addEventListener('abort', onAbort, { once: true })
-  // Headers deadline across redirects. Body stays streaming; no unbounded buffering.
-  // There is intentionally no hard total download timeout for large game assets.
+  // 头部超时覆盖整个重定向链；正文保留流式传输，只在无进展时中止。
   let expired = false
   const timer = setTimeout(() => { expired = true; controller.abort() }, timeout)
   let upstream
@@ -110,11 +168,11 @@ async function proxy(request, upstreamBase, rest, ttl, timeout, search) {
       url = safeRedirect(location, url, root)
     }
   } catch (error) {
+    cleanupAbort()
     if (expired) throw new ProxyError(504, '上游响应头超时')
     throw error
   } finally {
     clearTimeout(timer)
-    request.signal.removeEventListener('abort', onAbort)
   }
   const out = new Headers()
   const connectionTokens = new Set((upstream.headers.get('Connection') || '').toLowerCase().split(',').map(s => s.trim()))
@@ -124,14 +182,20 @@ async function proxy(request, upstreamBase, rest, ttl, timeout, search) {
   if (upstream.ok) out.set('Cache-Control', `public, max-age=${ttl}${ttl === 0 ? ', must-revalidate' : ''}`)
   else if (upstream.status === 304) out.set('Cache-Control', `public, max-age=${ttl}`)
   else out.set('Cache-Control', 'no-store')
-  if (request.method === 'HEAD') await cancelBody(upstream)
-  return new Response(request.method === 'HEAD' ? null : upstream.body, {
+  let body = null
+  if (request.method === 'HEAD') {
+    await cancelBody(upstream)
+    cleanupAbort()
+  } else if (upstream.body) {
+    body = bodyWithIdleTimeout(upstream.body, controller, bodyIdleTimeout, cleanupAbort)
+  } else cleanupAbort()
+  return new Response(body, {
     status: upstream.status, statusText: upstream.statusText, headers: out,
   })
 }
-async function boundedHtml(response) {
+async function boundedText(response, limit, label) {
   const length = Number(response.headers.get('Content-Length'))
-  if (length > HTML_LIMIT) { await cancelBody(response); throw new ProxyError(502, 'HTML 超过处理上限') }
+  if (length > limit) { await cancelBody(response); throw new ProxyError(502, `${label}超过处理上限`) }
   if (!response.body) return ''
   const reader = response.body.getReader()
   const decoder = new TextDecoder()
@@ -141,7 +205,7 @@ async function boundedHtml(response) {
       const { done, value } = await reader.read()
       if (done) break
       size += value.byteLength
-      if (size > HTML_LIMIT) throw new ProxyError(502, 'HTML 超过处理上限')
+      if (size > limit) throw new ProxyError(502, `${label}超过处理上限`)
       result += decoder.decode(value, { stream: true })
     }
     return result + decoder.decode()
@@ -149,6 +213,30 @@ async function boundedHtml(response) {
     try { await reader.cancel(error) } catch { /* keep original error */ }
     throw error
   } finally { reader.releaseLock() }
+}
+async function boundedHtml(response) { return boundedText(response, HTML_LIMIT, 'HTML') }
+function prefixRootSrcAttributes(html, base) {
+  const withSameOriginGameAssets = html.replaceAll('https://cdn.dos.zone/vcsky/', `${base}/vcsky/`)
+  return withSameOriginGameAssets.replace(/(\bsrc\s*=\s*)(["'])\/(?!\/)([^"']*)\2/gi, (match, prefix, quote, path) => {
+    if (path === base.slice(1) || path.startsWith(`${base.slice(1)}/`)) return match
+    return `${prefix}${quote}${base}/${path}${quote}`
+  })
+}
+async function rewriteGameScript(response, base, method) {
+  const headers = new Headers(response.headers)
+  for (const name of ['Content-Length', 'Content-Encoding', 'ETag', 'Last-Modified', 'Content-MD5', 'Digest', 'Content-Digest', 'Repr-Digest', 'Accept-Ranges']) headers.delete(name)
+  headers.set('Cache-Control', 'no-cache')
+  if (method === 'HEAD') {
+    await cancelBody(response)
+    return new Response(null, { status: response.status, headers })
+  }
+  if ([204, 205, 304].includes(response.status)) return new Response(null, { status: response.status, headers })
+  // reVCDOS 的资源代理地址写在脚本根目录；同源挂载时必须随 BASE_PATH 走，才能命中本 Worker。
+  let script = await boundedText(response, SCRIPT_LIMIT, '游戏脚本')
+  for (const path of ['/vcsky/', '/vcbr/']) {
+    script = script.replaceAll(`"${path}"`, `"${base}${path}"`).replaceAll(`'${path}'`, `'${base}${path}'`)
+  }
+  return new Response(script, { status: response.status, headers })
 }
 async function decorateHtml(response, base, method) {
   const headers = new Headers(response.headers)
@@ -163,6 +251,7 @@ async function decorateHtml(response, base, method) {
   if ([204, 205, 304].includes(response.status)) return new Response(null, { status: response.status, headers })
   // Keep existing <base> unchanged (same public behavior as the original Worker).
   let html = await boundedHtml(response)
+  html = prefixRootSrcAttributes(html, base)
   if (!/<base\s/i.test(html)) html = html.replace(/<head([^>]*)>/i, `<head$1><base href="${base}/">`)
   return new Response(html, { status: response.status, headers })
 }
@@ -174,9 +263,10 @@ async function handle(request, env) {
   const path = stripBase(url.pathname, base)
   const ttl = parseNumber(env.UPSTREAM_CACHE_TTL, 86400, 31536000)
   const timeout = parseNumber(env.UPSTREAM_HEADER_TIMEOUT_MS, 15000, 120000)
+  const bodyIdleTimeout = parseNumber(env.UPSTREAM_BODY_IDLE_TIMEOUT_MS, 60000, 600000)
   if (!timeout) throw new ProxyError(500, '上游超时不能为零')
-  if (path.startsWith('/vcsky/')) return proxy(request, env.VCSKY_UPSTREAM, path.slice(7), ttl, timeout, url.search)
-  if (path.startsWith('/vcbr/')) return proxy(request, env.VCBR_UPSTREAM, path.slice(6), ttl, timeout, url.search)
+  if (path.startsWith('/vcsky/')) return proxy(request, env.VCSKY_UPSTREAM, path.slice(7), ttl, timeout, bodyIdleTimeout, url.search)
+  if (path.startsWith('/vcbr/')) return proxy(request, env.VCBR_UPSTREAM, path.slice(6), ttl, timeout, bodyIdleTimeout, url.search)
   if (!env.ASSETS) throw new ProxyError(503, '静态资源 ASSETS 绑定缺失')
   // Setting pathname, instead of resolving "//host", prevents host changes here too.
   const assetURL = new URL(url.origin)
@@ -184,9 +274,11 @@ async function handle(request, env) {
   assetURL.search = url.search
   const headers = new Headers(request.headers)
   const likelyHtml = path.endsWith('/') || /\.html?$/i.test(path) || !path.split('/').pop().includes('.')
-  if (base && likelyHtml) {
+  const rewriteGameLoader = Boolean(base && path === '/game.js')
+  if (base && (likelyHtml || rewriteGameLoader)) {
     for (const name of ['If-None-Match', 'If-Modified-Since', 'If-Match', 'If-Unmodified-Since', 'Range', 'If-Range']) headers.delete(name)
   }
+  if (rewriteGameLoader) headers.delete('Accept-Encoding')
   let response = await env.ASSETS.fetch(new Request(assetURL, { method: request.method, headers }))
   let type = response.headers.get('Content-Type') || ''
   // Unknown SPA routes can also produce HTML 304s. Re-fetch before transformation.
@@ -195,6 +287,7 @@ async function handle(request, env) {
     type = response.headers.get('Content-Type') || ''
   }
   if (type.toLowerCase().includes('text/html')) return decorateHtml(response, base, request.method)
+  if (rewriteGameLoader && /(?:java|ecma)script/i.test(type)) return rewriteGameScript(response, base, request.method)
   return response
 }
 export default {
