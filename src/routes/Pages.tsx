@@ -2,6 +2,7 @@
  * SSR 同步渲染用的页面入口。renderToString 不会等待 React.lazy 的 import，
  * 所以服务端继续静态拿组件，客户端构建则把这一入口替换成 Pages.client.tsx。
  */
+export { HomePage } from '@/pages/HomePage'
 export { GamesPage } from '@/pages/GamesPage'
 export { GameDetailPage } from '@/pages/GameDetailPage'
 export { PlayLocalPage } from '@/pages/PlayLocalPage'

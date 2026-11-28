@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import vm from 'node:vm'
-import { isSlowStartup, normalizeStartupEvent, normalizeStartupEventBatch, sanitizeStartupDetail, shapeFallbackRoute, shapePhaseTiming, STARTUP_SLOW_MS } from '../src/startup-metrics.js'
+import { isSlowStartup, normalizeStartupEvent, normalizeStartupEventBatch, sanitizeStartupDetail, shapeCoreRoute, shapeFallbackRoute, shapePhaseTiming, STARTUP_SLOW_MS } from '../src/startup-metrics.js'
 import { playShell } from '../src/routes/play.js'
 
 const base = {
@@ -24,8 +24,13 @@ assert.equal(normalizeStartupEvent({ ...base, event: 'fallback_playable' }).even
 assert.equal(normalizeStartupEvent({ ...base, event: 'fallback_succeeded' }).event, 'fallback_succeeded')
 assert.equal(normalizeStartupEvent({ ...base, event: 'core_warm_first_byte' }).event, 'core_warm_first_byte')
 assert.equal(normalizeStartupEvent({ ...base, event: 'core_load_first_byte' }).event, 'core_load_first_byte')
+assert.equal(normalizeStartupEvent({ ...base, event: 'rom_unpack_start' }).event, 'rom_unpack_start')
+assert.equal(normalizeStartupEvent({ ...base, event: 'rom_unpack_complete' }).event, 'rom_unpack_complete')
+assert.equal(normalizeStartupEvent({ ...base, event: 'rom_cache_hit' }).event, 'rom_cache_hit')
 assert.equal(normalizeStartupEvent({ ...base, event: 'core_warm_start', detail: 'fbneo-legacy-wasm.data' }).detail,
   'fbneo-legacy-wasm.data', '核心身份只保留受控的静态文件名，不应被 URL 脱敏误删')
+assert.equal(normalizeStartupEvent({ ...base, event: 'core_load_start', detail: 'fbneo-wasm.data|edge' }).detail,
+  'fbneo-wasm.data|edge', '核心线路统计只允许保留受控线路类别，不上传 URL')
 assert.equal(normalizeStartupEvent({ ...base, event: 'fallback_failed' }).event, 'fallback_failed')
 const fallbackBatch = normalizeStartupEventBatch([
   { ...base, event: 'fallback_first_frame' },
@@ -61,6 +66,9 @@ assert.equal(sanitizeStartupDetail('   '), null)
 
 const startupBatch = normalizeStartupEventBatch([
   { ...base, event: 'rom_load_start', elapsedMs: 30 },
+  { ...base, event: 'rom_unpack_start', elapsedMs: 45 },
+  { ...base, event: 'rom_unpack_complete', elapsedMs: 180 },
+  { ...base, event: 'rom_cache_hit', elapsedMs: 180 },
   { ...base, event: 'core_warm_first_byte', elapsedMs: 180 },
   { ...base, event: 'core_warm_complete', elapsedMs: 420 },
   { ...base, event: 'core_load_start', elapsedMs: 440 },
@@ -69,7 +77,7 @@ const startupBatch = normalizeStartupEventBatch([
   { ...base, event: 'download_complete', elapsedMs: 600 },
   { ...base, event: 'first_frame', elapsedMs: 800 },
 ])
-assert.equal(startupBatch.length, 8, '同一次开局的资源、核心读取和画面阶段可以合批上报')
+assert.equal(startupBatch.length, 11, '同一次开局的 ROM 缓存、解包、核心读取和画面阶段可以合批上报')
 assert.throws(() => normalizeStartupEventBatch([
   { ...base, event: 'rom_load_start' },
   { ...base, attemptId: 'another-attempt', event: 'first_frame' },
@@ -90,6 +98,9 @@ assert.deepEqual(shapePhaseTiming({
   resource_to_first_frame_samples: 3,
   avg_first_frame_to_playable_ms: null,
   first_frame_to_playable_samples: 0,
+  avg_rom_unpack_ms: '1240.5',
+  rom_unpack_samples: '3',
+  rom_cache_hits: '2',
   avg_core_first_byte_ms: '80.6',
   core_first_byte_samples: '2',
   avg_core_load_ms: '120.7',
@@ -107,6 +118,9 @@ assert.deepEqual(shapePhaseTiming({
   firstFrameToPlayableSamples: 0,
   avgRomLoadMs: null,
   romLoadSamples: 0,
+  avgRomUnpackMs: 1241,
+  romUnpackSamples: 3,
+  romCacheHits: 2,
   avgCoreWarmMs: null,
   coreWarmSamples: 0,
   avgCoreFirstByteMs: 81,
@@ -130,6 +144,9 @@ assert.deepEqual(shapePhaseTiming(), {
   firstFrameToPlayableSamples: 0,
   avgRomLoadMs: null,
   romLoadSamples: 0,
+  avgRomUnpackMs: null,
+  romUnpackSamples: 0,
+  romCacheHits: 0,
   avgCoreWarmMs: null,
   coreWarmSamples: 0,
   avgCoreFirstByteMs: null,
@@ -152,6 +169,11 @@ assert.deepEqual(shapeFallbackRoute({
   runtime: 'emulatorjs', attempts: 5, firstFrames: 4, playable: 3, interactions: 2, failures: 1, unresolved: 1,
 }, '兜底路线展示前必须脱敏，并以尝试总数减去终态计算未确认数')
 assert.equal(shapeFallbackRoute({ runtime: '../bad', attempts: 2, playable: 4 }).runtime, 'unknown', '非法目标运行时不能回显进后台')
+assert.deepEqual(shapeCoreRoute({ route: 'edge', country: 'CN', core_load_samples: '12', avg_core_load_ms: '1800.5', core_load_first_byte_samples: '13', avg_core_load_first_byte_ms: '240.4' }), {
+  route: 'edge', country: 'CN', coreLoadSamples: 12, avgCoreLoadMs: 1801,
+  coreLoadFirstByteSamples: 13, avgCoreLoadFirstByteMs: 240,
+}, '核心线路结果只返回受控类别、国家和阶段聚合')
+assert.equal(shapeCoreRoute({ route: 'https://private.example', country: '???' }).route, 'unknown', '非法核心线路必须隐藏')
 
 assert.throws(() => normalizeStartupEvent({ ...base, event: 'almost_ready' }), /未知/)
 assert.throws(() => normalizeStartupEvent({ ...base, event: 'first_frame', attemptId: '' }), /attemptId/)
@@ -205,6 +227,9 @@ assert.match(metricsSource, /HAVING MAX\(e\.event = 'fallback_started'\) = 1/, '
 assert.match(metricsSource, /fallbackRoutes: fallbackRoutes\.map\(shapeFallbackRoute\)/, '兜底路线结果应经脱敏整形后返回')
 assert.match(metricsSource, /sanitizeStartupDetail\(row\.detail\)/, '历史错误摘要返回后台前也必须脱敏')
 assert.match(metricsSource, /WITH attempt_events AS/, '阶段统计必须先按一次启动配对事件')
+assert.match(metricsSource, /rom_unpack_start_ms[\s\S]*rom_unpack_complete_ms/, '8BG 解包阶段必须按同一次启动配对起止时间')
+assert.match(metricsSource, /'rom_unpack' AS stage[\s\S]*rom_unpack_complete_ms - rom_unpack_start_ms/, '只用成功完成的解包样本计算耗时')
+assert.match(metricsSource, /rom_cache_hit[\s\S]*'rom_cache_hit' AS stage/, 'ROM 本机缓存命中必须按启动次数统计')
 assert.match(metricsSource, /UNION ALL\s+SELECT game_id, country, first_frame_runtime/, '不同运行时的回退事件不能拼成一个阶段')
 assert.match(metricsSource, /resource_ms >= started_ms/, '资源耗时只接受晚于开始事件的配对')
 assert.match(metricsSource, /first_frame_ms >= resource_ms/, '首帧阶段不能接受逆序事件')
@@ -214,16 +239,22 @@ assert.match(metricsSource, /query\(PHASE_TIMING_QUERY, \[cutoff\]\)/, '四个�
 assert.match(metricsSource, /core_warm_first_byte/, '核心首字节必须进入阶段配对查询')
 assert.match(metricsSource, /core_load_first_byte/, '模拟器实际读取核心的首字节必须进入阶段配对查询')
 assert.match(metricsSource, /core_load_complete/, '模拟器实际核心读取结束必须进入阶段配对查询')
+assert.match(metricsSource, /const CORE_ROUTE_TIMING_QUERY = `/, '核心实际读取必须提供按线路分类的独立聚合')
+assert.match(metricsSource, /e\.detail LIKE '%\|edge'/, '核心线路聚合只能从经过约束的 EdgeOne 类别标记取值')
+assert.match(metricsSource, /coreRoutes: coreRouteRows\.map\(shapeCoreRoute\)/, '后台响应应返回脱敏后的核心线路聚合')
 assert.match(metricsSource, /core_warm_key/, '汇总查询必须读取核心预热的身份标记')
 assert.match(metricsSource, /core_load_key/, '汇总查询必须读取模拟器实际加载的核心身份标记')
+assert.match(metricsSource, /SUBSTRING_INDEX\(e\.detail, '\|', 1\) END\) AS core_load_key/, '线路后缀不能污染核心文件身份配对')
 assert.match(metricsSource, /core_resolved_key/, '缓存命中的启动也要用最终就绪核心补全身份配对')
 assert.match(metricsSource, /core_warm_mismatches/, '后台必须能统计预热核心与实际核心的错配')
 assert.match(metricsSource, /COALESCE\(core_warm_start_runtime, core_cache_runtime\)/,
   '核心缓存命中也必须能与实际加载核心配对')
 assert.match(metricsSource, /COALESCE\(core_load_key, core_resolved_key\)/,
   '实际网络核心身份优先，核心缓存命中时回退到最终就绪核心')
-assert.equal((playerSource.match(/reportStartup\(result\.metric, coreKey\)/g) ?? []).length, 2,
-  '预热与实际核心事件都要携带经过核心 URL 白名单提取的文件身份')
+assert.equal((playerSource.match(/reportStartup\(result\.metric, coreKey\)/g) ?? []).length, 1,
+  '核心预热事件应携带静态核心文件身份')
+assert.match(playerSource, /result\.metric === 'core_load_start' && route \? `\$\{coreKey\}\|\$\{route\}` : coreKey/,
+  '实际核心开始事件只附加白名单线路类别，阶段配对仍保留文件身份')
 assert.match(playerSource, /reportStartup\('runtime_ready', resolvedEjsCore \? emulatorJsCoreDataFile\(resolvedEjsCore\) : undefined\)/,
   '没有实际 fetch 的引擎缓存命中也要上报最终核心身份')
 assert.match(metricsSource, /INSERT IGNORE INTO game_startup_events[\s\S]{0,550}CROSS JOIN/, '批量阶段用单条 INSERT 省掉逐事件 SQL 往返')
@@ -236,6 +267,10 @@ const batchableEvents = (source, name) => {
 }
 assert.deepEqual(batchableEvents(startupFunnelSource, 'BATCHABLE_EVENTS'), batchableEvents(metricsSource, 'BATCHABLE_EVENTS'),
   '前端与后端的批量事件白名单必须一致，避免离页合批请求被服务端拒绝')
+assert.match(playerSource, /rom-pack-unpack-start[\s\S]*reportStartup\('rom_unpack_start'\)/, '播放器应把解包开始标记映射到启动漏斗')
+assert.match(playerSource, /rom-pack-unpack-complete[\s\S]*reportStartup\('rom_unpack_complete'\)/, '播放器应把成功解包标记映射到启动漏斗')
+assert.match(playerSource, /next\.phase === 'rom' && next\.romCacheHit[\s\S]*reportStartup\('rom_cache_hit'\)/, '播放器只把明确标记的 ROM 本机缓存计为命中')
+assert.match(playerSource, /next\.phase === 'starting' && !isRomPackProgress/, '8BG 分块进度不能提前结束 ROM 获取阶段')
 assert.match(readFileSync(new URL('../src/routes/games.js', import.meta.url), 'utf8'), /normalizeStartupEventBatch\(req\.body\.events\)/, '启动路由识别并校验阶段批次')
 assert.match(adminRoute, /startupStats\(req\.query\.days, req\.query\.q\)/, '后台故障列表支持按游戏搜索')
 

@@ -290,6 +290,11 @@ export interface StartupAggregate {
   /** ROM 可观测获取阶段的均值与样本数；流式光盘不把按需读取误算为整盘下载完成。 */
   avgRomLoadMs: number | null
   romLoadSamples: number
+  /** 播放器明确标记为本机缓存完成的 ROM 次数；不包含浏览器 HTTP 缓存命中。 */
+  romCacheHits: number
+  /** 8BG 解密 / 解包成功耗时与有效样本数；未完成的尝试不进入均值。 */
+  avgRomUnpackMs: number | null
+  romUnpackSamples: number
   /** EmulatorJS 核心预热的均值与样本数；缓存命中单独计数。 */
   avgCoreWarmMs: number | null
   coreWarmSamples: number
@@ -325,6 +330,15 @@ export interface StartupStats {
   byGame: StartupGroup[]
   byRuntime: StartupGroup[]
   byCountry: StartupGroup[]
+  /** EmulatorJS 核心读取按匿名线路类别与国家聚合；不含核心文件名或请求地址。 */
+  coreRoutes: Array<{
+    route: 'edge' | 'same-origin' | 'remote' | 'unknown'
+    country: string
+    coreLoadSamples: number
+    avgCoreLoadMs: number | null
+    coreLoadFirstByteSamples: number
+    avgCoreLoadFirstByteMs: number | null
+  }>
   /** 按一次启动归并后的自动兜底路线表现。 */
   fallbackRoutes: Array<{
     route: string
@@ -376,6 +390,14 @@ export interface RomUploadMetricGroup {
   successSpeedSamples: number
   failed: number
   cancelled: number
+  failureClasses: {
+    network: number
+    storage: number
+    integrity: number
+    configuration: number
+    cancelled: number
+    other: number
+  }
   successRate: number
   avgDurationMs: number | null
   avgPrepareMs: number | null

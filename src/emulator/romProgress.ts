@@ -18,9 +18,13 @@ export function combinedRomProgress(
   return (id) => (progress) => {
     if (progress.phase !== 'rom') return onProgress?.(progress)
     const cur = streams.get(id) ?? { loaded: 0, total: 0, cached: false }
-    const total = progress.total && progress.total > 0 ? progress.total : cur.total
-    const loaded = progress.loaded ?? (progress.ratio != null && total ? progress.ratio * total : cur.loaded)
-    streams.set(id, { loaded: Math.max(cur.loaded, loaded), total, cached: Boolean(progress.cached) })
+    // 8BG 解包期间 ratio=1 只表示密文字节已经收齐，不代表 CHD 等其他 ROM 流已完成；这些帧只续活跃状态。
+    const activityOnly = progress.detail?.startsWith('rom-pack') && progress.loaded === undefined && progress.total === undefined
+    const total = activityOnly ? cur.total : progress.total && progress.total > 0 ? progress.total : cur.total
+    const loaded = activityOnly
+      ? cur.loaded
+      : progress.loaded ?? (progress.ratio != null && total ? progress.ratio * total : cur.loaded)
+    streams.set(id, { loaded: Math.max(cur.loaded, loaded), total, cached: activityOnly ? cur.cached : Boolean(progress.cached) })
     const all = [...streams.values()]
     const known = all.every((stream) => stream.total > 0)
     const sumLoaded = all.reduce((n, stream) => n + Math.min(stream.loaded, stream.total || stream.loaded), 0)

@@ -3,10 +3,9 @@ import { Layout } from '@/components/layout/Layout'
 import { TopProgressBar } from '@/components/layout/TopProgressBar'
 import { RouteChunk, lazyNamed } from '@/routes/lazy'
 import { useAutoInclude } from '@/services/autoInclude'
-import { HomePage } from '@/pages/HomePage'
 import { onTvHost } from '@/services/tvHost'
 import {
-  GamesPage, GameDetailPage, PlayLocalPage, RoomsPage, CollectionsPage, CollectionDetailPage,
+  HomePage, GamesPage, GameDetailPage, PlayLocalPage, RoomsPage, CollectionsPage, CollectionDetailPage,
   DevelopersPage, GenresPage, PlatformsPage, GenrePage, PlatformPage, ComingSoonPage,
   NotFoundPage, BlogPage, PostPage, LoginPage, ProfilePage, AboutPage, SubmitGamePage, RomLanguagePage,
   TermsPage, PrivacyPage,

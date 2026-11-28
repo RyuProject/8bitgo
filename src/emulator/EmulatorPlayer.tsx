@@ -361,6 +361,8 @@ interface Props {
    * 要玩家自己选本地 ROM 的那一路它什么都不做（也不会把「自动开过了」这个标记消耗掉）。
    */
   autoStart?: boolean
+  /** 轻量详情页启动壳收到下载点击后，播放器 chunk 到货即执行 ROM 下载。 */
+  initialAction?: 'download'
   /** 调试模式（玩本地 ROM 页开启）：在界面上展示解密/识别/启动各阶段的成败与模拟器日志。 */
   debug?: boolean
   /** 邀请链接带进来的 P2P 房间 id（详情页 ?p2p=） */
@@ -708,6 +710,7 @@ export function EmulatorPlayer({
   onLocalFileSelected,
   retryRequest,
   autoStart,
+  initialAction,
   debug = false,
 }: Props) {
   const navigate = useNavigate()
@@ -766,7 +769,7 @@ export function EmulatorPlayer({
   const { immersive, setImmersive, toggleImmersive, available: shellAvailable } = useShell()
 
   /** 明文只在浏览器生成，继续让云端 ROM 对象保持 8BG 加密，不新增公开明文接口。 */
-  const downloadCurrentRom = async () => {
+  const downloadCurrentRom = useCallback(async () => {
     if (!romUrl || romDownloadBusyRef.current) return
     romDownloadBusyRef.current = true
     setRomDownloadBusy(true)
@@ -788,7 +791,14 @@ export function EmulatorPlayer({
       romDownloadBusyRef.current = false
       setRomDownloadBusy(false)
     }
-  }
+  }, [gameName, romUrl])
+
+  const initialActionHandledRef = useRef(false)
+  useEffect(() => {
+    if (initialAction !== 'download' || initialActionHandledRef.current || !romUrl) return
+    initialActionHandledRef.current = true
+    void downloadCurrentRom()
+  }, [downloadCurrentRom, initialAction, romUrl])
 
   /* ---------------- 联机 ---------------- */
   // 联机需要云端 ROM：房主和访客都得能拿到同一个 ROM
@@ -2192,6 +2202,9 @@ export function EmulatorPlayer({
     let romLoadStarted = false
     let romLoadCompleted = false
     let romLoadStreaming = false
+    let romCacheHitReported = false
+    let romUnpackStarted = false
+    let romUnpackCompleted = false
     const isStreamingDosSession = session.runtime.id === 'jsdos' && Boolean(dosSockdriveUrlRef.current)
     let fallbackTrail = [...(session.fallbacks ?? [])]
     let fallbackStartedReported = false
@@ -2200,7 +2213,8 @@ export function EmulatorPlayer({
     let fallbackInteractionReported = false
     let fallbackOutcomeReported = false
     const batchedStartupPhases = new Set<StartupEventName>([
-      'rom_load_start', 'rom_load_complete', 'core_warm_start', 'core_warm_first_byte', 'core_warm_complete', 'core_cache_hit',
+      'rom_load_start', 'rom_load_complete', 'rom_cache_hit', 'rom_unpack_start', 'rom_unpack_complete',
+      'core_warm_start', 'core_warm_first_byte', 'core_warm_complete', 'core_cache_hit',
       'core_load_start', 'core_load_first_byte', 'core_load_complete', 'runtime_ready',
       'fallback_first_frame', 'fallback_playable',
     ])
@@ -2643,6 +2657,18 @@ export function EmulatorPlayer({
       onProgress: (next) => {
         if (!isCurrent()) return
         noteStartupActivity()
+        if (next.phase === 'rom' && next.romCacheHit && !romCacheHitReported) {
+          romCacheHitReported = true
+          reportStartup('rom_cache_hit')
+        }
+        if (next.detail === 'rom-pack-unpack-start' && !romUnpackStarted) {
+          romUnpackStarted = true
+          reportStartup('rom_unpack_start')
+        } else if (next.detail === 'rom-pack-unpack-complete' && !romUnpackCompleted) {
+          romUnpackCompleted = true
+          reportStartup('rom_unpack_complete')
+        }
+        const isRomPackProgress = next.detail?.startsWith('rom-pack') ?? false
         // Sockdrive 不整包下载 ROM；适配器在系统镜像和热点都就绪后发的 rom=100% 只是启动占位，不能倒写成“刚开始下载”。
         if (next.phase === 'rom' && !isStreamingDosSession) {
           markRomLoadStarted()
@@ -2650,11 +2676,11 @@ export function EmulatorPlayer({
           const hasByteCompletion = Number.isFinite(next.total) && Number(next.total) > 0 &&
             Number.isFinite(next.loaded) && Number(next.loaded) >= Number(next.total)
           const hasRatioCompletion = Number.isFinite(next.ratio) && Number(next.ratio) >= 1
-          if (!romLoadStreaming && !next.streaming && next.detail !== 'rom-pack' && !romLoadCompleted && (hasByteCompletion || hasRatioCompletion)) {
+          if (!romLoadStreaming && !next.streaming && !isRomPackProgress && !romLoadCompleted && (hasByteCompletion || hasRatioCompletion)) {
             romLoadCompleted = true
             reportStartup('rom_load_complete')
           }
-        } else if (next.phase === 'starting' && romLoadStarted && !romLoadStreaming && !romLoadCompleted) {
+        } else if (next.phase === 'starting' && !isRomPackProgress && romLoadStarted && !romLoadStreaming && !romLoadCompleted) {
           // 8BG ROM 进入逐块解包时 ratio 已是 1；等引擎确认资源齐全后才结束 ROM 阶段。
           romLoadCompleted = true
           reportStartup('rom_load_complete')
@@ -2687,7 +2713,7 @@ export function EmulatorPlayer({
         coreWarmObservationRef.current = result.observation
         if (result.metric) reportStartup(result.metric, coreKey)
       },
-      onCoreLoadEvent: (event, coreKey) => {
+      onCoreLoadEvent: (event, coreKey, route) => {
         if (!isCurrent() || mountCancelled) return
         const result = observeEjsCoreLoadEvent(
           coreLoadObservationRef.current,
@@ -2696,7 +2722,11 @@ export function EmulatorPlayer({
           event,
         )
         coreLoadObservationRef.current = result.observation
-        if (result.metric) reportStartup(result.metric, coreKey)
+        if (result.metric) {
+          // 只在开始事件附带低基数线路类别；不把核心 URL、主机名或路径写入遥测。
+          const detail = result.metric === 'core_load_start' && route ? `${coreKey}|${route}` : coreKey
+          reportStartup(result.metric, detail)
+        }
       },
       onReady: () => {
         if (!isCurrent() || ready) return
@@ -5323,11 +5353,54 @@ export function EmulatorPlayer({
                 2. 广告用 horizontal，理由见下面那一格。
               */}
               <div className="absolute inset-0 flex flex-col items-center overflow-x-hidden overflow-y-auto overscroll-contain px-6 py-3 text-center">
-              <div className="m-auto flex w-full flex-col items-center gap-4">
+              <div className={cx('m-auto flex w-full flex-col items-center gap-4', pagePresentation && 'min-h-48')}>
               {!engineReady ? (
-                <Button size="lg" disabled>
-                  {t.player.loadingEngine}
-                </Button>
+                <>
+                  {pagePresentation && status === 'idle' && !joining && (stagePoster || displayTitle) && (
+                    <div className="flex max-w-full flex-col items-center gap-3 lg:mb-2 lg:gap-4">
+                      {stagePoster && (
+                        <div
+                          aria-hidden
+                          className="size-[72px] overflow-hidden rounded-[7px] drop-shadow-[0_4px_3.35px_rgba(0,0,0,0.1)] max-sm:hidden lg:size-[111px]"
+                        >
+                          {stagePoster}
+                        </div>
+                      )}
+                      {displayTitle && (
+                        <p className="max-w-full truncate text-xl font-extrabold leading-tight tracking-[-0.35px] text-[#f2f4f8] lg:text-[30px] lg:leading-9">
+                          {displayTitle}
+                        </p>
+                      )}
+                    </div>
+                  )}
+                  {pagePresentation && !online && status === 'idle' && (
+                    <div className="flex min-h-[30px] items-center justify-center">
+                      <p aria-hidden className="invisible inline-flex items-center gap-2 rounded-full border border-emerald-200/25 bg-emerald-950/55 px-3 py-1.5 text-xs font-semibold text-emerald-50 shadow-sm backdrop-blur">
+                        <span aria-hidden className="size-2 rounded-full bg-brand shadow-[0_0_10px_var(--color-brand)]" />
+                        {t.player.readyToPlay}
+                      </p>
+                    </div>
+                  )}
+                  <span className={cx('inline-flex flex-wrap items-center justify-center', pagePresentation ? 'gap-4' : 'gap-2')}>
+                    <Button size="lg" disabled>
+                      {t.player.loadingEngine}
+                    </Button>
+                    {pagePresentation && (onShare || (!online && (romUrl || romChecking))) && (
+                      <span className="inline-flex items-stretch" aria-hidden>
+                        {onShare && (
+                          <span className={cx(PAGE_ICON_BUTTON, !online && romUrl ? '-mr-px rounded-l-2xl' : 'rounded-2xl', 'invisible pointer-events-none')}>
+                            <img src={shareIcon} alt="" width={23} height={22} draggable={false} className="block h-[22px] w-[23px] shrink-0" />
+                          </span>
+                        )}
+                        {!online && (romUrl || romChecking) && (
+                          <span className={cx(PAGE_ICON_BUTTON, onShare ? 'rounded-r-2xl' : 'rounded-2xl', 'invisible pointer-events-none')}>
+                            <img src={downloadIcon} alt="" width={20} height={20} draggable={false} className="block h-5 w-5 shrink-0" />
+                          </span>
+                        )}
+                      </span>
+                    )}
+                  </span>
+                </>
               ) : supported ? (
                 <>
                   {/*

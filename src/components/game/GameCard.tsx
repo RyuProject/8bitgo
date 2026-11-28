@@ -1,4 +1,4 @@
-import { memo } from 'react'
+import { memo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import type { Game } from '@/types'
 import { platformMap } from '@/data/platforms'
@@ -31,6 +31,8 @@ interface Props {
   deferCover?: boolean
   /** 列表封面实际只有一张卡宽，避免首屏小屏下被 100vw 误导去下载最大档。 */
   coverSizes?: string
+  /** 首页站长精选显式保留视口自动预览；普通卡片只在鼠标悬停后加载视频。 */
+  videoMode?: 'hover' | 'visible'
 }
 
 /**
@@ -59,7 +61,8 @@ export const GAME_CARD_IMAGE_SIZES = '240px'
  * ⚠️ 加新 prop 时注意：传**每次渲染都新建的对象 / 数组 / 箭头函数**会让 memo 失效。
  * 这个组件目前刻意不收回调，就是为了它。
  */
-export const GameCard = memo(function GameCard({ game, className, coverRatio = 'square', rank, showCoin = true, eager, priority, deferCover, coverSizes }: Props) {
+export const GameCard = memo(function GameCard({ game, className, coverRatio = 'square', rank, showCoin = true, eager, priority, deferCover, coverSizes, videoMode = 'hover' }: Props) {
+  const [previewActive, setPreviewActive] = useState(false)
   const lang = useLang()
   const t = useT()
   const platform = platformMap[game.platform]
@@ -71,6 +74,12 @@ export const GameCard = memo(function GameCard({ game, className, coverRatio = '
   return (
     <Link
       to={`/games/${game.slug}`}
+      onMouseEnter={() => {
+        if (videoMode === 'hover' && game.video && (typeof matchMedia !== 'function' || matchMedia('(hover: hover) and (pointer: fine)').matches)) {
+          setPreviewActive(true)
+        }
+      }}
+      onMouseLeave={() => setPreviewActive(false)}
       className={cx(
         'group card-hover block overflow-hidden rounded-card border border-line bg-surface outline-none hover:border-brand/60 focus-visible:z-10 focus-visible:border-brand focus-visible:ring-2 focus-visible:ring-brand-hover focus-visible:ring-offset-2 focus-visible:ring-offset-bg',
         className,
@@ -90,6 +99,8 @@ export const GameCard = memo(function GameCard({ game, className, coverRatio = '
           eager={eager}
           priority={priority}
           deferMedia={deferCover}
+          videoMode={videoMode}
+          videoPreviewActive={previewActive ? true : undefined}
           // 首屏优先图和主动加载的卡片都提供真实槽宽，避免按 100vw 选到过大的封面档。
           sizes={coverSizes ?? (priority || eager ? GAME_CARD_IMAGE_SIZES : undefined)}
         />

@@ -229,6 +229,9 @@ export function clearRomRouteSpeedCache(): void {
  */
 export const ROM_ROUTE_PROBE_PATH = '/roms/_route-probe/v1.bin?v=1'
 const HOST_CHOICE_STORAGE_KEY = '8bitgo.rom-host.v1'
+const HOST_CHOICE_STORAGE_VERSION = 2
+const HOST_CHOICE_STORAGE_MAX_ENTRIES = 32
+const HOST_CHOICE_MEMORY_MAX_ENTRIES = 32
 export const HOST_CHOICE_TTL_MS = 30 * 60 * 1000
 /*
  * 探针自己的上限放宽到 8 秒：详情页刚打开时探针要和封面、脚本、HEAD 抢连接，2026-11-07 实测两边
@@ -269,6 +272,17 @@ export interface RomHostOptions {
 const hostChoices = new Map<string, StoredHostChoice>()
 const hostInflight = new Map<string, Promise<RomHost>>()
 
+/** 单页应用可能访问很多外站 ROM；内存缓存也必须有界，并按访问顺序淘汰冷线路对。 */
+function rememberHostChoice(pair: string, choice: StoredHostChoice): void {
+  hostChoices.delete(pair)
+  hostChoices.set(pair, choice)
+  while (hostChoices.size > HOST_CHOICE_MEMORY_MAX_ENTRIES) {
+    const oldest = hostChoices.keys().next().value
+    if (oldest === undefined) break
+    hostChoices.delete(oldest)
+  }
+}
+
 const browserStorage = (): Pick<Storage, 'getItem' | 'setItem'> | null => {
   try {
     return typeof localStorage === 'undefined' ? null : localStorage
@@ -277,25 +291,50 @@ const browserStorage = (): Pick<Storage, 'getItem' | 'setItem'> | null => {
   }
 }
 
-function readHostChoiceEntry(pair: string, storage: Pick<Storage, 'getItem' | 'setItem'> | null): StoredHostChoice | null {
-  const fresh = (choice: StoredHostChoice | undefined | null) => {
-    const storedTtl = choice?.ttlMs
-    const ttlMs = Number.isFinite(storedTtl) && (storedTtl ?? 0) > 0
-      ? Math.min(storedTtl!, HOST_CHOICE_TTL_MS)
-      : HOST_CHOICE_TTL_MS
-    return choice && choice.pair === pair && (choice.host === 'primary' || choice.host === 'mirror') &&
-      Date.now() - choice.at >= 0 && Date.now() - choice.at < ttlMs
-  }
-  const memory = hostChoices.get(pair)
-  if (fresh(memory)) return memory!
+function validHostChoice(value: unknown): value is StoredHostChoice {
+  if (!value || typeof value !== 'object') return false
+  const choice = value as Partial<StoredHostChoice>
+  return typeof choice.pair === 'string' && Boolean(choice.pair) &&
+    (choice.host === 'primary' || choice.host === 'mirror') && Number.isFinite(choice.at) &&
+    (choice.source === undefined || choice.source === 'probe' || choice.source === 'download') &&
+    (choice.ttlMs === undefined || (Number.isFinite(choice.ttlMs) && choice.ttlMs > 0))
+}
+
+function freshHostChoice(choice: StoredHostChoice): boolean {
+  const ttlMs = Number.isFinite(choice.ttlMs) && (choice.ttlMs ?? 0) > 0
+    ? Math.min(choice.ttlMs!, HOST_CHOICE_TTL_MS)
+    : HOST_CHOICE_TTL_MS
+  const age = Date.now() - choice.at
+  return age >= 0 && age < ttlMs
+}
+
+/** 旧版只存一对域名；升级后同时保留明文、密文及近期外站路线的结论。 */
+function readPersistedHostChoices(storage: Pick<Storage, 'getItem' | 'setItem'> | null): StoredHostChoice[] {
   try {
-    const parsed = JSON.parse(storage?.getItem(HOST_CHOICE_STORAGE_KEY) || 'null') as StoredHostChoice | null
-    if (fresh(parsed)) {
-      hostChoices.set(pair, parsed!)
-      return parsed!
-    }
+    const parsed = JSON.parse(storage?.getItem(HOST_CHOICE_STORAGE_KEY) || 'null') as unknown
+    if (validHostChoice(parsed)) return [parsed]
+    if (!parsed || typeof parsed !== 'object') return []
+    const record = parsed as { version?: unknown; choices?: unknown }
+    return record.version === HOST_CHOICE_STORAGE_VERSION && Array.isArray(record.choices)
+      ? record.choices.filter(validHostChoice).slice(0, HOST_CHOICE_STORAGE_MAX_ENTRIES)
+      : []
   } catch {
-    /* 存储坏了就当没测过 */
+    /* 存储损坏时重新测速，不让坏 JSON 影响开局 */
+    return []
+  }
+}
+
+function readHostChoiceEntry(pair: string, storage: Pick<Storage, 'getItem' | 'setItem'> | null): StoredHostChoice | null {
+  const memory = hostChoices.get(pair)
+  if (memory && freshHostChoice(memory)) {
+    rememberHostChoice(pair, memory)
+    return memory
+  }
+  if (memory) hostChoices.delete(pair)
+  const persisted = readPersistedHostChoices(storage).find((choice) => choice.pair === pair && freshHostChoice(choice))
+  if (persisted) {
+    rememberHostChoice(pair, persisted)
+    return persisted
   }
   return null
 }
@@ -312,9 +351,16 @@ function writeHostChoice(
   ttlMs = HOST_CHOICE_TTL_MS,
 ) {
   const choice: StoredHostChoice = { pair, host, at: Date.now(), source, ttlMs }
-  hostChoices.set(pair, choice)
+  rememberHostChoice(pair, choice)
   try {
-    storage?.setItem(HOST_CHOICE_STORAGE_KEY, JSON.stringify(choice))
+    const choices = readPersistedHostChoices(storage)
+      .filter((saved) => saved.pair !== pair && freshHostChoice(saved))
+    choices.push(choice)
+    choices.sort((a, b) => (b.at - a.at) || (a === choice ? -1 : b === choice ? 1 : 0))
+    storage?.setItem(HOST_CHOICE_STORAGE_KEY, JSON.stringify({
+      version: HOST_CHOICE_STORAGE_VERSION,
+      choices: choices.slice(0, HOST_CHOICE_STORAGE_MAX_ENTRIES),
+    }))
   } catch {
     /* 无痕模式写不进去：本页内存里仍有结论 */
   }
@@ -453,7 +499,7 @@ export function clearRomHostChoice(): void {
   hostChoices.clear()
   hostInflight.clear()
   try {
-    browserStorage()?.setItem(HOST_CHOICE_STORAGE_KEY, 'null')
+    browserStorage()?.setItem(HOST_CHOICE_STORAGE_KEY, JSON.stringify({ version: HOST_CHOICE_STORAGE_VERSION, choices: [] }))
   } catch {
     /* ignore */
   }

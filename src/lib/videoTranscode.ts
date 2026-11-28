@@ -1,0 +1,246 @@
+export interface OptimizedCardVideo {
+  blob: Blob
+  extension: '.mp4' | '.webm'
+  transcoded: boolean
+  keptOriginalBecause?: 'already-suitable' | 'transcode-larger'
+  cacheable: boolean
+  originalSize: number
+  outputSize: number
+  width: number
+  height: number
+  duration: number
+}
+
+type RecorderFormat = { mimeType: string; extension: '.mp4' | '.webm' }
+
+const MAX_EDGE = 640
+const OUTPUT_FPS = 24
+const MIN_BITRATE = 300_000
+const MAX_BITRATE = 750_000
+const VIDEO_EDGE_CACHE_MAX_BYTES = 32 * 1024 * 1024
+const VIDEO_EDGE_CACHE_TARGET_BYTES = 30 * 1024 * 1024
+
+function sourceExtension(file: File): '.mp4' | '.webm' {
+  const fromMime = file.type.toLowerCase().split(';', 1)[0]
+  if (fromMime === 'video/mp4') return '.mp4'
+  if (fromMime === 'video/webm') return '.webm'
+  return '.mp4'
+}
+
+function recorderFormats(): RecorderFormat[] {
+  if (typeof MediaRecorder === 'undefined') {
+    throw new Error('当前浏览器不支持视频转码，请使用最新版 Chrome、Edge 或 Safari 上传')
+  }
+
+  // H.264 优先，能覆盖更多手机硬件解码器；仅在不支持 MP4 编码时退到更省流量的 VP9 WebM。
+  const candidates: RecorderFormat[] = [
+    { mimeType: 'video/mp4;codecs=avc1.42E01E', extension: '.mp4' },
+    { mimeType: 'video/mp4', extension: '.mp4' },
+    { mimeType: 'video/webm;codecs=vp9', extension: '.webm' },
+    { mimeType: 'video/webm;codecs=vp8', extension: '.webm' },
+    { mimeType: 'video/webm', extension: '.webm' },
+  ]
+  if (typeof MediaRecorder.isTypeSupported !== 'function') return candidates
+  return candidates.filter(({ mimeType }) => {
+    try { return MediaRecorder.isTypeSupported(mimeType) } catch { return false }
+  })
+}
+
+/** 浏览器的支持探测偶尔和实际构造结果不一致，逐个尝试才能避免一次误报就阻断上传。 */
+function createRecorder(stream: MediaStream, videoBitsPerSecond: number): { recorder: MediaRecorder; extension: '.mp4' | '.webm'; mimeType: string } {
+  const formats = recorderFormats()
+  for (const format of formats) {
+    try {
+      return {
+        recorder: new MediaRecorder(stream, { mimeType: format.mimeType, videoBitsPerSecond }),
+        extension: format.extension,
+        mimeType: format.mimeType,
+      }
+    } catch { /* 支持探测和构造结果不一致时继续尝试下一种容器 / 编码 */ }
+  }
+  // 少数浏览器的支持探测与实际可用编码器不一致；无 MIME 提示再让浏览器选默认编码。
+  for (const options of [{ videoBitsPerSecond }, {}]) {
+    try {
+      const recorder = new MediaRecorder(stream, options)
+      const mimeType = recorder.mimeType.toLowerCase()
+      const extension = mimeType.includes('webm') ? '.webm' : mimeType.includes('mp4') ? '.mp4' : null
+      if (extension) return { recorder, extension, mimeType: recorder.mimeType }
+    } catch { /* 默认编码器也不可用时给出明确错误 */ }
+  }
+  throw new Error('当前浏览器无法启动可用的视频编码器，请更新浏览器后再上传')
+}
+
+function loadVideo(video: HTMLVideoElement, url: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const timeout = window.setTimeout(() => finish(new Error('读取视频信息超时，请检查文件是否损坏')), 20_000)
+    const finish = (error?: Error) => {
+      window.clearTimeout(timeout)
+      video.removeEventListener('loadedmetadata', onLoaded)
+      video.removeEventListener('error', onError)
+      if (error) reject(error)
+      else resolve()
+    }
+    const onLoaded = () => finish()
+    const onError = () => finish(new Error('浏览器无法解码这个视频文件，请换成 MP4 或 WebM 后再试'))
+    video.addEventListener('loadedmetadata', onLoaded, { once: true })
+    video.addEventListener('error', onError, { once: true })
+    video.src = url
+    video.load()
+  })
+}
+
+/**
+ * 上传前在管理员浏览器里压成适合卡片显示的无声短片。
+ * 长边不超过 640px / 24fps 足够覆盖约 288px 的卡片封面及高密度屏，同时把弱网下载量压下来；
+ * 保留源画幅比例，裁切仍交给 GameCover 的 object-cover，避免把横版游戏画面硬裁掉。
+ */
+export async function optimizeCardVideo(file: File, onProgress?: (percent: number) => void): Promise<OptimizedCardVideo> {
+  const objectUrl = URL.createObjectURL(file)
+  const video = document.createElement('video')
+  video.muted = true
+  video.playsInline = true
+  video.preload = 'metadata'
+  let stream: MediaStream | null = null
+  let recorder: MediaRecorder | null = null
+  let animationFrame = 0
+  let stopped = false
+
+  try {
+    await loadVideo(video, objectUrl)
+    const sourceWidth = video.videoWidth
+    const sourceHeight = video.videoHeight
+    const duration = video.duration
+    if (!Number.isFinite(duration) || duration <= 0 || sourceWidth < 2 || sourceHeight < 2) {
+      throw new Error('视频时长或画面尺寸无效')
+    }
+
+    const scale = Math.min(1, MAX_EDGE / sourceWidth, MAX_EDGE / sourceHeight)
+    const even = (value: number) => Math.max(2, Math.floor(value / 2) * 2)
+    const width = even(sourceWidth * scale)
+    const height = even(sourceHeight * scale)
+    const sourceMime = file.type.toLowerCase().split(';', 1)[0].trim()
+    const sourceNameExt = file.name.match(/\.[a-z0-9]+$/i)?.[0].toLowerCase()
+    const sourceIsBrowserFriendly = (sourceMime === 'video/mp4' && (!sourceNameExt || sourceNameExt === '.mp4' || sourceNameExt === '.m4v'))
+      || (sourceMime === 'video/webm' && (!sourceNameExt || sourceNameExt === '.webm'))
+    const pixelBitrate = Math.min(MAX_BITRATE, Math.round(width * height * 2.2))
+    // Worker 整段缓存上限是 32 MiB；按片长预留余量，长预览会适当降低码率以增加弱网命中缓存的机会。
+    const cacheBitrate = Math.floor((VIDEO_EDGE_CACHE_TARGET_BYTES * 8) / duration)
+    const targetBitrate = Math.max(MIN_BITRATE, Math.min(pixelBitrate, cacheBitrate))
+    const sourceBitrate = file.size * 8 / duration
+    // 已经适合卡片的常见 MP4 / WebM 不再做一次实时编码，避免管理员等待并避免有损重压。
+    // 文件平均码率包含可能存在的音轨，按整体体积保守判断；卡片仍会静音播放。
+    if (sourceIsBrowserFriendly && scale === 1 && sourceBitrate <= targetBitrate) {
+      onProgress?.(100)
+      return {
+        blob: file,
+        extension: sourceExtension(file),
+        transcoded: false,
+        keptOriginalBecause: 'already-suitable',
+        cacheable: file.size <= VIDEO_EDGE_CACHE_MAX_BYTES,
+        originalSize: file.size,
+        outputSize: file.size,
+        width: sourceWidth,
+        height: sourceHeight,
+        duration,
+      }
+    }
+
+    if (typeof HTMLCanvasElement === 'undefined' || typeof HTMLCanvasElement.prototype.captureStream !== 'function') {
+      throw new Error('当前浏览器不支持本地视频转码，请使用最新版 Chrome、Edge 或 Safari 上传')
+    }
+
+    const canvas = document.createElement('canvas')
+    canvas.width = width
+    canvas.height = height
+    const context = canvas.getContext('2d', { alpha: false, desynchronized: true })
+    if (!context) throw new Error('无法创建视频转码画布')
+
+    stream = canvas.captureStream(OUTPUT_FPS)
+    // 卡片预览静音播放，不复制原音轨；按输出像素数设码率，避免小分辨率也背上高码率。
+    const { recorder: activeRecorder, extension: recorderExtension, mimeType: recorderMimeType } = createRecorder(stream, targetBitrate)
+    recorder = activeRecorder
+    const chunks: BlobPart[] = []
+
+    const output = await new Promise<Blob>((resolve, reject) => {
+      let settled = false
+      const timeoutMs = Math.min(30 * 60_000, Math.max(60_000, duration * 4_000 + 30_000))
+      const timeout = window.setTimeout(() => finish(new Error('视频转码超时，请缩短视频或换一台设备上传')), timeoutMs)
+      const finish = (error?: Error) => {
+        if (settled) return
+        settled = true
+        window.clearTimeout(timeout)
+        video.removeEventListener('error', onVideoError)
+        video.removeEventListener('ended', stop)
+        if (error) reject(error)
+        else {
+          const blob = new Blob(chunks, { type: recorder?.mimeType || recorderMimeType })
+          if (!blob.size) reject(new Error('视频转码没有生成可用文件'))
+          else resolve(blob)
+        }
+      }
+      const stop = () => {
+        if (recorder?.state !== 'inactive') recorder?.stop()
+      }
+      const onVideoError = () => finish(new Error('视频解码在转码过程中失败，请换成 MP4 或 WebM 后重试'))
+      const draw = () => {
+        if (stopped || settled) return
+        if (video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) {
+          context.drawImage(video, 0, 0, width, height)
+          const percent = Math.min(99, Math.floor((video.currentTime / duration) * 100))
+          onProgress?.(percent)
+        }
+        if (video.ended) stop()
+        else animationFrame = window.requestAnimationFrame(draw)
+      }
+
+      recorder!.ondataavailable = (event) => {
+        if (event.data.size) chunks.push(event.data)
+      }
+      recorder!.onerror = () => finish(new Error('视频编码失败，请换成 MP4 或 WebM 后重试'))
+      recorder!.onstop = () => {
+        // 意外停止不能把一段只录到一半的文件当成成功结果交给 R2。
+        if (video.ended) finish()
+        else finish(new Error('视频编码提前停止，请重试或换一台设备上传'))
+      }
+      video.addEventListener('error', onVideoError, { once: true })
+      video.addEventListener('ended', stop, { once: true })
+
+      try {
+        recorder!.start(1000)
+        void video.play().then(draw, () => finish(new Error('无法播放所选视频，转码已取消')))
+      } catch {
+        finish(new Error('无法启动视频编码器，请更新浏览器后重试'))
+      }
+    })
+
+    const mimeType = recorder?.mimeType || recorderMimeType
+    const ext = mimeType.toLowerCase().includes('webm') ? '.webm' : recorderExtension
+    const useOriginal = output.size >= file.size && sourceIsBrowserFriendly
+    const blob = useOriginal ? file : output
+    const extension = useOriginal ? sourceExtension(file) : ext
+    onProgress?.(100)
+    return {
+      blob,
+      extension,
+      transcoded: !useOriginal,
+      keptOriginalBecause: useOriginal ? 'transcode-larger' : undefined,
+      cacheable: blob.size <= VIDEO_EDGE_CACHE_MAX_BYTES,
+      originalSize: file.size,
+      outputSize: blob.size,
+      width: useOriginal ? sourceWidth : width,
+      height: useOriginal ? sourceHeight : height,
+      duration,
+    }
+  } finally {
+    stopped = true
+    if (animationFrame) window.cancelAnimationFrame(animationFrame)
+    if (recorder && recorder.state !== 'inactive') {
+      try { recorder.stop() } catch { /* 失败收尾时编码器可能已自行停止 */ }
+    }
+    for (const track of stream?.getTracks() ?? []) track.stop()
+    video.pause()
+    video.removeAttribute('src')
+    video.load()
+    URL.revokeObjectURL(objectUrl)
+  }
+}

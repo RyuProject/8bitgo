@@ -717,12 +717,14 @@ await check('本地 ROM 缓存只复用已验证的同版本清单；旧缓存�
 await check('小 ROM 首次下载及时拿到可选清单时先校验，再把证明随缓存保存', async () => {
   const { readFileSync } = await import('node:fs')
   const source = readFileSync(new URL('../src/emulator/romLoader.ts', import.meta.url), 'utf8')
+  assert.match(source, /onIntegrityManifestVerified: noteDownloadManifest/,
+    '下载器应把已经完成的清单检查结果交给 ROM 缓存层')
   assert.match(source,
-    /const verifiedIntegrityManifest = integrityRequired\s*\? await getIntegrityManifest\(\)\s*:\s*cacheKey \? await optionalManifestWithin\(getIntegrityManifest\(\), signal\) : null/,
-    '旧对象只在 150ms 内拿到清单时参与本次验证，迟到清单不得给已返回字节背书')
+    /downloadManifestForRom \?\? await optionalManifestWithin\(getIntegrityManifest\(\), signal\)/,
+    '下载器已校验的清单可直接复用；若清单仍在途中，仍保留加载器原有的有限等待')
   assert.match(source,
-    /if \(!integrityRequired && verifiedIntegrityManifest\) \{\s*await verifyRomBytes\(game, data, verifiedIntegrityManifest, signal\)\s*\}/,
-    '可选清单必须先逐块校验小 ROM 字节，才可以进入本地缓存')
+    /if \(!integrityRequired && verifiedIntegrityManifest && !downloadManifestForRom\) \{\s*await verifyRomBytes\(game, data, verifiedIntegrityManifest, signal\)\s*\}/,
+    '只有下载器没有验证过的可选清单才扫描 ArrayBuffer；已验证 Blob 不重复校验')
   assert.match(source, /romCachePut\(cacheKey, data, integrityRequired, verifiedIntegrityManifest\)/,
     '经过验证的可选清单应和小 ROM 缓存字节一起保存')
 })
@@ -1091,7 +1093,7 @@ await check('下载好的 ROM 读不出：记下 Blob 存储已坏并改内存�
   assert.match(ejs, /new Uint8Array\(await readBlobRange\(blob, 0, 4, ROM_MAGIC_READ_TIMEOUT_MS\)\)/)
   // 缓存读不出也记 Blob 存储已坏；内存下载的密文解一块放一块
   assert.equal((ejs.match(/if \(isBlobReadError\(error\)\) markRomBlobStorageBroken\('读 ROM 缓存'\)/g) ?? []).length, 2)
-  assert.match(ejs, /if \(memoryRomOf\(stored\)\) return toMemory\(true\)/)
+  assert.match(ejs, /if \(memoryRomOf\(stored\)\) \{\s*unpacked = await toMemory\(true\)/)
   assert.match(ejs, /if \(cacheKey && !memoryRomOf\(stored\)\) void romCachePutBlob/, '内存那份不是真 Blob，不能写缓存')
   assert.match(ejs,
     /if \(cacheKey && !memoryRomOf\(blob\)\) \{[\s\S]{0,600}?cacheRomBlob\(cacheKey, blob, romBlobIntegrityTag\(blob\), romBlobIntegrityManifest\(blob\)\)/,

@@ -128,6 +128,7 @@ const built = await build({
                        const e = new Error('blob store broken'); e.name = 'NotReadableError'; throw e
                      }
                      if (globalThis.__dosBlobFailDecode) { globalThis.__dosBlobFailDecode = false; throw new Error('bad cached key') }
+                     onChunk?.()
                      return { name: 'fallout.en.zip', blob: globalThis.__dosBlobPlain, header: {} }
                    };`,
       }))
@@ -157,6 +158,10 @@ assert.equal(globalThis.__dosBlobPackLimits.at(-1), 2 * 1024 * 1024 * 1024, '8BG
 assert.equal(globalThis.__dosBlobReadyCalls.at(-1).maxUnpackedBytes, 2 * 1024 * 1024 * 1024, '预制 ZIP 的目录展开总量应使用独立硬上限')
 assert.deepEqual(globalThis.__dosBlobPrewarms, [url], '8BG 包的解码器与密钥必须和下载并行预热（AGENTS §2.24.0c）')
 assert.ok(progress.some((value) => value.detail === 'rom-pack'), '下载完成后的解密/解包必须显示真实状态')
+const unpackStart = progress.findIndex((value) => value.detail === 'rom-pack-unpack-start')
+const unpackComplete = progress.findIndex((value) => value.detail === 'rom-pack-unpack-complete')
+assert.ok(unpackStart >= 0 && unpackComplete > unpackStart, 'DOS 8BG 解包应报告真实起止，且成功完成标记不能早于开始')
+assert.equal(progress.at(-1).phase, 'rom', '解包与 ZIP 校验成功后才结束 ROM 准备阶段')
 await Promise.resolve()
 assert.equal(globalThis.__dosBlobCache.get(url), globalThis.__dosBlobStored, '缓存保持 8BG 密文，不落明文游戏包')
 

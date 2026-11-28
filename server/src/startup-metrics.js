@@ -15,6 +15,9 @@ const EVENTS = new Set([
   'download_complete',
   'rom_load_start',
   'rom_load_complete',
+  'rom_cache_hit',
+  'rom_unpack_start',
+  'rom_unpack_complete',
   'core_warm_start',
   'core_warm_first_byte',
   'core_warm_complete',
@@ -44,7 +47,8 @@ const EVENTS = new Set([
 ])
 /** 页面阶段可合批，异常现场事件仍走单独接口以保留原有限流与诊断处理。 */
 const BATCHABLE_EVENTS = new Set([
-  'download_complete', 'rom_load_start', 'rom_load_complete', 'core_warm_start', 'core_warm_first_byte', 'core_warm_complete',
+  'download_complete', 'rom_load_start', 'rom_load_complete', 'rom_cache_hit', 'rom_unpack_start', 'rom_unpack_complete',
+  'core_warm_start', 'core_warm_first_byte', 'core_warm_complete',
   'core_load_start', 'core_load_first_byte', 'core_load_complete',
   'core_cache_hit', 'runtime_ready', 'first_frame', 'fallback_first_frame', 'fallback_playable', 'game_playable',
   // 页面卸载时与未发出的阶段合批，减少 keepalive 请求被取消后漏记中断的概率。
@@ -291,6 +295,9 @@ export function shapePhaseTiming(row = {}) {
     firstFrameToPlayableSamples: numeric(row, 'first_frame_to_playable_samples'),
     avgRomLoadMs: average('avg_rom_load_ms'),
     romLoadSamples: numeric(row, 'rom_load_samples'),
+    romCacheHits: numeric(row, 'rom_cache_hits'),
+    avgRomUnpackMs: average('avg_rom_unpack_ms'),
+    romUnpackSamples: numeric(row, 'rom_unpack_samples'),
     avgCoreWarmMs: average('avg_core_warm_ms'),
     coreWarmSamples: numeric(row, 'core_warm_samples'),
     avgCoreFirstByteMs: average('avg_core_first_byte_ms'),
@@ -324,6 +331,49 @@ export function shapeFallbackRoute(row = {}) {
     unresolved: Math.max(0, attempts - playable - failures),
   }
 }
+
+/** 核心线路只允许客户端上报的三种类别；旧客户端和未知值不进入线路对照。 */
+export function shapeCoreRoute(row = {}) {
+  const route = ['edge', 'same-origin', 'remote'].includes(String(row.route)) ? String(row.route) : 'unknown'
+  const country = /^[A-Z]{2,3}$/.test(String(row.country ?? '')) ? String(row.country) : 'UNKNOWN'
+  return {
+    route,
+    country,
+    coreLoadSamples: numeric(row, 'core_load_samples'),
+    avgCoreLoadMs: row.avg_core_load_ms == null ? null : Math.round(Number(row.avg_core_load_ms)),
+    coreLoadFirstByteSamples: numeric(row, 'core_load_first_byte_samples'),
+    avgCoreLoadFirstByteMs: row.avg_core_load_first_byte_ms == null ? null : Math.round(Number(row.avg_core_load_first_byte_ms)),
+  }
+}
+
+/** 按国家与匿名线路类别配对真实核心读取阶段，不返回核心文件名、URL 或主机名。 */
+const CORE_ROUTE_TIMING_QUERY = `
+  WITH core_route_attempts AS (
+    SELECT e.game_id, e.visit_id, e.attempt_id,
+           MAX(e.country) AS country,
+           MAX(CASE
+                 WHEN e.event = 'core_load_start' AND e.detail LIKE '%|edge' THEN 'edge'
+                 WHEN e.event = 'core_load_start' AND e.detail LIKE '%|same-origin' THEN 'same-origin'
+                 WHEN e.event = 'core_load_start' AND e.detail LIKE '%|remote' THEN 'remote'
+               END) AS route,
+           MIN(CASE WHEN e.event = 'core_load_start' THEN e.elapsed_ms END) AS core_start_ms,
+           MIN(CASE WHEN e.event = 'core_load_first_byte' THEN e.elapsed_ms END) AS core_first_byte_ms,
+           MIN(CASE WHEN e.event = 'core_load_complete' THEN e.elapsed_ms END) AS core_complete_ms
+      FROM game_startup_events e
+     WHERE e.created_at >= ? AND e.attempt_id <> ''
+       AND e.event IN ('core_load_start', 'core_load_first_byte', 'core_load_complete')
+     GROUP BY e.game_id, e.visit_id, e.attempt_id
+  )
+  SELECT route, country,
+         AVG(CASE WHEN core_complete_ms >= core_start_ms THEN core_complete_ms - core_start_ms END) AS avg_core_load_ms,
+         COUNT(CASE WHEN core_complete_ms >= core_start_ms THEN 1 END) AS core_load_samples,
+         AVG(CASE WHEN core_first_byte_ms >= core_start_ms THEN core_first_byte_ms - core_start_ms END) AS avg_core_load_first_byte_ms,
+         COUNT(CASE WHEN core_first_byte_ms >= core_start_ms THEN 1 END) AS core_load_first_byte_samples
+    FROM core_route_attempts
+   WHERE route IN ('edge', 'same-origin', 'remote') AND core_start_ms IS NOT NULL
+   GROUP BY route, country
+   ORDER BY core_load_samples DESC, core_load_first_byte_samples DESC
+   LIMIT 30`
 
 const AGGREGATES = `
   COUNT(DISTINCT CASE WHEN e.event = 'detail_view' THEN e.visit_id END) AS detail_views,
@@ -422,6 +472,9 @@ const PHASE_TIMING_QUERY = `
            MIN(CASE WHEN e.event = 'game_playable' THEN e.elapsed_ms END) AS playable_ms,
            MIN(CASE WHEN e.event = 'rom_load_start' THEN e.elapsed_ms END) AS rom_start_ms,
            MIN(CASE WHEN e.event = 'rom_load_complete' THEN e.elapsed_ms END) AS rom_complete_ms,
+           MAX(CASE WHEN e.event = 'rom_cache_hit' THEN 1 ELSE 0 END) AS rom_cache_hit,
+           MIN(CASE WHEN e.event = 'rom_unpack_start' THEN e.elapsed_ms END) AS rom_unpack_start_ms,
+           MIN(CASE WHEN e.event = 'rom_unpack_complete' THEN e.elapsed_ms END) AS rom_unpack_complete_ms,
            MIN(CASE WHEN e.event = 'core_warm_start' THEN e.elapsed_ms END) AS core_warm_start_ms,
            MIN(CASE WHEN e.event = 'core_warm_first_byte' THEN e.elapsed_ms END) AS core_warm_first_byte_ms,
            MIN(CASE WHEN e.event = 'core_warm_complete' THEN e.elapsed_ms END) AS core_warm_complete_ms,
@@ -437,6 +490,9 @@ const PHASE_TIMING_QUERY = `
            MAX(CASE WHEN e.event = 'game_playable' THEN e.runtime END) AS playable_runtime,
            MAX(CASE WHEN e.event = 'rom_load_start' THEN e.runtime END) AS rom_start_runtime,
            MAX(CASE WHEN e.event = 'rom_load_complete' THEN e.runtime END) AS rom_complete_runtime,
+           MAX(CASE WHEN e.event = 'rom_cache_hit' THEN e.runtime END) AS rom_cache_runtime,
+           MAX(CASE WHEN e.event = 'rom_unpack_start' THEN e.runtime END) AS rom_unpack_start_runtime,
+           MAX(CASE WHEN e.event = 'rom_unpack_complete' THEN e.runtime END) AS rom_unpack_complete_runtime,
            MAX(CASE WHEN e.event = 'core_warm_start' THEN e.runtime END) AS core_warm_start_runtime,
            MAX(CASE WHEN e.event = 'core_warm_first_byte' THEN e.runtime END) AS core_warm_first_byte_runtime,
            MAX(CASE WHEN e.event = 'core_warm_complete' THEN e.runtime END) AS core_warm_complete_runtime,
@@ -445,12 +501,12 @@ const PHASE_TIMING_QUERY = `
            MAX(CASE WHEN e.event = 'core_load_complete' THEN e.runtime END) AS core_load_complete_runtime,
            MAX(CASE WHEN e.event = 'runtime_ready' THEN e.runtime END) AS runtime_ready_runtime,
            MAX(CASE WHEN e.event IN ('core_warm_start', 'core_cache_hit') THEN e.detail END) AS core_warm_key,
-           MAX(CASE WHEN e.event = 'core_load_start' THEN e.detail END) AS core_load_key,
+           MAX(CASE WHEN e.event = 'core_load_start' THEN SUBSTRING_INDEX(e.detail, '|', 1) END) AS core_load_key,
            MAX(CASE WHEN e.event = 'runtime_ready' THEN e.detail END) AS core_resolved_key
       FROM game_startup_events e
      WHERE e.created_at >= ? AND e.attempt_id <> ''
        AND e.event IN ('start_click', 'download_complete', 'first_frame', 'game_playable',
-                       'rom_load_start', 'rom_load_complete', 'core_warm_start',
+                       'rom_load_start', 'rom_load_complete', 'rom_cache_hit', 'rom_unpack_start', 'rom_unpack_complete', 'core_warm_start',
                        'core_warm_first_byte', 'core_warm_complete', 'core_cache_hit',
                        'core_load_start', 'core_load_first_byte', 'core_load_complete', 'runtime_ready')
      GROUP BY e.game_id, e.visit_id, e.attempt_id
@@ -477,6 +533,17 @@ const PHASE_TIMING_QUERY = `
      FROM attempt_events
      WHERE started_ms IS NOT NULL AND rom_start_ms IS NOT NULL AND rom_complete_ms >= rom_start_ms
        AND rom_start_runtime = rom_complete_runtime
+    UNION ALL
+    SELECT game_id, country, rom_unpack_complete_runtime AS runtime, 'rom_unpack' AS stage,
+           rom_unpack_complete_ms - rom_unpack_start_ms AS duration_ms
+      FROM attempt_events
+     WHERE started_ms IS NOT NULL AND rom_unpack_start_ms IS NOT NULL
+       AND rom_unpack_complete_ms >= rom_unpack_start_ms
+       AND rom_unpack_start_runtime = rom_unpack_complete_runtime
+    UNION ALL
+    SELECT game_id, country, rom_cache_runtime AS runtime, 'rom_cache_hit' AS stage, NULL AS duration_ms
+      FROM attempt_events
+     WHERE started_ms IS NOT NULL AND rom_cache_hit = 1
     UNION ALL
     SELECT game_id, country, core_warm_complete_runtime AS runtime, 'core_warm' AS stage,
            core_warm_complete_ms - core_warm_start_ms AS duration_ms
@@ -534,6 +601,7 @@ const PHASE_TIMING_QUERY = `
          SUM(p.stage = 'first_frame_to_playable') AS first_frame_to_playable_samples,
          AVG(CASE WHEN p.stage = 'rom_load' THEN p.duration_ms END) AS avg_rom_load_ms,
          SUM(p.stage = 'rom_load') AS rom_load_samples,
+         SUM(p.stage = 'rom_cache_hit') AS rom_cache_hits,
          AVG(CASE WHEN p.stage = 'core_warm' THEN p.duration_ms END) AS avg_core_warm_ms,
          SUM(p.stage = 'core_warm') AS core_warm_samples,
          AVG(CASE WHEN p.stage = 'core_first_byte' THEN p.duration_ms END) AS avg_core_first_byte_ms,
@@ -546,7 +614,9 @@ const PHASE_TIMING_QUERY = `
          SUM(p.stage = 'core_warm_match') AS core_warm_match_samples,
          SUM(p.stage = 'core_warm_match' AND p.duration_ms > 0) AS core_warm_mismatches,
          AVG(CASE WHEN p.stage = 'resource_to_runtime_ready' THEN p.duration_ms END) AS avg_resource_to_runtime_ready_ms,
-         SUM(p.stage = 'resource_to_runtime_ready') AS resource_to_runtime_ready_samples
+         SUM(p.stage = 'resource_to_runtime_ready') AS resource_to_runtime_ready_samples,
+         AVG(CASE WHEN p.stage = 'rom_unpack' THEN p.duration_ms END) AS avg_rom_unpack_ms,
+         SUM(p.stage = 'rom_unpack') AS rom_unpack_samples
     FROM phase_samples p
   UNION ALL
   SELECT 'game', g.slug, COALESCE(NULLIF(g.title_zh, ''), g.title),
@@ -554,13 +624,15 @@ const PHASE_TIMING_QUERY = `
          AVG(CASE WHEN p.stage = 'resource_to_first_frame' THEN p.duration_ms END), SUM(p.stage = 'resource_to_first_frame'),
          AVG(CASE WHEN p.stage = 'first_frame_to_playable' THEN p.duration_ms END), SUM(p.stage = 'first_frame_to_playable'),
          AVG(CASE WHEN p.stage = 'rom_load' THEN p.duration_ms END), SUM(p.stage = 'rom_load'),
+         SUM(p.stage = 'rom_cache_hit'),
          AVG(CASE WHEN p.stage = 'core_warm' THEN p.duration_ms END), SUM(p.stage = 'core_warm'),
          AVG(CASE WHEN p.stage = 'core_first_byte' THEN p.duration_ms END), SUM(p.stage = 'core_first_byte'),
          AVG(CASE WHEN p.stage = 'core_load' THEN p.duration_ms END), SUM(p.stage = 'core_load'),
          AVG(CASE WHEN p.stage = 'core_load_first_byte' THEN p.duration_ms END), SUM(p.stage = 'core_load_first_byte'),
          SUM(p.stage = 'core_cache_hit'),
          SUM(p.stage = 'core_warm_match'), SUM(p.stage = 'core_warm_match' AND p.duration_ms > 0),
-         AVG(CASE WHEN p.stage = 'resource_to_runtime_ready' THEN p.duration_ms END), SUM(p.stage = 'resource_to_runtime_ready')
+         AVG(CASE WHEN p.stage = 'resource_to_runtime_ready' THEN p.duration_ms END), SUM(p.stage = 'resource_to_runtime_ready'),
+         AVG(CASE WHEN p.stage = 'rom_unpack' THEN p.duration_ms END), SUM(p.stage = 'rom_unpack')
     FROM phase_samples p JOIN games g ON g.id = p.game_id
    GROUP BY p.game_id, g.slug, g.title_zh, g.title
   UNION ALL
@@ -569,13 +641,15 @@ const PHASE_TIMING_QUERY = `
          AVG(CASE WHEN p.stage = 'resource_to_first_frame' THEN p.duration_ms END), SUM(p.stage = 'resource_to_first_frame'),
          AVG(CASE WHEN p.stage = 'first_frame_to_playable' THEN p.duration_ms END), SUM(p.stage = 'first_frame_to_playable'),
          AVG(CASE WHEN p.stage = 'rom_load' THEN p.duration_ms END), SUM(p.stage = 'rom_load'),
+         SUM(p.stage = 'rom_cache_hit'),
          AVG(CASE WHEN p.stage = 'core_warm' THEN p.duration_ms END), SUM(p.stage = 'core_warm'),
          AVG(CASE WHEN p.stage = 'core_first_byte' THEN p.duration_ms END), SUM(p.stage = 'core_first_byte'),
          AVG(CASE WHEN p.stage = 'core_load' THEN p.duration_ms END), SUM(p.stage = 'core_load'),
          AVG(CASE WHEN p.stage = 'core_load_first_byte' THEN p.duration_ms END), SUM(p.stage = 'core_load_first_byte'),
          SUM(p.stage = 'core_cache_hit'),
          SUM(p.stage = 'core_warm_match'), SUM(p.stage = 'core_warm_match' AND p.duration_ms > 0),
-         AVG(CASE WHEN p.stage = 'resource_to_runtime_ready' THEN p.duration_ms END), SUM(p.stage = 'resource_to_runtime_ready')
+         AVG(CASE WHEN p.stage = 'resource_to_runtime_ready' THEN p.duration_ms END), SUM(p.stage = 'resource_to_runtime_ready'),
+         AVG(CASE WHEN p.stage = 'rom_unpack' THEN p.duration_ms END), SUM(p.stage = 'rom_unpack')
     FROM phase_samples p
    GROUP BY p.runtime
   UNION ALL
@@ -584,13 +658,15 @@ const PHASE_TIMING_QUERY = `
          AVG(CASE WHEN p.stage = 'resource_to_first_frame' THEN p.duration_ms END), SUM(p.stage = 'resource_to_first_frame'),
          AVG(CASE WHEN p.stage = 'first_frame_to_playable' THEN p.duration_ms END), SUM(p.stage = 'first_frame_to_playable'),
          AVG(CASE WHEN p.stage = 'rom_load' THEN p.duration_ms END), SUM(p.stage = 'rom_load'),
+         SUM(p.stage = 'rom_cache_hit'),
          AVG(CASE WHEN p.stage = 'core_warm' THEN p.duration_ms END), SUM(p.stage = 'core_warm'),
          AVG(CASE WHEN p.stage = 'core_first_byte' THEN p.duration_ms END), SUM(p.stage = 'core_first_byte'),
          AVG(CASE WHEN p.stage = 'core_load' THEN p.duration_ms END), SUM(p.stage = 'core_load'),
          AVG(CASE WHEN p.stage = 'core_load_first_byte' THEN p.duration_ms END), SUM(p.stage = 'core_load_first_byte'),
          SUM(p.stage = 'core_cache_hit'),
          SUM(p.stage = 'core_warm_match'), SUM(p.stage = 'core_warm_match' AND p.duration_ms > 0),
-         AVG(CASE WHEN p.stage = 'resource_to_runtime_ready' THEN p.duration_ms END), SUM(p.stage = 'resource_to_runtime_ready')
+         AVG(CASE WHEN p.stage = 'resource_to_runtime_ready' THEN p.duration_ms END), SUM(p.stage = 'resource_to_runtime_ready'),
+         AVG(CASE WHEN p.stage = 'rom_unpack' THEN p.duration_ms END), SUM(p.stage = 'rom_unpack')
     FROM phase_samples p
    GROUP BY p.country`
 
@@ -624,12 +700,13 @@ export async function startupStats(rawDays = 7, rawQuery = '') {
   const days = Math.max(1, Math.min(90, Math.round(Number(rawDays) || 7)))
   const cutoff = cutoffFor(days)
   const search = text(rawQuery, 80)
-  const [summaryRows, byGame, byRuntime, byCountry, phaseRows, fallbackRoutes, recentSlow, recentFailures] = await Promise.all([
+  const [summaryRows, byGame, byRuntime, byCountry, phaseRows, coreRouteRows, fallbackRoutes, recentSlow, recentFailures] = await Promise.all([
     query(`SELECT ${AGGREGATES} FROM game_startup_events e WHERE e.created_at >= ?`, [cutoff]),
     grouped(cutoff, 'game'),
     grouped(cutoff, 'runtime'),
     grouped(cutoff, 'country'),
     query(PHASE_TIMING_QUERY, [cutoff]),
+    query(CORE_ROUTE_TIMING_QUERY, [cutoff]),
     query(FALLBACK_ROUTE_QUERY, [cutoff]),
     query(
       `SELECT g.slug, COALESCE(NULLIF(g.title_zh, ''), g.title) AS title,
@@ -672,6 +749,7 @@ export async function startupStats(rawDays = 7, rawQuery = '') {
     byGame: withPhaseTiming(byGame, 'game'),
     byRuntime: withPhaseTiming(byRuntime, 'runtime'),
     byCountry: withPhaseTiming(byCountry, 'country'),
+    coreRoutes: coreRouteRows.map(shapeCoreRoute),
     fallbackRoutes: fallbackRoutes.map(shapeFallbackRoute),
     recentSlow,
     recentFailures: recentFailures.map((row) => ({

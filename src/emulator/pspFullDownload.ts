@@ -178,7 +178,7 @@ async function downloadPspDiscUnlocked(
           const file = await disc.getFile()
           if (file.size === size) {
             if (integrity) await verifyRomBlob(file, integrity, signal)
-            onProgress?.({ phase: 'rom', loaded: size, total: size, ratio: 1, cached: true })
+            onProgress?.({ phase: 'rom', loaded: size, total: size, ratio: 1, cached: true, romCacheHit: true })
             return file
           }
         } catch (error) {

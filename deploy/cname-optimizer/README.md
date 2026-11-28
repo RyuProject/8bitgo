@@ -29,7 +29,7 @@
 ## 大陆玩家的真实回报（2026-11-22）
 
 源站在香港，体检只能发现「死了 / 不是 CF / 对我们的 Host 报错」，看不到「香港通、大陆不通」。所以浏览器的线路记分板
-（`src/services/romRouteHealth.ts`）每记一次 `rom.8bitgo.com` / `download.8bitgo.com` 的成败，并汇总足够大的正文传输字节数 / 耗时，`romRouteReport.ts` 就攒一个小包，
+（`src/services/romRouteHealth.ts`）每记一次 `rom.8bitgo.com` / `download.8bitgo.com` 的成败，以及大陆镜像 `cn-assets.8bitgo.com` 的对照数据，并汇总足够大的正文传输字节数 / 耗时，`romRouteReport.ts` 就攒一个小包，
 最多一分钟或离开页面时用 sendBeacon 发到 `POST /api/route-health`。服务端（`server/src/route-report.js`）只收大陆访客，
 按 IP 的 HMAC（进程内随机密钥）一人一票，只在内存里留 30 分钟；速率按每位访客合并后取中位数，不传 ROM URL、文件名、账号或单次传输明细。本任务每轮从 `GET /api/internal/route-health?since=…` 读汇总
 （只允许本机直连，经 nginx 进来带 X-Forwarded-For 的一律 404）：
@@ -38,6 +38,7 @@
 - 至少 5 个不同访客才下结论：≥60% 只失败 → 判不健康（哪怕源站体检正常）；≥80% 有成功 → 源站体检的连通性失败按玩家的算
   （解析到非 CF IP 这种硬伤除外）；其余维持源站结论；
 - 候选之前服务过且有至少 5 名大陆访客的近 6 小时中位吞吐时，选线可用它做性能排序；不足样本、过期或只测过一条线路时不用于判断优劣。
+- `cn-assets.8bitgo.com` 只作为大陆镜像对照显示在汇总中，不属于 CNAME 候选，不参与优选任务的 DNS 决策。
 - 照旧要连续 3 轮不健康才换线；因玩家回报换掉的目标 6 小时内不再选回来（源站看它多半还是健康）；
 - 新目标仍必须先过源站体检。伪造回报最坏只会把线路换成另一条同样健康的候选。
 

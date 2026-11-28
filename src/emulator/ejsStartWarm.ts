@@ -176,6 +176,24 @@ export function emulatorJsCoreDataKey(url: string): string | null {
   }
 }
 
+export type EjsCoreRoute = 'edge' | 'same-origin' | 'remote' | 'unknown'
+
+/**
+ * 核心线路只按实际请求 URL 分类，不保留主机名或路径，方便比较加速入口与同源线路。
+ * EdgeOne 运行时专用目录由站点服务端固定为 `/_cn/emulatorjs/`；其它跨域配置归为 remote。
+ */
+export function emulatorJsCoreRoute(url: string, baseOrigin?: string): EjsCoreRoute {
+  try {
+    const base = baseOrigin && /^https?:\/\//i.test(baseOrigin) ? baseOrigin : 'https://8bitgo.invalid/'
+    const parsed = new URL(url, base)
+    if (parsed.pathname.includes('/_cn/emulatorjs/')) return 'edge'
+    if (parsed.origin === new URL(base).origin) return 'same-origin'
+    return 'remote'
+  } catch {
+    return 'unknown'
+  }
+}
+
 /** 只把同一开局、同一核心的真实读取事件配成阶段，避免自动换核制造虚假耗时。 */
 export function observeEjsCoreLoadEvent(
   current: EjsCoreLoadObservation | null,

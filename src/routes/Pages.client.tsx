@@ -3,9 +3,11 @@ import { loadLegalLocale } from '@/locales'
 import { getLang } from '@/services/lang'
 
 /**
- * 客户端按路由下载页面；法律正文和页面组件都只在访问法律页时下载。
+ * 客户端按路由下载页面：首页区块不塞进所有页面共用的入口，避免首屏先解析整批首页代码。
+ * 法律正文和页面组件也只在访问对应页面时下载。
  * 服务端使用同名的 Pages.tsx 同步渲染，水合时由 Layout 的 Suspense 留住已渲染的页面。
  */
+export const HomePage = lazyNamed(() => import('@/pages/HomePage'), 'HomePage')
 export const GamesPage = lazyNamed(() => import('@/pages/GamesPage'), 'GamesPage')
 export const GameDetailPage = lazyNamed(() => import('@/pages/GameDetailPage'), 'GameDetailPage')
 export const PlayLocalPage = lazyNamed(() => import('@/pages/PlayLocalPage'), 'PlayLocalPage')

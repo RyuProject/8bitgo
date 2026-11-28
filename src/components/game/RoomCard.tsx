@@ -132,7 +132,7 @@ export function RoomCard({ room, compact = false, watchOnly = false }: { room: R
     return (
       <Link to={to} className="flex items-center gap-2.5 rounded-lg px-2 py-1.5 transition hover:bg-black/5" title={label}>
         <span className="w-14 shrink-0 overflow-hidden rounded-md">
-          {game ? <GameCover game={game} ratio="landscape" showTitle={false} showBadge={false} iconSize="sm" /> : <span className="block aspect-[4/3] bg-surface-3" />}
+          {game ? <GameCover game={game} ratio="landscape" showTitle={false} showBadge={false} iconSize="sm" videoMode="hover" /> : <span className="block aspect-[4/3] bg-surface-3" />}
         </span>
         <span className="min-w-0 flex-1">
           <span className="block truncate text-xs font-semibold">{label}</span>
@@ -177,7 +177,7 @@ export function RoomCard({ room, compact = false, watchOnly = false }: { room: R
     >
       <div className="relative">
         {game ? (
-          <GameCover game={game} ratio="landscape" showTitle={false} />
+          <GameCover game={game} ratio="landscape" showTitle={false} videoMode="hover" />
         ) : (
           <div className="grid aspect-[4/3] place-items-center bg-surface-3 text-4xl">🎮</div>
         )}

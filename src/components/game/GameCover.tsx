@@ -51,6 +51,10 @@ interface Props {
    * 视频故意不跟随这个开关预取：触屏设备把 MP4 当首屏资源时，一张卡就能吃掉数 MB。
    */
   priority?: boolean
+  /** 游戏卡片使用 hover；非卡片封面保留原有的视口自动预览。 */
+  videoMode?: 'hover' | 'visible'
+  /** 可选的卡片级悬停状态，使指针移到标题区域时预览仍继续播放。 */
+  videoPreviewActive?: boolean
   /**
    * 只用静态封面，不起视频。
    *
@@ -113,14 +117,20 @@ function whenPageSettled(): Promise<void> {
   return pageSettled
 }
 
-/** 网络明显宽裕才自动拉预览视频；没有 Network Information API 的浏览器（Safari）维持原行为 */
+/** 站长精选只有在网络明显宽裕时才自动拉预览；其他封面只响应玩家悬停。 */
 function previewAutoplayAllowed(): boolean {
   const connection = (navigator as Navigator & { connection?: NetworkHint }).connection
   return allowsSpeculativePlayerPreload(connection)
 }
 
+/** 触屏设备没有真正的鼠标悬停；避免轻点卡片时触发浏览器合成的鼠标事件下载视频。 */
+function canHoverPreview(): boolean {
+  return typeof matchMedia === 'function' && matchMedia('(hover: hover) and (pointer: fine)').matches
+}
+
 /**
- * 封面视频：桌面端滚到能看见就自动播（静音、循环、行内），移出视口就暂停。
+ * 普通游戏卡片显式使用 hover 模式，只在桌面悬停时加载、播放（静音、循环、行内）；
+ * 其他封面沿用 visible 模式，在视口内按网络条件自动预览。
  *
  * 触屏设备只显示 poster，不自动拉视频。首页移动端实测曾把一张 1.9MB MP4 选成 LCP，
  * LCP 被拖到 7 秒；而手指滚动时“进入视口”不代表用户想看预览，自动播只会抢游戏封面、
@@ -130,14 +140,14 @@ function previewAutoplayAllowed(): boolean {
  * 首页一屏能排十几张卡，全都 autoPlay 等于同时下载十几个视频、解码十几路画面，
  * 手机上会明显发烫掉帧。只播看得见的那几张，代价就回到可接受范围。
  *
- * 另外尊重「减少动态效果」的系统设置：开了就不自动播，仍然可以悬停播放。
+ * visible 模式尊重「减少动态效果」的系统设置；悬停播放是玩家主动操作，不受该设置影响。
  *
- * 自动拉流还要等页面加载完、浏览器空闲（whenPageSettled），而且只在网络明显宽裕时做。
+ * visible 模式自动拉流还要等页面加载完、浏览器空闲（whenPageSettled），而且只在网络明显宽裕时做。
  * 2026-11-20 首页实测（香港线路）：拳皇 97、恐龙快打两段预览共 3.5MB，水合后 3.3 秒就开始下载，
  * 和 32 张封面抢带宽，最后一张封面拖到 11.9 秒才到。预览只是装饰，封面才是玩家要看的。
- * 悬停播放不受这两条限制：那是玩家自己要看的。
+ * hover 模式不做自动拉流：玩家自己把鼠标移到卡片才会请求视频。
  */
-function CoverVideo({ src: primarySrc, fallbackSrc, poster, fallbackPoster, posterSrcSet, posterSizes, priority = false }: {
+function CoverVideo({ src: primarySrc, fallbackSrc, poster, fallbackPoster, posterSrcSet, posterSizes, priority = false, mode = 'visible', previewActive }: {
   src: string
   fallbackSrc?: string
   poster?: string
@@ -145,6 +155,8 @@ function CoverVideo({ src: primarySrc, fallbackSrc, poster, fallbackPoster, post
   posterSrcSet?: string
   posterSizes?: string
   priority?: boolean
+  mode?: 'hover' | 'visible'
+  previewActive?: boolean
 }) {
   const ref = useRef<HTMLVideoElement>(null)
   // 大陆加速镜像（EdgeOne）取不到时退回主线路，只换一次；换了视频就重新从首选地址开始
@@ -155,8 +167,12 @@ function CoverVideo({ src: primarySrc, fallbackSrc, poster, fallbackPoster, post
   // 变换图失败后改走原图；此时必须一并停用变换版 srcset，才能让回退地址真正生效。
   const activePosterSrcSet = posterSrc === poster ? posterSrcSet : ''
   const [hasVideoFrame, setHasVideoFrame] = useState(false)
+  const [localPreviewActive, setLocalPreviewActive] = useState(false)
+  const isPreviewActive = previewActive ?? localPreviewActive
+  // preload=none 并不能阻止所有浏览器探测带 src 的媒体；非精选视频在悬停前不渲染地址。
+  const activeSrc = mode === 'visible' || isPreviewActive ? src : undefined
 
-  useEffect(() => setHasVideoFrame(false), [src])
+  useEffect(() => setHasVideoFrame(false), [activeSrc])
 
   useEffect(() => {
     const v = ref.current
@@ -171,12 +187,13 @@ function CoverVideo({ src: primarySrc, fallbackSrc, poster, fallbackPoster, post
      * 表现就是停在最后一帧、看着像「只播了一次」。
      *
      * 什么时候会失败：seek 回不去的时候。响应不支持 Range、或者素材的时长信息
-     * 不可靠（录屏和流式封装出来的 MP4 / WebM 常见）都算。后台的视频是直接传上来的
-     * （accept="video/*"，中间没有转码这一步），什么封装都可能碰上。
+     * 不可靠（录屏和流式封装出来的 MP4 / WebM 常见）都算。历史视频和手填外链没有经过
+     * 新上传器的编码规整；而浏览器 MediaRecorder 输出也可能采用不同封装，仍需保留兜底。
      *
      * 兜底代价接近于零：loop 正常时这段代码永远不会执行。
      */
     const onEnded = () => {
+      if (mode === 'hover' && !isPreviewActive) return
       try {
         v.currentTime = 0
       } catch {
@@ -188,6 +205,19 @@ function CoverVideo({ src: primarySrc, fallbackSrc, poster, fallbackPoster, post
       void v.play().catch(() => {})
     }
     v.addEventListener('ended', onEnded)
+
+    if (mode === 'hover') {
+      if (isPreviewActive) {
+        // 只有玩家主动悬停才开始请求视频；卡片离开时暂停并恢复静态封面。
+        v.preload = 'auto'
+        void v.play().catch(() => {})
+      } else {
+        v.pause()
+        v.preload = 'none'
+        setHasVideoFrame(false)
+      }
+      return () => v.removeEventListener('ended', onEnded)
+    }
 
     const reduced =
       typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches
@@ -238,7 +268,7 @@ function CoverVideo({ src: primarySrc, fallbackSrc, poster, fallbackPoster, post
       v.removeEventListener('ended', onEnded)
       io.disconnect()
     }
-  }, [src])
+  }, [activeSrc, isPreviewActive, mode])
 
   return (
     <>
@@ -262,7 +292,7 @@ function CoverVideo({ src: primarySrc, fallbackSrc, poster, fallbackPoster, post
       )}
       <video
         ref={ref}
-        src={src}
+        src={activeSrc}
         muted
         loop
         playsInline
@@ -272,9 +302,19 @@ function CoverVideo({ src: primarySrc, fallbackSrc, poster, fallbackPoster, post
         onError={() => {
           if (fallbackSrc && src === primarySrc) setFailedSrc(primarySrc)
         }}
-        className={cx('absolute inset-0 h-full w-full object-cover transition duration-500 group-hover:scale-105', !hasVideoFrame && 'opacity-0')}
-        // 悬停仍然生效：自动播被系统设置或省电模式拦下时，这是兜底
-        onMouseEnter={() => void ref.current?.play().catch(() => {})}
+        className={cx('absolute inset-0 h-full w-full object-cover transition duration-500 group-hover:scale-105', (!hasVideoFrame || (mode === 'hover' && !isPreviewActive)) && 'opacity-0')}
+        // 精选区保留原有可见时自动预览；默认模式在悬停后才加载并播放视频。
+        onMouseEnter={() => {
+          if (mode !== 'hover') {
+            void ref.current?.play().catch(() => {})
+            return
+          }
+          if (!canHoverPreview()) return
+          setLocalPreviewActive(true)
+        }}
+        onMouseLeave={() => {
+          if (mode === 'hover' && canHoverPreview()) setLocalPreviewActive(false)
+        }}
       />
     </>
   )
@@ -295,6 +335,8 @@ export function GameCover({
   reserveBottomRight = false,
   titleRight,
   priority = false,
+  videoMode = 'visible',
+  videoPreviewActive,
   still = false,
   eager = false,
   sizes,
@@ -419,6 +461,8 @@ export function GameCover({
           posterSrcSet={posterSrcSet}
           posterSizes={posterSizes}
           priority={priority}
+          mode={videoMode}
+          previewActive={videoPreviewActive}
         />
       ) : coverSrc && !coverFailed && !mediaDeferred ? (
         <picture>

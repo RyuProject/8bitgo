@@ -46,6 +46,7 @@ globalThis.fetch = async (url, init = {}) => {
   fetches++
   assert.equal(String(url), 'https://assets.invalid/roms/java/minimal.jar.8bg', '只去 R2 的 roms/java/<名>.jar.8bg 取')
   assert.equal(init.headers?.['X-8BG-Verify-Full'], 'sha256-v1', '8BG JAR 必须由 Worker 完整校验后才能进入解包流程')
+  assert.equal(init.headers?.['accept-encoding'], 'identity', '避免 Node 解压后与压缩前 Content-Length 误判不完整')
   if (init.headers?.['if-none-match'] === etag) return new Response(null, { status: 304, headers: { etag } })
   return new Response(packed, { status: 200, headers: {
     etag, 'content-length': String(packed.length), 'x-8bg-integrity-verified': 'sha256-v1',
@@ -102,6 +103,15 @@ try {
     assert.ok(revalidated.body.equals(fixture), '304 分支复用的仍是已校验 JAR')
     assert.equal(fetches, 2, '缓存过期时发一次带 If-None-Match 的验证请求')
   } finally { Date.now = realNow }
+
+  // 有些边缘层仍会压缩响应。Node fetch 可能把正文解压，但保留线上压缩长度；这不能误杀完整 JAR。
+  globalThis.fetch = async () => new Response(packed, { status: 200, headers: {
+    etag: '"encoded-v1"', 'content-length': String(packed.length + 17),
+    'content-encoding': 'br', 'x-8bg-integrity-verified': 'sha256-v1',
+  } })
+  const encoded = await request('encoded.8bg.jar')
+  assert.equal(encoded.statusCode, 200, '透明解压后的字节不能与压缩长度比较')
+  assert.ok(encoded.body.equals(fixture), '编码响应解压后仍交付完整 JAR')
 
   // 包坏了：不能把垃圾交给 JVM
   etag = '"v2"'

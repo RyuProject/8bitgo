@@ -79,7 +79,7 @@ export function PickedSection({ games, curated }: { games: Game[]; curated: bool
       <HScroll>
         {games.map((g, i) => (
           // 三张卡都立即取图以免首屏出现空格；高优先级只给实际 LCP，避免并行预载挤占它的带宽。
-          <GameCard key={g.slug} game={g} priority={i === 0} eager={i < 3} deferCover={i >= 3} />
+          <GameCard key={g.slug} game={g} priority={i === 0} eager={i < 3} deferCover={i >= 3} videoMode="visible" />
         ))}
       </HScroll>
     </section>
@@ -339,6 +339,7 @@ export function GenreGridSection({
                       showBadge={false}
                       iconSize="sm"
                       thumb
+                      videoMode="hover"
                       deferMedia
                       className="h-11 w-11 shrink-0 rounded-lg"
                     />

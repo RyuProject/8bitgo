@@ -130,6 +130,14 @@ function shapeGroup(row) {
     successful,
     failed: Number(row.failed ?? 0),
     cancelled: Number(row.cancelled ?? 0),
+    failureClasses: {
+      network: Number(row.failed_network ?? 0),
+      storage: Number(row.failed_storage ?? 0),
+      integrity: Number(row.failed_integrity ?? 0),
+      configuration: Number(row.failed_configuration ?? 0),
+      cancelled: Number(row.failed_cancelled ?? 0),
+      other: Number(row.failed_other ?? 0),
+    },
     successRate: attempts ? successful / attempts : 0,
     successDurationSamples: Number(row.success_duration_samples ?? successful),
     successSpeedSamples: Number(row.success_speed_samples ?? 0),
@@ -157,7 +165,7 @@ export async function romUploadStats(days = 7, query = defaultQuery) {
     `WITH ranked AS (
        SELECT size_band, upload_mode, region, device_class, network_type,
               outcome, duration_ms, measured_mbps, prepare_ms, first_part_ms,
-              transfer_ms, finalize_ms, server_wait_ms, hash_wait_ms, resumed,
+              transfer_ms, finalize_ms, server_wait_ms, hash_wait_ms, concurrency, resumed,
               ROW_NUMBER() OVER (
                 PARTITION BY size_band, upload_mode, region, device_class, network_type
                 ORDER BY (outcome = 'success') DESC, duration_ms
@@ -182,6 +190,12 @@ export async function romUploadStats(days = 7, query = defaultQuery) {
             SUM(outcome = 'success' AND measured_mbps IS NOT NULL) AS success_speed_samples,
             SUM(outcome = 'failure') AS failed,
             SUM(outcome = 'cancelled') AS cancelled,
+            SUM(outcome = 'failure' AND error_class = 'network') AS failed_network,
+            SUM(outcome = 'failure' AND error_class = 'storage') AS failed_storage,
+            SUM(outcome = 'failure' AND error_class = 'integrity') AS failed_integrity,
+            SUM(outcome = 'failure' AND error_class = 'configuration') AS failed_configuration,
+            SUM(outcome = 'failure' AND error_class = 'cancelled') AS failed_cancelled,
+            SUM(outcome = 'failure' AND error_class = 'other') AS failed_other,
             AVG(duration_ms) AS avg_duration_ms,
             AVG(prepare_ms) AS avg_prepare_ms,
             AVG(first_part_ms) AS avg_first_part_ms,
