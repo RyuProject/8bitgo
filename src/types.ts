@@ -628,7 +628,9 @@ export interface CollectionAuthor {
  * 画一张封面需要的最少字段。GameCover 只认这几个，所以完整的 Game 和这个瘦身版都能喂它。
  * 合集封面、以后任何「只要图不要资料」的列表都用它，别为了画张图把整个 Game 传下来。
  */
-export type CoverGame = Pick<Game, 'slug' | 'title' | 'titleZh' | 'titleI18n' | 'titleLocalized' | 'platform' | 'icon' | 'cover' | 'video'>
+export type CoverGame = Pick<Game, 'slug' | 'title' | 'titleZh' | 'titleI18n' | 'titleLocalized' | 'platform' | 'icon' | 'cover' | 'video'> & {
+  updatedAt?: Game['updatedAt']
+}
 
 export interface Collection {
   id: number

@@ -58,9 +58,9 @@ function makeProxy({ games, upstream }) {
   return { proxy, calls }
 }
 
-async function request(proxy, slug, kind, { method = 'GET', headers = {} } = {}) {
+async function request(proxy, slug, kind, { method = 'GET', headers = {}, query = {} } = {}) {
   const res = new MockResponse()
-  await proxy({ params: { slug, kind }, method, headers }, res)
+  await proxy({ params: { slug, kind }, method, headers, query }, res)
   return res
 }
 
@@ -102,6 +102,28 @@ test('封面缓存重验证时继续沿用一天策略', async () => {
   assert.equal(response.getHeader('cache-control'), 'public, max-age=86400, s-maxage=86400, stale-while-revalidate=86400')
 })
 
+test('带版本戳的封面浏览器缓存一年，边缘仍按一天刷新', async () => {
+  const { proxy } = makeProxy({
+    games: { alias: { cover: 'https://media.example/cover.webp', hidden: 0 } },
+    upstream: () => new Response('cover-bytes', { headers: { 'content-type': 'image/webp' } }),
+  })
+  const response = await request(proxy, 'alias', 'cover', { query: { v: 'a2cqrm' } })
+  assert.equal(response.getHeader('cache-control'), 'public, max-age=31536000, immutable, s-maxage=86400, stale-while-revalidate=86400')
+})
+
+test('带版本戳的封面 304 也保留一年浏览器缓存策略', async () => {
+  const { proxy } = makeProxy({
+    games: { alias: { cover: 'https://media.example/cover.webp', hidden: 0 } },
+    upstream: () => new Response(null, { status: 304, headers: { etag: '"cover-v1"' } }),
+  })
+  const response = await request(proxy, 'alias', 'cover', {
+    headers: { 'if-none-match': '"cover-v1"' },
+    query: { v: 'a2cqrm' },
+  })
+  assert.equal(response.statusCode, 304)
+  assert.equal(response.getHeader('cache-control'), 'public, max-age=31536000, immutable, s-maxage=86400, stale-while-revalidate=86400')
+})
+
 test('DNS 在预检后重绑定到内网时，建连阶段仍拒绝请求', async () => {
   let resolutions = 0
   const proxy = createGameMediaProxy({
@@ -131,7 +153,10 @@ test('视频 Range 与 206 响应原样透传，避免循环预览反复整包�
       })
     },
   })
-  const response = await request(proxy, 'clip', 'video', { headers: { range: 'bytes=10-19' } })
+  const response = await request(proxy, 'clip', 'video', {
+    headers: { range: 'bytes=10-19' },
+    query: { v: 'abc123' },
+  })
   assert.equal(response.statusCode, 206)
   assert.equal(response.getHeader('content-range'), 'bytes 10-19/100')
   assert.equal(response.getHeader('accept-ranges'), 'bytes')

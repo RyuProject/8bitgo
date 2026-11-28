@@ -17,13 +17,21 @@ const MAX_REDIRECTS = 3
 const DEFAULT_TIMEOUT_MS = 20_000
 const DEFAULT_MAX_PROXIES = 24
 /*
- * 前端封面 URL 带着按源地址计算的版本戳，管理员换源地址后浏览器自然会请求新 URL；
- * 让小封面和边缘缓存一样复用一天，避免玩家五分钟后重访又下载同一张图。
+ * 前端封面 URL 带版本戳，管理员更新记录后浏览器会请求新 URL；因此带版本的封面可在浏览器留一年，
+ * 边缘仍只留一天，限制缓存键规则漂移时的旧图窗口。无版本请求继续走一天短缓存。
  * 预览视频也在边缘缓存一天，但浏览器只留五分钟，避免大视频长期占用设备缓存空间。
  */
 const MEDIA_CACHE_CONTROL = {
   cover: 'public, max-age=86400, s-maxage=86400, stale-while-revalidate=86400',
   video: 'public, max-age=300, s-maxage=86400, stale-while-revalidate=86400',
+}
+const VERSIONED_COVER_CACHE_CONTROL = 'public, max-age=31536000, immutable, s-maxage=86400, stale-while-revalidate=86400'
+
+function mediaCacheControl(kind, version) {
+  // 只有前端带版本戳的封面才能进浏览器一年缓存；后台换图会换 URL，未版本化直链仍保留短缓存。
+  return kind === 'cover' && /^[0-9a-z]{1,7}$/.test(version)
+    ? VERSIONED_COVER_CACHE_CONTROL
+    : MEDIA_CACHE_CONTROL[kind]
 }
 const GLOBAL_IPV6 = new BlockList()
 GLOBAL_IPV6.addSubnet('2000::', 3, 'ipv6')
@@ -150,6 +158,7 @@ export function createGameMediaProxy({
   return async function gameMediaProxy(req, res) {
     const kind = String(req.params.kind || '')
     if (!MEDIA_KINDS.has(kind)) return res.status(404).end()
+    const cacheControl = mediaCacheControl(kind, String(req.query?.v || ''))
 
     let game
     try {
@@ -196,7 +205,7 @@ export function createGameMediaProxy({
       }, { fetchImpl, lookupImpl, dispatcher })
 
       if (upstream.status === 304) {
-        res.setHeader('Cache-Control', MEDIA_CACHE_CONTROL[kind])
+        res.setHeader('Cache-Control', cacheControl)
         copyHeader(upstream, res, 'etag')
         copyHeader(upstream, res, 'last-modified')
         return res.status(304).end()
@@ -215,7 +224,7 @@ export function createGameMediaProxy({
 
       res.status(upstream.status)
       res.setHeader('Content-Type', contentType)
-      res.setHeader('Cache-Control', MEDIA_CACHE_CONTROL[kind])
+      res.setHeader('Cache-Control', cacheControl)
       res.setHeader('Cross-Origin-Resource-Policy', 'same-origin')
       res.setHeader('X-Content-Type-Options', 'nosniff')
       /*

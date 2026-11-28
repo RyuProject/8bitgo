@@ -336,11 +336,12 @@ export function GameCover({
   const mediaDeferred = deferMedia && !mediaVisible
   const coverSrc = useMemo(
     () => gameMediaUrl(game, 'cover'),
-    [game.slug, game.cover, coverCdnRevision],
+    // 外链媒体用 updatedAt 生成版本 URL；记录更新后必须换地址，才能安全复用长缓存。
+    [game.slug, game.cover, game.updatedAt, coverCdnRevision],
   )
   const videoSrc = useMemo(
     () => (still ? '' : gameMediaUrl(game, 'video')),
-    [still, game.slug, game.video],
+    [still, game.slug, game.video, game.updatedAt],
   )
   useEffect(() => {
     if (mediaDeferred) return
