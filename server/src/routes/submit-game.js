@@ -57,8 +57,56 @@ const MAX_LINK = 500
 /** 允许当附件发的扩展名，见 shared/game-submission.js —— 前端用同一份做即时提示 */
 const ALLOWED_EXT = new Set(ALLOWED_ROM_EXT)
 
+/**
+ * multer 的 memoryStorage 只限制每个文件；总量上限若等到 handler 才检查，
+ * 没有 Content-Length 的请求最多能先把「语言数 × 单文件上限」全部塞进内存。
+ * 这里在每个文件流进入内存前共享计数，超总量后立即停止缓存后续字节。
+ */
+const submitUploadTotals = new WeakMap()
+const aggregateMemoryStorage = {
+  _handleFile(req, file, cb) {
+    let state = submitUploadTotals.get(req)
+    if (!state) {
+      state = { bytes: 0, error: null }
+      submitUploadTotals.set(req, state)
+    }
+
+    const chunks = []
+    let size = 0
+    let settled = false
+    const finish = (error, info) => {
+      if (settled) return
+      settled = true
+      cb(error, info)
+    }
+
+    file.stream.on('data', (chunk) => {
+      if (state.error) return
+      if (state.bytes + chunk.length > MAX_TOTAL_BYTES) {
+        const error = new Error('ROM 附件总量超过上限')
+        error.code = 'LIMIT_TOTAL_FILE_SIZE'
+        state.error = error
+        finish(error)
+        return
+      }
+      state.bytes += chunk.length
+      size += chunk.length
+      chunks.push(chunk)
+    })
+    file.stream.once('error', (error) => finish(error))
+    file.stream.once('end', () => {
+      if (state.error) return finish(state.error)
+      finish(null, { buffer: Buffer.concat(chunks, size), size })
+    })
+  },
+  _removeFile(_req, file, cb) {
+    delete file.buffer
+    cb(null)
+  },
+}
+
 const upload = multer({
-  storage: multer.memoryStorage(),
+  storage: aggregateMemoryStorage,
   limits: {
     fileSize: MAX_FILE_BYTES,
     files: LANGS.length,
@@ -136,6 +184,10 @@ function uploadWithErrors(req, res, next) {
     if (!err) return next()
     if (err.code === 'LIMIT_FILE_SIZE') {
       return res.status(413).json({ error: `单个 ROM 不能超过 ${mb(MAX_FILE_BYTES)}，更大的请改填下载链接` })
+    }
+    if (err.code === 'LIMIT_TOTAL_FILE_SIZE') {
+      req.resume()
+      return res.status(413).json({ error: `本次 ROM 附件合计不能超过 ${mb(MAX_TOTAL_BYTES)}，请减少文件数量或改填下载链接` })
     }
     if (err.code === 'LIMIT_FILE_COUNT' || err.code === 'LIMIT_PART_COUNT') {
       return res.status(400).json({ error: `一次最多提交 ${LANGS.length} 个 ROM 文件` })
@@ -263,8 +315,8 @@ submitGameRouter.post(
         return res.status(400).json({ error: '请至少提供一种语言的 ROM（上传文件或填写下载链接）' })
       }
       /**
-       * 总量复核。前面按 Content-Length 已经拦过一道，但那个头可以缺（chunked 传输），
-       * 缺的时候就只剩这一道 —— 所以它不是重复检查。
+       * 最终总量复核仍保留，防御自定义存储器或解析器之后的异常路径；正常上传会先在
+       * 文件流进入内存时由 aggregateMemoryStorage 拦住总量，不等所有附件都缓存完。
        */
       if (totalBytes > MAX_TOTAL_BYTES) {
         return res.status(413).json({
