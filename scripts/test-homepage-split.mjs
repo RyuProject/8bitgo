@@ -1,0 +1,21 @@
+/**
+ * 首页只在客户端匹配首页路由后下载；SSR 仍同步输出完整首页，避免搜索结果与首屏变空壳。
+ * 这道守卫也确保首页的分包继续经过 Layout 的 Suspense 水合边界。
+ */
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+
+const read = (file) => readFileSync(new URL(`../${file}`, import.meta.url), 'utf8')
+const routes = read('src/AppRoutes.tsx')
+const serverPages = read('src/routes/Pages.tsx')
+const clientPages = read('src/routes/Pages.client.tsx')
+const layout = read('src/components/layout/Layout.tsx')
+
+assert.match(routes, /HomePage,\s*GamesPage/, '首页路由仍应从 Pages 入口取得页面组件')
+assert.match(routes, /element=\{onTvHost\(\) \? <TvPage \/> : <HomePage \/>\}/, '根路由没有继续使用 HomePage')
+assert.doesNotMatch(routes, /^import \{ HomePage \} from '@\/pages\/HomePage'$/m, 'AppRoutes 静态导入首页会把首页区块带回入口包')
+assert.match(serverPages, /export \{ HomePage \} from '@\/pages\/HomePage'/, 'SSR 必须同步导出首页组件')
+assert.match(clientPages, /export const HomePage = lazyNamed\(\(\) => import\('@\/pages\/HomePage'\), 'HomePage'\)/, '客户端首页必须按路由懒加载')
+assert.match(layout, /<Suspense[\s\S]*?<Outlet\s*\/>[\s\S]*?<\/Suspense>/, 'Layout 必须保留 SSR 首页的 Suspense 水合边界')
+
+console.log('✅ 首页客户端分包与同步 SSR 边界均在位')
