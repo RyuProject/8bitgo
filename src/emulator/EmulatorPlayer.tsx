@@ -5542,7 +5542,7 @@ export function EmulatorPlayer({
                             title={t.game.share}
                             className={cx(PAGE_ICON_BUTTON, !online && romUrl ? '-mr-px rounded-l-2xl' : 'rounded-2xl')}
                           >
-                            <img src={shareIcon} alt="" width={23} height={22} draggable={false} />
+                            <img src={shareIcon} alt="" width={23} height={22} draggable={false} className="block h-[22px] w-[23px] shrink-0" />
                           </button>
                         )}
                         {!online && romUrl ? (
@@ -5561,7 +5561,7 @@ export function EmulatorPlayer({
                               width={20}
                               height={20}
                               draggable={false}
-                              className={romDownloadBusy ? 'animate-pulse' : undefined}
+                              className={cx('block h-5 w-5 shrink-0', romDownloadBusy && 'animate-pulse')}
                             />
                           </button>
                         ) : !online && romChecking ? (
@@ -5569,7 +5569,7 @@ export function EmulatorPlayer({
                             aria-hidden
                             className={cx(PAGE_ICON_BUTTON, 'invisible pointer-events-none', onShare ? 'rounded-r-2xl' : 'rounded-2xl')}
                           >
-                            <img src={downloadIcon} alt="" width={20} height={20} draggable={false} />
+                            <img src={downloadIcon} alt="" width={20} height={20} draggable={false} className="block h-5 w-5 shrink-0" />
                           </span>
                         ) : null}
                       </span>
