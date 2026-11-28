@@ -163,6 +163,9 @@ export async function optimizeCardVideo(file: File, onProgress?: (percent: numbe
 
     const output = await new Promise<Blob>((resolve, reject) => {
       let settled = false
+      let lastProgress = 0
+      let lastDrawTime = Number.NEGATIVE_INFINITY
+      const frameInterval = 1 / OUTPUT_FPS
       const timeoutMs = Math.min(30 * 60_000, Math.max(60_000, duration * 4_000 + 30_000))
       const timeout = window.setTimeout(() => finish(new Error('视频转码超时，请缩短视频或换一台设备上传')), timeoutMs)
       const finish = (error?: Error) => {
@@ -173,21 +176,36 @@ export async function optimizeCardVideo(file: File, onProgress?: (percent: numbe
         video.removeEventListener('ended', stop)
         if (error) reject(error)
         else {
-          const blob = new Blob(chunks, { type: recorder?.mimeType || recorderMimeType })
-          if (!blob.size) reject(new Error('视频转码没有生成可用文件'))
-          else resolve(blob)
+          try {
+            const blob = new Blob(chunks, { type: recorder?.mimeType || recorderMimeType })
+            if (!blob.size) reject(new Error('视频转码没有生成可用文件'))
+            else resolve(blob)
+          } catch {
+            reject(new Error('无法整理转码结果，请释放设备空间后重试'))
+          }
         }
       }
       const stop = () => {
-        if (recorder?.state !== 'inactive') recorder?.stop()
+        if (!recorder || recorder.state === 'inactive') return
+        try { recorder.stop() } catch { finish(new Error('视频编码器无法正常结束，请重试')) }
       }
       const onVideoError = () => finish(new Error('视频解码在转码过程中失败，请换成 MP4 或 WebM 后重试'))
       const draw = () => {
         if (stopped || settled) return
-        if (video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) {
-          context.drawImage(video, 0, 0, width, height)
-          const percent = Math.min(99, Math.floor((video.currentTime / duration) * 100))
-          onProgress?.(percent)
+        if (video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA &&
+          (video.ended || video.currentTime - lastDrawTime >= frameInterval)) {
+          try {
+            context.drawImage(video, 0, 0, width, height)
+            lastDrawTime = video.currentTime
+            const percent = Math.min(99, Math.floor((video.currentTime / duration) * 100))
+            if (percent !== lastProgress) {
+              lastProgress = percent
+              onProgress?.(percent)
+            }
+          } catch {
+            finish(new Error('读取视频画面失败，请换成 MP4 或 WebM 后重试'))
+            return
+          }
         }
         if (video.ended) stop()
         else animationFrame = window.requestAnimationFrame(draw)
