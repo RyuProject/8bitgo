@@ -1,6 +1,7 @@
 /** jsnes 专用 ROM 入口：限制主线程要同时持有的副本，并在交给核心前解开容器。 */
 import { assertValidZip, extractRomFromZip, isZip } from '@/lib/unzip'
-import { assertNesRom } from '@/lib/romValidation'
+import { assertNesRom, assertNesRomBlob } from '@/lib/romValidation'
+import { romArchiveRef } from '@/lib/romArchiveUrl'
 import { loadGameBytes } from './romLoader'
 import type { LoadProgress } from './types'
 import { JSNES_MAX_ROM_BYTES } from './nesMapper'
@@ -33,6 +34,17 @@ export class JsnesRomTooLargeError extends Error {
     super(`NES ROM 超过 jsnes 的 ${Math.floor(JSNES_MAX_ROM_BYTES / 1024 / 1024)} MiB 安全上限，将改用兼容面更广的模拟器`)
     this.name = 'JsnesRomTooLargeError'
   }
+}
+
+async function validateJsnesBlob(blob: Blob): Promise<void> {
+  if (blob.size > MAX_JSNES_ARCHIVE_BYTES) throw new JsnesRomTooLargeError()
+  // 保留少见的“ZIP 内又嵌 ZIP”行为；普通 NES 成员只读短头部和文件长度。
+  const head = new Uint8Array(await blob.slice(0, 16).arrayBuffer())
+  if (isZip(head)) {
+    validateJsnesContainer(await blob.arrayBuffer())
+    return
+  }
+  await assertNesRomBlob(blob)
 }
 
 /**
@@ -74,11 +86,14 @@ export async function readJsnesRom(
 ): Promise<ArrayBuffer> {
   let loaded: Awaited<ReturnType<typeof loadGameBytes>>
   try {
+    const isRemoteArchive = typeof game === 'string' && Boolean(romArchiveRef(game))
     loaded = await loadGameBytes(game, onProgress, signal, {
       maxBytes: MAX_JSNES_ARCHIVE_BYTES,
       maxUnpackedBytes: JSNES_MAX_ROM_BYTES,
       // 格式与 ZIP 元数据必须在 romLoader 写 IndexedDB 前验证，坏对象不能被重试永久复用。
       validate: validateJsnesContainer,
+      // 外层 ZIP 已验过 CRC；普通 NES 成员读头部即可，避免为缓存校验再读一遍整张 ROM。
+      ...(isRemoteArchive ? { validateBlob: validateJsnesBlob } : {}),
     }, onRomLoadStart)
   } catch (error) {
     // 大文件走 onUnsupported，让播放器切到 EmulatorJS；否则纯 JS 字符串转换会在移动端耗尽内存。

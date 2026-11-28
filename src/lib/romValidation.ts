@@ -23,15 +23,13 @@ export function assertNotHtml(buf: ArrayBuffer, label = 'ROM'): void {
   }
 }
 
-/** jsnes 最终只会接受这些 NES 容器；先挡住改错扩展名的其它文件。 */
-export function assertNesRom(buf: ArrayBuffer): void {
-  assertNotHtml(buf, 'NES ROM')
-  const b = new Uint8Array(buf)
+/** NES 头部校验单独接收真实总长度，Blob 路径只读头部也能发现截断文件。 */
+function assertNesRomHeader(b: Uint8Array, totalBytes: number): void {
   const head4 = ascii(b, 0, 4)
   const ines = head4 === 'NES\x1a'
   const unif = head4 === 'UNIF'
   const fds = ascii(b, 0, 3) === 'FDS' || head4 === '\x01*NI'
-  if (b.length < 16 || (!ines && !unif && !fds)) {
+  if (totalBytes < 16 || b.length < 16 || (!ines && !unif && !fds)) {
     throw new Error('不是有效的 NES ROM（缺少 iNES / UNIF / FDS 文件头）')
   }
   if (ines) {
@@ -44,9 +42,23 @@ export function assertNesRom(buf: ArrayBuffer): void {
       const prgUnits = b[4] | (prgHigh << 8)
       const chrUnits = b[5] | (chrHigh << 8)
       const expected = 16 + trainer + prgUnits * 16_384 + chrUnits * 8_192
-      if (b.length < expected) throw new Error(`NES ROM 下载不完整：文件头声明至少 ${expected} 字节`)
+      if (totalBytes < expected) throw new Error(`NES ROM 下载不完整：文件头声明至少 ${expected} 字节`)
     }
   }
+}
+
+/** jsnes 最终只会接受这些 NES 容器；先挡住改错扩展名的其它文件。 */
+export function assertNesRom(buf: ArrayBuffer): void {
+  assertNotHtml(buf, 'NES ROM')
+  assertNesRomHeader(new Uint8Array(buf, 0, Math.min(256, buf.byteLength)), buf.byteLength)
+}
+
+/** 远程 ZIP 解出的 NES 以 Blob 缓存；只读头部即可校验格式，避免为缓存闸门再读一遍整张 ROM。 */
+export async function assertNesRomBlob(blob: Blob): Promise<void> {
+  if (blob.size === 0) throw new Error('NES ROM 文件为空')
+  const head = await blob.slice(0, Math.min(256, blob.size)).arrayBuffer()
+  assertNotHtml(head, 'NES ROM')
+  assertNesRomHeader(new Uint8Array(head), blob.size)
 }
 
 /** SWF 的签名在压缩之前，FWS/CWS/ZWS 三种都能稳定识别。 */

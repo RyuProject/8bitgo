@@ -377,11 +377,18 @@ const FACTS = [
     id: 'route-reports',
     where: 'no-account',
     doc: 'privacy',
-    what: '大陆访客回报优选下载线路的成败次数：只在内存按 IP 摘要区分访客、不存 IP、保留 30 分钟',
-    probe: ['server/src/route-report.js', 'REPORT_WINDOW_MS = 30 * 60 * 1000'],
+    what: '大陆访客回报下载线路的成败次数和合格传输的汇总字节/耗时：只在内存按 IP 摘要区分访客、不存 IP、保留 30 分钟',
+    probes: [
+      ['server/src/route-report.js', "DEFAULT_REPORT_HOSTS = ['rom.8bitgo.com', 'download.8bitgo.com', 'cn-assets.8bitgo.com']"],
+      ['server/src/route-report.js', 'REPORT_WINDOW_MS = 30 * 60 * 1000'],
+      ['src/services/romRouteReport.ts', '...(c.samples ? { b: c.bytes, ms: c.elapsedMs, n: c.samples } : {})'],
+    ],
     say: {
-      zh: ['下载线路回报|下載線路回報', '不保存 IP', '30 分钟|30 分鐘'],
-      en: ['Download route reports', 'does not store the IP address', '30 minutes'],
+      zh: [
+        '下载线路回报|下載線路回報', 'cn-assets.8bitgo.com', '正文总字节数|正文總位元組數',
+        '不参与 DNS 切换|不參與 DNS 切換', '不保存 IP', '30 分钟|30 分鐘',
+      ],
+      en: ['Download route reports', 'cn-assets.8bitgo.com', 'response-body bytes', 'does not take part in DNS changes', 'does not store the IP address', '30 minutes'],
     },
   },
   {
@@ -561,8 +568,7 @@ check('披露表本身没有重复 id', () => {
 for (const f of FACTS) {
   check(`${f.id} —— ${f.what}`, () => {
     // 1. 代码里这件事还成立吗
-    if (f.probe) {
-      const [file, needle] = f.probe
+    for (const [file, needle] of f.probes ?? (f.probe ? [f.probe] : [])) {
       assert.ok(
         read(file).includes(needle),
         `探针失效：${file} 里找不到「${needle}」。代码可能已经改了 —— ` +

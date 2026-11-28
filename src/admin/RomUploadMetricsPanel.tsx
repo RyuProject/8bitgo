@@ -37,6 +37,24 @@ function groupLabel(group: RomUploadMetricGroup): string {
   return `${SIZE_LABEL[group.sizeBand]} · ${route} · ${region(group.region)} · ${device(group.device)} · ${group.network === 'unknown' ? '网络未知' : group.network}`
 }
 
+function failureSummary(group: RomUploadMetricGroup): string {
+  const labels: Array<[keyof RomUploadMetricGroup['failureClasses'], string]> = [
+    ['network', '网络'],
+    ['storage', '存储'],
+    ['integrity', '完整性'],
+    ['configuration', '配置'],
+    ['cancelled', '取消异常'],
+    ['other', '其他'],
+  ]
+  const classified = labels.reduce((sum, [key]) => sum + group.failureClasses[key], 0)
+  const parts = labels
+    .filter(([key]) => group.failureClasses[key] > 0)
+    .map(([key, label]) => `${label} ${group.failureClasses[key]}`)
+  if (group.failed > classified) parts.push(`未分类 ${group.failed - classified}`)
+  if (group.cancelled > 0) parts.push(`取消 ${group.cancelled}`)
+  return parts.join(' · ') || '—'
+}
+
 function useRomUploadStats(days: number, refresh: number) {
   const [stats, setStats] = useState<RomUploadStats | null>(null)
   const [error, setError] = useState('')
@@ -109,11 +127,12 @@ export function RomUploadMetricsPanel() {
       )}
       {groups.length > 0 && (
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[1440px] text-xs">
+          <table className="w-full min-w-[1580px] text-xs">
             <thead className="text-left text-muted">
               <tr>
                 <th className="pb-2 pr-3 font-medium">条件 / 样本</th>
                 <th className="pb-2 pr-3 font-medium">成功</th>
+                <th className="pb-2 pr-3 font-medium" title="仅统计失败上传；取消与失败分开，分类数量用于区分网络、R2、配置和完整性问题。">失败原因 / 取消</th>
                 <th className="pb-2 pr-3 font-medium" title="只统计成功上传；P50/P90 使用最近秩法，表示典型与慢尾耗时；单元格内 n 为成功样本数。">成功耗时 P50/P90</th>
                 <th className="pb-2 pr-3 font-medium">准备</th>
                 <th className="pb-2 pr-3 font-medium">首片</th>
@@ -134,6 +153,7 @@ export function RomUploadMetricsPanel() {
                     <span className="text-dim">{group.attempts} 次</span>
                   </td>
                   <td className="py-2 pr-3 tabular-nums">{group.successful}/{group.attempts} · {Math.round(group.successRate * 100)}%</td>
+                  <td className="py-2 pr-3 tabular-nums">{failureSummary(group)}</td>
                   <td className="py-2 pr-3 tabular-nums">{percentilePair(group.p50SuccessDurationMs, group.p90SuccessDurationMs, group.successDurationSamples, duration)}</td>
                   <td className="py-2 pr-3 tabular-nums">{duration(group.avgPrepareMs)}</td>
                   <td className="py-2 pr-3 tabular-nums">{duration(group.avgFirstPartMs)}</td>

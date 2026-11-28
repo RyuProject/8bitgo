@@ -752,19 +752,39 @@ function resumableFor(key: string, file: Blob, ident: { fileName: string; lastMo
   return { ...found, partNumberInHeader: found.partNumberInHeader === true }
 }
 
+/** 文件摘要本身不可中止，但等待者必须能在用户取消或上传失败时立即退出。 */
+function awaitVerificationHash(task: Promise<string>, signal?: AbortSignal): Promise<string> {
+  if (!signal) return task
+  if (signal.aborted) return Promise.reject(new MultipartUploadAborted())
+  return new Promise((resolve, reject) => {
+    let settled = false
+    const cleanup = () => signal.removeEventListener('abort', abort)
+    const finish = (error: unknown, hash?: string) => {
+      if (settled) return
+      settled = true
+      cleanup()
+      if (error) reject(error)
+      else resolve(hash!)
+    }
+    const abort = () => finish(new MultipartUploadAborted())
+    signal.addEventListener('abort', abort, { once: true })
+    task.then((hash) => finish(null, hash), (error) => finish(error))
+    if (signal.aborted) abort()
+  })
+}
+
 /**
  * 续传只保留和当前文件逐字节一致的远端分片。文件头/中/尾样本相同并不能证明中间所有字节相同；
  * 逐片核验可避免管理员换了同名同大小镜像后，把两版 ROM 静默拼在一起。
  */
 async function verifyResumableParts(
   file: Blob,
-  state: PendingUpload,
+  previous: PendingUpload['parts'],
   partSize: number,
-  fingerprint: string,
   onProgress?: (checked: number, total: number) => void,
   integrityPartFingerprint?: (start: number, size: number) => Promise<string>,
-): Promise<void> {
-  const previous = state.parts
+  signal?: AbortSignal,
+): Promise<PendingUpload['parts']> {
   const verified: PendingUpload['parts'] = []
   let cursor = 0
   let checked = 0
@@ -781,6 +801,7 @@ async function verifyResumableParts(
   }
   const worker = async () => {
     for (;;) {
+      if (signal?.aborted) return
       const part = previous[cursor++]
       if (!part) return
       const contentHash = part.contentHash
@@ -804,11 +825,13 @@ async function verifyResumableParts(
         continue
       }
       try {
-        const hash = part.contentHashVersion === 2
-          ? await integrityPartFingerprint!(start, length)
-          : await fingerprintRomPart(file.slice(start, start + length))
+        const hashTask = part.contentHashVersion === 2
+          ? integrityPartFingerprint!(start, length)
+          : fingerprintRomPart(file.slice(start, start + length))
+        const hash = await awaitVerificationHash(Promise.resolve(hashTask), signal)
         if (hash === contentHash.toLowerCase()) verified.push(part)
       } catch {
+        if (signal?.aborted) return
         // 无法读回本地分片时不信任远端副本；runner 会用当前文件重新覆盖该片号。
       } finally {
         reportChecked()
@@ -816,8 +839,8 @@ async function verifyResumableParts(
     }
   }
   await Promise.all(Array.from({ length: Math.min(2, previous.length) }, () => worker()))
-  state.parts = verified.sort((a, b) => a.partNumber - b.partNumber)
-  state.fileFingerprint = fingerprint
+  if (signal?.aborted) throw new MultipartUploadAborted()
+  return verified.sort((a, b) => a.partNumber - b.partNumber)
 }
 
 /** 创建请求先落本地账，再访问 Worker；响应丢失后同一个文件可用原 requestId 找回会话。 */
@@ -1348,8 +1371,20 @@ export async function uploadRomMultipart(
     })
   }
   const state = resumedState ?? (await createUpload(ctx, key, file, ident, partSize, fingerprint ?? '', requestId, signal))
-  if (resumedState && fingerprint) {
-    await verifyResumableParts(file, state, partSize, fingerprint, (checked, total) => {
+  const previousParts = resumedState && fingerprint ? state.parts.slice() : []
+  const previousPartNumbers = new Set(previousParts.map((part) => part.partNumber))
+  let checkingParts: number | undefined = previousParts.length ? 0 : undefined
+  let checkingTotal: number | undefined = previousParts.length || undefined
+  const verificationController = new AbortController()
+  const stopVerification = () => verificationController.abort(signal?.reason)
+  if (previousParts.length && signal) {
+    signal.addEventListener('abort', stopVerification, { once: true })
+    if (signal.aborted) stopVerification()
+  }
+  const resumedPartsTask = previousParts.length
+    ? verifyResumableParts(file, previousParts, partSize, (checked, total) => {
+      checkingParts = checked
+      checkingTotal = total
       onProgress?.(0, {
         parts: Math.max(1, Math.ceil(file.size / partSize)),
         done: 0,
@@ -1358,13 +1393,18 @@ export async function uploadRomMultipart(
         checkingParts: checked,
         checkingTotal: total,
       })
-    }, integrityPartFingerprint)
-  }
+    }, integrityPartFingerprint, verificationController.signal)
+    : Promise.resolve([] as PendingUpload['parts'])
+  // capability 失败时不能遗留后台文件摘要；同一任务在下方会被调度器接管。
+  void resumedPartsTask.catch(() => {})
   if (integrityManifestTask && integrityCapabilityTask) {
     try {
       // Worker 能力探测与创建空会话并行；门槛仍在第一片 ROM 上行之前，旧 Worker 不会收到游戏内容。
       atomicIntegrityUpload = await integrityCapabilityTask
     } catch (error) {
+      verificationController.abort(error)
+      await resumedPartsTask.catch(() => [])
+      if (previousParts.length && signal) signal.removeEventListener('abort', stopVerification)
       const canReuseSession = Boolean(resumedState || hadPendingCreate)
       let cleanupConfirmed = canReuseSession
       if (!canReuseSession) {
@@ -1385,7 +1425,6 @@ export async function uploadRomMultipart(
       throw error
     }
   }
-  const resumed = resumedState ? resumedState.parts.length : 0
   if (resumable) saveState(state)
   const preferredConcurrency = preferredUploadConcurrency()
   const uploadGate = new MultipartUploadGate(
@@ -1398,20 +1437,16 @@ export async function uploadRomMultipart(
 
   /** 除最后一片外都是 partSize —— R2 要求「除末片外等大」，这也是身份校验要带上 partSize 的原因 */
   const sizeOfPart = (n: number) => Math.min(partSize, file.size - (n - 1) * partSize)
-  const finished = new Set(state.parts.map((p) => p.partNumber))
+  // 旧片在本地摘要确认前不算完成；新缺片可先上传，校验通过的旧片随后才加入进度与 complete 清单。
+  const finished = new Set<number>()
   /** 每片当前已上传的字节数（含正在传的那几片），进度条按它们的和算 */
   const loaded = new Map<number, number>()
   let loadedBytes = 0
+  let resumed = 0
   let serverWaitTotalMs = 0
   let serverWaitSamples = 0
   let hashWaitTotalMs = 0
   let hashWaitSamples = 0
-  for (const n of finished) {
-    const bytes = sizeOfPart(n)
-    loaded.set(n, bytes)
-    loadedBytes += bytes
-  }
-
   // XHR 在四路并发时一秒可触发数百次 progress。旧实现每次都遍历所有分片并触发 React 更新，
   // 大 ROM 会把主线程浪费在 O(分片数 × 事件数) 的求和与渲染上，反过来拖慢加密和网络回调。
   // 改为按差值维护总量，并把 UI 限到约 12fps；每片完成和最终完成仍强制即时上报。
@@ -1430,6 +1465,9 @@ export async function uploadRomMultipart(
       concurrency: network.limit,
       peakConcurrency: network.peakTransferActive,
       measuredMbps: network.calibrated ? network.measuredMbps : undefined,
+      uploading: network.transferActive > 0,
+      checkingParts,
+      checkingTotal,
       serverWaitMs: serverWaitSamples > 0
         ? Math.round((serverWaitTotalMs / serverWaitSamples) * 10) / 10
         : undefined,
@@ -1466,11 +1504,53 @@ export async function uploadRomMultipart(
     if (reportTimer !== null) window.clearTimeout(reportTimer)
     reportTimer = null
   }
-  report(true)
-
-  // 最多允许 10,000 片；游标直接分配下一片，避免先建整份队列并反复 shift 搬动数组。
+  // 直接用游标派发新片，避免大文件先分配完整片号队列；摘要不匹配的旧片单独追加到尾部。
   let nextPartNumber = 1
+  const rejectedPreviousParts: number[] = []
+  let nextRejectedPart = 0
+  let verificationDone = previousParts.length === 0
+  const verificationWaiters = new Set<() => void>()
+  const wakeVerificationWaiters = () => {
+    for (const resolve of verificationWaiters) resolve()
+    verificationWaiters.clear()
+  }
+  const waitForVerification = () => new Promise<void>((resolve) => verificationWaiters.add(resolve))
   let failure: unknown = null
+
+  const verificationTask = previousParts.length
+    ? resumedPartsTask.then((verifiedParts) => {
+        const verifiedNumbers = new Set(verifiedParts.map((part) => part.partNumber))
+        const uploadedDuringCheck = state.parts.filter((part) => !previousPartNumbers.has(part.partNumber))
+        state.parts = [...verifiedParts, ...uploadedDuringCheck].sort((a, b) => a.partNumber - b.partNumber)
+        state.fileFingerprint = fingerprint!
+        resumed = verifiedParts.length
+        for (const part of verifiedParts) {
+          if (finished.has(part.partNumber)) continue
+          finished.add(part.partNumber)
+          const bytes = sizeOfPart(part.partNumber)
+          loaded.set(part.partNumber, bytes)
+          loadedBytes += bytes
+        }
+        // 摘要不匹配或缺失的旧片仍需覆盖上传；只有校验一致的片才能复用原 ETag。
+        for (const part of previousParts) {
+          if (!verifiedNumbers.has(part.partNumber)) rejectedPreviousParts.push(part.partNumber)
+        }
+        checkingParts = undefined
+        checkingTotal = undefined
+        verificationDone = true
+        if (resumable) scheduleStateSave(state)
+        report(true)
+        wakeVerificationWaiters()
+      }, (error) => {
+        failure ??= error
+        checkingParts = undefined
+        checkingTotal = undefined
+        verificationDone = true
+        report(true)
+        wakeVerificationWaiters()
+      })
+    : Promise.resolve()
+  report(true)
 
   const runner = async () => {
     for (;;) {
@@ -1479,9 +1559,24 @@ export async function uploadRomMultipart(
         failure = new MultipartUploadAborted()
         return
       }
-      while (nextPartNumber <= total && finished.has(nextPartNumber)) nextPartNumber++
-      if (nextPartNumber > total) return
-      const n = nextPartNumber++
+      let n: number | undefined
+      while (nextPartNumber <= total) {
+        const candidate = nextPartNumber++
+        if (!previousPartNumbers.has(candidate)) {
+          n = candidate
+          break
+        }
+      }
+      if (n === undefined && nextRejectedPart < rejectedPreviousParts.length) {
+        n = rejectedPreviousParts[nextRejectedPart++]
+      }
+      if (n === undefined) {
+        if (!verificationDone) {
+          await waitForVerification()
+          continue
+        }
+        return
+      }
       const start = (n - 1) * partSize
       const blob = file.slice(start, start + sizeOfPart(n))
       try {
@@ -1519,13 +1614,18 @@ export async function uploadRomMultipart(
         report(true)
       } catch (err) {
         // 保留最先发生的真实上传错误；后续排队 runner 只会收到停止哨兵。
-        if (!(err instanceof MultipartStoppedAfterSiblingFailure)) failure ??= err
+        if (!(err instanceof MultipartStoppedAfterSiblingFailure)) {
+          failure ??= err
+          verificationController.abort(err)
+        }
         return
       }
     }
   }
 
   await Promise.all(Array.from({ length: Math.min(preferredConcurrency, Math.max(1, total - finished.size)) }, () => runner()))
+  await verificationTask
+  if (previousParts.length && signal) signal.removeEventListener('abort', stopVerification)
   if (signal?.aborted) failure ??= new MultipartUploadAborted()
   if (failure) {
     stopScheduledReport()

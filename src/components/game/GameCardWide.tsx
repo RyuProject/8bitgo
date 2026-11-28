@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import type { Game } from '@/types'
 import { platformMap } from '@/data/platforms'
@@ -24,11 +25,11 @@ interface Props {
 /**
  * 宽卡片（1:1 封面），用于「最新上线」「一起玩」等区块。
  *
- * 封面上不叠播放按钮：这些卡的封面本来就是会自动播放的视频（见 GameCover 的
- * IntersectionObserver），中间压一个圆钮正好挡住画面中心，而动起来的画面本身
- * 已经足够说明「这里有视频」了。
+ * 封面上不叠播放按钮：视频只在鼠标悬停卡片时加载播放，动起来的画面本身已经足够
+ * 说明「这里有视频」，中间压一个圆钮只会挡住画面中心。
  */
 export function GameCardWide({ game, className, isNew, priority, deferCover }: Props) {
+  const [previewActive, setPreviewActive] = useState(false)
   const lang = useLang()
   const t = useT()
   const platform = platformMap[game.platform]
@@ -42,6 +43,12 @@ export function GameCardWide({ game, className, isNew, priority, deferCover }: P
   return (
     <Link
       to={`/games/${game.slug}`}
+      onMouseEnter={() => {
+        if (game.video && (typeof matchMedia !== 'function' || matchMedia('(hover: hover) and (pointer: fine)').matches)) {
+          setPreviewActive(true)
+        }
+      }}
+      onMouseLeave={() => setPreviewActive(false)}
       className={cx('group card-hover block overflow-hidden rounded-card border border-line bg-surface hover:border-brand/60', className)}
     >
       <div className="relative">
@@ -50,6 +57,8 @@ export function GameCardWide({ game, className, isNew, priority, deferCover }: P
           ratio="square"
           showTitle={false}
           iconSize="md"
+          videoMode="hover"
+          videoPreviewActive={previewActive ? true : undefined}
           priority={priority}
           deferMedia={deferCover}
           // 首页横卡宽度固定为 256/288px，避免把 100vw 误当成图片展示宽度。

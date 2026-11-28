@@ -485,6 +485,8 @@ export interface BlobFetchOptions {
   check?: (res: Response) => void
   /** 当前响应是否被 Worker 标为必校验；只供 ROM 缓存保存，不参与校验判定。 */
   onIntegrityRequired?: (required: boolean) => void
+  /** 下载器已按清单校验 Blob 后交出凭据，避免加载器把同一 ROM 再做一遍完整 SHA 扫描。 */
+  onIntegrityManifestVerified?: (manifest: NonNullable<Awaited<ReturnType<typeof fetchRomIntegrityManifest>>>) => void
   /** Blob 的 MIME。引擎那边只看扩展名，这里给什么都不影响解析 */
   type?: string
   /** 分片大小。默认 CHUNK_BYTES，测试里调小好造多片场景 */
@@ -1152,6 +1154,10 @@ export async function fetchBlobWithProgress(url: string, opts: BlobFetchOptions 
           // 这枚标签只省下一次本地复验；不能让辅助标签生成失败推翻已完整验证的 ROM。
           diagLog('download', 'warn', 'ROM 已通过 SHA-256 校验，但未能生成本地缓存印记')
         }
+      }
+      if (verifiedIntegrityManifest) {
+        try { opts.onIntegrityManifestVerified?.(verifiedIntegrityManifest) }
+        catch { /* 结果旁路只供缓存优化，不能改变已验证 ROM 的交付结果 */ }
       }
       if (romIntegrityKey(url)) {
         const total = blob.size

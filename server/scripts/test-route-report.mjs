@@ -24,8 +24,11 @@ const check = async (name, fn) => {
 }
 
 await check('解析：只留白名单域名、截断计数、坏包返回 null', () => {
-  const r = parseRouteReport('{"r":[{"h":"ROM.8bitgo.com","ok":3,"fail":999},{"h":"evil.example","ok":1},{"h":"download.8bitgo.com","ok":0,"fail":0}]}')
-  assert.deepEqual([...r], [['rom.8bitgo.com', { ok: 3, fail: 50 }]])
+  const r = parseRouteReport('{"r":[{"h":"ROM.8bitgo.com","ok":3,"fail":999},{"h":"evil.example","ok":1},{"h":"download.8bitgo.com","ok":0,"fail":0},{"h":"CN-ASSETS.8bitgo.com","ok":1,"fail":0,"b":100000,"ms":100,"n":1}]}')
+  assert.deepEqual([...r], [
+    ['rom.8bitgo.com', { ok: 3, fail: 50 }],
+    ['cn-assets.8bitgo.com', { ok: 1, fail: 0, bytes: 100000, elapsedMs: 100, samples: 1 }],
+  ])
   assert.equal(parseRouteReport('not json'), null)
   assert.equal(parseRouteReport({ r: [{ h: 'evil.example', ok: 1 }] }), null)
   assert.equal(parseRouteReport('x'.repeat(5000)), null)

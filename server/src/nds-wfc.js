@@ -48,6 +48,9 @@ const MAX_SOCKETS_TOTAL = 256
 const MAX_FRAME = 64 * 1024
 const MAX_BUFFERED = 512 * 1024
 const MAX_BYTES_PER_SECOND = 1024 * 1024
+// 单局可同时开多条 TCP / UDP 中继；只按 WebSocket 限速会让 48 条连接把单流上限叠成 48 MiB/s。
+// WFC 是控制与小型游戏包，4 MiB/s 的双向单独预算远高于正常流量，同时约束拆流放大。
+const MAX_SESSION_BYTES_PER_SECOND = 4 * 1024 * 1024
 const MAX_ALLOWED_DNS_IPS = 128
 
 /**
@@ -57,6 +60,20 @@ const MAX_ALLOWED_DNS_IPS = 128
 export function ndsWfcFrameFits(ws, data, maxBuffered = MAX_BUFFERED) {
   return Number.isFinite(ws?.bufferedAmount) && Number.isFinite(data?.length) &&
     ws.bufferedAmount + data.length <= maxBuffered
+}
+
+/** 多条中继共享同一预算，防止把单连接限额拆到多个 socket 后放大整局流量。 */
+export function ndsWfcByteBudgetAllows(bucket, byteLength, now = Date.now(), maxBytes = MAX_SESSION_BYTES_PER_SECOND) {
+  if (!bucket || !Number.isSafeInteger(byteLength) || byteLength < 0 ||
+      !Number.isFinite(now) || !Number.isSafeInteger(maxBytes) || maxBytes < 0) return false
+  const second = Math.floor(now / 1000)
+  if (bucket.second !== second) {
+    bucket.second = second
+    bucket.bytes = 0
+  }
+  if (!Number.isSafeInteger(bucket.bytes) || bucket.bytes < 0 || byteLength > maxBytes - bucket.bytes) return false
+  bucket.bytes += byteLength
+  return true
 }
 
 function publicIpv4(host) {
@@ -518,7 +535,11 @@ export function createNdsWfcService({
     }
     prewarmDns()
     const token = randomBytes(24).toString('base64url')
-    const session = { ip, clientId, expiresAt: Date.now() + SESSION_MS, sockets: 0, allowedIps: new Map(), allowedNatnegIps: new Map(), allowedPeers: new Map(), dnsCache: new Map(), udpGroups: new Map() }
+    const session = {
+      ip, clientId, expiresAt: Date.now() + SESSION_MS, sockets: 0,
+      allowedIps: new Map(), allowedNatnegIps: new Map(), allowedPeers: new Map(), dnsCache: new Map(), udpGroups: new Map(),
+      clientByteBudget: { second: -1, bytes: 0 }, serverByteBudget: { second: -1, bytes: 0 },
+    }
     sessions.set(token, session)
     res.json({ token, path: PATH, expiresIn: SESSION_MS / 1000, dns: dnsSnapshot(session) })
   })
@@ -577,6 +598,10 @@ export function createNdsWfcService({
     }
     const send = (data) => {
       if (ws.readyState !== WebSocket.OPEN) return
+      if (!ndsWfcByteBudgetAllows(session.serverByteBudget, data.length)) {
+        trace('session downstream byte budget exceeded')
+        return close()
+      }
       if (!ndsWfcFrameFits(ws, data)) return close()
       try { ws.send(data, { binary: true }) } catch { close() }
     }
@@ -586,6 +611,11 @@ export function createNdsWfcService({
       if (second !== nowSecond) { second = nowSecond; bytes = 0 }
       bytes += message.length
       if (message.length > MAX_FRAME || bytes > MAX_BYTES_PER_SECOND) { close(); return false }
+      if (!ndsWfcByteBudgetAllows(session.clientByteBudget, message.length, now)) {
+        trace('session upstream byte budget exceeded')
+        close()
+        return false
+      }
       // 真正在玩的局可以超过两小时；只有客体数据才续期，WS Pong 本身不算活跃游戏。
       if (session.expiresAt < now + SESSION_MS / 2) session.expiresAt = now + SESSION_MS
       // 本地 DNS 表会让客体整局复用旧答案；活跃连接续期时同步续上该目标的会话授权，避免长局中途突然 403。

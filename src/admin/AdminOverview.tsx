@@ -83,6 +83,8 @@ function StartupBreakdown({ title, rows }: { title: string; rows: StartupGroup[]
               <th className="pb-2 text-right font-medium">可玩总时长</th>
               <th className="pb-2 text-right font-medium" title="点击开始到 download_complete 的耗时；非 HTML5 代表 ROM / 启动资源到手，HTML5 代表 iframe 文档加载">开始→资源完成</th>
               <th className="pb-2 text-right font-medium" title="从缓存、文件或网络读取开始到 ROM 完整获取确认；包含缓存读取与 8BG 解包，不是纯网络耗时；流式光盘不按整盘下载统计">ROM 获取 / 准备</th>
+              <th className="pb-2 text-right font-medium" title="播放器明确标记为本机缓存完成的 ROM 次数；不统计浏览器 HTTP 缓存">ROM 本机缓存命中</th>
+              <th className="pb-2 text-right font-medium" title="8BG ROM 开始解密/解压到成功完成；失败或中断不进入均值">8BG 解包</th>
               <th className="pb-2 text-right font-medium" title="EmulatorJS 核心预热开始到响应首块字节；引擎 IndexedDB 命中单独计数">核心首字节</th>
               <th className="pb-2 text-right font-medium" title="EmulatorJS 核心预热开始到整份核心进入 HTTP 缓存；引擎 IndexedDB 命中单独计数">核心预热</th>
               <th className="pb-2 text-right font-medium" title="模拟器实际请求核心数据文件到读完；可能命中浏览器 HTTP 缓存，不等于纯网络下载时间">核心实际读取</th>
@@ -111,6 +113,8 @@ function StartupBreakdown({ title, rows }: { title: string; rows: StartupGroup[]
                 <td className="py-2 text-right tabular-nums text-muted">{startupTime(row.avgPlayableMs)}</td>
                 <StartupPhaseCell ms={row.avgResourceMs} samples={row.resourceSamples} />
                 <StartupPhaseCell ms={row.avgRomLoadMs} samples={row.romLoadSamples} />
+                <td className="py-2 text-right tabular-nums" title="播放器明确标记为本机缓存完成的 ROM 次数；不统计浏览器 HTTP 缓存">{row.romCacheHits}</td>
+                <StartupPhaseCell ms={row.avgRomUnpackMs} samples={row.romUnpackSamples} />
                 <StartupPhaseCell ms={row.avgCoreFirstByteMs} samples={row.coreFirstByteSamples} />
                 <StartupPhaseCell ms={row.avgCoreWarmMs} samples={row.coreWarmSamples} />
                 <StartupPhaseCell ms={row.avgCoreLoadMs} samples={row.coreLoadSamples} />
@@ -128,7 +132,7 @@ function StartupBreakdown({ title, rows }: { title: string; rows: StartupGroup[]
               </tr>
             ))}
             {!rows.length && (
-              <tr><td colSpan={18} className="py-5 text-center text-sm text-muted">还没有启动数据</td></tr>
+              <tr><td colSpan={20} className="py-5 text-center text-sm text-muted">还没有启动数据</td></tr>
             )}
           </tbody>
         </table>
@@ -169,6 +173,43 @@ function FallbackRouteBreakdown({ rows }: { rows: StartupStats['fallbackRoutes']
               </tr>
             ))}
             {!rows.length && <tr><td colSpan={8} className="py-5 text-center text-sm text-muted">所选时间范围内没有自动兜底记录</td></tr>}
+          </tbody>
+        </table>
+      </div>
+    </Card>
+  )
+}
+
+function CoreRouteBreakdown({ rows }: { rows: StartupStats['coreRoutes'] }) {
+  const routeLabel = (route: StartupStats['coreRoutes'][number]['route']) => ({
+    edge: 'EdgeOne 加速入口',
+    'same-origin': '站点同源',
+    remote: '外部资源域',
+    unknown: '未知线路',
+  }[route])
+  return (
+    <Card title="EmulatorJS 核心线路表现">
+      <p className="mb-3 text-xs text-muted">按国家和实际请求线路类别聚合；耗时可能包含浏览器 HTTP 缓存命中，不等同纯网络速度。新客户端上线后逐步积累样本。</p>
+      <div className="overflow-x-auto">
+        <table className="w-full min-w-[42rem] text-sm">
+          <thead className="text-left text-xs text-muted">
+            <tr>
+              <th className="pb-2 font-medium">国家</th>
+              <th className="pb-2 font-medium">核心线路</th>
+              <th className="pb-2 text-right font-medium">核心完整读取</th>
+              <th className="pb-2 text-right font-medium">首字节</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-line">
+            {rows.map((row) => (
+              <tr key={`${row.country}:${row.route}`}>
+                <td className="py-2">{row.country}</td>
+                <td className="py-2">{routeLabel(row.route)}</td>
+                <StartupPhaseCell ms={row.avgCoreLoadMs} samples={row.coreLoadSamples} />
+                <StartupPhaseCell ms={row.avgCoreLoadFirstByteMs} samples={row.coreLoadFirstByteSamples} />
+              </tr>
+            ))}
+            {!rows.length && <tr><td colSpan={4} className="py-5 text-center text-sm text-muted">尚无带线路类别的新版本核心读取样本</td></tr>}
           </tbody>
         </table>
       </div>
@@ -436,7 +477,7 @@ export function AdminOverview() {
             sub={`平均可玩 ${startupTime(startup?.summary.avgPlayableMs ?? null)}`}
           />
         </div>
-        <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3 xl:grid-cols-9">
+        <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3 xl:grid-cols-11">
           <Stat
             label="点击开始 → 资源完成"
             value={startupTime(startup?.summary.avgResourceMs ?? null)}
@@ -446,6 +487,16 @@ export function AdminOverview() {
             label="ROM 获取 / 准备"
             value={startupTime(startup?.summary.avgRomLoadMs ?? null)}
             sub={`${startup?.summary.romLoadSamples ?? 0} 个完整获取 / 准备样本；含缓存查询与读取，不代表纯网络速度`}
+          />
+          <Stat
+            label="ROM 本机缓存命中"
+            value={startup?.summary.romCacheHits ?? 0}
+            sub="仅统计播放器明确标记的本机缓存；不包含浏览器 HTTP 缓存"
+          />
+          <Stat
+            label="8BG 解包"
+            value={startupTime(startup?.summary.avgRomUnpackMs ?? null)}
+            sub={`${startup?.summary.romUnpackSamples ?? 0} 个解包成功样本；解密 / 解压运行在玩家设备上`}
           />
           <Stat
             label="核心首字节"
@@ -492,6 +543,7 @@ export function AdminOverview() {
       </div>
 
       <FallbackRouteBreakdown rows={startup?.fallbackRoutes ?? []} />
+      <CoreRouteBreakdown rows={startup?.coreRoutes ?? []} />
 
       <section className="space-y-3">
         <div className="flex flex-wrap items-end justify-between gap-3">

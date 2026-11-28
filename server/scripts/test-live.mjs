@@ -129,7 +129,9 @@ v1.emit('signal', { target: host.id, data: { candidate: { candidate: 'x'.repeat(
 await new Promise((r) => setTimeout(r, 80))
 check('房内畸形 SDP / 超长 ICE 不转发', badSignals === 0)
 for (let i = 0; i < 100; i++) v1.emit('signal', { target: host.id, data: { candidate: { candidate: `candidate:${i}` } } })
-await new Promise((r) => setTimeout(r, 100))
+// 100ms 在整套测试连续运行、事件循环较忙时可能先于本机 WebSocket 收完队列；
+// 令牌桶容量固定为 64，稍等一秒仍远小于 100，能稳定观察到被丢弃的候选。
+await new Promise((r) => setTimeout(r, 1_000))
 check('房内候选洪水被限速', badSignals > 0 && badSignals < 100, `实际 ${badSignals}`)
 host.off('signal', countBad)
 
@@ -209,13 +211,15 @@ const adultWatch = await call(adultViewer, 'watch', { roomId: adultRoomId })
 check('成年注册用户可以观看成人直播', !adultWatch.err, adultWatch.err || '')
 await adultJoined
 
-const adultAway = once(adultViewer, 'host-away')
-adultHost.close()
-await adultAway
 const anonymousResume = conn(); await once(anonymousResume, 'connect')
+// 先在原主播仍在线时验证匿名续播被拒，再断线并立刻由成年账号接回；
+// 这样测试不会让 400ms 的短宽限期在建立测试连接期间自然到期。
 const deniedResume = await call(anonymousResume, 'resume-live', { roomId: adultRoomId, token: adultLive.data.token })
 check('拿到续播令牌也不能匿名接管成人直播', deniedResume.err === 'adult login required', deniedResume.err || '')
 anonymousResume.close()
+const adultAway = once(adultViewer, 'host-away')
+adultHost.close()
+await adultAway
 const adultReconnect = conn(signToken('u_adult', 0)); await once(adultReconnect, 'connect')
 const adultResumed = await call(adultReconnect, 'resume-live', { roomId: adultRoomId, token: adultLive.data.token })
 check('成年账号能正常续播成人游戏', !adultResumed.err, adultResumed.err || '')

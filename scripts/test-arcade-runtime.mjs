@@ -22,6 +22,7 @@ import { EJS_WEBGL2_DEFAULT_CORES, emulatorJsCoreDataFile } from '../src/emulato
 import {
   ejsCachedUrls,
   emulatorJsCoreDataKey,
+  emulatorJsCoreRoute,
   observeEjsCoreLoadEvent,
   observeEjsCoreWarmEvent,
   warmEmulatorJsStart,
@@ -58,6 +59,14 @@ await check('自动换核后的失败恢复会收到真实核心身份', () => {
   assert.equal((emulatorjsAdapter.match(/core = 'mame-current'[\s\S]{0,250}reportResolvedCore\(undefined, false\)/g) ?? []).length, 2)
   assert.match(emulatorjsAdapter, /core = discCore\s*\n\s*reportResolvedCore\(\)/)
   assert.match(emulatorjsAdapter, /reportResolvedCore\(':fbneo-wofcn'\)/)
+})
+
+await check('核心遥测只报告 EdgeOne、同源或外部线路类别', () => {
+  const origin = 'https://8bitgo.com'
+  assert.equal(emulatorJsCoreRoute('/emulatorjs/cores/fbneo-wasm.data?v=abc', origin), 'same-origin')
+  assert.equal(emulatorJsCoreRoute('https://cn.8bitgo.com/_cn/emulatorjs/cores/fbneo-wasm.data?v=abc', origin), 'edge')
+  assert.equal(emulatorJsCoreRoute('https://cdn.example/cores/fbneo-wasm.data?v=abc', origin), 'remote')
+  assert.equal(emulatorJsCoreRoute('http://[', origin), 'unknown')
 })
 
 await check('CRC 确认的 MAME 专属街机不会推荐必然无驱动的替代核心', () => {

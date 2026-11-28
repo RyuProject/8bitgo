@@ -230,7 +230,7 @@ export function CollectionAddGamesDialog({ collection, existing, onAdded, onClos
                 const platform = platformMap[g.platform]
                 return (
                   <div key={g.slug} className={cx('relative overflow-hidden rounded-card border border-line bg-surface', done && 'opacity-70')}>
-                    <GameCover game={g} ratio="square" />
+                    <GameCover game={g} ratio="square" videoMode="hover" />
                     {/* 压在封面右上角，和详情页那颗「移出」放同一个位置，肌肉记忆一致 */}
                     <Button
                       size="sm"

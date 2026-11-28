@@ -198,6 +198,8 @@ assert.match(progress, /emulatorjs-arcade-mame-media/, 'CHD 街机应使用独�
   const gate = gateProgressUntilRomComplete((p) => seen.push(`${p.phase}:${p.ratio ?? p.startup ?? ''}`))
   const romOf = combinedRomProgress(gate.rom, { rom: 4, 'chd:753jaa11': 100 })
   romOf('rom')({ phase: 'rom', loaded: 4, total: 4, ratio: 1 })
+  romOf('rom')({ phase: 'rom', ratio: 1, detail: 'rom-pack-unpack-start' })
+  assert.equal(seen.at(-1), 'rom:0.038461538461538464', '8BG 解包起止与分块帧只能续状态，不能把合并 ROM/CHD 进度顶满')
   gate.other({ phase: 'engine', ratio: 0.5 })
   gate.other({ phase: 'starting', startup: 0.3 })
   romOf('chd:753jaa11')({ phase: 'rom', loaded: 50, total: 100 })

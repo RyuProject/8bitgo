@@ -73,7 +73,9 @@ const stats = await romUploadStats(99, async (sql) => {
   statsSql = sql
   return [{
     size_band: '128to512m', upload_mode: 'multipart', region: 'CN', device_class: 'desktop', network_type: '4g',
-    attempts: '5', successful: '4', success_duration_samples: '4', success_speed_samples: '3', failed: '1', cancelled: '0', avg_duration_ms: '60000.8',
+    attempts: '5', successful: '4', success_duration_samples: '4', success_speed_samples: '3', failed: '1', cancelled: '0',
+    failed_network: '0', failed_storage: '1', failed_integrity: '0', failed_configuration: '0', failed_cancelled: '0', failed_other: '0',
+    avg_duration_ms: '60000.8',
     avg_prepare_ms: '2000', avg_first_part_ms: '11000', avg_transfer_ms: '54000', avg_finalize_ms: '4000',
     avg_measured_mbps: '38.447', avg_concurrency: '3.5', avg_server_wait_ms: '42.5', avg_hash_wait_ms: '1.25', avg_resumed: '0.4',
     p50_success_duration_ms: '54000', p90_success_duration_ms: '73000',
@@ -83,11 +85,16 @@ const stats = await romUploadStats(99, async (sql) => {
 assert.equal(stats.days, 30, '统计查询最多回看 30 天')
 assert.match(statsSql, /GROUP BY size_band, upload_mode, region, device_class, network_type/)
 assert.match(statsSql, /ROW_NUMBER\(\) OVER/, '分组慢尾耗时和实测速度使用数据库窗口排名')
+const rankedProjection = statsSql.split('FROM rom_upload_metrics')[0]
+assert.match(rankedProjection, /\bconcurrency\b/, 'CTE 必须选出外层平均并发统计所需的列')
 assert.match(statsSql, /CEIL\(success_count \* 0\.9\)/, 'P90 使用最近秩法且只计成功上传')
 assert.equal(stats.groups[0].attempts, 5)
 assert.equal(stats.groups[0].successRate, 0.8)
 assert.equal(stats.groups[0].successDurationSamples, 4)
 assert.equal(stats.groups[0].successSpeedSamples, 3)
+assert.deepEqual(stats.groups[0].failureClasses, {
+  network: 0, storage: 1, integrity: 0, configuration: 0, cancelled: 0, other: 0,
+})
 assert.equal(stats.groups[0].avgDurationMs, 60_000.8)
 assert.equal(stats.groups[0].p50SuccessDurationMs, 54_000)
 assert.equal(stats.groups[0].p90SuccessDurationMs, 73_000)

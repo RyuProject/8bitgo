@@ -44,9 +44,13 @@ const health = await import('../src/services/romRouteHealth.ts')
 const { fetchBlobWithProgress, sameObjectRoutes, routeHeadersHedgeDelayMs } = await import('../src/emulator/loadProgress.ts')
 const {
   probeRom, clearRomProbeCache, ROM_PROBE_HEDGE_MS, ROM_PROBE_CACHE_MAX_ENTRIES, ROM_PROBE_MISS_TTL_MS,
+  romUrlForKey, romMirrorUrl,
 } = await import('../src/services/roms.ts')
-const { reachableRomAssetUrl, clearReachableRomOrigins } = await import('../src/services/romHosts.ts')
-const { chooseRomHost } = await import('../src/services/romRoute.ts')
+const {
+  reachableRomAssetUrl, clearReachableRomOrigins, mirrorRomUrl, canonicalRomUrl, primaryRomUrl, createRomHostRouteResolver,
+  rememberRomHostForUrl,
+} = await import('../src/services/romHosts.ts')
+const { chooseRomHost, readCachedRomHost, clearRomHostChoice } = await import('../src/services/romRoute.ts')
 
 let failed = 0
 const check = async (name, fn) => {
@@ -77,6 +81,50 @@ const delay = (ms, signal) => new Promise((resolve, reject) => {
 const hang = (signal) => new Promise((_, reject) => {
   if (signal?.aborted) return reject(abortError())
   signal?.addEventListener('abort', () => reject(abortError()), { once: true })
+})
+
+await check('明文与 8BG ROM 都能在优选域和大陆镜像间保持同一对象', async () => {
+  const mirror = 'https://cn-assets.example.com'
+  const base = 'https://download.example.com'
+  const plain = romUrlForKey('roms/nes/demo.nes')
+  const packed = romUrlForKey('roms/nes/demo.nes.8bg')
+  assert.equal(plain, 'https://rom.example.com/roms/nes/demo.nes', '明文仍走站内下载优选域')
+  assert.equal(packed, `${base}/roms/nes/demo.nes.8bg`, '8BG 密文首选域不改变')
+  assert.equal(primaryRomUrl(plain, true), plain, '明文路线探测测实际首选域')
+  assert.equal(primaryRomUrl(`${mirror}/roms/nes/demo.nes`, true), plain, '从镜像回到明文首选域')
+  assert.equal(primaryRomUrl(packed, false), packed, '密文仍以基础域测速')
+  assert.equal(romMirrorUrl(plain), `${mirror}/roms/nes/demo.nes`, 'rom 域明文可命中 EdgeOne 镜像')
+  assert.equal(mirrorRomUrl(packed), `${mirror}/roms/nes/demo.nes.8bg`, '基础域密文可命中 EdgeOne 镜像')
+  assert.equal(canonicalRomUrl(`${mirror}/roms/nes/demo.nes`), `${base}/roms/nes/demo.nes`, '切线路后缓存身份仍统一')
+  assert.equal(mirrorRomUrl('https://outside.example.com/roms/demo.nes'), '', '外站 URL 不误映射')
+
+  clearRomHostChoice()
+  rememberRomHostForUrl(`${mirror}/roms/nes/demo.nes`)
+  assert.equal(readCachedRomHost(base, mirror), 'mirror', '镜像命中可更新密文域名对')
+  assert.equal(readCachedRomHost('https://rom.example.com', mirror), 'mirror', '镜像命中可更新明文域名对')
+  clearRomHostChoice()
+  rememberRomHostForUrl(plain)
+  assert.equal(readCachedRomHost('https://rom.example.com', mirror), 'primary', '明文下载成功记到实际首选域')
+})
+
+await check('同一线路测速结论不会把后续游戏改写成第一个 ROM 路径', async () => {
+  let selections = 0
+  const resolve = createRomHostRouteResolver(async () => {
+    selections++
+    return 'mirror'
+  })
+  const firstPrimary = 'https://rom.example.com/roms/arcade/kof97.zip.8bg?romv=one'
+  const firstMirror = 'https://cn-assets.example.com/roms/arcade/kof97.zip.8bg?romv=one'
+  const secondPrimary = 'https://rom.example.com/roms/arcade/mslug3.zip.8bg?romv=two'
+  const secondMirror = 'https://cn-assets.example.com/roms/arcade/mslug3.zip.8bg?romv=two'
+  const first = resolve(firstPrimary, firstMirror)
+  const second = resolve(secondPrimary, secondMirror)
+  assert.ok(first && second)
+  assert.equal(first.choice, second.choice, '同一对域名共享一次线路测速')
+  assert.equal(await second.choice, 'mirror')
+  assert.equal(first.mirror, firstMirror)
+  assert.equal(second.mirror, secondMirror, '后续游戏必须保留自己的 key 与版本号')
+  assert.equal(selections, 1)
 })
 /** 一个 206 回应；pieceDelay > 0 时正文分 4 段慢慢给，且能被中止 */
 function rangeResponse(size, range, { pieceDelay = 0, signal, etag } = {}) {
@@ -270,15 +318,16 @@ await check('分片负载分摊沿用故障折扣，不让稍快但近期失败�
   const requests = []
   const fetchImpl = async (url, init) => {
     requests.push(`${hostOf(url)} ${init.headers.Range}`)
-    return rangeResponse(size, init.headers.Range, { pieceDelay: 10, signal: init.signal })
+    return rangeResponse(size, init.headers.Range, { pieceDelay: 1, signal: init.signal })
   }
   const blob = await fetchBlobWithProgress(A, {
-    fetchImpl, chunkBytes: CHUNK, routeHealth: true, routeHedgeMs: 5000, maxConcurrency: 1,
+    // 128 KiB 样本让调度抖动不会把 A 偶然测成低于 B 折扣后吞吐；断言仍检查下一片的真实选路。
+    fetchImpl, chunkBytes: 2 * CHUNK, routeHealth: true, routeHedgeMs: 5000, maxConcurrency: 1,
     alternateUrls: [B], networkHints: { downlinkMbps: 100 },
   })
   expectExact(await readAll(blob), size)
   assert.ok(
-    requests.includes(`a.test bytes=${CHUNK}-${2 * CHUNK - 1}`),
+    requests.includes(`a.test bytes=${2 * CHUNK}-${4 * CHUNK - 1}`),
     `B 的原始速率较高但近期失败后，下一片应留在 A：${requests.join(', ')}`,
   )
 })
@@ -690,11 +739,11 @@ await check('首片早期采样只做预取，正式并发按完整分片吞吐�
       const body = new ReadableStream({
         start(controller) {
           setTimeout(() => {
-            // 256 KiB / 300 ms 看起来约 7 Mbps（两路）；整片 / 300 ms 约 28 Mbps（四路）。
-            controller.enqueue(bytes.subarray(0, 256 * 1024))
-            controller.enqueue(bytes.subarray(256 * 1024))
+            // 3G 提示会把早期样本缩到 128 KiB：约 5 Mbps（两路）；完整片约 42 Mbps（四路），给定时抖动留足余量。
+            controller.enqueue(bytes.subarray(0, 128 * 1024))
+            controller.enqueue(bytes.subarray(128 * 1024))
             controller.close()
-          }, 300)
+          }, 200)
         },
       })
       return {
@@ -713,7 +762,7 @@ await check('首片早期采样只做预取，正式并发按完整分片吞吐�
     fetchImpl,
     chunkBytes: chunk,
     maxConcurrency: 4,
-    networkHints: { hardwareConcurrency: 8, deviceMemoryGb: 8 },
+    networkHints: { effectiveType: '3g', hardwareConcurrency: 8, deviceMemoryGb: 8 },
   })
   const reachedFour = await Promise.race([
     fourStarted.then(() => true),
@@ -1096,7 +1145,7 @@ await check('光盘候选（PSP / Dolphin / PS2）都按记分板排序', async 
   assert.match(play, /rankRomRoutes\(\[options\.game, \.\.\.alternateRomUrls\(options\.game\)\]\)/)
 })
 
-await check('真实用户回报：只计托管的优选域名，合并掉的同批失败不重复计', async () => {
+await check('真实用户回报：托管优选域加大陆镜像对照，合并同批结果', async () => {
   const report = await import('../src/services/romRouteReport.ts')
   report.takeRouteReport()
   const seen = []
@@ -1109,12 +1158,14 @@ await check('真实用户回报：只计托管的优选域名，合并掉的同�
     health.recordRomRouteFailure('https://rom.8bitgo.com/roms/a.zip', 'network', t)
     health.recordRomRouteFailure('https://rom.8bitgo.com/roms/a.zip.8bg', 'timeout', t + 100) // 同一批，合并
     health.recordRomRouteTransfer('https://download.8bitgo.com/roms/a.zip', 128 * 1024, 100, t + 200)
+    health.recordRomRouteTransfer('https://cn-assets.8bitgo.com/roms/a.zip', 256 * 1024, 200, t + 250)
     health.recordRomRouteFailure('https://assets.8bitgo.com/roms/a.zip', 'network', t + 300) // 不托管
-    assert.equal(seen.length, 3)
+    assert.equal(seen.length, 4)
     const body = JSON.parse(report.takeRouteReport())
     assert.deepEqual(body.r, [
       { h: 'rom.8bitgo.com', ok: 0, fail: 1 },
       { h: 'download.8bitgo.com', ok: 1, fail: 0, b: 128 * 1024, ms: 100, n: 1 },
+      { h: 'cn-assets.8bitgo.com', ok: 1, fail: 0, b: 256 * 1024, ms: 200, n: 1 },
     ])
     assert.equal(report.takeRouteReport(), null, '取过一次就清空')
     assert.equal(report.routeReportHost('http://rom.8bitgo.com'), '', '只认 https')
