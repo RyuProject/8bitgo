@@ -16,6 +16,7 @@ import { fallbackAfterErrors } from './sseFallback'
 import { getCurrentUser } from './auth'
 import { getToken, TOKEN_CHANGED_EVENT } from './api'
 import { createRequestTimeout } from './requestTimeout'
+import { decodeNetplayStateBytes, MAX_NETPLAY_STATE_BYTES, readStreamWithLimit, selectNetplayStateUploadBody } from '@/emulator/netplayStateCompression'
 import type { Presence } from './presence'
 import { netplayGameId } from '../../shared/netplay-game-id.js'
 import { NETPLAY_URL, netplayEnabled } from './roomFlags'
@@ -287,7 +288,7 @@ const apiBase = () => NETPLAY_URL.replace(/\/netplay$/, '')
 
 /**
  * 房主定期把存档传上去，掉线时交给新房主。
- * gzip 之后 NES 大约 20KB、GBA 几十 KB，25 秒一次可以忽略不计。
+ * gzip 之后 NES 大约 20KB、GBA 几十 KB，10 秒一次可以忽略不计。
  *
  * 鉴权只认房间令牌（服务端 room-token 事件发下来的那个）。
  * ⚠️ 以前这里把令牌塞进了 `x-netplay-user` —— 服务端拿它当 userid 比对，永远 403，
@@ -308,11 +309,14 @@ export async function uploadState(
   roomId: string,
   token: string,
   state: Uint8Array,
-  opts: { keepalive?: boolean; signal?: AbortSignal; timeoutMs?: number } = {},
+  opts: { keepalive?: boolean; revision?: number; signal?: AbortSignal; timeoutMs?: number } = {},
 ): Promise<boolean> {
-  if (!token) return false
+  if (!token || state.byteLength === 0 || state.byteLength > MAX_NETPLAY_STATE_BYTES) return false
   const url = `${apiBase()}/api/netplay/rooms/${encodeURIComponent(roomId)}/state`
-  const headers = { 'content-type': 'application/octet-stream', 'x-netplay-token': token }
+  const headers: Record<string, string> = { 'content-type': 'application/octet-stream', 'x-netplay-token': token }
+  if (typeof opts.revision === 'number' && Number.isSafeInteger(opts.revision) && opts.revision > 0) {
+    headers['x-netplay-state-revision'] = String(opts.revision)
+  }
   const request = createRequestTimeout(opts.timeoutMs ?? STATE_REQUEST_TIMEOUT_MS, opts.signal)
   try {
     /**
@@ -330,7 +334,8 @@ export async function uploadState(
     let body: Blob | Uint8Array = state
     if (typeof CompressionStream === 'function') {
       const stream = new Blob([state as BlobPart]).stream().pipeThrough(new CompressionStream('gzip'))
-      body = await new Response(stream).blob()
+      const compressed = await new Response(stream).blob()
+      body = selectNetplayStateUploadBody(state, compressed, MAX_NETPLAY_STATE_BYTES)
     }
     const size = body instanceof Blob ? body.size : body.byteLength
     const res = await fetch(url, {
@@ -357,19 +362,15 @@ export async function downloadState(
   const request = createRequestTimeout(opts.timeoutMs ?? STATE_REQUEST_TIMEOUT_MS, opts.signal)
   try {
     const res = await fetch(`${apiBase()}/api/netplay/rooms/${encodeURIComponent(roomId)}/state`, {
-      // 存档是别人游戏进度的完整快照，服务端要校验请求方确实是房间成员。
-      // 没有令牌时也发（服务端对老前端放行），升级完两端就能收紧成强制。
+      // 存档是别人游戏进度的完整快照，服务端强制校验请求方确实是房间成员。
+      // 接管时传 claim 令牌，正常成员传 room-token；缺少令牌会得到 403。
       headers: token ? { 'x-netplay-token': token } : {},
       signal: request.signal,
     })
     if (!res.ok) return null
-    const buf = new Uint8Array(await res.arrayBuffer())
-    // gzip 魔数
-    if (buf[0] === 0x1f && buf[1] === 0x8b && typeof DecompressionStream === 'function') {
-      const stream = new Blob([buf as BlobPart]).stream().pipeThrough(new DecompressionStream('gzip'))
-      return new Uint8Array(await new Response(stream).arrayBuffer())
-    }
-    return buf
+    if (!res.body) return null
+    const buf = await readStreamWithLimit(res.body, MAX_NETPLAY_STATE_BYTES)
+    return await decodeNetplayStateBytes(buf, MAX_NETPLAY_STATE_BYTES)
   } catch {
     return null
   } finally {

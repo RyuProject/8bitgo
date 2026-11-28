@@ -1,7 +1,7 @@
 # 8BitGo — 给接手的 AI 助手 / 开发者
 
 > Codex 会自动读取仓库根目录的 `AGENTS.md`，所以工程约定和「踩过的坑」都写在这儿。
-> 最后更新：2026-11-28。**「当前进度」一节有时效性，其余部分是长期有效的约定。**
+> 最后更新：2026-11-29。**「当前进度」一节有时效性，其余部分是长期有效的约定。**
 
 ---
 
@@ -977,11 +977,13 @@ GP 登录还可能被拒（61020 的候选原因之一）。适配器在 callMai
   socket 后续的 NAS / GameSpy 查询全部无声丢失，表现为 20100。待处理过多、上游未就绪时同理只丢包。
 - 每会话 socket 上限 48：DNS 每次查询一个 socket（slirp 10 秒才回收），且 SOCKFS 没有 shutdown，
   客体发完 FIN 的 HTTPS 连接要等服务器关；24 条在重试时会被顶满成 429。
-- 每条 WebSocket 的 1 MiB/s 仍须叠加每会话、上下行各 4 MiB/s 的总预算；否则把流量拆到 48 条 socket
-  就能放大单连接限额。WFC 是小型控制 / 游戏包，这个总限额留有充足余量；`test-nds-wfc-rate-limit.mjs` 守边界。
+- 每条 WebSocket 的 1 MiB/s 仍须叠加每会话、上下行各 4 MiB/s 的总预算；否则把流量拆到多条 socket
+  就能放大单连接限额。TCP 回包和 UDP 回包都必须先经过同一个会话下行预算；只在 UDP 发送器限速会漏掉 NAS / GP TCP。
+  预算用平滑令牌桶，避免整秒切换时瞬间放行双倍流量；`test-nds-wfc-rate-limit.mjs` 与多 socket TCP/UDP 集成回归共同守边界。
 - NATNEG 对端只按可信撮合服务器（本局 DNS 授权过的 IP）发来的 CONNECT 包授权**精确 IP:端口**，
   10 分钟有效（`natnegConnectPeer`）；CONNECT 的端口取自 QR2 心跳看到的公网端口，所以 QR2 / NATNEG /
   对战必须共用同一个中继 UDP 源端口（已按 socketId 分组）。
+- `allowedNatnegIps` 必须是 `allowedIps` 的有界子集：DNS 目标 LRU 淘汰 IP 时同步撤掉 NATNEG 信任；否则长会话遇到轮换 DNS 答案会积累过期地址，还能让旧撮合节点继续签发对端地址。回归覆盖 129 个轮换地址下两张表都保持 128 项。
 ⚠️ **线上 20100 / 52100 的真实时序问题（2026-10-22 生产实测）。** DS 的解析器约每 2 秒换一个新 UDP
 socket 重查，TCP connect 也只等约 2 秒；而浏览器每个 SOCKFS socket 都是一条新 WSS，经 Cloudflare 握手
 1.5～3 秒、约四分之一直接失败，生产机到 Kaeru 的 UDP DNS 又从不回（只能走 TCP，3～9 秒）。结果是 DNS
@@ -1823,10 +1825,13 @@ cd .. && npm run test:flash-online-save
 
 自测：`cd server && npm run test:netplay:all`。这一项不改数据库结构，不需要迁移。
 
+**房主离页存档必须越过在途上传，并拒绝乱序旧快照。** 定时上传尚未完成时，`pagehide` 的最终快照不能排在它后面等回包；普通请求会随页面卸载取消。最终快照要同步启动 `keepalive` 请求。它可能和普通 POST 并行，所以每次上传带递增 `x-netplay-state-revision`，服务端按房主令牌摘要校验，只接受更高版本，并在 gzip 异步校验后重查房间、房主身份和版本，防止旧请求晚到覆盖新档。迁移复制版本元数据；新房主令牌开启独立序号空间。旧客户端未带版本时仅在当前令牌尚未写过版本化存档前兼容。回归：`npm run test:netplay-request-lifecycle`、`cd server && npm run test:netplay-state-revision && npm run test:netplay:hardening`。
+
 **联机 / 直播资源上限必须安全解析（2026-11-28）。** 房间数、每 IP 配额、存档内存预算和开播限流不能直接用
 `Number(process.env.X || 默认值)`：拼错环境变量会得到 `NaN`，而 `数量 >= NaN` 永远为 false，等于静默移除防护。
 普通数值用 `server/src/resource-limits.js` 的 `envNumber`；明确允许 `0` 关闭的配额用 `envNumberOrZero`，只有字面值 `0`
 才能关闭，负数 / 非数字回到安全默认。改这些参数时保留测试里有意使用的 `0`，并确认坏配置不会把限制变成无限。
+ICE / TURN 凭证接口是匿名可调用且可能产生按量费用的入口：四项 IP / 全站限流必须用 `envNumberOrZero` 并保留合理硬上限；这里的显式 `0` 表示拒绝该类凭证请求。TURN 凭证 TTL 和上游请求超时用有界 `envNumber`，无效配置回默认值。
 
 **联机人数默认自动推断（2026-11-13）。** `games.netplay_mode` 记意图：`auto`（默认）/ `on` / `off`；
 `players` / `multiplayer` 两列是**生效值**，每次写游戏后由 `server/src/netplay-auto.js` 的
@@ -1871,6 +1876,10 @@ auto 下街机按 ROM 短名（或 RomData 的 `DrvName`）查 `shared/arcade-pl
   的 `buttons: 4`），可详情页 / 开局前按键图只有 slug，以前一律画六键（铁拳页写「按键 5 = Q、按键 6 = E」，
   按了没反应）。`effectiveArcadeButtons` 现在按 slug 认铁拳 / 灵魂之刃 / 灵魂能力（`NAMCO_FOUR_BUTTON_SLUG`），
   后台显式配置仍优先。回归：`npm run test:arcade-performance`。
+
+### 2.22.2 jsnes 信令连接必须由服务端探测半开状态
+
+jsnes 的页面应用层 ping 会随标签页冻结而停止，不能用它判断手机切网后的 WebSocket 是否仍活着。`server/src/jsnes-netplay.js` 每 30 秒发 WebSocket 协议 ping；下一轮仍未收到 pong 就终止连接，让统一的 close 清理释放房间、每 IP 配额和全站连接名额。协议 ping 也给代理连接提供双向活动，避免空闲信令通道先被边缘超时关闭。HTTP server 或 WebSocketServer 关闭时都要清理定时器。回归：`cd server && npm run test:jsnes-netplay`。
 
 ### 2.23 成人游戏直播的年龄门必须守在服务端
 
@@ -2143,6 +2152,7 @@ DOSBox-X 配置，都显式写 `[ipx] ipx=true`；DOSBox / DOSBox-X 默认关闭
 离开房间 / 退出游戏后释放。逐游戏高级配置可显式写 `[ipx] ipx=false`；自带 `.jsdos/dosbox.conf` 的预制包继续保留包内配置，
 避免为改一个小配置而复制大型 ROM 包。`server/src/ipx.js` 还必须限制发往每个接收端的 `bufferedAmount`：连接数和单帧大小有限，
 并不代表 `ws.send()` 的 TCP 待写队列有界；慢客户端超过 512 KiB 时只关闭该接收端，不能让广播把服务进程内存拖成无界增长。
+30 秒 WebSocket ping 与下一轮 pong 检查也要保留：手机睡眠 / 切网留下的半开连接须在约 60 秒内释放，避免占满每 IP 与全站名额。
 
 **所有 WebSocket 广播都要按“现有待发送字节 + 下一帧字节”检查背压**：仅检查 `bufferedAmount` 会让最后一帧越过上限；超限时只关闭或丢弃慢接收端的消息，不能阻塞其它玩家。Socket.IO 房间广播也要在清洗协议字段后限制单条 JSON 大小，避免一个 128 KiB 扩展字段被放大到整间房；正常按键同步和聊天必须有针对性回归。
 
@@ -3517,6 +3527,7 @@ ROM 存储和其它站级入口全部是管理员权限。后台列表统一带 
   `/api/netplay/events` 两个精确路径设成 Bypass，并排在 Cache Everything **之后**（冲突设置最后
   一条匹配规则生效）；`audit-migration.mjs` 会把
   `cf-cache-status: HIT/MISS/EXPIRED/...` 判为部署失败。
+- `sseWrite()` 必须按 `writableLength + 下一帧 UTF-8 字节数` 检查积压，不能只在写前看旧队列；房间列表可能是一个大事件，慢客户端会在首帧就越过内存上限。回归：`cd server && npm run test:sse-guard`。
 - **来源闸门在 nginx，不在 ufw（2026-10-27 起）**：大陆入口 cn.8bitgo.com 走 EdgeOne，而 EdgeOne
   不再公布回源 IP 段，ufw 只好对 80/443 全开。`/etc/nginx/conf.d/edge-gate.conf`（模板
   `deploy/nginx/edge-gate.conf`）只放行 Cloudflare IP 段、带正确 `X-8bitgo-Edge` 回源密钥的 EdgeOne

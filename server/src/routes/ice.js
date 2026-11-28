@@ -43,6 +43,7 @@ import { createHmac } from 'node:crypto'
 import { registerTurnPath, turnHealthSnapshot, turnPathDown } from '../turnProbe.js'
 import { take, isMeaningfulIp } from '../rateLimit.js'
 import { clientIpFrom } from '../presence.js'
+import { envNumber, envNumberOrZero } from '../resource-limits.js'
 
 export const iceRouter = Router()
 
@@ -75,14 +76,14 @@ function turnCredentials(secret, ttlSec, label) {
  */
 const cfApiBase = () => process.env.TURN_CF_API_BASE || 'https://rtc.live.cloudflare.com/v1'
 /** 向 CF 领一份凭证的有效期。它家默认给 86400（24 小时） */
-const cfTtl = () => Math.max(600, Math.min(172_800, Number(process.env.TURN_CF_TTL_SEC) || 86_400))
+const cfTtl = () => envNumber('TURN_CF_TTL_SEC', 86_400, { min: 600, max: 172_800 })
 /** 直播末级兜底只发短时凭证，降低客户端凭证泄露后的可用窗口。 */
-const cfFallbackTtl = () => Math.max(600, Math.min(3_600, Number(process.env.TURN_CF_FALLBACK_TTL_SEC) || 900))
+const cfFallbackTtl = () => envNumber('TURN_CF_FALLBACK_TTL_SEC', 900, { min: 600, max: 3_600 })
 /**
  * 领凭证的超时。这个接口在**开局的关键路径上** —— 玩家点开始游戏就要等它。
  * CF 那边抽风的话宁可这一轮没有 CF 中继，也不能让所有人卡在这里。
  */
-const cfTimeoutMs = () => Number(process.env.TURN_CF_TIMEOUT_MS || 2_500)
+const cfTimeoutMs = () => envNumber('TURN_CF_TIMEOUT_MS', 2_500, { min: 250, max: 30_000 })
 /** 快过期多久就重新领。凭证 24 小时有效，提前 10 分钟换足够 */
 const CF_REFRESH_MARGIN_SEC = 600
 /** 领失败之后多久才再试。CF 挂了的时候不能每个请求都去撞一次、每次多等 2.5 秒 */
@@ -292,11 +293,12 @@ export async function registerTurnProbeTargets({ includeCloudflare = true } = {}
  * ⚠️ 顺序是先 IP 后全站：反过来的话，一个刷子把全站额度吃光，正常玩家全被挡在外面，
  * 而我们连「是谁在刷」都没记下来。
  */
-const ICE_PER_IP_PER_HOUR = Number(process.env.ICE_PER_IP_PER_HOUR || 60)
-const ICE_GLOBAL_PER_MIN = Number(process.env.ICE_GLOBAL_PER_MIN || 600)
+// 配额的 0 表示关闭该入口（take(..., 0) 会全部拒绝）；负数 / 拼错的值回到默认，不能静默拆掉付费中继闸门。
+const ICE_PER_IP_PER_HOUR = envNumberOrZero('ICE_PER_IP_PER_HOUR', 60, { max: 1_000 })
+const ICE_GLOBAL_PER_MIN = envNumberOrZero('ICE_GLOBAL_PER_MIN', 600, { max: 6_000 })
 // 同一 NAT 下 12 位观众 + 主播会为同一直播各请求一次兜底配置，40 次能覆盖全员且留有少量重试余量。
-const ICE_CF_FALLBACK_PER_IP_PER_HOUR = Number(process.env.ICE_CF_FALLBACK_PER_IP_PER_HOUR || 40)
-const ICE_CF_FALLBACK_GLOBAL_PER_MIN = Number(process.env.ICE_CF_FALLBACK_GLOBAL_PER_MIN || 240)
+const ICE_CF_FALLBACK_PER_IP_PER_HOUR = envNumberOrZero('ICE_CF_FALLBACK_PER_IP_PER_HOUR', 40, { max: 400 })
+const ICE_CF_FALLBACK_GLOBAL_PER_MIN = envNumberOrZero('ICE_CF_FALLBACK_GLOBAL_PER_MIN', 240, { max: 2_400 })
 
 iceRouter.get('/', async (req, res) => {
   const liveRequest = String(req.query.purpose || '').trim() === 'live'

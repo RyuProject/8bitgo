@@ -26,9 +26,9 @@ const wss = attachIpx({ port: 0, host: '127.0.0.1' })
 await new Promise((r) => wss.on('listening', r))
 const port = wss.address().port
 
-const open = (path) =>
+const open = (path, options, targetPort = port) =>
   new Promise((resolve) => {
-    const ws = new WebSocket(`ws://127.0.0.1:${port}${path}`)
+    const ws = new WebSocket(`ws://127.0.0.1:${targetPort}${path}`, options)
     ws.on('open', () => resolve({ ws, accepted: true }))
     ws.on('close', () => resolve({ ws, accepted: false }))
     ws.on('error', () => resolve({ ws, accepted: false }))
@@ -42,7 +42,6 @@ const nextBinary = (ws) =>
       resolve(Buffer.from(raw))
     })
   })
-
 const ipxPacket = ({ destHost = 0, destSocket = 0, srcHost = 0, srcPort = 0 } = {}) => {
   const packet = Buffer.alloc(30)
   packet.writeUInt16BE(0xffff, 0)
@@ -179,6 +178,19 @@ console.log('\n\u2500\u2500 \u2b50 \u6162\u63a5\u6536\u7aef\u80cc\u538b \u2500\u
   ok(closeCode === 1013, '\u53ea\u5173\u95ed\u961f\u5217\u79ef\u538b\u7684\u6162\u63a5\u6536\u7aef\uff0c\u91ca\u653e\u5176\u5185\u5b58')
   const closedPeer = { ...openPeer, readyState: 3 }
   ok(!sendIpxFrame(closedPeer, Buffer.alloc(1)), '\u5df2\u5173\u95ed\u8fde\u63a5\u4e0d\u518d\u53d1\u9001')
+}
+
+console.log('\n── 手机切网后的半开连接 ──')
+{
+  const heartbeatWss = attachIpx({ port: 0, host: '127.0.0.1', heartbeatMs: 100 })
+  await new Promise((resolve) => heartbeatWss.on('listening', resolve))
+  const heartbeatPort = heartbeatWss.address().port
+  const stale = await open('/ipx/stale-mobile', { autoPong: false }, heartbeatPort)
+  ok(stale.accepted && ipxStats().some((r) => r.room === 'stale-mobile'), '断网前建立的 IPX 会话已进入房间')
+  ok(await waitFor(() => !ipxStats().some((r) => r.room === 'stale-mobile'), 1_000),
+    '未回应 WebSocket ping 的半开会话会被清理，不占住 IP / 房间名额')
+  stale.ws.terminate()
+  heartbeatWss.close()
 }
 
 wss.close()

@@ -320,12 +320,21 @@ await check('分片负载分摊沿用故障折扣，不让稍快但近期失败�
     requests.push(`${hostOf(url)} ${init.headers.Range}`)
     return rangeResponse(size, init.headers.Range, { pieceDelay: 1, signal: init.signal })
   }
-  const blob = await fetchBlobWithProgress(A, {
-    // 128 KiB 样本让调度抖动不会把 A 偶然测成低于 B 折扣后吞吐；断言仍检查下一片的真实选路。
-    fetchImpl, chunkBytes: 2 * CHUNK, routeHealth: true, routeHedgeMs: 5000, maxConcurrency: 1,
-    alternateUrls: [B], networkHints: { downlinkMbps: 100 },
-  })
-  expectExact(await readAll(blob), size)
+  // 这条用例验证的是调度是否复用既有故障折扣；让真实事件循环停顿影响吞吐样本，
+  // 会把测试机负载误当线路质量并让结论随机翻转，所以固定性能时钟、不生成新的测速样本。
+  const performanceDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'performance')
+  Object.defineProperty(globalThis, 'performance', { configurable: true, value: { now: () => 0 } })
+  try {
+    const blob = await fetchBlobWithProgress(A, {
+      // 128 KiB 样本让调度抖动不会把 A 偶然测成低于 B 折扣后吞吐；断言仍检查下一片的真实选路。
+      fetchImpl, chunkBytes: 2 * CHUNK, routeHealth: true, routeHedgeMs: 5000, maxConcurrency: 1,
+      alternateUrls: [B], networkHints: { downlinkMbps: 100 },
+    })
+    expectExact(await readAll(blob), size)
+  } finally {
+    if (performanceDescriptor) Object.defineProperty(globalThis, 'performance', performanceDescriptor)
+    else Reflect.deleteProperty(globalThis, 'performance')
+  }
   assert.ok(
     requests.includes(`a.test bytes=${2 * CHUNK}-${4 * CHUNK - 1}`),
     `B 的原始速率较高但近期失败后，下一片应留在 A：${requests.join(', ')}`,

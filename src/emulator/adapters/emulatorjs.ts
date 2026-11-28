@@ -48,7 +48,7 @@ import { guardPreConnectDisconnect, installIoHook, withSignalTimeout } from '../
 import { ICE_SERVERS, NETPLAY_URL, fetchIceConfig, gameIdFor, netplayUrlForFrame, socketIoScriptUrl, uploadState } from '@/services/netplay'
 import { guardInputChannel } from '../netplayGuard'
 import { normalizeHostSync } from '../netplaySyncGuard'
-import { createNetplayStateUploadQueue } from '../netplayStateUpload'
+import { createNetplayStateUploadQueue, netplayStateFingerprint } from '../netplayStateUpload'
 import { fetchRomIntegrityManifest, romBlobIntegrityManifest, romBlobIntegrityTag, romIntegrityKey, romIntegrityManifestForUrl, romIntegrityManifestTag, verifyRomBlob, verifyRomResponse } from '@/services/romIntegrity'
 import { extractZipEntryFromBlob, type ZipFileEntry } from '@/lib/unzip'
 import { prepareArcadeArchive } from '@/lib/arcadeArchive'
@@ -3969,30 +3969,19 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
    * 房主定期把存档托管到信令服务器（只上传，不广播给访客）。
    *
    * 两处优化：
-   * 1. **内容没变就不传**。以前每 25 秒无条件全量上传一份，暂停、看菜单、挂机时
+   * 1. **内容没变就不传**。以前每 10 秒无条件全量上传一份，暂停、看菜单、挂机时
    *    传的都是同一份数据。N64 / PS1 的存档能到几 MB，这些流量全部占用房主的上行 ——
    *    而房主的上行同时还扛着推给所有访客的画面，一挤画面就卡。
-   *    这里算一个便宜的指纹（长度 + 采样异或），一样就跳过。
+   *    对完整状态算双路指纹，一样就跳过；不因采样点之间的变化漏掉新进度。
    * 2. **页面要关的时候补传一次**。原来只靠定时器，最坏情况下新房主拿到的是
-   *    25 秒前的进度；关页面前补一次，接手的人基本能无缝接上。
+   *    10 秒前的进度；关页面前补一次，接手的人基本能无缝接上。
    */
   const startStateUpload = (win: Window & Record<string, unknown>, roomId: string) => {
     if (stateTimer || destroyed) return
-    const uploadQueue = createNetplayStateUploadQueue((state, keepalive) => {
+    const uploadQueue = createNetplayStateUploadQueue((state, keepalive, revision) => {
       const token = stateToken
-      return token ? uploadState(roomId, token, state, { keepalive }) : Promise.resolve(false)
+      return token ? uploadState(roomId, token, state, { keepalive, revision }) : Promise.resolve(false)
     })
-
-    /** 便宜的指纹：全量哈希几 MB 太贵，采样 512 个点就足够区分「变了没有」 */
-    const fingerprint = (buf: Uint8Array): string => {
-      let h = 0x811c9dc5
-      const step = Math.max(1, Math.floor(buf.length / 512))
-      for (let i = 0; i < buf.length; i += step) {
-        h ^= buf[i]
-        h = Math.imul(h, 0x01000193)
-      }
-      return `${buf.length}:${h >>> 0}`
-    }
 
     const push = (force = false) => {
       if (destroyed && !force) return
@@ -4033,7 +4022,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
         return
       }
       if (!state?.length) return
-      const fp = fingerprint(state)
+      const fp = netplayStateFingerprint(state)
       // 关页面前的那一次要带 keepalive，否则请求跟着页面一起被撕掉（见 uploadState）
       uploadQueue.submit(fp, state, force)
     }
