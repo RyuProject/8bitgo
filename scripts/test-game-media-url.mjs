@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { cnPreviewVideoUrl, coverImageUrl, coverPosterWidth, coverSrcSet, gameMediaUrl } from '../src/services/roms.ts'
+import { cnPreviewVideoUrl, coverImageUrl, coverPosterWidth, coverQualityForSizes, coverSrcSet, gameMediaUrl } from '../src/services/roms.ts'
 import { isCnHost, isCnRequest } from '../shared/cn-host.js'
 
 // 测试运行时没有 Vite 注入的对象存储根地址；站内路径仍足以钉住“不误走代理”。
@@ -60,6 +60,11 @@ assert.equal(
   '媒体断点值不能混入图宽，卡片实际宽度决定生成的响应档位',
 )
 assert.equal(coverPosterWidth('111px'), 240, '视频 poster 应按实际卡片尺寸生成并吸附到不低于目标的共享 2x 宽度')
+assert.equal(coverQualityForSizes('120px'), 60, '240px 小卡片候选使用实测更省流量的 q60')
+assert.equal(coverQualityForSizes('160px'), 60, '320px 以内候选仍使用 q60')
+assert.equal(coverQualityForSizes('240px'), 75, '480px 大卡片候选保留 q75 细节')
+assert.equal(coverQualityForSizes('auto, 100vw'), 75, '无法解析的宽度保守保留 q75')
+assert.equal(coverQualityForSizes('120px', true), 45, 'LCP 优先图沿用 PSI 验证过的 q45')
 assert.equal(
   coverSrcSet(`${base}/covers/kof.webp`, base, 'auto', '212px'),
   coverSrcSet(`${base}/covers/kof.webp`, base, 'auto', '211px'),

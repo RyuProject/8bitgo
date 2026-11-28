@@ -436,6 +436,13 @@ export function coverPosterWidth(sizes = ''): number {
   return widths[widths.length - 1] || DEFAULT_COVER_SLOT_WIDTH * 2
 }
 
+/** 根据卡片像素档选压缩率：小档减传输，大档保细节；LCP 优先图单独使用 q45。 */
+export function coverQualityForSizes(sizes = '', priority = false): CoverImageQuality {
+  if (priority) return 45
+  // 240px 图线上实测 q60 比 q75 少约 19.8% 字节；更大候选保留 q75，避免封面细节变软。
+  return coverPosterWidth(sizes) <= 320 ? 60 : 75
+}
+
 function transformedCoverUrl(
   src: string,
   width: CoverImageWidth,

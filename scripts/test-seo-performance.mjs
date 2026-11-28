@@ -85,12 +85,12 @@ check('游戏库和专题只把首张 LCP 封面提升到高优先级，首页�
   assert.match(read('src/services/roms.ts'), /const MAX_COVER_WIDTH = COVER_WIDTH_BUCKETS\[COVER_WIDTH_BUCKETS\.length - 1\]/, '最大变换尺寸必须有明确上限，避免产生超大派生图')
   assert.match(read('src/services/roms.ts'), /function coverWidthBucket\(width: number\): number/, '共享宽度归并必须保留比当前展示目标更大的候选')
   assert.match(cover, /const coverSizes = sizes \|\| \(thumb \? '96px' : ''\)/, '缺失缩略图回退到主图时也必须按小尺寸选择变换候选')
-  assert.match(cover, /thumb && !transformFailed \? coverImageUrl\(coverSrc, 96\)/, '标准缩略图必须直接缩放主图，避免加载额外 -96 对象')
+  assert.match(cover, /thumb && !transformFailed \? coverImageUrl\(coverSrc, 96, undefined, undefined, coverQuality\)/, '标准缩略图按小尺寸和卡片质量缩放主图，避免加载额外 -96 对象')
   assert.match(cover, /const srcSet = !thumb && !useLegacyAvifThumb && !transformFailed/, '96px 小图不能再下载多余的高分辨率候选')
   assert.match(cover, /transformFallbackAvailable = !useLegacyAvifThumb && !transformFailed && \(Boolean\(srcSet\) \|\| imgSrc !== coverSrc\)/, '单档小图的 CDN 变换失败时也必须退回原图')
   assert.match(cover, /else if \(transformFallbackAvailable\) setTransformFailed\(true\)/, '变换失败回退不能依赖 srcset 是否存在')
   assert.match(read('src/services/roms.ts'), /function transformedCoverUrl[\s\S]*width=\$\{boundedWidth\},quality=\$\{quality\},format=\$\{format\},fit=scale-down/, 'poster 转换必须限制最大宽度并保留质量策略和不放大策略')
-  assert.match(cover, /const coverQuality = priority \? 45 : 75/, '仅首屏 LCP 优先封面使用 PSI 验证过的更高压缩率')
+  assert.match(cover, /const coverQuality = coverQualityForSizes\(coverSizes, priority\)/, '封面压缩率应根据卡片档位和 LCP 优先级选择')
 })
 
 check('ROM 语言数量使用足够对比度的继承色', () => {

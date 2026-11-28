@@ -7,6 +7,7 @@ import { gradientFor } from '@/lib/gradients'
 import {
   coverImageUrl,
   coverPosterWidth,
+  coverQualityForSizes,
   coverSrcSet,
   coverThumbKey,
   gameMediaUrl,
@@ -358,8 +359,8 @@ export function GameCover({
   const legacyAvifThumbKey = thumb && game.cover && /\.avif$/i.test(game.cover) ? coverThumbKey(game.cover) : ''
   const legacyAvifThumbSrc = legacyAvifThumbKey ? romUrlForKey(legacyAvifThumbKey) : ''
   const coverSizes = sizes || (thumb ? '96px' : '')
-  // PSI 实测首屏 LCP 封面仍有 6 KiB 可省；只降低优先图质量，后续封面保留 75。
-  const coverQuality = priority ? 45 : 75
+  // LCP 图保持 PSI 验证过的 q45；小卡片按实测用 q60，大卡片保留 q75。
+  const coverQuality = coverQualityForSizes(coverSizes, priority)
   // 只有 AVIF 需要沿用旧 -96 对象；其它格式只发一个 96px 主图变换请求。
   const [legacyThumbFailed, setLegacyThumbFailed] = useState(false)
   useEffect(() => setLegacyThumbFailed(false), [legacyAvifThumbSrc])
@@ -372,7 +373,7 @@ export function GameCover({
   useEffect(() => setTransformFailed(false), [coverSrc])
   const [coverFailed, setCoverFailed] = useState(false)
   useEffect(() => setCoverFailed(false), [coverSrc])
-  const imgSrc = useLegacyAvifThumb ? legacyAvifThumbSrc : thumb && !transformFailed ? coverImageUrl(coverSrc, 96) : coverSrc
+  const imgSrc = useLegacyAvifThumb ? legacyAvifThumbSrc : thumb && !transformFailed ? coverImageUrl(coverSrc, 96, undefined, undefined, coverQuality) : coverSrc
   // 小图只有 96px 一个候选；卡片图才按布局宽度发 srcset。
   const srcSet = !thumb && !useLegacyAvifThumb && !transformFailed ? coverSrcSet(coverSrc, undefined, undefined, coverSizes, coverQuality) : ''
   const transformFallbackAvailable = !useLegacyAvifThumb && !transformFailed && (Boolean(srcSet) || imgSrc !== coverSrc)
