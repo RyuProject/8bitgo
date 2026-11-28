@@ -167,6 +167,15 @@ try {
     globalThis.fetch = originalFetch
   }
 
+  // 有些边缘层仍会压缩响应。Node fetch 可能把正文解压，但保留线上压缩长度；这不能误杀完整 JAR。
+  globalThis.fetch = async () => new Response(packed, { status: 200, headers: {
+    etag: '"encoded-v1"', 'content-length': String(packed.length + 17),
+    'content-encoding': 'br', 'x-8bg-integrity-verified': 'sha256-v1',
+  } })
+  const encoded = await request('encoded.8bg.jar')
+  assert.equal(encoded.statusCode, 200, '透明解压后的字节不能与压缩长度比较')
+  assert.ok(encoded.body.equals(fixture), '编码响应解压后仍交付完整 JAR')
+
   // 包坏了：不能把垃圾交给 JVM
   etag = '"v2"'
   const broken = Buffer.from(packed)
