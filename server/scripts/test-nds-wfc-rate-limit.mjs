@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { ndsWfcByteBudgetAllows } from '../src/nds-wfc.js'
 
+const limit = 4 * 1024 * 1024
 const budget = { updatedAt: 0, tokens: limit }
 
 assert.equal(ndsWfcByteBudgetAllows(budget, limit, 0, limit), true,

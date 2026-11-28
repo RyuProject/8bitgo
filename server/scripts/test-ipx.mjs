@@ -42,15 +42,6 @@ const nextBinary = (ws) =>
       resolve(Buffer.from(raw))
     })
   })
-const waitFor = async (predicate, timeoutMs = 3000) => {
-  const deadline = Date.now() + timeoutMs
-  while (Date.now() < deadline) {
-    if (predicate()) return true
-    await new Promise((resolve) => setTimeout(resolve, 10))
-  }
-  return predicate()
-}
-
 const ipxPacket = ({ destHost = 0, destSocket = 0, srcHost = 0, srcPort = 0 } = {}) => {
   const packet = Buffer.alloc(30)
   packet.writeUInt16BE(0xffff, 0)
