@@ -56,6 +56,7 @@ ok('本站页面、明文 http、相似主机名、查询串里夹带的地址�
 
 // ── 详情页接线 ──
 const page = readFileSync(new URL('../src/pages/GameDetailPage.tsx', import.meta.url), 'utf8')
+const playerChunk = readFileSync(new URL('../src/emulator/PlayerChunk.tsx', import.meta.url), 'utf8')
 const roms = readFileSync(new URL('../src/services/roms.ts', import.meta.url), 'utf8')
 assert.match(page, /import \{ html5EmbedLoginFor \} from '@\/emulator\/html5EmbedLogin'/)
 assert.match(page, /platform\.id !== 'html5'\s*\?\s*null/, '只给 HTML5 平台算这条提示')
@@ -80,7 +81,9 @@ assert.match(launch, /target="_blank"/)
 assert.match(launch, /rel="noopener noreferrer"/)
 assert.match(launch, /t\.player\.externalGameHint/)
 assert.match(page.slice(page.indexOf(') : usesIsolatedLaunchCard ? ('), page.indexOf(') : usesIsolatedLaunchCard ? (') + 1200), /<EmulatorPlayer/, '其他游戏仍落到原来的模拟器播放器分支')
-assert.match(page, /if \(game && !usesIsolatedLaunchCard && !externalLaunchUrl\) preloadPlayer\(\)/, '外部游戏不预加载内嵌播放器')
+assert.doesNotMatch(page, /\bpreloadPlayer\b/, '详情页不再在后台提前下载播放器')
+assert.match(playerChunk, /onPointerEnter=\{preloadPlayer\}/, '普通游戏只在玩家靠近播放器启动按钮时预热')
+assert.match(playerChunk, /onFocusCapture=\{preloadPlayer\}/, '键盘玩家聚焦启动按钮时也能预热')
 assert.match(roms, /if \(game\.platform === 'html5' && builtinWebGameFor\(game\.slug\)\?\.externalLaunchUrl\) return false/, '外部游戏不启动 ROM 探测')
 assert.match(roms, /setState\(\{ status: 'idle', url: '' \}\)/, '外部游戏不等待 iframe 入口探测')
 ok('Pokecatch 点击开始会在新标签页直达游戏，且不会挂载内嵌播放器')
