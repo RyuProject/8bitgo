@@ -15,6 +15,23 @@ html[data-clarity-consent] .clarity-consent-banner {
   pointer-events: none;
 }
 
+/*
+  固定横幅不能跟着手机浏览器地址栏伸缩：底部工具栏收起时，fixed 的底边会随动态视口下移，
+  横幅整块跟着移动并计入 CLS。把动态视口比最小视口多出的部分加到底边偏移上，
+  让它始终贴着地址栏展开时的屏幕底部；旧浏览器不认识 svh/dvh 时保留 Tailwind 的像素间距。
+*/
+@supports (bottom: calc(100dvh - 100svh + 0.75rem)) {
+  .clarity-consent-banner {
+    bottom: calc(100dvh - 100svh + 0.75rem);
+  }
+
+  @media (min-width: 640px) {
+    .clarity-consent-banner {
+      bottom: calc(100dvh - 100svh + 1.25rem);
+    }
+  }
+}
+
 /* ---------- 字体 ----------
  * 中文界面可用 ZeoSeven FontsAPI 的 Sarasa UI SC；英文等非中文页面直接用系统字体。
  * index.html 只在中文、非首页、非游戏页、非弱网且页面空闲后加载；玩家进入模拟器时不为字体
