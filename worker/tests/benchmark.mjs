@@ -14,7 +14,7 @@ for(const [name,worker] of [['original',oldWorker],['fixed',fixedWorker]]){
     const r=await worker.fetch(req('/bulk','POST',{keys},{},true),e);assert.equal(r.status,200)
     data.samples.push({version:name,scenario:mixed?'bulk_500_roms_500_covers':'bulk_1000_roms',r2DeleteCalls:count(e.ROMS,'delete')+count(e.COVERS,'delete')})
   }
-  const e=environment();const session=await(await worker.fetch(req('/a?uploads','POST',{}, {},true),e)).json()
+  const e=environment();const session=await(await worker.fetch(req('/a?uploads','POST',{size:8388608}, {},true),e)).json()
   const stats={};const chunk=new Uint8Array(65536);const body=streamChunks(Array.from({length:128},()=>chunk),stats)
   const request=req('/a?uploadId='+session.uploadId+'&partNumber=1','PUT',body,{'Content-Length':'8388608'},true)
   let materialized=0,readBeforeR2=null

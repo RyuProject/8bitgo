@@ -1227,6 +1227,9 @@ const MIME = {
 }
 function guessType(key) { return MIME[key.split('.').pop()?.toLowerCase()] || 'application/octet-stream' }
 function maxUploadBytes(env) { return positiveInt(env.MAX_UPLOAD_MB, 512, 5 * 1024 * 1024) * 1024 * 1024 }
+// 分片上传有独立总量上限：单次 PUT 的限制不能误伤断点续传的大型游戏包。
+// 8 MiB × R2 的 10,000 片上限是当前前端可实际上传的最大文件尺寸。
+function maxMultipartUploadBytes(env) { return positiveInt(env.MAX_MULTIPART_UPLOAD_MB, 80 * 1024, 5 * 1024 * 1024) * 1024 * 1024 }
 function isCoverKey(key) { return key.startsWith('covers/') }
 function bucketForWrite(env, key) { return isCoverKey(key) && env.COVERS ? env.COVERS : env.ROMS }
 function allBuckets(env) {
@@ -1763,9 +1766,14 @@ async function createMultipart(request, env, key, cors) {
   const contentEncoding = safeContentEncoding(meta.contentEncoding)
   const requestId = meta.requestId === undefined ? '' : String(meta.requestId)
   if (contentType.length > 256 || /[\r\n]/.test(contentType)) throw new HttpError(400, '无效 contentType')
-  if (meta.size !== undefined && (!Number.isSafeInteger(Number(meta.size)) || Number(meta.size) < 0)) throw new HttpError(400, '无效 size')
+  if (!Number.isSafeInteger(meta.size) || meta.size <= 0) throw new HttpError(400, 'size 必须是正整数')
+  const size = meta.size
+  if (size > maxMultipartUploadBytes(env)) throw new HttpError(413, '文件超过当前 Worker 的分片上传大小上限', 'upload_too_large')
+  const partSize = meta.partSize === undefined ? 0 : meta.partSize
+  if (partSize !== 0 && (!Number.isSafeInteger(partSize) || partSize < 5 * 1024 * 1024 || partSize > MAX_PART_BYTES || Math.ceil(size / partSize) > 10000)) {
+    throw new HttpError(400, '无效 partSize 或分片数超过 R2 上限', 'invalid_part_size')
+  }
   if (requestId && !/^[a-z0-9_-]{16,128}$/i.test(requestId)) throw new HttpError(400, '无效 requestId')
-  const size = Number(meta.size) || 0
   const name = typeof meta.name === 'string' ? meta.name.slice(0, 200) : ''
   // 全量强校验打开后，旧后台客户端也必须在创建会话时进入带摘要协议；否则它会先写出
   // 一个没有完整性标记的分片会话，直到玩家读取时才发现这份对象永远无法通过门禁。
@@ -1785,7 +1793,8 @@ async function createMultipart(request, env, key, cors) {
       if (record.key !== key || record.requestId !== requestId || record.requestSignature !== requestSignature || !record.uploadId) {
         throw new HttpError(409, '分片创建幂等标记与请求不匹配，请到 ROM 存储检查残留会话', 'multipart_idempotency_conflict')
       }
-      return json({ ok: true, key, uploadId: record.uploadId, marker, requestSignature, maxPartBytes: MAX_PART_BYTES, partNumberInHeader: true, reused: true }, cors)
+      return json({ ok: true, key, uploadId: record.uploadId, marker, requestSignature, maxPartBytes: MAX_PART_BYTES,
+        partNumberInHeader: true, partSizeEnforced: Number(record.partSize) > 0, reused: true }, cors)
     }
   }
   let upload
@@ -1807,6 +1816,7 @@ async function createMultipart(request, env, key, cors) {
     // Preserve the original list-with-metadata interface without per-marker GETs.
     const record = { key, uploadId: upload.uploadId,
       ...(requestId ? { requestId, requestSignature } : {}), size,
+      ...(partSize ? { partSize } : {}),
       name, integrityRequired: integrityRequired ? 'true' : 'false', at: new Date().toISOString() }
     // Local 7,000-byte metadata guard leaves headroom below the documented
     // 8,192-byte object metadata budget. Count UTF-8 bytes, not JS characters.
@@ -1832,7 +1842,8 @@ async function createMultipart(request, env, key, cors) {
       const winnerRecord = winner?.customMetadata || {}
       if (winner && winnerRecord.key === key && winnerRecord.requestId === requestId &&
           winnerRecord.requestSignature === requestSignature && winnerRecord.uploadId) {
-        return json({ ok: true, key, uploadId: winnerRecord.uploadId, marker, requestSignature, maxPartBytes: MAX_PART_BYTES, partNumberInHeader: true, reused: true }, cors)
+        return json({ ok: true, key, uploadId: winnerRecord.uploadId, marker, requestSignature, maxPartBytes: MAX_PART_BYTES,
+          partNumberInHeader: true, partSizeEnforced: Number(winnerRecord.partSize) > 0, reused: true }, cors)
       }
       if (winner) return json({ ok: false, error: '分片创建幂等标记与请求不匹配，请到 ROM 存储检查残留会话', code: 'multipart_idempotency_conflict' }, cors, 409)
       return json({ ok: false, error: '并发创建会话的恢复标记暂时不可读；多余会话已中止，请用同一请求 ID 重试', code: 'multipart_marker_race_lost', retryable: true }, cors, 503)
@@ -1855,17 +1866,45 @@ async function createMultipart(request, env, key, cors) {
     if (error instanceof HttpError) throw error
     return json({ error: '标记写入失败，已中止新建的分片会话', code: 'multipart_marker_write_failed', retryable: true }, cors, 503)
   }
-  return json({ ok: true, key, uploadId: upload.uploadId, marker, ...(requestId ? { requestSignature } : {}), maxPartBytes: MAX_PART_BYTES, partNumberInHeader: true }, cors)
+  return json({ ok: true, key, uploadId: upload.uploadId, marker, ...(requestId ? { requestSignature } : {}),
+    maxPartBytes: MAX_PART_BYTES, partNumberInHeader: true, partSizeEnforced: partSize > 0 }, cors)
 }
-async function uploadPart(request, env, key, uploadId, partNumber, cors) {
+async function uploadPart(request, env, key, uploadId, partNumber, markerKey, cors) {
   if (!Number.isInteger(partNumber) || partNumber < 1 || partNumber > 10000) throw new HttpError(400, 'partNumber 必须是 1..10000 的整数')
-  if (declaredLength(request, MAX_PART_BYTES) === 0 || !request.body) throw new HttpError(400, 'empty part')
+  if (!request.body) throw new HttpError(400, 'empty part')
   try {
+    let partLimit = MAX_PART_BYTES
+    let expectedLength = null
+    if (markerKey) {
+      if (!markerKeyValid(markerKey)) throw new HttpError(400, '无效分片标记')
+      const marker = await bucketForWrite(env, key).head(markerKey)
+      const metadata = marker?.customMetadata || {}
+      if (metadata.key !== key || metadata.uploadId !== uploadId) throw new HttpError(409, '分片标记与上传会话不匹配', 'multipart_marker_mismatch')
+      const partSize = Number(metadata.partSize) || 0
+      if (partSize > 0) {
+        const size = Number(metadata.size)
+        if (!Number.isSafeInteger(size) || size <= 0 || size > maxMultipartUploadBytes(env) || partSize > MAX_PART_BYTES) {
+          throw new HttpError(409, '分片标记中的文件大小无效', 'multipart_marker_mismatch')
+        }
+        const partCount = Math.ceil(size / partSize)
+        if (partNumber > partCount) throw new HttpError(400, 'partNumber 超出文件分片数')
+        expectedLength = Math.min(partSize, size - (partNumber - 1) * partSize)
+        partLimit = expectedLength
+      }
+    }
+    const declared = declaredLength(request, partLimit)
+    if (declared === 0) throw new HttpError(400, 'empty part')
+    if (expectedLength !== null && declared !== null && declared !== expectedLength) {
+      throw new HttpError(400, '分片长度与创建会话时声明的计划不符', 'multipart_part_size_mismatch')
+    }
     const upload = bucketForWrite(env, key).resumeMultipartUpload(key, uploadId)
-    const part = await writeBody(request, MAX_PART_BYTES, async body => {
+    const part = await writeBody(request, partLimit, async body => {
       if (body.byteLength === 0) throw new HttpError(400, 'empty part')
+      if (expectedLength !== null && body.byteLength !== expectedLength) {
+        throw new HttpError(400, '分片长度与创建会话时声明的计划不符', 'multipart_part_size_mismatch')
+      }
       return upload.uploadPart(partNumber, body)
-    })
+    }, partLimit)
     // 分片响应也回报当前 Worker 的协议能力：若请求头因一次普通断线而临时退回查询参数，
     // 客户端可据此继续用稳定 URL 上传剩余分片；真正回滚到旧 Worker 时则保持旧协议。
     return json({ ok: true, partNumber: part.partNumber, etag: part.etag, partNumberInHeader: true }, cors)
@@ -1877,18 +1916,30 @@ async function completeMultipart(request, env, key, uploadId, cors) {
   if (!Array.isArray(parts) || !parts.length || parts.length > 10000) throw new HttpError(400, 'body 需要 1..10000 个 parts')
   const requestId = body.requestId === undefined ? '' : String(body.requestId)
   const requestSignature = typeof body.requestSignature === 'string' ? body.requestSignature : ''
-  const expectedSize = Number(body.size)
+  const expectedSize = body.size
   const bucket = bucketForWrite(env, key)
   const markerKey = typeof body.marker === 'string' && markerKeyValid(body.marker) ? body.marker : ''
   const strictIntegrityRequired = env.REQUIRE_ALL_ROM_INTEGRITY === 'true' && integrityKeyValid(key)
-  const marker = markerKey && (strictIntegrityRequired || body.integrityRequired === true || body.integrityManifest)
-    ? await bucket.head(markerKey).catch(() => null)
-    : null
+  if (!Number.isSafeInteger(expectedSize) || expectedSize <= 0 || expectedSize > maxMultipartUploadBytes(env)) {
+    throw new HttpError(expectedSize > maxMultipartUploadBytes(env) ? 413 : 400,
+      expectedSize > maxMultipartUploadBytes(env) ? '文件超过当前 Worker 的分片上传大小上限' : '分片完成请求缺少有效 size',
+      expectedSize > maxMultipartUploadBytes(env) ? 'upload_too_large' : 'invalid_multipart_size')
+  }
+  let marker = null
+  if (markerKey) {
+    try { marker = await bucket.head(markerKey) }
+    catch (error) { return storageFailure(error, cors, '读取分片标记') }
+    const storedSize = Number(marker?.customMetadata?.size) || 0
+    if (marker && (marker.customMetadata?.key !== key || marker.customMetadata?.uploadId !== uploadId ||
+        (storedSize > 0 && storedSize !== expectedSize))) {
+      throw new HttpError(409, '分片标记与完成请求不匹配', 'multipart_marker_mismatch')
+    }
+  }
   const markerMetadata = marker?.customMetadata || {}
   const integrityRequired = strictIntegrityRequired || body.integrityRequired === true ||
     (markerMetadata.key === key && markerMetadata.uploadId === uploadId && markerMetadata.integrityRequired === 'true')
   const integrityManifest = body.integrityManifest || null
-  if (requestId && (!/^[a-z0-9_-]{16,128}$/i.test(requestId) || !Number.isSafeInteger(expectedSize) || expectedSize < 0 ||
+  if (requestId && (!/^[a-z0-9_-]{16,128}$/i.test(requestId) ||
       (requestSignature && !/^[a-f0-9]{64}$/i.test(requestSignature)))) {
     throw new HttpError(400, '分片完成请求的幂等 ID 或大小无效')
   }
@@ -1912,8 +1963,17 @@ async function completeMultipart(request, env, key, uploadId, cors) {
   if (normalized.some((p, i) => p.partNumber !== i + 1 || !p.etag || p.etag.length > 256 || /[\x00-\x1f\x7f]/.test(p.etag))) {
     throw new HttpError(400, 'parts 必须含连续 partNumber 和有效 etag')
   }
+  const plannedPartSize = Number(markerMetadata.partSize) || 0
+  if (plannedPartSize > 0 && normalized.length !== Math.ceil(expectedSize / plannedPartSize)) {
+    throw new HttpError(400, '完成分片数与创建会话时的计划不符', 'multipart_part_count_mismatch')
+  }
   try {
     const object = await bucket.resumeMultipartUpload(key, uploadId).complete(normalized)
+    if (object.size !== expectedSize || object.size > maxMultipartUploadBytes(env)) {
+      // R2 在 complete 前没有 listParts；按会话账本先校验计划，合并后再核对总字节数，避免错误对象被确认成功。
+      return json({ error: '合并后的文件大小与创建会话时声明不符；对象未被确认，请核查目标 key',
+        code: 'multipart_size_mismatch', expectedSize, actualSize: object.size }, cors, 409)
+    }
     const integrityPublished = integrityRequired && Boolean(integrityManifest)
     if (integrityPublished) {
       if (object.size !== expectedSize || object.customMetadata?.['8bitgo-integrity-required'] !== 'sha256-v1') {
@@ -1931,7 +1991,7 @@ async function completeMultipart(request, env, key, uploadId, cors) {
       try {
         let object
         try { object = await bucket.head(key) } catch { /* 保留原始 complete 错误 */ }
-        if (object?.size === expectedSize && object.customMetadata?.['8bitgo-request-id'] === requestId &&
+        if (object?.size === expectedSize && object.size <= maxMultipartUploadBytes(env) && object.customMetadata?.['8bitgo-request-id'] === requestId &&
             requestSignature && object.customMetadata?.['8bitgo-request-signature'] === requestSignature) {
           const integrityPublished = integrityRequired && Boolean(integrityManifest)
           if (integrityPublished) {
@@ -2151,7 +2211,7 @@ async function handle(request, env, url, cors) {
   // missing uploadId could otherwise overwrite a final object with one part, or delete it.
   if (startsUpload && (request.method !== 'POST' || hasUploadId || hasPart || hasPartHeader || hasMarker)) throw new HttpError(400, 'uploads 仅可用于创建分片会话')
   if ((hasPart || hasPartHeader) && (!hasUploadId || request.method !== 'PUT')) throw new HttpError(400, 'partNumber 需要 PUT 与有效 uploadId')
-  if (hasMarker && (!hasUploadId || request.method !== 'DELETE')) throw new HttpError(400, 'marker 需要 DELETE 与有效 uploadId')
+  if (hasMarker && (!hasUploadId || !['PUT', 'DELETE'].includes(request.method))) throw new HttpError(400, 'marker 需要 PUT/DELETE 与有效 uploadId')
   if (hasUploadId && !['POST', 'PUT', 'DELETE'].includes(request.method)) throw new HttpError(400, 'uploadId 不适用于此请求方法')
   if (request.method === 'POST') {
     if (url.searchParams.has('uploads')) return createMultipart(request, env, key, cors)
@@ -2169,7 +2229,8 @@ async function handle(request, env, url, cors) {
     if (queryPartNumber !== null && headerPartNumber !== null && queryPartNumber !== headerPartNumber) {
       throw new HttpError(400, '查询参数与请求头中的 partNumber 不一致')
     }
-    return uploadPart(request, env, key, uploadId, headerPartNumber ?? queryPartNumber, cors)
+    return uploadPart(request, env, key, uploadId, headerPartNumber ?? queryPartNumber,
+      url.searchParams.get('marker') || '', cors)
   }
   if (request.method === 'DELETE' && uploadId) return abortMultipart(env, key, uploadId, url.searchParams.get('marker'), cors)
   if (request.method === 'PUT') {

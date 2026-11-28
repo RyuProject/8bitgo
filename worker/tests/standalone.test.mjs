@@ -19,9 +19,9 @@ test('single-file bundle matches modular ROM responses and bytes',async()=>{
   }
 })
 test('standalone bundle completes the multipart round trip',async()=>{
-  const e=environment();const s=await(await standalone.fetch(req('/a?uploads','POST',{}, {},true),e)).json()
+  const e=environment();const s=await(await standalone.fetch(req('/a?uploads','POST',{size:4}, {},true),e)).json()
   const p=await(await standalone.fetch(req('/a?uploadId='+s.uploadId+'&partNumber=1','PUT','data',{'Content-Length':'4'},true),e)).json()
-  const r=await standalone.fetch(req('/a?uploadId='+s.uploadId,'POST',{parts:[p],marker:s.marker},{},true),e)
+  const r=await standalone.fetch(req('/a?uploadId='+s.uploadId,'POST',{parts:[p],marker:s.marker,size:4},{},true),e)
   assert.equal(r.status,200);assert.equal((await r.json()).markerRemoved,true);assert.equal(await(await standalone.fetch(req('/a'),e)).text(),'data')
 })
 test('standalone bundle supports the one-upload Sockdrive staging copy',async()=>{

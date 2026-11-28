@@ -910,7 +910,7 @@ async function uploadChd(job, config, path, outputSize) {
       headers: { 'Content-Type': 'application/json' },
       // job.id 跨任务重试保持不变；Worker 用它找回响应丢失时已经创建的同一会话。
       // 全局严格模式打开后，PSP / PS1 转换产物也必须在 R2 合并时原子发布清单。
-      body: JSON.stringify({ contentType: 'application/x-mame-chd', size: outputSize, name: job.target_key.split('/').pop(), requestId: job.id, integrityRequired: true }),
+      body: JSON.stringify({ contentType: 'application/x-mame-chd', size: outputSize, partSize: PART_BYTES, name: job.target_key.split('/').pop(), requestId: job.id, integrityRequired: true }),
     }),
     '创建 CHD 分片会话',
   )
@@ -946,7 +946,7 @@ async function uploadChd(job, config, path, outputSize) {
       const response = await retryFetch(
         () => workerRequest(config, job.target_key, {
           method: 'PUT',
-          query: `?uploadId=${encodeURIComponent(session.uploadId)}&partNumber=${partNumber}`,
+          query: `?uploadId=${encodeURIComponent(session.uploadId)}&partNumber=${partNumber}${session.partSizeEnforced === true ? `&marker=${encodeURIComponent(session.marker)}` : ''}`,
           headers: { 'Content-Type': 'application/octet-stream', 'Content-Length': String(length) },
           body: buffer,
           signal: controller.signal,

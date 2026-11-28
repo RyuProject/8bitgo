@@ -87,6 +87,8 @@ export interface PendingUpload {
   requestSignature?: string
   /** Worker 明确支持后，把分片号放请求头，所有分片共用一个 URL 以复用浏览器 CORS 预检缓存。 */
   partNumberInHeader?: boolean
+  /** 新版 Worker 按 marker 校验每片字节数；旧 Worker / 旧会话没有该能力时保持兼容。 */
+  partSizeEnforced?: boolean
   contentType?: string
   /** 只有浏览器已核对本地内容后才允许续传复用；无版本号按旧 v1 核验，清单路径使用 v2。 */
   parts: { partNumber: number; etag: string; contentHash?: string; contentHashVersion?: 1 | 2 }[]
@@ -749,7 +751,7 @@ function resumableFor(key: string, file: Blob, ident: { fileName: string; lastMo
   if (found.parts.some((p) => !p || typeof p !== 'object' || !p.etag || !Number.isInteger(p.partNumber) || p.partNumber < 1 || p.partNumber > total)) return null
   if (new Set(found.parts.map((p) => p.partNumber)).size !== found.parts.length) return null
   // 本地样本指纹只负责找回会话；远端已完成片必须再按完整分片摘要逐片核验后才能复用。
-  return { ...found, partNumberInHeader: found.partNumberInHeader === true }
+  return { ...found, partNumberInHeader: found.partNumberInHeader === true, partSizeEnforced: found.partSizeEnforced === true }
 }
 
 /** 文件摘要本身不可中止，但等待者必须能在用户取消或上传失败时立即退出。 */
@@ -931,14 +933,14 @@ async function createUpload(ctx: Ctx, key: string, file: Blob, ident: { fileName
   const data = await withRetry(
     async () => {
       try {
-        return await askJson<{ uploadId: string; marker: string; requestSignature?: string; partNumberInHeader?: boolean }>(
+        return await askJson<{ uploadId: string; marker: string; requestSignature?: string; partNumberInHeader?: boolean; partSizeEnforced?: boolean }>(
           ctx,
           `${ctx.api}/${encodeKey(key)}?uploads`,
           {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             // contentType 只有开始时能设，complete() 不收 —— 漏了封面图会变成提示下载
-            body: JSON.stringify({ contentType: file.type || guessUploadType(key), size: file.size, name: ident?.fileName ?? '', requestId, integrityRequired: isIntegrityKey(key) }),
+            body: JSON.stringify({ contentType: file.type || guessUploadType(key), size: file.size, partSize, name: ident?.fileName ?? '', requestId, integrityRequired: isIntegrityKey(key) }),
           },
           '开始分片上传',
           signal,
@@ -985,6 +987,7 @@ async function createUpload(ctx: Ctx, key: string, file: Blob, ident: { fileName
     requestSignature: data.requestSignature,
     // 老 Worker 没有能力标记，继续走查询参数，升级前后的客户端 / Worker 可以交错部署。
     partNumberInHeader: data.partNumberInHeader === true,
+    partSizeEnforced: data.partSizeEnforced === true,
     contentType: file.type || guessUploadType(key),
     parts: [],
     updatedAt: Date.now(),
@@ -1014,8 +1017,10 @@ function putPart(
   onTransferActivity?: (active: boolean) => void,
   signal?: AbortSignal,
 ): Promise<string> {
-  const query = `?uploadId=${encodeURIComponent(state.uploadId)}`
-  const url = `${ctx.api}/${encodeKey(state.key)}${query}${partNumberInHeader ? '' : `&partNumber=${partNumber}`}`
+  const query = new URLSearchParams({ uploadId: state.uploadId })
+  if (state.partSizeEnforced && state.marker) query.set('marker', state.marker)
+  if (!partNumberInHeader) query.set('partNumber', String(partNumber))
+  const url = `${ctx.api}/${encodeKey(state.key)}?${query.toString()}`
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
       reject(new MultipartUploadAborted())

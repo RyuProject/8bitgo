@@ -69,6 +69,8 @@ HTML5_ALLOWED_ORIGINS = "https://8bitgo.com,https://*.8bitgo.com"
 
 # 以下上限单位为 MiB，只约束单次 PUT；不能绕过平台入口大小上限。
 MAX_UPLOAD_MB = "512"
+# 分片总量独立约束；默认 80 GiB = 当前 8 MiB × R2 10,000 片上限，不能沿用单次 PUT 的 512 MiB。
+MAX_MULTIPART_UPLOAD_MB = "81920"
 # 缓存分两档，判据是**请求 URL 有没有版本戳**（完整理由见 src/index.js 顶部注释）：
 #   不带版本戳 —— 封面 / 视频 / logo：后台替换时复用同一个 key，长 TTL 会让玩家
 #                 长期看到旧图 → 短缓存 + 重验证

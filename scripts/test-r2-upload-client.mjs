@@ -1030,9 +1030,15 @@ console.log('✅ 残留列表翻完所有页；清理失败会报错')
   const file = new File([new Uint8Array(24 * 1024 * 1024 + 1)], 'stable-url.iso', { lastModified: 321 })
   const partUrls = []
   const partNumbers = []
+  const partMarkers = []
   globalThis.fetch = async (url, init) => {
     const target = String(url)
-    if (target.endsWith('?uploads')) return Response.json({ uploadId: 'up-header', marker: '_uploads/header.marker', partNumberInHeader: true })
+    if (target.endsWith('?uploads')) {
+      const createBody = JSON.parse(init.body)
+      assert.equal(createBody.size, file.size)
+      assert.equal(createBody.partSize, PART_SIZE)
+      return Response.json({ uploadId: 'up-header', marker: '_uploads/header.marker', partNumberInHeader: true, partSizeEnforced: true })
+    }
     if (target.includes('uploadId=up-header') && init?.method === 'POST') {
       const parts = JSON.parse(init.body).parts
       assert.deepEqual(parts.map(part => part.partNumber), [1, 2, 3, 4])
@@ -1043,13 +1049,15 @@ console.log('✅ 残留列表翻完所有页；清理失败会报错')
   xhrResponse = (xhr) => {
     partUrls.push(new URL(xhr.url).href)
     partNumbers.push(xhr.headers['x-8bg-part-number'])
+    partMarkers.push(new URL(xhr.url).searchParams.get('marker'))
     return { status: 200, body: JSON.stringify({ etag: `header-${xhr.headers['x-8bg-part-number']}` }) }
   }
   assert.equal((await uploadRomMultipart(file, 'roms/ps2/stable-url.iso')).size, file.size)
   assert.equal(new Set(partUrls).size, 1, '所有分片共用 uploadId URL，不再把 partNumber 放入 query')
   assert.deepEqual(partNumbers.sort(), ['1', '2', '3', '4'])
+  assert.deepEqual(partMarkers, Array(4).fill('_uploads/header.marker'), 'Worker 启用计划校验时每片都带同一会话 marker')
 }
-console.log('✅ 新 Worker 能力协商后，分片 URL 固定且 partNumber 请求头逐片递增')
+console.log('✅ 新 Worker 协商计划校验后，分片 URL 固定且每片携带 marker 与 partNumber 请求头')
 
 // 大文件账本按最多四个已完成分片批量落盘，合并前仍完整保存所有 ETag。
 {

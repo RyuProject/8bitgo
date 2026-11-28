@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import worker from '../src/index.js'
 import { environment, req, count, streamChunks, bytes } from './fixtures.mjs'
 async function create(e, key='roms/a', body={}) {
-  const r=await worker.fetch(req('/'+key+'?uploads','POST',body,{},true),e)
+  const r=await worker.fetch(req('/'+key+'?uploads','POST',{size:3,...body},{},true),e)
   assert.equal(r.status,200);return r.json()
 }
 async function part(e, session, data='abc') {
@@ -14,14 +14,52 @@ test('multipart complete preserves bytes, metadata and original success fields',
   const e=environment();const s=await create(e,'covers/a.webp',{contentType:'image/webp',contentEncoding:'br',size:3,name:'封面.webp'});assert(s.marker.startsWith('_uploads/v2-'))
   assert.equal(s.partNumberInHeader,true,'新会话声明稳定 URL 分片协议能力')
   const p=await part(e,s)
-  const r=await worker.fetch(req('/'+s.key+'?uploadId='+s.uploadId,'POST',{parts:[p],marker:s.marker},{},true),e)
+  const r=await worker.fetch(req('/'+s.key+'?uploadId='+s.uploadId,'POST',{parts:[p],marker:s.marker,size:3},{},true),e)
   assert.equal(r.status,200);const j=await r.json();assert(j.ok);assert(j.markerRemoved);assert.equal(j.size,3)
   assert.equal(new TextDecoder().decode(e.COVERS.objects.get(s.key).data),'abc');assert(!e.COVERS.objects.has(s.marker));assert.equal(e.COVERS.objects.get(s.key).httpMetadata.contentType,'image/webp')
   assert.equal(e.COVERS.objects.get(s.key).httpMetadata.contentEncoding,'br')
 })
 test('multipart rejects unsupported content encoding before creating a session',async()=>{
-  const e=environment();const r=await worker.fetch(req('/roms/a?uploads','POST',{contentEncoding:'deflate'}, {},true),e)
+  const e=environment();const r=await worker.fetch(req('/roms/a?uploads','POST',{contentEncoding:'deflate',size:3}, {},true),e)
   assert.equal(r.status,400);assert.equal(count(e.ROMS,'createMultipartUpload'),0)
+})
+test('multipart create requires a size within the configured application limit',async()=>{
+  const e=environment();e.MAX_MULTIPART_UPLOAD_MB='1'
+  for(const body of [{},{size:0},{size:1.5},{size:1024*1024+1}]){
+    const r=await worker.fetch(req('/roms/a?uploads','POST',body,{},true),e)
+    assert([400,413].includes(r.status),`reject ${JSON.stringify(body)}`)
+  }
+  assert.equal(count(e.ROMS,'createMultipartUpload'),0)
+})
+test('multipart total limit is independent from the per-request PUT limit',async()=>{
+  const e=environment();e.MAX_UPLOAD_MB='1'
+  const r=await worker.fetch(req('/roms/a?uploads','POST',{size:2*1024*1024,partSize:8*1024*1024},{},true),e)
+  assert.equal(r.status,200,'合法的大文件分片上传不继承单次 PUT 的 1 MiB 上限')
+})
+test('planned multipart sessions enforce each part length before R2 accepts it',async()=>{
+  const e=environment();const partSize=5*1024*1024;const size=partSize+1024*1024
+  const s=await create(e,'roms/planned.bin',{size,partSize})
+  assert.equal(s.partSizeEnforced,true)
+  const wrong=await worker.fetch(req(`/roms/planned.bin?uploadId=${s.uploadId}&partNumber=1&marker=${encodeURIComponent(s.marker)}`,
+    'PUT',new Uint8Array(1),{'Content-Length':String(partSize-1)},true),e)
+  assert.equal(wrong.status,400);assert.equal(count(e.ROMS,'uploadPart'),0)
+  const first=await worker.fetch(req(`/roms/planned.bin?uploadId=${s.uploadId}&partNumber=1&marker=${encodeURIComponent(s.marker)}`,
+    'PUT',new Uint8Array(partSize),{},true),e)
+  assert.equal(first.status,200)
+  const second=await worker.fetch(req(`/roms/planned.bin?uploadId=${s.uploadId}&partNumber=2&marker=${encodeURIComponent(s.marker)}`,
+    'PUT',new Uint8Array(1024*1024),{},true),e)
+  assert.equal(second.status,200)
+  const parts=[await first.json(),await second.json()]
+  const complete=await worker.fetch(req(`/roms/planned.bin?uploadId=${s.uploadId}`,'POST',
+    {parts,marker:s.marker,size},{},true),e)
+  assert.equal(complete.status,200);assert.equal((await complete.json()).size,size)
+})
+test('multipart completion rechecks the current total-size limit before consuming R2 parts',async()=>{
+  const e=environment();const s=await create(e,'roms/limit.bin',{size:2*1024*1024})
+  e.MAX_MULTIPART_UPLOAD_MB='1'
+  const r=await worker.fetch(req(`/roms/limit.bin?uploadId=${s.uploadId}`,'POST',
+    {parts:[{partNumber:1,etag:'unused'}],marker:s.marker,size:2*1024*1024},{},true),e)
+  assert.equal(r.status,413);assert.equal(count(e.ROMS,'complete'),0)
 })
 test('transient createMultipartUpload failures return an explicitly retryable storage 503',async()=>{
   const e=environment();e.ROMS.fail.createMultipartUpload=Error('temporary R2 outage')
@@ -43,7 +81,7 @@ test('part number header keeps the per-part URL stable and completes the upload'
   assert.match(uploaded.headers.get('Access-Control-Expose-Headers') || '', /Server-Timing/i)
   const partResult=await uploaded.json()
   assert.equal(partResult.partNumberInHeader,true,'成功分片也声明 Worker 当前支持稳定 URL 请求头协议')
-  const result=await (await worker.fetch(req('/roms/a?uploadId='+s.uploadId,'POST',{parts:[partResult],marker:s.marker},{},true),e)).json()
+  const result=await (await worker.fetch(req('/roms/a?uploadId='+s.uploadId,'POST',{parts:[partResult],marker:s.marker,size:3},{},true),e)).json()
   assert.equal(result.ok,true);assert.equal(result.size,3)
   assert.equal(new URL(r.url).search,'?uploadId='+s.uploadId)
 })
@@ -91,7 +129,7 @@ test('explicit NoSuchUpload is fatal 409',async()=>{
 })
 test('transient complete failures preserve multipart session and marker',async()=>{
   const e=environment();const s=await create(e);const p=await part(e,s);e.ROMS.fail.complete=Error('temporary')
-  const r=await worker.fetch(req('/roms/a?uploadId='+s.uploadId,'POST',{parts:[p],marker:s.marker},{},true),e)
+  const r=await worker.fetch(req('/roms/a?uploadId='+s.uploadId,'POST',{parts:[p],marker:s.marker,size:3},{},true),e)
   assert.equal(r.status,503);assert.equal((await r.json()).fatal,false);assert(e.ROMS.objects.has(s.marker));assert(e.ROMS.uploads.has(s.uploadId))
 })
 test('abort failure retains marker and reports failure instead of success',async()=>{
@@ -106,34 +144,34 @@ test('explicit nonexistent upload abort still cleans matching marker',async()=>{
 })
 test('supplied unrelated marker cannot delete another upload ledger',async()=>{
   const e=environment();const a=await create(e,'a'),b=await create(e,'b');const p=await part(e,a)
-  const r=await worker.fetch(req('/a?uploadId='+a.uploadId,'POST',{parts:[p],marker:b.marker},{},true),e)
-  assert.equal(r.status,200);assert(e.ROMS.objects.has(b.marker));assert(!e.ROMS.objects.has(a.marker))
+  const r=await worker.fetch(req('/a?uploadId='+a.uploadId,'POST',{parts:[p],marker:b.marker,size:3},{},true),e)
+  assert.equal(r.status,409);assert(e.ROMS.objects.has(b.marker));assert(e.ROMS.objects.has(a.marker));assert(e.ROMS.uploads.has(a.uploadId))
 })
 test('legacy random markers are verified, and missing client marker scans beyond first page',async()=>{
   const e=environment(false,2);const s=await create(e);const m=e.ROMS.objects.get(s.marker);e.ROMS.objects.delete(s.marker)
   for(let i=0;i<5;i++)e.ROMS.seed('_uploads/a'+i+'.marker','',{customMetadata:{key:'other',uploadId:'other'}})
   e.ROMS.seed('_uploads/zzzz.marker','',{customMetadata:m.customMetadata});const p=await part(e,s)
-  const r=await worker.fetch(req('/roms/a?uploadId='+s.uploadId,'POST',{parts:[p]},{},true),e)
+  const r=await worker.fetch(req('/roms/a?uploadId='+s.uploadId,'POST',{parts:[p],size:3},{},true),e)
   assert.equal(r.status,200);assert.equal((await r.json()).markerRemoved,true);assert(!e.ROMS.objects.has('_uploads/zzzz.marker'));assert.equal(count(e.ROMS,'list'),3)
 })
 test('v2 marker cleanup uses point lookup, not bucket scans',async()=>{
   const e=environment();const s=await create(e);const p=await part(e,s)
-  const r=await worker.fetch(req('/roms/a?uploadId='+s.uploadId,'POST',{parts:[p]},{},true),e)
+  const r=await worker.fetch(req('/roms/a?uploadId='+s.uploadId,'POST',{parts:[p],size:3},{},true),e)
   assert.equal((await r.json()).markerRemoved,true);assert.equal(count(e.ROMS,'list'),0);assert.equal(count(e.COVERS,'list'),0)
 })
 test('legacy scan budget exhaustion returns markerRemoved=false, never false success',async()=>{
   const e=environment(false,1);const s=await create(e);const m=e.ROMS.objects.get(s.marker);e.ROMS.objects.delete(s.marker)
   for(let i=0;i<30;i++)e.ROMS.seed('_uploads/a'+i,'',{customMetadata:{key:'other',uploadId:'other'}})
   e.ROMS.seed('_uploads/zzzz','',{customMetadata:m.customMetadata});const p=await part(e,s)
-  const r=await worker.fetch(req('/roms/a?uploadId='+s.uploadId,'POST',{parts:[p]},{},true),e)
+  const r=await worker.fetch(req('/roms/a?uploadId='+s.uploadId,'POST',{parts:[p],size:3},{},true),e)
   const j=await r.json();assert.equal(j.ok,true);assert.equal(j.markerRemoved,false);assert(e.ROMS.objects.has('_uploads/zzzz'))
 })
 test('marker write failure aborts newly created session',async()=>{
-  const e=environment();e.ROMS.fail.put=Error('temporary');const r=await worker.fetch(req('/a?uploads','POST',{}, {},true),e)
+  const e=environment();e.ROMS.fail.put=Error('temporary');const r=await worker.fetch(req('/a?uploads','POST',{size:3}, {},true),e)
   assert.equal(r.status,503);assert.equal((await r.clone().json()).code,'multipart_marker_write_failed');assert.equal(e.ROMS.uploads.size,0);assert.equal(count(e.ROMS,'abort'),1)
 })
 test('marker write AND abort failure returns recoverable upload identity',async()=>{
-  const e=environment();e.ROMS.fail.put=Error('temporary');e.ROMS.fail.abort=Error('temporary');const r=await worker.fetch(req('/a?uploads','POST',{}, {},true),e)
+  const e=environment();e.ROMS.fail.put=Error('temporary');e.ROMS.fail.abort=Error('temporary');const r=await worker.fetch(req('/a?uploads','POST',{size:3}, {},true),e)
   const j=await r.json();assert.equal(r.status,503);assert.equal(j.code,'multipart_marker_write_failed');assert(j.cleanupRequired);assert(j.uploadId);assert(j.marker);assert(e.ROMS.uploads.has(j.uploadId))
 })
 test('multipart listing advances independent cursors in both buckets',async()=>{
@@ -154,7 +192,7 @@ test('invalid parts rejected without completing R2',async()=>{
   }assert.equal(count(e.ROMS,'complete'),0)
 })
 test('JSON request size is capped before multipart session creation',async()=>{
-  const e=environment();const r=await worker.fetch(req('/a?uploads','POST',{name:'x'.repeat(20000)},{},true),e)
+  const e=environment();const r=await worker.fetch(req('/a?uploads','POST',{size:1,name:'x'.repeat(20000)},{},true),e)
   assert.equal(r.status,413);assert.equal(count(e.ROMS,'createMultipartUpload'),0)
 })
 
@@ -166,7 +204,7 @@ test('long UTF-8 key and filename remain supported with a long upload identifier
     e.ROMS.uploads.set(id,{key:k,options,parts:new Map()})
     return e.ROMS.resumeMultipartUpload(k,id)
   }
-  const r=await worker.fetch(req('/'+key+'?uploads','POST',{name:'中'.repeat(200)},{},true),e)
+  const r=await worker.fetch(req('/'+key+'?uploads','POST',{size:1,name:'中'.repeat(200)},{},true),e)
   assert.equal(r.status,200)
   const result=await r.json()
   assert.equal(result.uploadId,id)
