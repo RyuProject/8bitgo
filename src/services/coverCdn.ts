@@ -30,12 +30,16 @@ const STORAGE_KEY = '8bitgo.cover-cdn.v1'
 const CACHE_TTL_MS = 6 * 60 * 60 * 1000
 const RETRY_COOLDOWN_MS = 60 * 1000
 const PROBE_TIMEOUT_MS = 2500
+const TRANSFORM_FAILURE_THRESHOLD = 3
+const TRANSFORM_FAILURE_WINDOW_MS = 15_000
 
 const subscribers = new Set<() => void>()
 let selection: StoredChoice | null = null
 let inFlightSignature = ''
 let lastAttempt: { signature: string; at: number } | null = null
 let notifyQueued = false
+let transformsDisabled = false
+let recentTransformFailures: { source: string; at: number }[] = []
 
 function signatureFor(candidates: string[]): string {
   return [...new Set(candidates)].sort().join('|')
@@ -110,6 +114,39 @@ export function reportCoverCdnFailure(url: string, candidates: string[]): void {
   failedBases.add(base)
   recentFailures.delete(base)
   if (candidates.some((candidate) => !failedBases.has(candidate))) notifySubscribers()
+}
+
+/** 变换图连续失败时整页回退源图，避免额度耗尽后每张卡都再多等一次失败请求。 */
+export function reportCoverTransformFailure(url: string, candidates: string[]): boolean {
+  const marker = '/cdn-cgi/image/'
+  const markerAt = url.indexOf(marker)
+  if (markerAt < 0) return false
+
+  const base = candidates.find((candidate) => url.startsWith(`${candidate}${marker}`))
+  if (!base || transformsDisabled) return true
+
+  // 忽略宽度、质量、格式选项，只按原图去重；同一封面的多个 srcset 档不能误算成多张故障图。
+  const transformedPath = url.slice(markerAt + marker.length)
+  const sourceSeparator = transformedPath.indexOf('/')
+  if (sourceSeparator < 0) return true
+  const source = transformedPath.slice(sourceSeparator + 1)
+  const now = Date.now()
+  const failures = recentTransformFailures.filter((failure) => now - failure.at < TRANSFORM_FAILURE_WINDOW_MS)
+  if (!failures.some((failure) => failure.source === source)) failures.push({ source, at: now })
+  recentTransformFailures = failures
+
+  if (failures.length >= TRANSFORM_FAILURE_THRESHOLD) {
+    transformsDisabled = true
+    recentTransformFailures = []
+    console.warn('[cover-cdn] 多张封面变换连续失败，本页后续封面改用源图')
+    notifySubscribers()
+  }
+  return true
+}
+
+/** 只在当前页面会话内熔断；刷新后可重新探测，避免把临时边缘故障永久记住。 */
+export function coverTransformationsAllowed(): boolean {
+  return !transformsDisabled
 }
 
 export function subscribeCoverCdn(listener: () => void): () => void {

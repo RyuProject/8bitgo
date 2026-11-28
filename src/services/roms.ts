@@ -28,7 +28,7 @@ import { rankRomRoutes, recordRomRouteFailure, recordRomRouteSuccess, romRouteOr
 import { diagLog } from './startupDiagnostics'
 import { importWithRetry, lazyChunkFile } from './moduleLinkRecovery'
 import { coverCdnHint, type CoverCdnHint } from './cnHost'
-import { reportCoverCdnFailure, selectedCoverCdn, startCoverCdnProbe, subscribeCoverCdn } from './coverCdn'
+import { coverTransformationsAllowed, reportCoverCdnFailure, reportCoverTransformFailure, selectedCoverCdn, startCoverCdnProbe, subscribeCoverCdn } from './coverCdn'
 import { trackUploadActivity } from './uploadActivity'
 import type { UploadActivityOptions } from './uploadActivity'
 import { createRequestTimeout, withRequestTimeout } from './requestTimeout'
@@ -166,7 +166,7 @@ export function coverCdnProbeConfig() {
     preferred: (hint === 'cn' ? cn || primary : primary || cn) || getRomBase(),
     decided: hint !== '',
     cnBase: cn,
-    transformEnabled: import.meta.env.VITE_COVER_TRANSFORM === '1',
+    transformEnabled: import.meta.env.VITE_COVER_TRANSFORM === '1' && coverTransformationsAllowed(),
   }
 }
 
@@ -184,7 +184,9 @@ export function subscribeCoverCdnSelection(listener: () => void): () => void {
 
 /** 封面加载失败时上报；同一域名短时间内多张图失败会切到另一个封面域 */
 export function reportCoverLoadFailure(url: string): void {
-  reportCoverCdnFailure(url, coverCdnProbeConfig().candidates)
+  const candidates = coverCdnProbeConfig().candidates
+  if (reportCoverTransformFailure(url, candidates)) return
+  reportCoverCdnFailure(url, candidates)
 }
 
 /**
@@ -452,7 +454,7 @@ function transformedCoverUrl(
 ): string {
   const prefix = `${base}/covers/`
   // Cloudflare Image Resizing 当前会对 AVIF 源图返回 415；跳过这条必失败的请求，直接用已压缩的源图。
-  if (!base || !/^https:\/\//i.test(base) || !src.startsWith(prefix) || /\.avif(?:[?#]|$)/i.test(src)) return ''
+  if (!coverTransformationsAllowed() || !base || !/^https:\/\//i.test(base) || !src.startsWith(prefix) || /\.avif(?:[?#]|$)/i.test(src)) return ''
   const path = src.slice(base.length + 1)
   const boundedWidth = Math.min(MAX_COVER_WIDTH, Math.max(1, Math.ceil(width)))
   // scale-down 保证较小的源图保持原尺寸；优先首图可单独调质量以减少 LCP 传输。

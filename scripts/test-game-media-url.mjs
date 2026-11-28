@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { cnPreviewVideoUrl, coverImageUrl, coverPosterWidth, coverQualityForSizes, coverSrcSet, gameMediaUrl } from '../src/services/roms.ts'
+import { coverTransformationsAllowed, reportCoverTransformFailure } from '../src/services/coverCdn.ts'
 import { isCnHost, isCnRequest } from '../shared/cn-host.js'
 
 // 测试运行时没有 Vite 注入的对象存储根地址；站内路径仍足以钉住“不误走代理”。
@@ -125,5 +126,14 @@ assert.equal(cnPreviewVideoUrl('videos/kof.mp4', '', mirror), '')
 assert.equal(cnPreviewVideoUrl('videos/kof.mp4', 'cn', ''), '')
 assert.equal(cnPreviewVideoUrl('/videos/kof.mp4', 'cn', mirror), '')
 assert.equal(cnPreviewVideoUrl('https://x.test/clip.mp4', 'cn', mirror), '')
+
+// 共享变换额度拒绝新尺寸后，同一页面剩余封面直接用 300px 源图，不重复撞失败变体。
+const coverBase = 'https://image.8bitgo.com'
+const transformed = (name) => `${coverBase}/cdn-cgi/image/width=240,quality=60,format=auto,fit=scale-down/covers/${name}.webp`
+assert.equal(coverTransformationsAllowed(), true)
+for (const name of ['quota-a', 'quota-b', 'quota-c']) reportCoverTransformFailure(transformed(name), [coverBase])
+assert.equal(coverTransformationsAllowed(), false)
+assert.equal(coverSrcSet(`${coverBase}/covers/quota-d.webp`, coverBase), '', '熔断后不再为后续图片生成变换候选')
+assert.equal(coverImageUrl(`${coverBase}/covers/quota-d.webp`, 240, coverBase), `${coverBase}/covers/quota-d.webp`, '熔断后单图地址也回到源图')
 
 console.log('game media URL tests passed')

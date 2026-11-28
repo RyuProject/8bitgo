@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { coverCdnProbeUrl, reportCoverCdnFailure, selectedCoverCdn, startCoverCdnProbe, subscribeCoverCdn } from '../src/services/coverCdn.ts'
+import { coverCdnProbeUrl, coverTransformationsAllowed, reportCoverCdnFailure, reportCoverTransformFailure, selectedCoverCdn, startCoverCdnProbe, subscribeCoverCdn } from '../src/services/coverCdn.ts'
 import { ASSETS_ORIGIN_QUERY, coverCdnHint, stripCoverCdnQuery, stripQueryParam } from '../shared/cover-cdn-hint.js'
 import { readFileSync } from 'node:fs'
 
@@ -72,6 +72,19 @@ assert.equal(changes, 2, '切换时通知封面重算')
 // 两边都坏：不再来回切
 for (const k of ['a', 'b', 'c']) reportCoverCdnFailure(`${main}/covers/${k}.webp`, candidates)
 assert.equal(selectedCoverCdn(candidates, main), cn, '两边都坏时留在原测速结果')
+
+// 三张不同源图在短窗口内的变换失败代表共享额度或服务故障，不再让整页重复请求失败变体。
+assert.equal(coverTransformationsAllowed(), true, '变换失败前仍允许其它封面使用缩放图')
+assert.equal(reportCoverTransformFailure(`${main}/cdn-cgi/image/width=96,quality=75,format=auto,fit=scale-down/covers/a.webp`, candidates), true)
+assert.equal(reportCoverTransformFailure(`${main}/cdn-cgi/image/width=240,quality=75,format=auto,fit=scale-down/covers/a.webp`, candidates), true)
+assert.equal(coverTransformationsAllowed(), true, '同一源图的不同 srcset 档只能计为一次失败')
+reportCoverTransformFailure(`${cn}/cdn-cgi/image/width=160,quality=75,format=webp,fit=scale-down/covers/b.webp`, candidates)
+assert.equal(coverTransformationsAllowed(), true, '两张不同源图失败时先保留其它 CDN 变换')
+reportCoverTransformFailure(`${cn}/cdn-cgi/image/width=240,quality=75,format=webp,fit=scale-down/covers/c.webp`, candidates)
+assert.equal(coverTransformationsAllowed(), false, '跨 CDN 的三张不同源图失败会熔断当前页面的所有变换')
+reportCoverTransformFailure(`${main}/cdn-cgi/image/width=320,quality=75,format=auto,fit=scale-down/covers/d.webp`, candidates)
+await Promise.resolve()
+assert.equal(changes, 3, '变换熔断后通知已挂载的卡片切换为源图')
 
 // 边缘提示
 assert.equal(coverCdnHint({ cnSite: true, country: 'US' }), 'cn')
