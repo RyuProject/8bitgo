@@ -34,7 +34,6 @@ import { observeFrameDocs } from './frameDocs'
 import { installScrollGuard } from './scrollGuard'
 import { shouldCaptureMouse } from './mouseCapture'
 import { biosSetUrlSync, platformBiosUrlSync } from '@/services/platformBios'
-import { EmulatorTools } from './EmulatorTools'
 import { downloadBlob } from './recorder'
 import { PadDiagram } from './PadDiagram'
 import { isMahjongPanelGame } from './mahjongPanel'
@@ -94,8 +93,6 @@ import { isStreamingDiscPlatform } from '../../shared/streaming-disc-platforms.j
 import { loadMountOf } from './runtimes'
 import { cx } from '@/lib/format'
 import { Button, buttonClasses } from '@/components/ui/Button'
-import { JsnesNetplayPanel } from './JsnesNetplayPanel'
-import { GbaLinkNetplayPanel } from './GbaLinkNetplayPanel'
 import { useShell } from '@/components/layout/ShellContext'
 import { useT, fmt } from '@/services/i18n'
 import { platformLabel } from '@/services/i18nData'
@@ -118,7 +115,6 @@ import { recordRecent } from '@/services/auth'
 import { openAuthModal } from '@/services/authModal'
 import { onMatchRequest } from '@/services/matchRequest'
 import { onIpxHostRequest } from '@/services/ipxRequest'
-import { IpxPanel } from './IpxPanel'
 import {
   claimRoom,
   downloadState,
@@ -180,6 +176,43 @@ const LazyMahjongPad = lazy(() => importWithRetry(loadMahjongPad, mahjongPadChun
     throw error
   })
   .then(({ MahjongPad }) => ({ default: MahjongPad })))
+
+/** 游戏启动后才用到的工具栏及联机面板独立成块，避免详情页首屏先下载整套交互代码。 */
+const loadEmulatorTools = () => import('./EmulatorTools')
+const emulatorToolsChunk = lazyChunkFile(loadEmulatorTools)
+const LazyEmulatorTools = lazy(() => importWithRetry(loadEmulatorTools, emulatorToolsChunk, import.meta.url)
+  .catch((error: unknown) => {
+    tagLazyFailure(error, emulatorToolsChunk, 'EmulatorTools')
+    throw error
+  })
+  .then(({ EmulatorTools }) => ({ default: EmulatorTools })))
+
+const loadJsnesNetplayPanel = () => import('./JsnesNetplayPanel')
+const jsnesNetplayPanelChunk = lazyChunkFile(loadJsnesNetplayPanel)
+const LazyJsnesNetplayPanel = lazy(() => importWithRetry(loadJsnesNetplayPanel, jsnesNetplayPanelChunk, import.meta.url)
+  .catch((error: unknown) => {
+    tagLazyFailure(error, jsnesNetplayPanelChunk, 'JsnesNetplayPanel')
+    throw error
+  })
+  .then(({ JsnesNetplayPanel }) => ({ default: JsnesNetplayPanel })))
+
+const loadGbaLinkNetplayPanel = () => import('./GbaLinkNetplayPanel')
+const gbaLinkNetplayPanelChunk = lazyChunkFile(loadGbaLinkNetplayPanel)
+const LazyGbaLinkNetplayPanel = lazy(() => importWithRetry(loadGbaLinkNetplayPanel, gbaLinkNetplayPanelChunk, import.meta.url)
+  .catch((error: unknown) => {
+    tagLazyFailure(error, gbaLinkNetplayPanelChunk, 'GbaLinkNetplayPanel')
+    throw error
+  })
+  .then(({ GbaLinkNetplayPanel }) => ({ default: GbaLinkNetplayPanel })))
+
+const loadIpxPanel = () => import('./IpxPanel')
+const ipxPanelChunk = lazyChunkFile(loadIpxPanel)
+const LazyIpxPanel = lazy(() => importWithRetry(loadIpxPanel, ipxPanelChunk, import.meta.url)
+  .catch((error: unknown) => {
+    tagLazyFailure(error, ipxPanelChunk, 'IpxPanel')
+    throw error
+  })
+  .then(({ IpxPanel }) => ({ default: IpxPanel })))
 
 /**
  * 大到值得在加载界面上专门说一句「本局需下载 XXX」的门槛。
@@ -1245,6 +1278,14 @@ export function EmulatorPlayer({
       // 预载失败不阻断游戏启动；实际显示手柄时懒加载器会再请求一次。
     })
   }, [touchDevice, caps])
+
+  useEffect(() => {
+    // 工具栏首屏不需要；等玩家开始游戏后与 ROM / 核心并行预热，避免工具栏晚于首帧出现。
+    if (status !== 'loading') return
+    void loadEmulatorTools().catch(() => {
+      // 预热失败不阻断开局；首次渲染仍会通过懒加载重试并报告具体 chunk。
+    })
+  }, [status])
   /**
    * 窄屏（手机竖屏那一档）。布局要用它决定虚拟手柄摆哪儿，所以必须**订阅**而不是只算一次 ——
    * 玩家横过屏幕、或者在平板上分屏，这个值会变，手柄得跟着从「画面下面一条」换成「浮层」。
@@ -6111,27 +6152,29 @@ export function EmulatorPlayer({
         </div>
 
         {status === 'running' && (
-          <EmulatorTools
-            handle={handle}
-            caps={caps}
-            gameName={gameName}
-            gameSlug={saveSlug}
-            catalogSlug={session?.platform === 'nes' && typeof session.game === 'string' ? gameSlugRef.current : undefined}
-            runtimeId={session?.runtime.id ?? activeRuntime?.id}
-            nesRamTrace={Boolean(
-              typeof window !== 'undefined' &&
-              new URLSearchParams(window.location.search).get('nesRamTrace') === '1' &&
-              session?.platform === 'nes' &&
-              session.runtime.id === 'emulatorjs'
-            )}
-            dosSaveHint={dosSaveHint}
-            screenLayout={screenLayout}
-            saveRequest={saveRequest}
-            // 快捷键要能在游戏开着时按 —— 得从这一块里找到模拟器的 iframe。见 hotkeyBridge.ts
-            stageRef={hostRef}
-            // DOS 读档 = 原地重开这一局（见 restartSession）
-            onRestart={restartSession}
-          />
+          <Suspense fallback={null}>
+            <LazyEmulatorTools
+              handle={handle}
+              caps={caps}
+              gameName={gameName}
+              gameSlug={saveSlug}
+              catalogSlug={session?.platform === 'nes' && typeof session.game === 'string' ? gameSlugRef.current : undefined}
+              runtimeId={session?.runtime.id ?? activeRuntime?.id}
+              nesRamTrace={Boolean(
+                typeof window !== 'undefined' &&
+                new URLSearchParams(window.location.search).get('nesRamTrace') === '1' &&
+                session?.platform === 'nes' &&
+                session.runtime.id === 'emulatorjs'
+              )}
+              dosSaveHint={dosSaveHint}
+              screenLayout={screenLayout}
+              saveRequest={saveRequest}
+              // 快捷键要能在游戏开着时按 —— 得从这一块里找到模拟器的 iframe。见 hotkeyBridge.ts
+              stageRef={hostRef}
+              // DOS 读档 = 原地重开这一局（见 restartSession）
+              onRestart={restartSession}
+            />
+          </Suspense>
         )}
 
         {/*
@@ -6465,69 +6508,75 @@ export function EmulatorPlayer({
       />
     )}
     {jsnesNetplayOpen && handle?.openJsnesNetplay && (
-      <JsnesNetplayPanel
-        handle={handle}
-        gameSlug={gameSlug}
-        gameName={gameName}
-        initialRoomId={jsnesInviteCode}
-        autoHost={jsnesNetplayAutoHost}
-        onClose={() => {
-          setJsnesNetplayOpen(false)
-          setJsnesNetplayAutoHost(false)
-        }}
-      />
+      <Suspense fallback={null}>
+        <LazyJsnesNetplayPanel
+          handle={handle}
+          gameSlug={gameSlug}
+          gameName={gameName}
+          initialRoomId={jsnesInviteCode}
+          autoHost={jsnesNetplayAutoHost}
+          onClose={() => {
+            setJsnesNetplayOpen(false)
+            setJsnesNetplayAutoHost(false)
+          }}
+        />
+      </Suspense>
     )}
     {gbaLinkNetplayOpen && (
-      <GbaLinkNetplayPanel
-        handle={handle}
-        gameSlug={gameSlug}
-        gameName={gameName}
-        initialRoomId={gbaLinkInviteCode || gbaLinkPendingRoomId}
-        autoHost={gbaLinkNetplayAutoHost}
-        playerStatus={status}
-        onSwitchRuntime={(mode, roomId, bufferFrames) => {
-          const linkRuntime = resolveRuntime({ platform: 'gba', gbaLinkNetplay: true })
-          if (!linkRuntime || !session || session.platform !== 'gba') {
-            setError('当前游戏无法切换到 GBA 电缆联机核心')
+      <Suspense fallback={null}>
+        <LazyGbaLinkNetplayPanel
+          handle={handle}
+          gameSlug={gameSlug}
+          gameName={gameName}
+          initialRoomId={gbaLinkInviteCode || gbaLinkPendingRoomId}
+          autoHost={gbaLinkNetplayAutoHost}
+          playerStatus={status}
+          onSwitchRuntime={(mode, roomId, bufferFrames) => {
+            const linkRuntime = resolveRuntime({ platform: 'gba', gbaLinkNetplay: true })
+            if (!linkRuntime || !session || session.platform !== 'gba') {
+              setError('当前游戏无法切换到 GBA 电缆联机核心')
+              setGbaLinkNetplayOpen(false)
+              return
+            }
+            setGbaLinkPendingRoomId(mode === 'join' ? roomId : '')
+            setGbaLinkNetplayAutoHost(mode === 'host')
+            begin(session.game, session.platform, linkRuntime)
+            // 面板仍挂在当前播放器上，自己的网络延迟状态会随运行时替换保留。
+            void bufferFrames
+          }}
+          onClose={() => {
             setGbaLinkNetplayOpen(false)
-            return
-          }
-          setGbaLinkPendingRoomId(mode === 'join' ? roomId : '')
-          setGbaLinkNetplayAutoHost(mode === 'host')
-          begin(session.game, session.platform, linkRuntime)
-          // 面板仍挂在当前播放器上，自己的网络延迟状态会随运行时替换保留。
-          void bufferFrames
-        }}
-        onClose={() => {
-          setGbaLinkNetplayOpen(false)
-          setGbaLinkNetplayAutoHost(false)
-          setGbaLinkPendingRoomId('')
-          if (gbaLinkInviteCode) {
-            const url = new URL(window.location.href)
-            url.searchParams.delete('gbap2p')
-            window.history.replaceState(window.history.state, '', url)
-          }
-        }}
-      />
+            setGbaLinkNetplayAutoHost(false)
+            setGbaLinkPendingRoomId('')
+            if (gbaLinkInviteCode) {
+              const url = new URL(window.location.href)
+              url.searchParams.delete('gbap2p')
+              window.history.replaceState(window.history.state, '', url)
+            }
+          }}
+        />
+      </Suspense>
     )}
     {ipxPanelOpen && handle?.openIpxHost && handle.joinIpx && (
-      <IpxPanel
-        handle={handle}
-        gameSlug={gameSlug}
-        initialAddress={ignoreIpxInvite ? '' : ipxInviteCode}
-        autoHost={ipxAutoHost}
-        onClose={() => {
-          setIpxPanelOpen(false)
-          setIpxAutoHost(false)
-          setIgnoreIpxInvite(true)
-          // 退出后移除自动加入参数；否则刷新或再次打开面板会悄悄重新连回原房间。
-          if (ipxInviteCode) {
-            const url = new URL(window.location.href)
-            url.searchParams.delete('ipx')
-            window.history.replaceState(window.history.state, '', url)
-          }
-        }}
-      />
+      <Suspense fallback={null}>
+        <LazyIpxPanel
+          handle={handle}
+          gameSlug={gameSlug}
+          initialAddress={ignoreIpxInvite ? '' : ipxInviteCode}
+          autoHost={ipxAutoHost}
+          onClose={() => {
+            setIpxPanelOpen(false)
+            setIpxAutoHost(false)
+            setIgnoreIpxInvite(true)
+            // 退出后移除自动加入参数；否则刷新或再次打开面板会悄悄重新连回原房间。
+            if (ipxInviteCode) {
+              const url = new URL(window.location.href)
+              url.searchParams.delete('ipx')
+              window.history.replaceState(window.history.state, '', url)
+            }
+          }}
+        />
+      </Suspense>
     )}
     {/*
       观众端右栏的直播面板。portal 进详情页给的那个节点 —— 只搬 DOM 位置、不动组件树，
