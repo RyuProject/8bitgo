@@ -434,6 +434,14 @@ export function GameCover({
       ...(posterSrcSet ? { imageSrcSet: posterSrcSet, imageSizes: posterSizes } : {}),
     })
   }
+  if (!mediaDeferred && priority && !videoSrc && coverSrc && !sourceMedia) {
+    // 普通图片在 SSR 正文里才会被发现；React 把 preload 提到 head 后，可与 CSS / 脚本并行下载。
+    preload(imgSrc, {
+      as: 'image',
+      fetchPriority: 'high',
+      ...(srcSet ? { imageSrcSet: srcSet, imageSizes: coverSizes || (priority || eager ? '100vw' : 'auto, 100vw') } : {}),
+    })
+  }
 
   return (
     <div

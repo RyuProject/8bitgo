@@ -39,6 +39,8 @@ check('首屏优先封面同步解码以缩短 LCP 绘制等待，其余封面�
   const src = read('src/components/game/GameCover.tsx')
   const priorityDecoders = src.match(/decoding=\{priority \? 'sync' : 'async'\}/g) ?? []
   assert.equal(priorityDecoders.length, 2, '静态封面和视频 poster 都只对首屏优先图同步解码')
+  assert.match(src, /!mediaDeferred && priority && !videoSrc && coverSrc && !sourceMedia/, '普通优先封面在 SSR 时预载，避免图片发现延迟')
+  assert.match(src, /preload\(imgSrc, \{[\s\S]*imageSrcSet: srcSet, imageSizes: coverSizes/, '图片预载候选与实际 srcset / sizes 一致')
   assert.equal((src.match(/fetchPriority=\{priority \? 'high' : 'auto'\}/g) ?? []).length, 2,
     '只有调用方指定的首屏封面提升网络优先级')
 })
