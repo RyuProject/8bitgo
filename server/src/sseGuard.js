@@ -74,7 +74,12 @@ export const SSE_MAX_BUFFERED = num(process.env.SSE_MAX_BUFFERED, 256 * 1024)
  */
 export function sseWrite(res, chunk) {
   if (res.destroyed || res.writableEnded) return false
-  if (res.writableLength > SSE_MAX_BUFFERED) {
+  const frameBytes = typeof chunk === 'string'
+    ? Buffer.byteLength(chunk, 'utf8')
+    : Buffer.isBuffer(chunk) || chunk instanceof Uint8Array ? chunk.byteLength : Number.NaN
+  // 先计入下一帧：房间列表可能是单个大事件，只看旧积压会让慢客户端一次越过硬上限。
+  if (!Number.isFinite(res.writableLength) || !Number.isFinite(frameBytes) ||
+      res.writableLength + frameBytes > SSE_MAX_BUFFERED) {
     res.destroy()
     return false
   }

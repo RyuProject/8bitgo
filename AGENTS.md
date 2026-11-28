@@ -3527,6 +3527,7 @@ ROM 存储和其它站级入口全部是管理员权限。后台列表统一带 
   `/api/netplay/events` 两个精确路径设成 Bypass，并排在 Cache Everything **之后**（冲突设置最后
   一条匹配规则生效）；`audit-migration.mjs` 会把
   `cf-cache-status: HIT/MISS/EXPIRED/...` 判为部署失败。
+- `sseWrite()` 必须按 `writableLength + 下一帧 UTF-8 字节数` 检查积压，不能只在写前看旧队列；房间列表可能是一个大事件，慢客户端会在首帧就越过内存上限。回归：`cd server && npm run test:sse-guard`。
 - **来源闸门在 nginx，不在 ufw（2026-10-27 起）**：大陆入口 cn.8bitgo.com 走 EdgeOne，而 EdgeOne
   不再公布回源 IP 段，ufw 只好对 80/443 全开。`/etc/nginx/conf.d/edge-gate.conf`（模板
   `deploy/nginx/edge-gate.conf`）只放行 Cloudflare IP 段、带正确 `X-8bitgo-Edge` 回源密钥的 EdgeOne

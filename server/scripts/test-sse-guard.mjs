@@ -18,13 +18,34 @@ process.env.SSE_MAX_PER_IP = '3'
 process.env.SSE_MAX_TOTAL = '5'
 process.env.SSE_MAX_LIFETIME_MS = '600000'
 
-const { admitSse, isCrawlerUa, resetSseCounters, sseStats } = await import('../src/sseGuard.js')
+const { admitSse, isCrawlerUa, resetSseCounters, sseStats, SSE_MAX_BUFFERED, sseWrite } = await import('../src/sseGuard.js')
 const { isPrivateIp } = await import('../src/presence.js')
 
 let pass = 0
 let fail = 0
 const ok = (c, m) => {
   c ? (pass++, console.log('✅ ' + m)) : (fail++, console.log('❌ ' + m))
+}
+
+console.log('── SSE 背压必须包含下一帧 ──')
+const writable = (queued) => ({
+  writableLength: queued,
+  destroyed: false,
+  writableEnded: false,
+  chunks: [],
+  destroy() { this.destroyed = true },
+  write(chunk) { this.chunks.push(chunk); return false },
+})
+{
+  const exact = writable(SSE_MAX_BUFFERED - Buffer.byteLength('汉'))
+  ok(sseWrite(exact, '汉') && exact.chunks.length === 1,
+    '现有积压加 UTF-8 字节数恰好到上限时仍可写')
+  const overflow = writable(SSE_MAX_BUFFERED - 2)
+  ok(!sseWrite(overflow, Buffer.alloc(3)) && overflow.destroyed && overflow.chunks.length === 0,
+    '下一帧会越过积压上限时在写入前断开慢客户端')
+  const unknown = writable(Number.NaN)
+  ok(!sseWrite(unknown, 'event: ping\n\n') && unknown.destroyed,
+    '无法确认缓冲大小时失败关闭')
 }
 
 /**
