@@ -202,13 +202,15 @@ check('/terms 和 /privacy 已经不是「即将上线」占位页', () => {
   assert.ok(!read('src/pages/ComingSoonPage.tsx').includes("'/terms'"), 'ComingSoonPage 里还留着 /terms 的条目')
 })
 
-check('⚠️ 两个页面是静态 import —— lazy 会把 SSR 打挂', () => {
-  // AppRoutes.tsx 顶部那段注释：renderToString 是同步的，碰上没解析完的 lazy 直接抛。
-  // 前台页面一律静态 import。
+check('法律页只在客户端按路由加载，服务端仍同步渲染以保留 SSR', () => {
   const routes = read('src/AppRoutes.tsx')
+  const serverPages = read('src/routes/Pages.tsx')
+  const clientPages = read('src/routes/Pages.client.tsx')
   for (const name of ['TermsPage', 'PrivacyPage']) {
-    assert.match(routes, new RegExp(`^import \\{ ${name} \\} from '@/pages/${name}'$`, 'm'), `${name} 不是静态 import`)
-    assert.ok(!new RegExp(`lazyNamed[^\\n]*${name}`).test(routes), `${name} 用了 lazyNamed`)
+    assert.match(routes, new RegExp(`\\b${name}\\b`), `${name} 没注册路由`)
+    assert.match(serverPages, new RegExp(`export \\{ ${name} \\} from '@/pages/${name}'`), `${name} 没有供 SSR 同步导出`)
+    assert.match(clientPages, new RegExp(`${name} = lazyNamed\\(\\(\\) => import\\('@/pages/${name}'\\), '${name}'\\)`), `${name} 没有从客户端主包拆出`)
+    assert.ok(!new RegExp(`^import \\{ ${name} \\} from '@/pages/${name}'$`, 'm').test(routes), `${name} 仍从 AppRoutes 静态引入`)
   }
 })
 

@@ -10,14 +10,12 @@ import {
   DevelopersPage, GenresPage, PlatformsPage, GenrePage, PlatformPage, ComingSoonPage,
   NotFoundPage, BlogPage, PostPage, LoginPage, ProfilePage, AboutPage, SubmitGamePage, RomLanguagePage,
   EmbedPage, AppsPage, OAuthCallbackPage, OpenPlatformPage, OpenDevicePage,
-  OpenAuthorizePage, TvPage, SymbianPage, PokecatchSaveSyncPage,
+  OpenAuthorizePage, TvPage, SymbianPage, PokecatchSaveSyncPage, TermsPage, PrivacyPage,
 } from '@/routes/Pages'
-import { TermsPage } from '@/pages/TermsPage'
-import { PrivacyPage } from '@/pages/PrivacyPage'
 
 /**
  * 前台与后台按页面加载。前台使用同一路由声明，但 Pages.tsx 在服务端同步导出页面、
- * 客户端构建替换为 Pages.client.tsx 的懒组件；首页与法律页仍在主包中。
+ * 客户端构建替换为 Pages.client.tsx 的懒组件；首页保留在主包，法律页壳按路由加载。
  *
  * 后台不做 SSR（见 server/src/ssr.js），它原本的 lazyNamed 路由继续保持原样。
  */
