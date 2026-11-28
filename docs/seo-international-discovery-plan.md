@@ -10,6 +10,8 @@
 
 本节更新生产现状；下方 11-26 的抓取、性能与数据库记录保留为历史快照，不能再当作当前标题覆盖状态。
 
+- **生产 SSH 与发布分支复核（2026-11-29）**：正确入口已在根目录 `AGENTS.md` 留档：`ssh root@38.76.186.225`，应用目录 `/var/www/8bitgo`，发布命令 `./deploy/redeploy.sh`。本次 SSH 只读检查显示生产目录当前在 `main`、提交 `2750c5f8`，相对 `origin/main` ahead 8 / behind 7，当前提交属于远端 `origin/codex/rom-transfer-cache-release`。发布脚本会按当前分支 fetch 后 `reset --hard origin/$BRANCH`；本轮只有生产数据库文案更新（已由管理 API 即时生效）和 SEO 文档提交，没有待发布的网站代码，因此未触发会改变生产代码分支的构建发布。后续需要发代码时应先确认要发布 `main` 还是 `codex/rom-transfer-cache-release`，避免默认把生产切到另一条分支。
+
 - **Pokémon GBA 共同开发方字段补齐（2026-11-29）**：MobyGames 的 GBA 发行记录将 FireRed、LeafGreen、Ruby、Sapphire 的开发方分别列为 Creatures, Inc. 与 Game Freak, Inc.。生产四条记录此前只列 `Game Freak`；现改为 `Game Freak, Creatures`，平台与年份不变。生产 API、英文 SSR 的 `VideoGame.author` 和 `Creatures` 开发商筛选均已核对。[FireRed](https://www.mobygames.com/game/15034/pokemon-firered-version/releases/)、[LeafGreen](https://www.mobygames.com/game/14757/pokemon-leafgreen-version/releases/gameboy-advance/)、[Ruby](https://www.mobygames.com/game/8459/pokemon-ruby-version/releases/)、[Sapphire](https://www.mobygames.com/game/8460/pokemon-sapphire-version/releases/)。
 
 - **Contra 的 NES 版本简介纠错（2026-11-29）**：生产 `contra` 绑定的是 NES ROM，但中、英、西、日、俄五份简介都把它写成 JAMMA 街机版，并将街机版内容套到本站 ROM。已按 Konami 官方《Contra Anniversary Collection》资料重写五种语言简介：区分 1987 年街机原版与 1988 年 NES 移植版，并说明 NES 版扩展地图和新增内容；游戏年份 1987 保留为系列原作首次发行年份。生产 API 读回五种简介无误；中文、英文、西语、日语公开 SSR 均返回 HTTP 200，H1、OG 标题、`VideoGame.name` 与对应语言标题一致，JSON-LD 简介包含 NES 版本说明。[Konami 英文官方合集页](https://eu-support.konami.com/hc/en-gb/articles/9647773756311-Contra-Anniversary-Collection)、[Konami 日文官方合集页](https://www.konami.com/games/50th/ac/contra/jp/ja/)。
