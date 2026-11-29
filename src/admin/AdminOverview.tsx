@@ -230,15 +230,25 @@ function RomNetworkSizeBreakdown({ rows }: { rows: StartupStats['romNetworkSizes
     gt64MiB: '>64 MiB',
     unknown: '未知',
   }[bucket])
+  const routeLabel = (route: StartupStats['romNetworkSizes'][number]['route']) => ({
+    download: '下载优选域',
+    mirror: '大陆镜像',
+    primary: '主域',
+    'same-origin': '本站同源',
+    external: '外部来源',
+    mixed: '多线路分片',
+    unknown: '未知 / 旧数据',
+  }[route])
   return (
-    <Card title="ROM 网络耗时与对象大小">
-      <p className="mb-3 text-xs text-muted">大小是本次开局观察到的最大 ROM 对象粗略档位，不含精确字节数。总下载与首字节后阶段包含重试和分片组装；按国家拆分，小于 20 个样本时不显示分位数。</p>
+    <Card title="ROM 网络耗时与线路">
+      <p className="mb-3 text-xs text-muted">只记录 ROM 大小粗档和匿名线路类别，不含精确字节数、URL 或域名。多线路分片按参与线路单独标出；小于 20 个样本时不显示分位数。</p>
       <div className="overflow-x-auto">
-        <table className="w-full min-w-[58rem] text-sm">
+        <table className="w-full min-w-[64rem] text-sm">
           <thead className="text-left text-xs text-muted">
             <tr>
               <th className="pb-2 font-medium">国家</th>
               <th className="pb-2 font-medium">ROM 对象大小</th>
+              <th className="pb-2 font-medium">实际线路</th>
               <th className="pb-2 text-right font-medium">请求→完整</th>
               <th className="pb-2 text-right font-medium">请求→首字节</th>
               <th className="pb-2 text-right font-medium">首字节→完整</th>
@@ -246,15 +256,16 @@ function RomNetworkSizeBreakdown({ rows }: { rows: StartupStats['romNetworkSizes
           </thead>
           <tbody className="divide-y divide-line">
             {rows.map((row) => (
-              <tr key={`${row.country}:${row.sizeBucket}`}>
+              <tr key={`${row.country}:${row.sizeBucket}:${row.route}`}>
                 <td className="py-2">{row.country}</td>
                 <td className="py-2">{sizeLabel(row.sizeBucket)}</td>
+                <td className="py-2">{routeLabel(row.route)}</td>
                 <StartupPhaseCell ms={row.avgNetworkMs} samples={row.networkSamples} p50Ms={row.networkP50Ms} p90Ms={row.networkP90Ms} />
                 <StartupPhaseCell ms={row.avgFirstByteMs} samples={row.firstByteSamples} p50Ms={row.firstByteP50Ms} p90Ms={row.firstByteP90Ms} />
                 <StartupPhaseCell ms={row.avgAfterFirstByteMs} samples={row.afterFirstByteSamples} p50Ms={row.afterFirstByteP50Ms} p90Ms={row.afterFirstByteP90Ms} />
               </tr>
             ))}
-            {!rows.length && <tr><td colSpan={5} className="py-5 text-center text-sm text-muted">新客户端积累网络 ROM 大小档位后会显示对照数据</td></tr>}
+            {!rows.length && <tr><td colSpan={6} className="py-5 text-center text-sm text-muted">新客户端积累 ROM 网络线路数据后会显示对照</td></tr>}
           </tbody>
         </table>
       </div>

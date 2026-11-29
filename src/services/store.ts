@@ -376,6 +376,7 @@ export interface StartupStats {
   /** ROM 网络耗时按粗略对象大小与国家聚合；不含精确文件大小、URL 或主机名。 */
   romNetworkSizes: Array<{
     sizeBucket: 'le8MiB' | '8to64MiB' | 'gt64MiB' | 'unknown'
+    route: 'download' | 'mirror' | 'primary' | 'same-origin' | 'external' | 'mixed' | 'unknown'
     country: string
     networkSamples: number
     avgNetworkMs: number | null

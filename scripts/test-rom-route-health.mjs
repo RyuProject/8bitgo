@@ -42,6 +42,7 @@ globalThis.window = {
 
 const health = await import('../src/services/romRouteHealth.ts')
 const { fetchBlobWithProgress, sameObjectRoutes, routeHeadersHedgeDelayMs } = await import('../src/emulator/loadProgress.ts')
+const { classifyRomRoute } = await import('../src/services/romHostConfig.ts')
 const {
   probeRom, clearRomProbeCache, ROM_PROBE_HEDGE_MS, ROM_PROBE_CACHE_MAX_ENTRIES, ROM_PROBE_MISS_TTL_MS,
   romUrlForKey, romMirrorUrl,
@@ -158,6 +159,50 @@ const expectExact = (bytes, size) => {
 const hostOf = (url) => new URL(url).host
 const CHUNK = 65536
 const SIZE = 4 * CHUNK
+
+await check('启动遥测只报告匿名线路类别，并标记真实完整响应来源', async () => {
+  assert.equal(classifyRomRoute('https://rom.example.com/roms/demo.zip?secret=ignored'), 'download')
+  assert.equal(classifyRomRoute('https://cn-assets.example.com/roms/demo.zip'), 'mirror')
+  assert.equal(classifyRomRoute('https://download.example.com/roms/demo.zip'), 'primary')
+  assert.equal(classifyRomRoute('https://outside.example/roms/demo.zip'), 'external')
+
+  const stages = []
+  const blob = await fetchBlobWithProgress('https://rom.example.com/roms/demo.zip?romv=1', {
+    fetchImpl: async () => new Response(new Uint8Array(1024), {
+      status: 200,
+      headers: { 'content-length': '1024', 'content-type': 'application/octet-stream' },
+    }),
+    chunkBytes: 2048,
+    routeHealth: false,
+    onNetworkStage: (stage, route) => stages.push([stage, route]),
+  })
+  assert.equal(blob.size, 1024)
+  assert.deepEqual(stages, [['start', undefined], ['first-byte', undefined], ['complete', 'download']])
+
+  const primary = 'https://rom.example.com/roms/mixed.zip?romv=1'
+  const mirror = 'https://cn-assets.example.com/roms/mixed.zip?romv=1'
+  const requests = []
+  const mixedStages = []
+  health.recordRomRouteTransfer(mirror, 100_000_000, 1000)
+  const mixedBlob = await fetchBlobWithProgress(primary, {
+    fetchImpl: async (url, init) => {
+      requests.push(String(url))
+      return rangeResponse(2 * CHUNK, init.headers.Range, {
+        signal: init.signal,
+        pieceDelay: String(url).startsWith(primary) ? 10 : 0,
+      })
+    },
+    chunkBytes: CHUNK,
+    maxConcurrency: 1,
+    routeHealth: true,
+    alternateUrls: [mirror],
+    networkHints: { downlinkMbps: 100 },
+    onNetworkStage: (stage, route) => mixedStages.push([stage, route]),
+  })
+  assert.equal(mixedBlob.size, 2 * CHUNK)
+  assert.ok(requests.some((url) => url.startsWith(mirror)), `后续分片确实从另一条线路读取：${requests.join(', ')}`)
+  assert.deepEqual(mixedStages.at(-1), ['complete', 'mixed'], '完成事件标出实际参与的多条线路')
+})
 
 console.log('\n一、线路记分板')
 
