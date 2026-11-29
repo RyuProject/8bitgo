@@ -1,12 +1,19 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { brotliCompressSync, gzipSync } from 'node:zlib'
 
 const uploader = new URL('./upload-sockdrive-r2.mjs', import.meta.url)
+const uploaderSource = readFileSync(uploader, 'utf8')
 const root = mkdtempSync(join(tmpdir(), '8bitgo-sockdrive-upload-'))
+
+assert.match(uploaderSource, /size,\s*partSize:\s*PART_BYTES,\s*name,/,
+  'Sockdrive multipart 必须把分片计划写进 Worker 会话，才能在接收每片时校验长度')
+assert.match(uploaderSource,
+  /session\.partSizeEnforced === true \? `&marker=\$\{encodeURIComponent\(session\.marker\)\}` : ''/,
+  'Worker 声明启用计划校验后，每个 Sockdrive 分片都必须携带会话 marker')
 
 const makeFixture = (name, encoding) => {
   const dir = join(root, name)

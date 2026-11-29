@@ -331,6 +331,7 @@ const uploadWithWorker = async (name, contentType) => {
         contentType,
         contentEncoding: encoding,
         size,
+        partSize: PART_BYTES,
         name,
         // 目标 key 属于不可变版本目录；响应丢失后重试必须取回同一会话，不能遗留重复分片。
         requestId,
@@ -359,7 +360,7 @@ const uploadWithWorker = async (name, contentType) => {
           method: 'PUT',
           headers: { 'Content-Type': 'application/octet-stream', 'Content-Length': String(length) },
           body: bytes,
-        }, `?uploadId=${encodeURIComponent(session.uploadId)}&partNumber=${partNumber}`),
+        }, `?uploadId=${encodeURIComponent(session.uploadId)}&partNumber=${partNumber}${session.partSizeEnforced === true ? `&marker=${encodeURIComponent(session.marker)}` : ''}`),
         `上传 ${name} 第 ${partNumber} 片`,
       )
       if (!part.etag) throw new Error(`Worker 没有确认 ${name} 第 ${partNumber} 片`)
