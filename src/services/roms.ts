@@ -1993,9 +1993,16 @@ function classifyRomUploadError(error: unknown): RomUploadErrorClass {
   if (error instanceof Error && error.name === 'AbortError') return 'cancelled'
   const message = error instanceof Error ? error.message : String(error)
   if (/已取消|cancel/i.test(message)) return 'cancelled'
-  if (/SHA-256|完整性|ETag|清单|校验失败/i.test(message)) return 'integrity'
+  if (/SHA-256|完整性|ETag|清单|校验失败|响应不完整|对象大小不符|长度不符/i.test(message)) return 'integrity'
   // 配置和断网提示也会提到 Worker；先识别它们，避免宽泛的 Worker 词匹配污染存储故障分组。
-  if (/配置|权限|ADMIN_TOKEN|尚未配置|浏览器不能|地址是不是|该地址不是|Worker 地址|不是有效 JSON/i.test(message)) return 'configuration'
+  if (/配置|权限|ADMIN_TOKEN|尚未配置|浏览器不能|地址是不是|该地址不是|Worker 地址|不是有效 JSON|请求体超限|单请求.*上限/i.test(message)) return 'configuration'
+  const httpStatus = /\bHTTP\s+(\d{3})\b/i.exec(message)
+  if (httpStatus) {
+    const status = Number(httpStatus[1])
+    if (status === 408 || status === 425 || status === 429) return 'network'
+    if (status === 413 || (status >= 400 && status < 500)) return 'configuration'
+    if (status >= 500 && status < 600) return 'storage'
+  }
   if (/网络|fetch|timeout|超时|连接/i.test(message)) return 'network'
   if (/Worker|R2|HTTP 5\d\d|502|503|504|合并分片/i.test(message)) return 'storage'
   return 'other'

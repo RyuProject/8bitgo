@@ -733,6 +733,20 @@ for (const sample of uploadMetricRequests) {
 }
 console.log('✅ 正常的小文件上传仍可完成')
 
+xhrResponse = () => ({ status: 429, body: '' })
+await assert.rejects(uploadRom(small, 'roms/nes/demo.nes'), /HTTP 429/)
+xhrResponse = () => ({ status: 413, body: '' })
+await assert.rejects(uploadRom(small, 'roms/nes/demo.nes'), /请求体超限/)
+xhrResponse = () => ({ status: 200, body: JSON.stringify({ ok: true, key: 'roms/nes/demo.nes', size: 2 }) })
+await assert.rejects(uploadRom(small, 'roms/nes/demo.nes'), /对象大小不符/)
+const classifiedMetricDeadline = Date.now() + 15_000
+while (uploadMetricRequests.length < 6 && Date.now() < classifiedMetricDeadline) {
+  await new Promise((resolve) => setTimeout(resolve, 10))
+}
+assert.deepEqual(uploadMetricRequests.slice(3).map((sample) => sample.error), ['network', 'configuration', 'integrity'],
+  '已知 HTTP 限流、请求上限和对象长度校验错误必须进入可行动分类，不能混入 other')
+console.log('✅ 上传遥测区分 HTTP 限流、请求上限与对象长度校验失败')
+
 // 新 Worker 能力允许把摘要与 PUT 一起提交，避免上传成功后再多等一次完整性绑定请求。
 {
   const originalFetch = globalThis.fetch
