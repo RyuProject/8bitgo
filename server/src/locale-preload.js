@@ -4,6 +4,21 @@ import path from 'node:path'
 const LANGUAGES = new Set(['zh-Hans', 'zh-Hant', 'en', 'es', 'fr', 'it', 'de', 'ja'])
 const manifestCache = new Map()
 
+const ROUTE_PAGE_MODULES = Object.freeze({
+  home: 'HomePage',
+  games: 'GamesPage',
+  game: 'GameDetailPage',
+  'rom-language': 'CollectionPage',
+  platform: 'CollectionPage',
+  platforms: 'BrowsePages',
+  genre: 'CollectionPage',
+  genres: 'BrowsePages',
+  developers: 'BrowsePages',
+  collections: 'CollectionsPage',
+  collection: 'CollectionDetailPage',
+  blog: 'BlogPage',
+})
+
 function entryChunk(template) {
   const tags = String(template ?? '').match(/<script\b[^>]*>/gi) ?? []
   const tag = tags.find((candidate) => /\btype="module"/i.test(candidate))
@@ -63,12 +78,69 @@ export function localePreloadTag(template, lang, clientDir) {
  */
 export function homePagePreloadTag(template, isHomePage, clientDir) {
   if (!isHomePage) return ''
+  return pageModulePreloadTag(template, 'HomePage', clientDir, 'data-8bitgo-homepage-preload')
+}
+
+/**
+ * SSR 已经把页面正文放进 HTML，但客户端页面组件是懒加载的。
+ * 如果等入口 JS 执行后才发起对应 import，弱网下正文水合会多等一个网络往返；
+ * 只预载当前 SSR 页面要用的那一个模块，让它和入口、语言包、CSS 并行下载。
+ */
+export function routePagePreloadTag(template, route, pathname, tvHost, clientDir) {
+  const pageModule = tvHost && normalizePagePath(pathname) === '/'
+    ? 'TvPage'
+    : pageModuleForPath(pathname) || ROUTE_PAGE_MODULES[route]
+  if (!pageModule) return ''
+  if (pageModule === 'HomePage') return homePagePreloadTag(template, true, clientDir)
+  return pageModulePreloadTag(template, pageModule, clientDir, 'data-8bitgo-route-preload')
+}
+
+function normalizePagePath(pathname) {
+  const raw = String(pathname || '/').split('?')[0]
+  const path = raw.replace(/\/+$/, '') || '/'
+  const segments = path.split('/')
+  if (LANGUAGES.has(segments[1])) segments.splice(1, 1)
+  return segments.join('/') || '/'
+}
+
+function pageModuleForPath(pathname) {
+  const path = normalizePagePath(pathname)
+  if (path === '/') return 'HomePage'
+  if (path === '/pokecatch-save-sync') return 'PokecatchSaveSyncPage'
+  if (/^\/games\/[^/]+$/.test(path)) return 'GameDetailPage'
+  if (/^\/(?:rom-language|platforms|genres)\/[^/]+$/.test(path)) return 'CollectionPage'
+  if (path === '/platforms' || path === '/genres' || path === '/developers') return 'BrowsePages'
+  if (path === '/symbian') return 'SymbianPage'
+  if (path === '/play-local') return 'PlayLocalPage'
+  if (path === '/rooms') return 'RoomsPage'
+  if (path === '/collections') return 'CollectionsPage'
+  if (/^\/collections\/[^/]+$/.test(path)) return 'CollectionDetailPage'
+  if (path === '/blog') return 'BlogPage'
+  if (/^\/blog\/[^/]+$/.test(path)) return 'PostPage'
+  if (path === '/login') return 'LoginPage'
+  if (path === '/auth/callback') return 'OAuthCallbackPage'
+  if (path === '/me') return 'ProfilePage'
+  if (path === '/about') return 'AboutPage'
+  if (path === '/terms') return 'TermsPage'
+  if (path === '/privacy') return 'PrivacyPage'
+  if (path === '/submit') return 'SubmitGamePage'
+  if (path === '/apps') return 'AppsPage'
+  if (path === '/open') return 'OpenPlatformPage'
+  if (path === '/open/device') return 'OpenDevicePage'
+  if (path === '/open/authorize') return 'OpenAuthorizePage'
+  if (path === '/tv') return 'TvPage'
+  if (/^\/play\/(?:psp|ps2|gamecube|wii|arcade)\/[^/]+$/.test(path) || /^\/embed\/[^/]+$/.test(path)) return 'EmbedPage'
+  return ''
+}
+
+function pageModulePreloadTag(template, pageModule, clientDir, marker) {
+  if (!/^[A-Za-z][A-Za-z0-9]*$/.test(pageModule)) return ''
   const manifest = integrityManifest(template, clientDir)
   if (!manifest) return ''
 
   const asset = Object.keys(manifest.imports ?? {}).find((name) =>
-    /^HomePage-[A-Za-z0-9_-]+\.js$/.test(name) && manifest.files?.[name],
+    new RegExp(`^${pageModule}-[A-Za-z0-9_-]+\\.js$`).test(name) && manifest.files?.[name],
   )
   if (!asset) return ''
-  return `<link rel="modulepreload" crossorigin data-8bitgo-homepage-preload="true" href="/assets/${asset}">`
+  return `<link rel="modulepreload" crossorigin ${marker}="true" href="/assets/${asset}">`
 }

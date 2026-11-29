@@ -13,7 +13,7 @@ import { loadForRoute } from './content.js'
 import { CACHE } from './cache.js'
 import { HTML_CACHE_TAG, edgePurgeEnabled } from './edge-purge.js'
 import { earlyHintLinks, promoteSsrStylesheet, retargetCoverHints } from './early-hints.js'
-import { homePagePreloadTag, localePreloadTag } from './locale-preload.js'
+import { localePreloadTag, routePagePreloadTag } from './locale-preload.js'
 import { coverBaseUrl, publicSiteUrl } from './site-urls.js'
 import { requestHostname } from './url-normalize.js'
 import { tvRenderPath } from '../../shared/tv-host.js'
@@ -294,7 +294,7 @@ export async function renderPage(req, res, next) {
     const templatePage = retargetCoverHints(getTemplate(), originOf(coverBaseUrl()), originOf(coverBase))
     const headPreloads = [
       localePreloadTag(templatePage, lang, CLIENT_DIR),
-      homePagePreloadTag(templatePage, data?.route === 'home' && !tvHost, CLIENT_DIR),
+      !notFound && routePagePreloadTag(templatePage, data?.route, pathname, tvHost, CLIENT_DIR),
     ].filter(Boolean).join('\n')
     let page = headPreloads
       ? injectOnce(templatePage, SSR_HEAD_MARKER, `${headPreloads}\n${SSR_HEAD_MARKER}`)

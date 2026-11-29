@@ -12,7 +12,7 @@ import path from 'node:path'
 import { createContext, runInContext } from 'node:vm'
 import { CACHE } from '../server/src/cache.js'
 import { earlyHintLinks, retargetCoverHints } from '../server/src/early-hints.js'
-import { homePagePreloadTag, localePreloadTag } from '../server/src/locale-preload.js'
+import { homePagePreloadTag, localePreloadTag, routePagePreloadTag } from '../server/src/locale-preload.js'
 import { retargetStaticToCnEdge, retargetStaticToOrigin } from '../shared/cover-cdn-hint.js'
 
 const read = (relative) => readFileSync(new URL(`../${relative}`, import.meta.url), 'utf8')
@@ -406,9 +406,84 @@ check('SSR 只在普通首页预载首页模块图，避免入口执行后的懒
   }
 
   const ssr = read('server/src/ssr.js')
-  assert.match(ssr, /homePagePreloadTag\(templatePage, data\?\.route === 'home' && !tvHost, CLIENT_DIR\)/,
-    '只为真正的首页 SSR 生成预载，不影响 TV 根页')
-  assert.match(ssr, /filter\(Boolean\)\.join\('\\n'\)/, '语言与首页两个预载走统一的 head 注入槽')
+  assert.match(ssr, /routePagePreloadTag\(templatePage, data\?\.route, pathname, tvHost, CLIENT_DIR\)/,
+    'SSR 由路由预载函数区分首页与 TV 根页')
+  assert.match(ssr, /filter\(Boolean\)\.join\('\\n'\)/, '语言与页面模块预载走统一的 head 注入槽')
+})
+
+check('SSR 按当前路由并行预载懒加载页面模块', () => {
+  const clientDir = mkdtempSync(path.join(tmpdir(), '8bitgo-route-preload-'))
+  try {
+    mkdirSync(path.join(clientDir, 'assets'))
+    writeFileSync(path.join(clientDir, 'assets', 'integrity-ABCD1234.json'), JSON.stringify({
+      v: 2,
+      alg: 'sha256',
+      entry: 'index-ABCD1234.js',
+      files: {
+        'GamesPage-QWER5678.js': 'sha256',
+        'GameDetailPage-ASDF1234.js': 'sha256',
+        'TvPage-ZXCV5678.js': 'sha256',
+        'HomePage-HOME1234.js': 'sha256',
+        'PostPage-POST1234.js': 'sha256',
+        'EmbedPage-EMBD1234.js': 'sha256',
+      },
+      imports: {
+        'GamesPage-QWER5678.js': [],
+        'GameDetailPage-ASDF1234.js': [],
+        'TvPage-ZXCV5678.js': [],
+        'HomePage-HOME1234.js': [],
+        'PostPage-POST1234.js': [],
+        'EmbedPage-EMBD1234.js': [],
+      },
+    }))
+    const template = '<script type="module" crossorigin src="/assets/index-ABCD1234.js"></script>'
+    assert.equal(
+      routePagePreloadTag(template, 'games', '/en/games', false, clientDir),
+      '<link rel="modulepreload" crossorigin data-8bitgo-route-preload="true" href="/assets/GamesPage-QWER5678.js">',
+    )
+    assert.equal(
+      routePagePreloadTag(template, 'game', '/en/games/kof-97', false, clientDir),
+      '<link rel="modulepreload" crossorigin data-8bitgo-route-preload="true" href="/assets/GameDetailPage-ASDF1234.js">',
+    )
+    assert.equal(
+      routePagePreloadTag(template, 'other', '/en/blog/a-post', false, clientDir),
+      '<link rel="modulepreload" crossorigin data-8bitgo-route-preload="true" href="/assets/PostPage-POST1234.js">',
+      '数据接口标为 other 的 SSR 页面仍按路径预载其对应模块',
+    )
+    assert.equal(
+      routePagePreloadTag(template, 'blog', '/en/blog/a-post', false, clientDir),
+      '<link rel="modulepreload" crossorigin data-8bitgo-route-preload="true" href="/assets/PostPage-POST1234.js">',
+      '博客详情路径优先于共享的 blog 数据路由',
+    )
+    assert.equal(
+      routePagePreloadTag(template, 'game', '/en/play/psp/kof-97', false, clientDir),
+      '<link rel="modulepreload" crossorigin data-8bitgo-route-preload="true" href="/assets/EmbedPage-EMBD1234.js">',
+      '独立播放器路径优先于共享的 game 数据路由',
+    )
+    assert.equal(
+      routePagePreloadTag(template, 'home', '/en/', true, clientDir),
+      '<link rel="modulepreload" crossorigin data-8bitgo-route-preload="true" href="/assets/TvPage-ZXCV5678.js">',
+      'TV 根页必须预载 TV 页面，不能误拉首页模块',
+    )
+    assert.equal(
+      routePagePreloadTag(template, 'other', '/en/admin/roms', false, clientDir),
+      '',
+      '后台路径没有前台懒加载页面预载',
+    )
+    assert.match(
+      retargetStaticToCnEdge(routePagePreloadTag(template, 'games', '/en/games', false, clientDir), 'https://cn.8bitgo.com'),
+      /href="https:\/\/cn\.8bitgo\.com\/_cn\/assets\/GamesPage-QWER5678\.js"/,
+      '大陆静态资源切换时预载必须跟着走 EdgeOne',
+    )
+  } finally {
+    rmSync(clientDir, { recursive: true, force: true })
+  }
+
+  const ssr = read('server/src/ssr.js')
+  assert.match(ssr, /routePagePreloadTag\(templatePage, data\?\.route, pathname, tvHost, CLIENT_DIR\)/,
+    'SSR 按页面数据与路由选择唯一的当前页面模块')
+  assert.match(ssr, /!notFound\s*&&\s*routePagePreloadTag\(/,
+    '404 页面不预载无用的正文模块')
 })
 
 check('大陆入口：封面 preconnect / dns-prefetch 换成 EdgeOne 封面域，其余不动', () => {
