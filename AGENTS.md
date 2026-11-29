@@ -3508,7 +3508,7 @@ ROM 存储和其它站级入口全部是管理员权限。后台列表统一带 
 否则两边分叉。确认稳定后可退租。
 
 - **本机 SSH 登录生产机**：使用 `ssh root@38.76.186.225`（22 端口）。省略 `root@` 会套用本机用户名，
-  生产机不会接受该账号的密钥。2026-11-29 复核 root 登录成功，远端主机名为 `ecskbvbd`。人工发布执行 `cd /var/www/8bitgo && BRANCH=main ./deploy/redeploy.sh`。03:39:38 UTC 的部署记录确认 `24f546ea` 构建、迁移、健康检查和三款游戏启动冒烟均通过；之后曾记录 `d6cc041e` 的构建与重试。截至 04:47 UTC，生产 `main` 与 `origin/main` 均为 `0c808b82`、工作树干净、`8bitgo.service` active。04:45 UTC 的前一次只读检查曾看到 `572ae374`，数分钟后提交变为 `0c808b82`；线上可能有其他发布会话，操作前重新读取分支和提交，不要依赖旧快照。**05:54 UTC 只读 SSH 复核**：生产 `main` 与 `origin/main` 均为 `187638a6`，`8bitgo.service` active。不要把私钥、密码或 token 写进仓库。
+  生产机不会接受该账号的密钥。2026-11-29 复核 root 登录成功，远端主机名为 `ecskbvbd`。人工发布执行 `cd /var/www/8bitgo && BRANCH=main ./deploy/redeploy.sh`。03:39:38 UTC 的部署记录确认 `24f546ea` 构建、迁移、健康检查和三款游戏启动冒烟均通过；之后曾记录 `d6cc041e` 的构建与重试。截至 04:47 UTC，生产 `main` 与 `origin/main` 均为 `0c808b82`、工作树干净、`8bitgo.service` active。04:45 UTC 的前一次只读检查曾看到 `572ae374`，数分钟后提交变为 `0c808b82`；线上可能有其他发布会话，操作前重新读取分支和提交，不要依赖旧快照。**05:54 UTC 只读 SSH 复核**：生产 `main` 与 `origin/main` 均为 `187638a6`，`8bitgo.service` active。**06:33 UTC 本轮只读 SSH 复核**：`ssh root@38.76.186.225` 可登录；生产工作树干净，分支为 `main`、HEAD 为 `881c4148`。本轮未检查 `origin/main` 或服务状态，发布前仍须重新核对。不要把私钥、密码或 token 写进仓库。
 - **人工发布入口**：登录后执行 `cd /var/www/8bitgo && BRANCH=main ./deploy/redeploy.sh`。该脚本负责备份、拉取指定分支、构建、健康检查和失败回滚；生产常规发布显式使用 `BRANCH=main`，避免其他发布会话把服务器切到临时分支后误发布临时分支。确需发布其他分支时，再明确设置相应 `BRANCH`。
   不要用简化的 `git pull && npm install && npm run build && systemctl restart 8bitgo` 替代它。
 
