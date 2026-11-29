@@ -454,7 +454,7 @@ export function GameDetailPage() {
   const stagePoster = <GameCover game={game} ratio="square" showTitle={false} showBadge={false} still priority sizes="111px" className="h-full w-full" />
 
   return (
-    <div className="container-x py-6 sm:py-8 lg:pt-5">
+    <div className="container-x py-6 sm:py-8 lg:pt-[22px]">
       {/*
         ⚠️ 可见的面包屑在 2026-09-07 按站长要求去掉了（这一页的主角是播放器，
         顶上那行小字只是把画面往下推）。
@@ -469,6 +469,7 @@ export function GameDetailPage() {
       {/*
         2026-11 新版详情页（Figma「8BitGo 游戏页」）：
           · 普通游玩：播放器 + 弹幕栏一整行；下面左栏是资料与推荐，右栏 341px 放游玩数据、评分、评论、近期动态。
+            舞台和弹幕栏合计 621px；桌面行距补偿边框占用的 1px，让下方两栏仍从设计稿 y=728 开始。
             右栏固定 341px（设计稿值）只在 xl 以上分两栏 —— 1024 宽时侧边导航还占着 240px，
             分两栏左边只剩三百来像素，简介四格和卡片网格都排不开，所以 xl 以下上下排。
           · 看直播 / 联机玩家：照旧 12 列里的 8/4，右栏从播放器顶边开始（实时面板要和画面同屏）。
@@ -480,7 +481,7 @@ export function GameDetailPage() {
         data-game-detail-grid
         className={cx(
           'grid grid-cols-1',
-          twoColumn ? 'gap-8 lg:grid-cols-12' : 'gap-x-6 gap-y-5 xl:grid-cols-[minmax(0,1fr)_341px]',
+          twoColumn ? 'gap-8 lg:grid-cols-12' : 'gap-x-6 gap-y-5 xl:gap-y-[21px] xl:grid-cols-[minmax(0,1fr)_341px]',
         )}
       >
         <div className={cx('w-full min-w-0', twoColumn ? 'lg:col-span-8' : 'xl:col-span-2')}>
@@ -489,6 +490,11 @@ export function GameDetailPage() {
               {t.game.hotfixNotice[hotfix.notice]}
             </p>
           )}
+          {/*
+            设计稿里播放器比下面的资料栏向左多占 8px，右边缘仍与右栏对齐。
+            只扩展播放器和年龄门，避免改变正文列宽或让直播 / 联机布局错位。
+          */}
+          <div className={cx(!twoColumn && 'xl:-ml-2 xl:w-[calc(100%+8px)]')}>
           <GameAgeGuard
                 /*
                   门卫拦下来时画的也是个 16:9 的框，得和播放器一样宽 ——
@@ -641,6 +647,7 @@ export function GameDetailPage() {
                 />
                 )}
           </GameAgeGuard>
+          </div>
 
           {/*
             实验性平台的提示，紧贴在播放器下面。
@@ -794,9 +801,9 @@ export function GameDetailPage() {
 
             <ContributorsSection />
             <GuidesSection gameTitle={localizedTitle} />
-            <RelatedGamesSection key={game.slug} related={related} />
+            <RelatedGamesSection key={`related:${game.slug}`} related={related} />
             {/* 换一款游戏时整块重挂：滚动触发的取数要按新游戏重新等一次「滚到附近」 */}
-            <GameCollectionsSection key={game.slug} gameSlug={game.slug} />
+            <GameCollectionsSection key={`collections:${game.slug}`} gameSlug={game.slug} />
 
             {/* 常见问题：可见问答补足玩家信息，FAQPage 只描述实际显示的内容；
                 Google 目前不向普通游戏站展示 FAQ 富结果，不把它当作排名或摘要保证。
@@ -1092,16 +1099,18 @@ function plainText(source: string): string {
  */
 function DetailSkeleton() {
   return (
-    <div className="container-x py-6 sm:py-8 lg:pt-5" aria-busy="true">
+    <div className="container-x py-6 sm:py-8 lg:pt-[22px]" aria-busy="true">
       {/*
-        和真页面同一套版位：播放器整行**铺满内容列**、桌面 2:1、高度到视口就停（同 stageHeightCap），
+        和真页面同一套版位：播放器整行**铺满内容列**、桌面外框 1144×564、高度到视口就停（同 stageHeightCap），
         下面紧贴一条和弹幕栏等高的占位；资料区与右栏在 xl 以上分两栏。
         骨架和正文错位的话数据一到整页跳一下。骨架不会进沉浸模式，所以只要非沉浸那一档。
       */}
-      <div className="grid grid-cols-1 gap-x-6 gap-y-5 xl:grid-cols-[minmax(0,1fr)_341px]">
+      <div className="grid grid-cols-1 gap-x-6 gap-y-5 xl:gap-y-[21px] xl:grid-cols-[minmax(0,1fr)_341px]">
         <div className="w-full xl:col-span-2">
-          <SkeletonBlock className="aspect-video rounded-t-2xl border border-line sm:aspect-[2/1] lg:max-h-[calc(100dvh-10rem)]" />
-          <div className="h-[57px] rounded-b-2xl border border-t-0 border-[#dce3e8] bg-[#fcfcfc]" />
+          <div className="xl:-ml-2 xl:w-[calc(100%+8px)]">
+            <SkeletonBlock className="aspect-video rounded-t-2xl border border-line sm:aspect-[2/1] xl:aspect-[286/141] lg:max-h-[calc(100dvh-10rem)]" />
+            <div className="h-[57px] rounded-b-2xl border border-t-0 border-[#dce3e8] bg-[#fcfcfc]" />
+          </div>
         </div>
         <div className="min-w-0 space-y-7">
           <div>
