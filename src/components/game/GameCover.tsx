@@ -11,11 +11,11 @@ import {
   coverThumbKey,
   gameMediaUrl,
   gameVideoFallbackUrl,
-  romUrlForKey,
+  mediaAssetUrl,
   startCoverCdnSelection,
   subscribeCoverCdnSelection,
   reportCoverLoadFailure,
-} from '@/services/roms'
+} from '@/services/gameMedia'
 import { cx } from '@/lib/format'
 import { whenIdle } from '@/lib/idle'
 import { allowsSpeculativePlayerPreload, type NetworkHint } from '@/emulator/preloadPolicy'
@@ -400,7 +400,7 @@ export function GameCover({
   }, [game.cover, videoSrc, mediaDeferred])
   // 标准封面小图直接从主图变换；AVIF 暂不能走 CDN 变换，只复用历史缩略图。
   const legacyAvifThumbKey = thumb && game.cover && /\.avif$/i.test(game.cover) ? coverThumbKey(game.cover) : ''
-  const legacyAvifThumbSrc = legacyAvifThumbKey ? romUrlForKey(legacyAvifThumbKey) : ''
+  const legacyAvifThumbSrc = legacyAvifThumbKey ? mediaAssetUrl(legacyAvifThumbKey) : ''
   const coverSizes = sizes || (thumb ? '96px' : '')
   // PSI 列表图审计提示多张封面还能省字节；卡片使用 60 档，优先图仍用 45，详情大图保留 75。
   const coverQuality = priority ? 45 : quality

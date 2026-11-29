@@ -19,7 +19,7 @@ import { cx, formatCount } from '@/lib/format'
 import { useLang } from '@/services/lang'
 import { useT, fmt } from '@/services/i18n'
 import { genreLabel, gameTitle } from '@/services/i18nData'
-import { romUrlForKey } from '@/services/roms'
+import { mediaAssetUrl } from '@/services/gameMedia'
 import { reportFriendLinkClick, type FriendLink } from '@/services/friendLinks'
 import type { Facets } from '@/services/pageData'
 import type { Translation } from '@/locales'
@@ -482,7 +482,7 @@ function FriendLinkButton({ link }: { link: FriendLink }) {
   const [broken, setBroken] = useState(false)
   const lang = useLang()
   // 空串代表文字友链；先判空，避免资源根地址被误当成图片 URL。
-  const src = broken || !link.image ? '' : romUrlForKey(link.image)
+  const src = broken || !link.image ? '' : mediaAssetUrl(link.image)
   // 中文界面用中文站名；其它语言没有翻译源，退回域名，避免英文页出现中文品牌名
   const displayName = lang === 'zh-Hans' ? link.name : (hostOf(link.url) || link.name)
   return (

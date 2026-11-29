@@ -27,8 +27,25 @@ import { alternateRomUrls, createRomHostRouteResolver, downloadRomUrl, mirrorRom
 import { rankRomRoutes, recordRomRouteFailure, recordRomRouteSuccess, romRouteOrigin } from './romRouteHealth'
 import { diagLog } from './startupDiagnostics'
 import { importWithRetry, lazyChunkFile } from './moduleLinkRecovery'
-import { coverCdnHint, type CoverCdnHint } from './cnHost'
-import { reportCoverCdnFailure, selectedCoverCdn, startCoverCdnProbe, subscribeCoverCdn } from './coverCdn'
+import { coverCdnHint } from './cnHost'
+import { getCoverBase } from './gameMedia'
+export {
+  coverCdnProbeConfig,
+  coverImageUrl,
+  coverPosterWidth,
+  coverSrcSet,
+  coverThumbKey,
+  cnPreviewVideoUrl,
+  gameMediaUrl,
+  gameVideoFallbackUrl,
+  getCnCoverBase,
+  getCoverBase,
+  mediaAssetUrl,
+  reportCoverLoadFailure,
+  startCoverCdnSelection,
+  subscribeCoverCdnSelection,
+  type GameMediaKind,
+} from './gameMedia'
 import { trackUploadActivity } from './uploadActivity'
 import type { UploadActivityOptions } from './uploadActivity'
 import { createRequestTimeout, withRequestTimeout } from './requestTimeout'
@@ -143,56 +160,6 @@ export const ROM_HOST_WAIT_MS = 1500
 
 export function romMirrorUrl(url: string, base = getRomBase(), mirror = getRomMirrorBase()): string {
   return mirrorKnownRomUrl(url, base, mirror)
-}
-
-/**
- * 大陆入口专用的封面根地址（EdgeOne 加速域，回源 image.8bitgo.com）。
- * 没配时为空串，大陆入口也照旧用主封面域。
- */
-export function getCnCoverBase(): string {
-  return withScheme(trimSlash(import.meta.env.VITE_CN_COVER_URL || ''))
-}
-
-/** 供首屏测速使用；当前站点对应的域仍作为首次测速失败时的安全默认值。 */
-export function coverCdnProbeConfig() {
-  const primary = withScheme(trimSlash(import.meta.env.VITE_COVER_URL || '')) || getRomBase()
-  const cn = getCnCoverBase()
-  const candidates = [...new Set([primary, cn].filter(Boolean))]
-  // 边缘已经按访客所在地定了（大陆入口、或 Cloudflare 按国家改写）就直接用，不再测速
-  const hint = coverCdnHint()
-  return {
-    candidates,
-    preferred: (hint === 'cn' ? cn || primary : primary || cn) || getRomBase(),
-    decided: hint !== '',
-    cnBase: cn,
-    transformEnabled: import.meta.env.VITE_COVER_TRANSFORM === '1',
-  }
-}
-
-/**
- * 封面组件挂载后才启动测速，避免 SSR/hydrate 两侧看到不同地址。
- * 页面只传真实 covers/ key，测速器不会为外链或站内静态图片发请求。
- */
-export function startCoverCdnSelection(key: string): void {
-  startCoverCdnProbe(key, coverCdnProbeConfig())
-}
-
-export function subscribeCoverCdnSelection(listener: () => void): () => void {
-  return subscribeCoverCdn(listener)
-}
-
-/** 封面加载失败时上报；同一域名短时间内多张图失败会切到另一个封面域 */
-export function reportCoverLoadFailure(url: string): void {
-  reportCoverCdnFailure(url, coverCdnProbeConfig().candidates)
-}
-
-/**
- * 封面公开读取根地址（独立 image 桶 image.8bitgo.com）；未配置时退回 ROM 根地址。
- * SSR 和客户端首次渲染都按站点域名给出同一默认值；浏览器完成 hydration 后，测速结果可覆盖默认值。
- */
-export function getCoverBase(): string {
-  const config = coverCdnProbeConfig()
-  return selectedCoverCdn(config.candidates, config.preferred) || config.preferred
 }
 
 /** 管理接口（Worker）地址，留空时退回公开根地址 */
@@ -338,174 +305,6 @@ export function romUrlForKey(key: string, base = getRomBase()): string {
   // 明文 ROM 优先走独立下载域；后台改过存储根地址时不能把自定义桶误送到生产域。
   // 历史 8BG 密文仍走原线路，只有主机故障时才由备用链尝试其它域。
   return key.startsWith('covers/') || isRomPackUrl(key) ? url : downloadRomUrl(url) || url
-}
-
-export type GameMediaKind = 'cover' | 'video'
-
-/** 给外链媒体代理生成短版本戳；后台换 URL 或更新游戏记录后缓存都会自然换一条。 */
-function mediaVersion(value: string, updatedAt?: string): string {
-  let hash = 2166136261
-  const source = updatedAt ? `${value}\0${updatedAt}` : value
-  for (let index = 0; index < source.length; index++) {
-    hash ^= source.charCodeAt(index)
-    hash = Math.imul(hash, 16777619)
-  }
-  return (hash >>> 0).toString(36)
-}
-
-/**
- * 游戏封面 / 视频专用地址。
- *
- * R2 key 与站内路径仍直连；完整外链改走按 slug 回查数据库的同源接口。
- * 这样普通页面与 PSP 的 COEP 隔离页面得到同一份 SSR 标记，不会在 hydrate 前先发起一轮
- * 注定被浏览器拦掉的第三方请求，也不用把任意目标 URL 暴露给一个开放代理。
- */
-export function gameMediaUrl(
-  game: { slug: string; cover?: string; video?: string; updatedAt?: string },
-  kind: GameMediaKind,
-): string {
-  const value = String(game[kind] || '').trim()
-  if (!value) return ''
-  if (!/^https?:\/\//i.test(value)) {
-    if (kind === 'video') return cnPreviewVideoUrl(value, coverCdnHint(), getRomMirrorBase()) || romUrlForKey(value)
-    return romUrlForKey(value)
-  }
-  return `/api/games/${encodeURIComponent(game.slug)}/media/${kind}?v=${mediaVersion(value, game.updatedAt)}`
-}
-
-/**
- * 大陆访客的卡片预览视频改走 ROM 加速镜像（cn-assets，EdgeOne 香港节点，回源 assets 的同一个 Worker）。
- * 只改 R2 对象 key；站内路径、外链代理照旧。边缘没判成大陆、没配镜像、后台覆盖过根地址
- * （getRomMirrorBase 此时为空）都返回空串，调用方退回原地址。
- * 判定用 coverCdnHint：服务端渲染和 hydrate 读的是同一个值，不会出现 src 对不上。
- * 加载失败由 GameCover 退回 gameVideoFallbackUrl。
- */
-export function cnPreviewVideoUrl(key: string, hint: CoverCdnHint, mirror: string): string {
-  if (hint !== 'cn' || !mirror || !key || key.startsWith('/') || /^https?:\/\//i.test(key)) return ''
-  return `${mirror}/${encodeKey(key)}`
-}
-
-/** 预览视频的备用地址：镜像失败时换回主线路；和当前地址相同则返回空串 */
-export function gameVideoFallbackUrl(game: { slug: string; video?: string }, current: string): string {
-  const value = String(game.video || '').trim()
-  if (!value || /^https?:\/\//i.test(value)) return ''
-  const primary = romUrlForKey(value)
-  return primary && primary !== current ? primary : ''
-}
-
-/**
- * 变换宽度从实际 sizes 提示计算，避免 CSS 卡片尺寸变化后还要手工维护另一份档位表。
- * 候选覆盖约 2/3 倍、1 倍、4/3 倍、1.6 倍和 2 倍展示宽度，再向上吸附到共享宽度档：
- * 1.6 档补上 240px 卡片在中等像素密度屏上所需的 384px，避免浏览器从 320px 一步跳到 480px。
- * 不同页面上尺寸相近的卡片会复用同一批 Cloudflare 变换结果。
- * 不支持解析的 sizes（如 auto / vw）用列表卡片的 240px 最大宽度生成候选，浏览器仍会按真实布局尺寸挑选。
- * 480px 是最大候选，不是预存文件；fit=scale-down 会让 300px 原图保持原尺寸，只有更大的源图才会输出更大档。
- * 96px 小图也从同一份主图按需变换，避免给每款游戏永久保存一份缩略图。
- */
-const DEFAULT_COVER_SLOT_WIDTH = 240
-const COVER_WIDTH_SCALES = [2 / 3, 1, 4 / 3, 1.6, 2] as const
-const COVER_WIDTH_BUCKETS = [96, 160, 240, 320, 384, 480] as const
-const MAX_COVER_WIDTH = COVER_WIDTH_BUCKETS[COVER_WIDTH_BUCKETS.length - 1]
-type CoverImageWidth = number
-type CoverImageQuality = 45 | 60 | 75
-
-function coverWidthBucket(width: number): number {
-  // 封面源图以 300px 为主、历史较大的图不超过 480px；超出后继续放大没有可见细节收益。
-  return COVER_WIDTH_BUCKETS.find((bucket) => bucket >= width) ?? MAX_COVER_WIDTH
-}
-
-function coverWidthsForSizes(sizes = ''): number[] {
-  // sizes 的每个逗号项可能带媒体条件；只读项尾部的实际槽位，不能把 min-width 断点当图宽。
-  const slotWidths = sizes
-    .split(',')
-    .map((part) => {
-      if (/\bcalc\s*\(/i.test(part)) return 0
-      const match = part.match(/(?:^|\s)(\d+(?:\.\d+)?)px\s*$/)
-      return match ? Number(match[1]) : 0
-    })
-    .filter((width) => Number.isFinite(width) && width > 0)
-  const slotWidth = slotWidths.length ? Math.max(...slotWidths) : DEFAULT_COVER_SLOT_WIDTH
-  const widths = COVER_WIDTH_SCALES.map((scale) => coverWidthBucket(Math.max(1, Math.ceil(slotWidth * scale))))
-  return [...new Set(widths)].sort((a, b) => a - b)
-}
-
-/** 视频 poster 没有 srcset，取布局提示对应的 2x 宽度，未提供提示时回落到列表卡片 480px。 */
-export function coverPosterWidth(sizes = ''): number {
-  const widths = coverWidthsForSizes(sizes)
-  return widths[widths.length - 1] || DEFAULT_COVER_SLOT_WIDTH * 2
-}
-
-function transformedCoverUrl(
-  src: string,
-  width: CoverImageWidth,
-  base: string,
-  format: 'auto' | 'webp',
-  quality: CoverImageQuality = 75,
-): string {
-  const prefix = `${base}/covers/`
-  // Cloudflare Image Resizing 当前会对 AVIF 源图返回 415；跳过这条必失败的请求，直接用已压缩的源图。
-  if (!base || !/^https:\/\//i.test(base) || !src.startsWith(prefix) || /\.avif(?:[?#]|$)/i.test(src)) return ''
-  const path = src.slice(base.length + 1)
-  const boundedWidth = Math.min(MAX_COVER_WIDTH, Math.max(1, Math.ceil(width)))
-  // scale-down 保证较小的源图保持原尺寸；优先首图可单独调质量以减少 LCP 传输。
-  return `${base}/cdn-cgi/image/width=${boundedWidth},quality=${quality},format=${format},fit=scale-down/${path}`
-}
-
-/** 单张图片没有 srcset 时按传入展示尺寸转码，并保留不可变换源图回退。 */
-export function coverImageUrl(
-  src: string,
-  width: CoverImageWidth = coverPosterWidth(),
-  base = import.meta.env.VITE_COVER_TRANSFORM === '1' ? getCoverBase() : '',
-  format: 'auto' | 'webp' = base && base === getCnCoverBase() ? 'webp' : 'auto',
-  quality: CoverImageQuality = 75,
-): string {
-  return transformedCoverUrl(src, width, base, format, quality) || src
-}
-
-/**
- * 封面的 Cloudflare Image Transformations srcset；不适用时返回空串，调用方照旧用原图。
- *
- * 只处理本站封面域下的 `covers/` 原图：外链走同源代理；小缩略图也从主图边缘变换。
- * 用 `/cdn-cgi/image/` 而不是在 Worker 里转码，是因为变换结果由 Cloudflare 边缘直接缓存，
- * 而且按浏览器 Accept 自动给 AVIF / WebP；源图仍经 Worker 读 R2，缓存寿命跟着源图
- * 的 s-maxage=600 走，所以「换封面 10 分钟内生效」不变。
- * fit=scale-down 保证高档请求不会把较小的源封面放大。
- *
- * 构建期开关 VITE_COVER_TRANSFORM=1：本地开发的封面根地址没有 /cdn-cgi/，开了只会全部 404。
- *
- * 大陆入口的封面域是 EdgeOne，它把 `/cdn-cgi/image/...` 原样回源给 image.8bitgo.com，
- * 变换仍由 Cloudflare 做。但 EdgeOne 的缓存键不看 Accept：format=auto 时第一个访客
- * 拿到 AVIF，就会把 AVIF 发给不认 AVIF 的浏览器。所以那条路固定 format=webp。
- */
-export function coverSrcSet(
-  src: string,
-  base = import.meta.env.VITE_COVER_TRANSFORM === '1' ? getCoverBase() : '',
-  format: 'auto' | 'webp' = base && base === getCnCoverBase() ? 'webp' : 'auto',
-  sizes = '',
-  quality: CoverImageQuality = 75,
-): string {
-  const widths = coverWidthsForSizes(sizes)
-  const urls = widths.map((width) => transformedCoverUrl(src, width, base, format, quality))
-  return urls[0] ? urls.map((url, index) => `${url} ${widths[index]}w`).join(', ') : ''
-}
-
-const IMAGE_EXT_RE = /\.(png|jpe?g|webp|avif)$/i
-
-/**
- * 旧版封面的 96×96 缩略图 key：`covers/xxx.webp` → `covers/xxx-96.webp`。
- *
- * 只保留给历史对象与迁移工具；新图片不再额外写入 -96 对象，前端从主图请求 CDN 96px 档。
- *
- * @returns 缩略图 key；外链地址和无法识别的 key 返回空串（调用方应当直接用原图）
- */
-export function coverThumbKey(key: string): string {
-  if (!key || /^https?:\/\//i.test(key)) return ''
-  const dot = key.lastIndexOf('.')
-  if (dot <= 0 || dot === key.length - 1) return ''
-  const ext = key.slice(dot)
-  // 只认图片：ROM 之类（.gba / .zip / .swf…）不生成缩略图，也别把它们的 key 改成 -96
-  if (!IMAGE_EXT_RE.test(ext)) return ''
-  return `${key.slice(0, dot)}-96${ext}`
 }
 
 /** 游戏明确绑定了 ROM 时返回其 URL，否则返回空串 */

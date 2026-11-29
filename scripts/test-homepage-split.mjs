@@ -19,4 +19,16 @@ assert.match(clientPages, /const loadHomePage = \(\) => import\('@\/pages\/HomeP
 assert.match(clientPages, /export const HomePage = lazyNamed\(loadHomePage, 'HomePage'\)/, '客户端首页必须按路由懒加载')
 assert.match(layout, /<Suspense[\s\S]*?<Outlet\s*\/>[\s\S]*?<\/Suspense>/, 'Layout 必须保留 SSR 首页的 Suspense 水合边界')
 
+for (const file of [
+  'src/components/game/GameCover.tsx',
+  'src/components/game/CollectionCard.tsx',
+  'src/components/layout/SearchBox.tsx',
+  'src/components/home/HomeBanner.tsx',
+  'src/components/home/sections.tsx',
+]) {
+  const source = read(file)
+  assert.match(source, /@\/services\/gameMedia/, `${file} 的媒体显示应使用轻量媒体 URL 模块`)
+  assert.doesNotMatch(source, /@\/services\/roms/, `${file} 不应把 ROM 线路与恢复服务带进页面包`)
+}
+
 console.log('✅ 首页客户端分包与同步 SSR 边界均在位')

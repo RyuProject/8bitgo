@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { cnPreviewVideoUrl, coverImageUrl, coverPosterWidth, coverSrcSet, gameMediaUrl } from '../src/services/roms.ts'
+import { mediaAssetUrl } from '../src/services/gameMedia.ts'
 import { isCnHost, isCnRequest } from '../shared/cn-host.js'
 
 // 测试运行时没有 Vite 注入的对象存储根地址；站内路径仍足以钉住“不误走代理”。
@@ -20,6 +21,9 @@ assert.notEqual(
   '游戏记录更新后，即使外链地址没变也要换 URL，避免一天浏览器缓存保留旧图',
 )
 assert.equal(gameMediaUrl({ slug: 'empty' }, 'cover'), '')
+assert.equal(mediaAssetUrl('/covers/kof.webp'), '/covers/kof.webp')
+assert.equal(mediaAssetUrl('https://screenshots.flash.homes/cover.webp'), 'https://screenshots.flash.homes/cover.webp')
+assert.equal(mediaAssetUrl('covers/kof.webp'), '', '未配置对象存储时不应拼出空根地址')
 
 // 封面 srcset 只改写本站封面域下的 covers/ 原图；其余一律空串，让 <img> 保持原样。
 const base = 'https://image.8bitgo.com'

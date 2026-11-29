@@ -13,7 +13,7 @@ import { useT } from '@/services/i18n'
 import { gameTitle, platformLabel } from '@/services/i18nData'
 import { useLang } from '@/services/lang'
 import { fetchSuggest, rememberSearch, recentSearches, clearRecentSearches, searchEnabled, type SuggestItem } from '@/services/search'
-import { coverImageUrl, romUrlForKey } from '@/services/roms'
+import { coverImageUrl, mediaAssetUrl } from '@/services/gameMedia'
 
 const DEBOUNCE_MS = 200
 
@@ -233,14 +233,14 @@ export function SearchBox({ className, full, onSubmitted }: Props) {
                   )}
                 >
                   {/* 封面存的是对象 key，得先拼成公开地址，直接用会裂图 */}
-                  {romUrlForKey(item.cover ?? '') ? (
+                  {mediaAssetUrl(item.cover ?? '') ? (
                     <img
-                      src={coverImageUrl(romUrlForKey(item.cover ?? ''), 96)}
+                      src={coverImageUrl(mediaAssetUrl(item.cover ?? ''), 96)}
                       alt=""
                       loading="lazy"
                       onError={(e) => {
                         const image = e.currentTarget
-                        const original = romUrlForKey(item.cover ?? '')
+                        const original = mediaAssetUrl(item.cover ?? '')
                         if (original && image.src !== original) image.src = original
                         else image.style.visibility = 'hidden'
                       }}

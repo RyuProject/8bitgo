@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type RefObject } from 'react'
 import { Link } from 'react-router-dom'
 import type { Collection, CoverGame } from '@/types'
 import { cx } from '@/lib/format'
-import { coverImageUrl, romUrlForKey } from '@/services/roms'
+import { coverImageUrl, mediaAssetUrl } from '@/services/gameMedia'
 import { GameCover } from './GameCover'
 import { useT, fmt } from '@/services/i18n'
 import { usePrefersReducedMotion } from '@/lib/motion'
@@ -200,7 +200,7 @@ function Tile({ game, eager, priority, deferCover, still }: { game: CoverGame; e
   }, [incoming])
   const onCurLoaded = () => setIncoming((v) => (v?.phase === 'settling' ? null : v))
 
-  const incomingSrc = incoming?.game.cover ? romUrlForKey(incoming.game.cover) : ''
+  const incomingSrc = incoming?.game.cover ? mediaAssetUrl(incoming.game.cover) : ''
 
   return (
     <div className="relative h-full w-full">
@@ -303,7 +303,7 @@ function useCoverRotation(pool: CoverGame[], rootRef: RefObject<HTMLDivElement |
             return copy
           })
         }
-        const originalUrl = game.cover ? romUrlForKey(game.cover) : ''
+        const originalUrl = game.cover ? mediaAssetUrl(game.cover) : ''
         const url = originalUrl ? coverImageUrl(originalUrl, 240) : ''
         if (url) {
           // 先把字节**和解码**都做完再换：Tile 那边还会再等一次 load+decode 兜底（见 Tile 注释），

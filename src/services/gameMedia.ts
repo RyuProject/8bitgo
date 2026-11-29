@@ -1,0 +1,231 @@
+/**
+ * 游戏图片 / 视频 URL 与封面转码。
+ *
+ * 这个轻量入口单独供顶栏、侧栏和首页封面使用：这些界面只需要展示媒体，若从 ROM 管理服务
+ * 引入 romUrlForKey，会把线路测速、故障恢复等只在选 ROM 时需要的代码也带进首屏脚本。
+ */
+import { coverCdnHint } from './cnHost'
+import { reportCoverCdnFailure, selectedCoverCdn, startCoverCdnProbe, subscribeCoverCdn } from './coverCdn'
+import { ENV_ROM_BASE, ENV_ROM_DOWNLOAD, ENV_ROM_MIRROR } from './romHostConfig'
+
+const ROM_BASE_KEY = '8bitgo.rom.base'
+
+function readRomBaseOverride(): string {
+  try {
+    return localStorage.getItem(ROM_BASE_KEY) ?? ''
+  } catch {
+    return ''
+  }
+}
+
+const trimSlash = (value: string) => value.trim().replace(/\/+$/, '')
+
+function withScheme(value: string): string {
+  if (!value) return ''
+  if (/^https?:\/\//i.test(value)) return value
+  if (value.startsWith('//')) return `https:${value}`
+  if (value.startsWith('/')) return value
+  return `https://${value}`
+}
+
+function romBase(): string {
+  return withScheme(trimSlash(readRomBaseOverride() || import.meta.env.VITE_ROM_BASE_URL || ''))
+}
+
+function romMirrorBase(): string {
+  if (readRomBaseOverride()) return ''
+  return withScheme(trimSlash(import.meta.env.VITE_ROM_MIRROR_URL || ''))
+}
+
+export function getCnCoverBase(): string {
+  return withScheme(trimSlash(import.meta.env.VITE_CN_COVER_URL || ''))
+}
+
+/**
+ * 供封面测速使用；SSR 与客户端首帧共享边缘给出的地区提示。
+ * 边缘已经选定区域时不再测速，避免两边首帧 URL 不同；没有边缘结论时才回退到封面测速。
+ */
+export function coverCdnProbeConfig() {
+  const primary = withScheme(trimSlash(import.meta.env.VITE_COVER_URL || '')) || romBase()
+  const cn = getCnCoverBase()
+  const candidates = [...new Set([primary, cn].filter(Boolean))]
+  const hint = coverCdnHint()
+  return {
+    candidates,
+    preferred: (hint === 'cn' ? cn || primary : primary || cn) || romBase(),
+    decided: hint !== '',
+    cnBase: cn,
+    transformEnabled: import.meta.env.VITE_COVER_TRANSFORM === '1',
+  }
+}
+
+export function startCoverCdnSelection(key: string): void {
+  startCoverCdnProbe(key, coverCdnProbeConfig())
+}
+
+export function subscribeCoverCdnSelection(listener: () => void): () => void {
+  return subscribeCoverCdn(listener)
+}
+
+export function reportCoverLoadFailure(url: string): void {
+  reportCoverCdnFailure(url, coverCdnProbeConfig().candidates)
+}
+
+/** 封面桶未配置时回落 ROM 桶，与 ROM 服务里的地址解析保持一致。 */
+export function getCoverBase(): string {
+  const config = coverCdnProbeConfig()
+  return selectedCoverCdn(config.candidates, config.preferred) || config.preferred
+}
+
+function encodeMediaKey(key: string): string {
+  return key
+    .replace(/^\/+/, '')
+    .split('/')
+    .map((part) => encodeURIComponent(part))
+    .join('/')
+}
+
+function downloadMediaUrl(url: string): string {
+  if (!url || !ENV_ROM_DOWNLOAD) return ''
+  for (const source of [ENV_ROM_BASE, ENV_ROM_MIRROR]) {
+    if (source && source !== ENV_ROM_DOWNLOAD && url.startsWith(`${source}/`)) {
+      return `${ENV_ROM_DOWNLOAD}${url.slice(source.length)}`
+    }
+  }
+  return ''
+}
+
+/**
+ * 只处理图片、视频和友情链接媒体 key；ROM 本身仍走完整的线路选择服务。
+ * 非封面媒体仍按明文下载域换址；自定义 ROM 根地址不匹配构建期域名时保留原地址，不能误送到本站生产桶。
+ */
+export function mediaAssetUrl(key: string): string {
+  if (!key.trim()) return ''
+  if (/^https?:\/\//i.test(key)) return key
+  if (key.startsWith('/')) return key
+  const base = key.startsWith('covers/') ? getCoverBase() || romBase() : romBase()
+  if (!base) return ''
+  const url = `${base}/${encodeMediaKey(key)}`
+  return key.startsWith('covers/') ? url : downloadMediaUrl(url) || url
+}
+
+export type GameMediaKind = 'cover' | 'video'
+
+function mediaVersion(value: string, updatedAt?: string): string {
+  let hash = 2166136261
+  const source = updatedAt ? `${value}\0${updatedAt}` : value
+  for (let index = 0; index < source.length; index++) {
+    hash ^= source.charCodeAt(index)
+    hash = Math.imul(hash, 16777619)
+  }
+  return (hash >>> 0).toString(36)
+}
+
+export function gameMediaUrl(
+  game: { slug: string; cover?: string; video?: string; updatedAt?: string },
+  kind: GameMediaKind,
+): string {
+  const value = String(game[kind] || '').trim()
+  if (!value) return ''
+  if (!/^https?:\/\//i.test(value)) {
+    if (kind === 'video') return cnPreviewVideoUrl(value, coverCdnHint(), romMirrorBase()) || mediaAssetUrl(value)
+    return mediaAssetUrl(value)
+  }
+  return `/api/games/${encodeURIComponent(game.slug)}/media/${kind}?v=${mediaVersion(value, game.updatedAt)}`
+}
+
+/** 大陆预览视频走同对象的镜像；外链、站内资源和未配置镜像都交给主 URL 回退。 */
+export function cnPreviewVideoUrl(key: string, hint: ReturnType<typeof coverCdnHint>, mirror: string): string {
+  if (hint !== 'cn' || !mirror || !key || key.startsWith('/') || /^https?:\/\//i.test(key)) return ''
+  return `${mirror}/${encodeMediaKey(key)}`
+}
+
+export function gameVideoFallbackUrl(game: { slug: string; video?: string }, current: string): string {
+  const value = String(game.video || '').trim()
+  if (!value || /^https?:\/\//i.test(value)) return ''
+  const primary = mediaAssetUrl(value)
+  return primary && primary !== current ? primary : ''
+}
+
+const DEFAULT_COVER_SLOT_WIDTH = 240
+// 中间密度档让 240px 卡片在约 1.6x 屏幕上请求 384px，不必跨档下 480px 大图。
+const COVER_WIDTH_SCALES = [2 / 3, 1, 4 / 3, 1.6, 2] as const
+const COVER_WIDTH_BUCKETS = [96, 160, 240, 320, 384, 480] as const
+const MAX_COVER_WIDTH = COVER_WIDTH_BUCKETS[COVER_WIDTH_BUCKETS.length - 1]
+type CoverImageWidth = number
+type CoverImageQuality = 45 | 60 | 75
+
+function coverWidthBucket(width: number): number {
+  // 档位共用缓存结果；超过 480px 后封面细节没有可见收益，且 scale-down 不会放大小源图。
+  return COVER_WIDTH_BUCKETS.find((bucket) => bucket >= width) ?? MAX_COVER_WIDTH
+}
+
+function coverWidthsForSizes(sizes = ''): number[] {
+  // sizes 的逗号项可能带断点；只读每项末尾实际槽位，避免把 min-width 当成展示宽度。
+  const slotWidths = sizes
+    .split(',')
+    .map((part) => {
+      if (/\bcalc\s*\(/i.test(part)) return 0
+      const match = part.match(/(?:^|\s)(\d+(?:\.\d+)?)px\s*$/)
+      return match ? Number(match[1]) : 0
+    })
+    .filter((width) => Number.isFinite(width) && width > 0)
+  const slotWidth = slotWidths.length ? Math.max(...slotWidths) : DEFAULT_COVER_SLOT_WIDTH
+  const widths = COVER_WIDTH_SCALES.map((scale) => coverWidthBucket(Math.max(1, Math.ceil(slotWidth * scale))))
+  return [...new Set(widths)].sort((a, b) => a - b)
+}
+
+export function coverPosterWidth(sizes = ''): number {
+  const widths = coverWidthsForSizes(sizes)
+  return widths[widths.length - 1] || DEFAULT_COVER_SLOT_WIDTH * 2
+}
+
+function transformedCoverUrl(
+  src: string,
+  width: CoverImageWidth,
+  base: string,
+  format: 'auto' | 'webp',
+  quality: CoverImageQuality = 75,
+): string {
+  const prefix = `${base}/covers/`
+  // AVIF 源图在 Cloudflare Image Resizing 上返回 415，直接沿用已压缩源图，不发必失败的变换请求。
+  if (!base || !/^https:\/\//i.test(base) || !src.startsWith(prefix) || /\.avif(?:[?#]|$)/i.test(src)) return ''
+  const path = src.slice(base.length + 1)
+  const boundedWidth = Math.min(MAX_COVER_WIDTH, Math.max(1, Math.ceil(width)))
+  return `${base}/cdn-cgi/image/width=${boundedWidth},quality=${quality},format=${format},fit=scale-down/${path}`
+}
+
+export function coverImageUrl(
+  src: string,
+  width: CoverImageWidth = coverPosterWidth(),
+  base = import.meta.env.VITE_COVER_TRANSFORM === '1' ? getCoverBase() : '',
+  format: 'auto' | 'webp' = base && base === getCnCoverBase() ? 'webp' : 'auto',
+  quality: CoverImageQuality = 75,
+): string {
+  return transformedCoverUrl(src, width, base, format, quality) || src
+}
+
+export function coverSrcSet(
+  src: string,
+  base = import.meta.env.VITE_COVER_TRANSFORM === '1' ? getCoverBase() : '',
+  format: 'auto' | 'webp' = base && base === getCnCoverBase() ? 'webp' : 'auto',
+  sizes = '',
+  quality: CoverImageQuality = 75,
+): string {
+  // 边缘变换结果按 Accept 缓存；大陆 EdgeOne 不区分 Accept，因此其 format 固定为 webp。
+  const widths = coverWidthsForSizes(sizes)
+  const urls = widths.map((width) => transformedCoverUrl(src, width, base, format, quality))
+  return urls[0] ? urls.map((url, index) => `${url} ${widths[index]}w`).join(', ') : ''
+}
+
+const IMAGE_EXT_RE = /\.(png|jpe?g|webp|avif)$/i
+
+export function coverThumbKey(key: string): string {
+  // 旧图仍可能引用 -96 对象；只允许图片后缀，不能把 ROM key 误改成缩略图名。
+  if (!key || /^https?:\/\//i.test(key)) return ''
+  const dot = key.lastIndexOf('.')
+  if (dot <= 0 || dot === key.length - 1) return ''
+  const ext = key.slice(dot)
+  if (!IMAGE_EXT_RE.test(ext)) return ''
+  return `${key.slice(0, dot)}-96${ext}`
+}
