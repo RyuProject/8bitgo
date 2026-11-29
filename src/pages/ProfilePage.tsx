@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { Suspense, useEffect, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { fetchMyStats, logout, updateProfile, useAuthReady, useCurrentUser, type MeStats } from '@/services/auth'
 import { openAuthModal } from '@/services/authModal'
@@ -18,14 +18,16 @@ import { AccountSection } from '@/components/profile/AccountSection'
 import { CloudSaves } from '@/components/profile/CloudSaves'
 import { MyCollections } from '@/components/profile/MyCollections'
 import { DangerZone } from '@/components/profile/DangerZone'
+import { lazyNamed } from '@/routes/lazy'
 import { isStaff } from '../../shared/roles.js'
 // 头像选项和服务端校验共用一张表（shared/avatar.js）——
 // 各写一份就会出现「界面上能选、存进去被 400 拒掉」
 import { AVATARS, normalizeAvatar } from '../../shared/avatar.js'
 
 const GRID = 'adaptive-game-grid'
+const GameRomSubmissions = lazyNamed(() => import('@/components/profile/GameRomSubmissions'), 'GameRomSubmissions')
 
-type Tab = 'games' | 'collections' | 'saves' | 'account'
+type Tab = 'games' | 'collections' | 'saves' | 'submissions' | 'account'
 
 export function ProfilePage() {
   const t = useT()
@@ -117,6 +119,7 @@ export function ProfilePage() {
     { id: 'games', label: t.profile.title },
     { id: 'collections', label: t.collections.mine },
     { id: 'saves', label: t.account.savesTitle },
+    { id: 'submissions', label: t.profile.romSubmissions },
     { id: 'account', label: t.account.title },
   ]
 
@@ -280,6 +283,12 @@ export function ProfilePage() {
       {tab === 'collections' && <MyCollections />}
 
       {tab === 'saves' && <CloudSaves />}
+
+      {tab === 'submissions' && (
+        <Suspense fallback={<div className="h-32 animate-pulse rounded-xl bg-surface-2" />}>
+          <GameRomSubmissions userId={user.id} />
+        </Suspense>
+      )}
 
       {tab === 'account' && (
         <div className="space-y-4">

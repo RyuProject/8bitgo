@@ -26,8 +26,8 @@
  * 恢复时先用文件名、字节数、lastModified 和分片大小找回候选会话，再逐片核对完整分片摘要。
  * 只凭头 / 中 / 尾样本无法证明中间字节相同；漏掉逐片核验会把两版镜像静默拼成损坏对象。
  */
-import { encodeKey, explainRomStatus, getRomApi, getRomToken, guessUploadType, romUrlForKey } from './roms'
 import type { UploadProgress, UploadResult } from './roms'
+import { encodeKey, explainRomStatus, getRomApi, getRomToken, guessUploadType, romUrlForKey } from './roms'
 import { fingerprintRomPart, fingerprintRomUploadFile } from './romFingerprint'
 import { isIntegrityKey, type RomIntegrityManifestPayload } from './romIntegrityData'
 
@@ -1339,6 +1339,8 @@ async function abortUpload(ctx: Ctx, key: string, uploadId: string, marker: stri
  * 只有「这次上传已经作废」（uploadId 过期、分片对不上）才会清掉记录并 abort ——
  * 否则会卡在「续传 → 失败 → 续传」的死循环里。
  */
+export interface RomUploadCredential { api: string; token: string }
+
 export async function uploadRomMultipart(
   file: Blob,
   key: string,
@@ -1348,8 +1350,10 @@ export async function uploadRomMultipart(
   atomicIntegrityUpload = false,
   integrityPartFingerprint?: (start: number, size: number) => Promise<string>,
   integrityCapabilityTask?: Promise<boolean>,
+  credential?: RomUploadCredential,
 ): Promise<UploadResult> {
-  const ctx: Ctx = { api: getRomApi(), token: getRomToken() }
+  const ctx: Ctx = { api: credential?.api || getRomApi(), token: credential?.token || getRomToken() }
+  if (!ctx.api || !ctx.token) throw new Error('ROM Worker 上传凭据不可用')
   const partSize = PART_SIZE
   const total = Math.max(1, Math.ceil(file.size / partSize))
   if (total > MAX_PARTS) throw new Error(`文件太大：${total} 片超过 R2 的 10000 片上限`)

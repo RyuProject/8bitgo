@@ -73,6 +73,9 @@ import { openConfigDiagnosis } from './open/config.js'
 import { wellKnownRouter } from './routes/well-known.js'
 import { diagRouter } from './routes/diag.js'
 import { submitGameRouter } from './routes/submit-game.js'
+import { gameSubmissionsRouter } from './routes/game-submissions.js'
+import { adminGameSubmissionsRouter } from './routes/admin-game-submissions.js'
+import { startGameSubmissionCleanup } from './game-submission-cleanup.js'
 import { tvRouter } from './routes/tv.js'
 import { mailProvider, submitMailProvider } from './mail.js'
 import { collectionSitemap, gameSitemap, postSitemap, sitemapIndex, taxonomySitemap } from './routes/sitemaps.js'
@@ -245,6 +248,7 @@ app.use('/api/open-device', openDeviceRouter)
 */
 app.use('/api/oauth', oauthRouter)
 app.use('/api/admin/open-apps', adminOpenAppsRouter)
+app.use('/api/admin/game-submissions', adminGameSubmissionsRouter)
 // 同理要排在 /api/admin 之前：adminRouter 里有 /:id 这类通配路由
 app.use('/api/admin/config', adminConfigRouter)
 // 必须排在 /api/admin 通用路由之前，避免被 adminRouter 的通配 id 吞掉。
@@ -268,6 +272,7 @@ app.use('/api/comments', commentsRouter)
 app.use('/api/ratings', ratingsRouter)
 app.use('/api/collections', collectionsRouter)
 app.use('/api/me', meRouter)
+app.use('/api/game-submissions', gameSubmissionsRouter)
 app.use('/api/users', usersRouter)
 app.use('/api/admin', adminRouter)
 app.use('/api/rooms', roomsRouter)
@@ -825,6 +830,7 @@ httpServer.listen(PORT, () => {
   void startPspConversionQueue().catch((error) => console.error('[psp-convert] 队列启动失败：', error))
   // 与 PSP 一样，能力缺失只关闭这一条后台流水线，不能让公开站点跟着起不来。
   void startSockdriveConversionQueue().catch((error) => console.error('[sockdrive-convert] 队列启动失败：', error))
+  startGameSubmissionCleanup()
   const flashSaveError = flashSaveConfigurationError()
   if (flashSaveError) console.warn(`[flash-save] ${flashSaveError}：游戏仍可使用本地存档，在线槽未启用`)
   else console.log('[flash-save] Flash 游戏在线存档已启用')

@@ -9,6 +9,7 @@ export type UserRole = 'user' | 'volunteer' | 'admin'
  */
 export type Ability =
   | 'games:edit'
+  | 'games:review'
   | 'posts:edit'
   | 'content:edit'
   | 'comments:review'

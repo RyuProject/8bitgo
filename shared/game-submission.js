@@ -1,3 +1,5 @@
+import { ENABLED_PLATFORM_IDS } from './site-taxonomy.js'
+
 /**
  * 「玩家提交游戏」前后端共用的常量。
  *
@@ -44,6 +46,15 @@ export const ALLOWED_ROM_EXT = [
   'd64', 'dsk', 'adf', 'tap', 'st', 'ipf',
   'swf', 'jar', 'jad',
 ]
+
+/** 后台审核用的上传格式：在旧邮件表单基础上补齐当前光盘机型常用的容器。 */
+/** 不接收 HTML5 站点目录条目：它没有可上传到 ROM 暂存区的游戏镜像。 */
+export const GAME_SUBMISSION_PLATFORM_IDS = ENABLED_PLATFORM_IDS.filter((id) => id !== 'html5')
+
+export const ALLOWED_GAME_SUBMISSION_EXT = [...new Set([
+  ...ALLOWED_ROM_EXT,
+  'cso', 'zso', 'isz', 'gcm', 'rvz', 'ciso', 'gcz', 'wbfs', 'wad', 'dol', 'elf', 'prx',
+])]
 
 /**
  * 默认大小上限（MB），服务端可用 SUBMIT_ROM_MAX_FILE_MB / SUBMIT_ROM_MAX_TOTAL_MB 覆盖。

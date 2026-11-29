@@ -11,6 +11,8 @@ export type SubmitRomLang = 'en' | 'ja' | 'zh' | 'zhHant' | 'de' | 'fr' | 'it' |
 export const SUBMIT_ROM_LANGS: SubmitRomLang[]
 export const SUBMIT_ROM_LANG_LABEL_ZH: Record<SubmitRomLang, string>
 export const ALLOWED_ROM_EXT: string[]
+export const ALLOWED_GAME_SUBMISSION_EXT: string[]
+export const GAME_SUBMISSION_PLATFORM_IDS: string[]
 export const DEFAULT_SUBMIT_MAX_FILE_MB: number
 export const DEFAULT_SUBMIT_MAX_TOTAL_MB: number
 
