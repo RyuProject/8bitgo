@@ -201,8 +201,13 @@ function run(method, originalUrl, host) {
   // 所以上面那些老用例的期望值都还是相对路径。
   const req = { method, originalUrl, headers: host ? { host } : {} }
   const res = {
-    set(h) {
-      Object.assign(out.headers, h)
+    set(name, value) {
+      if (name && typeof name === 'object') Object.assign(out.headers, name)
+      else out.headers[name] = value
+      return res
+    },
+    setHeader(name, value) {
+      out.headers[name] = value
       return res
     },
     redirect(status, location) {
@@ -276,6 +281,7 @@ function run(method, originalUrl, host) {
       const req = { path: url, method: 'GET', originalUrl: url, headers: host ? { host } : {} }
       const res = {
         set: () => res,
+        setHeader: () => res,
         type(v) {
           out.type = v
           return res
@@ -506,7 +512,12 @@ check('www 归一不能踩到别的 host', () => {
   // nginx 把 Host 改写成上游名字时，真实域名只剩 X-Forwarded-Host
   const xf = { method: 'GET', originalUrl: '/games', headers: { host: 'app-upstream', 'x-forwarded-host': 'www.8bitgo.com, 8bitgo.com' } }
   let hit = ''
-  normalizeUrl(xf, { set: () => ({ redirect: (_s, l) => { hit = l } }) }, () => {})
+  const forwardedRes = {
+    set: () => forwardedRes,
+    setHeader: () => forwardedRes,
+    redirect: (_status, location) => { hit = location; return forwardedRes },
+  }
+  normalizeUrl(xf, forwardedRes, () => {})
   assert.equal(hit, 'https://8bitgo.com/games', 'X-Forwarded-Host 也要认（取第一段）')
   // 写请求一律不碰
   assert.ok(run('POST', '/games', 'www.8bitgo.com').nexted)

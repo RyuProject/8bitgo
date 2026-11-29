@@ -118,6 +118,7 @@ try {
   assert.equal(ok.headers.get('content-length'), String(payload.length), 'content-length 要透传，进度条才有数')
   assert.equal(ok.headers.get('etag'), 'W/"abc"')
   assert.match(ok.headers.get('cache-control'), /immutable/)
+  assert.equal(ok.headers.get('cloudflare-cdn-cache-control'), 'max-age=31536000')
   assert.equal(ok.headers.get('cross-origin-resource-policy'), 'same-origin', 'COEP 页面里要 CORP')
   assert.equal(calls.length, 1)
   assert.equal(calls[0].url, 'https://assets.8bitgo.com/web/terraria/_framework/dotnet.native.6p12adq9gl.wasm')
@@ -159,6 +160,7 @@ try {
   const entry = await get(`${PREFIX}dotnet.js`)
   assert.equal(entry.headers.get('content-type'), 'text/javascript; charset=utf-8')
   assert.match(entry.headers.get('cache-control'), /max-age=300/)
+  assert.equal(entry.headers.get('cloudflare-cdn-cache-control'), 'max-age=300, stale-while-revalidate=3600')
   PASS('dotnet.js 走短缓存（换了构建不会被边缘钉住）')
 
   /* ---------- pthread Worker 入口要带 COEP ---------- */

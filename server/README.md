@@ -555,17 +555,23 @@ npx wrangler d1 execute 8bitgo --local --file=d1-data.sql
 | `/fonts/*` | 一年 + immutable | 换字体请顺手改文件名 |
 | `/ruffle/*`、`/emulatorjs/*`、`/j2me/*` | 浏览器 1 天，边缘 30 天 | 体积大、更新少；升级引擎后清一次 Cloudflare 缓存 |
 | 图片、favicon | 浏览器 1 小时，边缘 7 天 | |
+| R2 游戏封面 | 浏览器 1 天，带版本地址边缘 30 天；旧无版本地址边缘 10 分钟 | 游戏行更新时间变化会换封面版本地址；只改资料也会产生新边缘键 |
 | `robots.txt`、`sitemap.xml` | 浏览器 5 分钟，边缘 1 小时 | |
 | SSR 页面 | 浏览器不缓存，边缘 `PAGE_S_MAXAGE`（默认 300 秒） | 页面是匿名的，登录态在客户端，不会串号 |
 | `/api/games`、`/api/posts`（公开视角） | 浏览器 30 秒，边缘 `API_S_MAXAGE` | 带 `?all=1` 的管理员视角不缓存 |
-| 其余 `/api/*`、`/admin`、SSR 降级空壳 | `no-store` | 默认不缓存，漏配只会少一层缓存而不会泄漏数据 |
+| `/api/open/v1/games[/:slug]` | 同 `CACHE.api` | 当前白名单规则未覆盖；若扩边缘缓存，先审查 Authorization 请求旁路 |
+| 需要身份或实时性的 `/api/*`、`/admin`、SSR 降级空壳 | `no-store` | 默认不缓存，漏配只会少一层缓存而不会泄漏数据 |
 
-所有能被边缘缓存的响应都带了 `stale-while-revalidate`：过期之后 Cloudflare 先把旧的返给用户，
-同时自己回源更新 —— 用户不会为了等一次回源而卡住。
+需要后台刷新的公开响应会额外发送 `Cloudflare-CDN-Cache-Control`，只改变 Cloudflare 的边缘策略，
+浏览器和 EdgeOne 仍按原来的 `Cache-Control`。这是因为 Cloudflare 将 `s-maxage` 解释为
+`proxy-revalidate`；同一个 `Cache-Control` 里再写 `stale-while-revalidate` 并不能实现预期的后台刷新。
+Cloudflare 专用头把 TTL 与 stale 窗口分开后，过期请求可以先返回旧内容、再异步回源；固定 TTL 的
+Cache Rule 会盖过源站策略，必须选 **Use cache-control header if present**。
 
 ### ⚠️ 必须在 Cloudflare 加一条 Cache Rule
 
-**Cloudflare 默认只缓存静态后缀，HTML 和 `/api` 是完全不缓存的**，上面的 `s-maxage` 不会自己生效。
+Cloudflare 的默认扩展名规则不会自动把 HTML、JSON 路由纳入缓存。这里用 Cache Rule 明确限定可进入边缘缓存的路径，
+由响应头决定 TTL；不要用 Cache Everything 加固定 TTL。
 去控制台 → 你的域名 → Caching → Cache Rules → Create rule：
 
 - 规则名：`Cache HTML and public API`
@@ -578,8 +584,9 @@ or starts_with(http.request.uri.path, "/api/posts")
 ```
 
 - Cache eligibility：**Eligible for cache**
-- Edge TTL：**Use cache-control header if present**（关键，别选固定 TTL，否则会盖掉上面的策略）
+- Edge TTL：**Use cache-control header if present, bypass cache if not**（关键；别选固定 TTL，否则会盖掉上面的策略；缺少源站策略时直接旁路）
 - Browser TTL：同样选 Respect origin
+- 开启 **Serve stale while revalidating**，否则 `stale-while-revalidate` 不会按预期生效
 
 这样 `no-store` 的响应仍然不会被缓存（Cloudflare 认这个头），而页面和公开接口会被边缘接管。
 
@@ -598,6 +605,25 @@ or starts_with(http.request.uri.path, "/api/posts")
 ⚠️ **`/api/netplay/ice` 同理，而且更早就踩过**（2026-09-07，全站 TURN 401，
 排查了很久）。它自己已经补了 `CDN-Cache-Control` / `Cloudflare-CDN-Cache-Control`
 两个更高优先级的头，但那是第二道；第一道仍然是别让规则匹配上它。
+
+还要检查 **Caching → Cache Response Rules**：命中这些路径的 `set_cache_control` 会覆盖源站
+`Cloudflare-CDN-Cache-Control`。边缘 TTL 规则与响应规则都不能再写固定 TTL，否则源站的分资源策略会被盖掉。
+`Cloudflare-CDN-Cache-Control` 是 Cloudflare 专用头，Cloudflare 不会把它转发给访客；线上验收看
+`CF-Cache-Status` / `Age`（首个请求 `MISS`，后续 `HIT`，过期且位于 SWR 窗口内应出现 `UPDATING`），
+不要因为响应里看不到这个专用头就判断它没生效。
+
+开放平台的 `/api/open/v1/games` 与 `/api/open/v1/games/:slug` 也发公开缓存策略，但当前白名单 Cache Rule
+没有匹配这两个路径；若要让开放平台目录也稳定命中边缘，需要先审查 Authorization 请求的旁路条件再扩规则。
+
+### 封面图片转换
+
+`.env.production` 里的 `VITE_COVER_TRANSFORM=1` 会把封面请求改走 `image.8bitgo.com/cdn-cgi/image/`。
+该区域必须启用 Image Transformations，并给该主机的 `/cdn-cgi/image/` 响应补
+`Cross-Origin-Resource-Policy: cross-origin`，否则隔离播放器会因跨源资源策略拒绝封面。
+若 Cloudflare 返回 `9422`，通常是当月新变换额度耗尽：已有变换还能从缓存返回，但新的封面尺寸组合会失败；
+Free 计划当前含每月 5,000 个独立变换；每个源图与尺寸组合各算一项，`format` 和 `quality` 不额外增加项数。
+超额后新变换返回 `9422`，已有变换仍可从缓存返回。播放器会退回原图，所以不要误判成封面源站故障或缓存规则故障；
+上线前先看 [Cloudflare Images 用量与价格](https://developers.cloudflare.com/images/pricing/)，再决定继续动态变换、减少尺寸档，或改为上传时生成静态尺寸图。
 
 ### 内容更新后如何立刻生效
 

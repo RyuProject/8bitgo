@@ -10,12 +10,14 @@ const collectionsPage = read('src/pages/CollectionsPage.tsx')
 const gamesPage = read('src/pages/GamesPage.tsx')
 const collectionPage = read('src/pages/CollectionPage.tsx')
 
-assert.match(cover, /const coverSizes = sizes \|\| \(thumb \? '96px' : ''\)/,
-  '封面缩略图要使用 96px 目标尺寸，已知卡片尺寸由调用方优先指定')
-assert.match(cover, /sizes=\{srcSet \? coverSizes \|\| \(priority \|\| eager \? '100vw' : 'auto, 100vw'\) : undefined\}/,
-  '响应式图片优先使用实际尺寸，否则保留按优先级选择的默认尺寸')
-assert.match(cover, /sizes=\{srcSet && !sourceMedia \? coverSizes \|\| \(priority \|\| eager \? '100vw' : 'auto, 100vw'\) : undefined\}/,
-  'picture 的主图与 source 必须使用同一组尺寸策略')
+assert.match(cover, /const coverSizes = sizes \|\| \(thumb \? '96px' : 'auto, 240px'\)/,
+  '普通封面按真实懒加载槽宽自动选档，旧浏览器回退到卡片宽而非整屏宽')
+assert.match(cover, /posterSizes = coverSizes/,
+  '视频海报与封面共享同一份尺寸提示，避免预载和展示选到不同档')
+assert.match(cover, /sizes=\{srcSet \? coverSizes : undefined\}/,
+  'picture source 使用相同的自动尺寸提示')
+assert.match(cover, /sizes=\{srcSet && !sourceMedia \? coverSizes : undefined\}/,
+  '响应式主图与 picture source 使用同一组尺寸策略')
 assert.equal((cover.match(/decoding=\{priority \? 'sync' : 'async'\}/g) ?? []).length, 2,
   '首屏优先图与视频海报同步解码，其它封面异步解码')
 assert.match(cover, /deferMedia\?: boolean/)
@@ -56,5 +58,9 @@ assert.match(collectionCard, /priority=\{priority && i === 0\}/)
 assert.match(collectionCard, /eager=\{\(eager && !incoming\) \|\| swapped\}/)
 assert.match(collectionCard, /COLLECTION_TILE_IMAGE_SIZES = 'auto, \(min-width: 1400px\) 160px, \(min-width: 640px\) 120px, 88px'/)
 assert.match(collectionCard, /sizes=\{COLLECTION_TILE_IMAGE_SIZES\}/)
+assert.match(collectionCard, /srcSet=\{incomingSrcSet \|\| undefined\}/,
+  '合集轮播入场图使用与当前格子相同的响应式变体')
+assert.match(collectionCard, /img\.srcset = srcSet/,
+  '合集轮播预载的 URL 与最终显示共用一组响应式变体')
 
 console.log('✅ 游戏列表和合集封面按真实展示尺寸加载，详情页相关推荐仅在进入视口后请求媒体')

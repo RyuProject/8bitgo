@@ -112,12 +112,14 @@ try {
 
   const s = await suggestGames('塞尔')
   check('联想：前缀', s.length === 2 && s[0].titleZh.startsWith('塞尔达'), JSON.stringify(s.map((x) => x.titleZh)))
+  check('联想封面带更新时间', Boolean(s[0]?.updatedAt), String(s[0]?.updatedAt))
   const s2 = await suggestGames('sed')
   check('联想：拼音前缀', s2.length === 2, JSON.stringify(s2.map((x) => x.titleZh)))
   check('联想只回轻量字段', s[0] && !('tags' in s[0]) && !('roms' in s[0]), JSON.stringify(Object.keys(s[0] ?? {})))
 
   const fb = await searchFallback('街霸')
   check('兜底：缩写', fb.related[0]?.titleZh === '街头霸王2', JSON.stringify(fb.related.map((x) => x.titleZh)))
+  check('兜底封面带更新时间', Boolean(fb.related[0]?.updatedAt), String(fb.related[0]?.updatedAt))
   const fb2 = await searchFallback('zeldaa')
   check('兜底：拼写纠正', fb2.suggestion === 'zelda', String(fb2.suggestion))
 

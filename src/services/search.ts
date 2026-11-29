@@ -18,6 +18,8 @@ export interface SuggestItem {
   year: number | null
   icon: string
   cover: string | null
+  /** 用游戏更新时间给封面地址加版本戳，覆盖同一 R2 key 后不会继续显示旧图。 */
+  updatedAt?: string
 }
 
 export interface SearchFallback {

@@ -84,7 +84,7 @@ check('游戏库和专题只把首张 LCP 封面提升到高优先级，首页�
   assert.match(read('src/services/roms.ts'), /const COVER_WIDTH_BUCKETS = \[96, 160, 240, 320, 480\]/, '自动生成的卡片宽度必须归并到有限共享档，避免每种尺寸都产生独立变换')
   assert.match(read('src/services/roms.ts'), /const MAX_COVER_WIDTH = COVER_WIDTH_BUCKETS\[COVER_WIDTH_BUCKETS\.length - 1\]/, '最大变换尺寸必须有明确上限，避免产生超大派生图')
   assert.match(read('src/services/roms.ts'), /function coverWidthBucket\(width: number\): number/, '共享宽度归并必须保留比当前展示目标更大的候选')
-  assert.match(cover, /const coverSizes = sizes \|\| \(thumb \? '96px' : ''\)/, '缺失缩略图回退到主图时也必须按小尺寸选择变换候选')
+  assert.match(cover, /const coverSizes = sizes \|\| \(thumb \? '96px' : 'auto, 240px'\)/, '缺失缩略图回退到主图时也必须按小尺寸选择变换候选')
   assert.match(cover, /thumb && !transformFailed \? coverImageUrl\(coverSrc, 96, undefined, undefined, coverQuality\)/, '标准缩略图按小尺寸和卡片质量缩放主图，避免加载额外 -96 对象')
   assert.match(cover, /const srcSet = !thumb && !useLegacyAvifThumb && !transformFailed/, '96px 小图不能再下载多余的高分辨率候选')
   assert.match(cover, /transformFallbackAvailable = !useLegacyAvifThumb && !transformFailed && \(Boolean\(srcSet\) \|\| imgSrc !== coverSrc\)/, '单档小图的 CDN 变换失败时也必须退回原图')

@@ -103,7 +103,9 @@ assert.equal(coverPosterWidth('auto, (min-width: 1400px) 160px, (min-width: 640p
 assert.equal(coverPosterWidth('111px'), 240, '视频 poster 应按实际卡片尺寸生成并吸附到不低于目标的共享 2x 宽度')
 assert.equal(coverQualityForSizes('120px'), 60, '240px 小卡片候选使用实测更省流量的 q60')
 assert.equal(coverQualityForSizes('160px'), 60, '320px 以内候选仍使用 q60')
-assert.equal(coverQualityForSizes('240px'), 75, '480px 大卡片候选保留 q75 细节')
+assert.equal(coverQualityForSizes('240px'), 60, '240px 卡片按 CSS 槽宽用实测更省流量的 q60')
+assert.equal(coverQualityForSizes('288px'), 75, '大于 240px 的宽卡片保留 q75 细节')
+assert.equal(coverQualityForSizes('auto, 240px'), 60, '自动适配卡片按具体回退槽宽选择压缩质量')
 assert.equal(coverQualityForSizes('auto, 100vw'), 75, '无法解析的宽度保守保留 q75')
 assert.equal(coverQualityForSizes('120px', true), 45, 'LCP 优先图沿用 PSI 验证过的 q45')
 assert.equal(

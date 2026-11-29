@@ -46,6 +46,7 @@ export interface DeveloperTopGame {
   icon: string
   cover?: string
   platform: string
+  updatedAt?: string
 }
 
 /** 后台在 /admin/developers 里补的资料。一家都没填过时这些字段全是 undefined。 */

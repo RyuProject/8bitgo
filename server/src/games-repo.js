@@ -409,7 +409,7 @@ export async function suggestGames(q, { limit = 8 } = {}) {
   const norm = normalize(q).trim()
   const likePrefix = `${escapeLike(norm)}%`
   const rows = await query(
-    `SELECT g.id, g.slug, g.title, g.title_zh, g.title_i18n, g.title_localized, g.platform, g.year, g.icon, g.cover, g.plays
+    `SELECT g.id, g.slug, g.title, g.title_zh, g.title_i18n, g.title_localized, g.platform, g.year, g.icon, g.cover, g.plays, g.updated_at
        FROM games g
        JOIN (${m.sql}) s ON s.game_id = g.id
       WHERE g.hidden = 0
@@ -430,6 +430,7 @@ export async function suggestGames(q, { limit = 8 } = {}) {
     year: Number(r.year) || null,
     icon: r.icon,
     cover: r.cover ?? null,
+    updatedAt: dateTimeIso(r.updated_at),
   }))
 }
 
@@ -475,7 +476,7 @@ export async function searchFallback(q, { limit = 12 } = {}) {
   if (!loose.length) return { suggestion: null, related: [] }
   const holes = loose.map(() => '?').join(',')
   const looseRows = await query(
-    `SELECT g.id, g.slug, g.title, g.title_zh, g.title_i18n, g.title_localized, g.platform, g.year, g.icon, g.cover
+    `SELECT g.id, g.slug, g.title, g.title_zh, g.title_i18n, g.title_localized, g.platform, g.year, g.icon, g.cover, g.updated_at
        FROM games g
        JOIN (SELECT game_id, SUM(weight) AS score, COUNT(*) AS hits
                FROM game_search_tokens WHERE token IN (${holes})
@@ -495,6 +496,7 @@ export async function searchFallback(q, { limit = 12 } = {}) {
     year: Number(r.year) || null,
     icon: r.icon,
     cover: r.cover ?? null,
+    updatedAt: dateTimeIso(r.updated_at),
   }))
 
   // 第二步：拼写纠正。只对拉丁词做 —— 汉字打错一个字，编辑距离意义不大，
@@ -679,24 +681,24 @@ export function developerCounts(q = {}) {
     : `WHERE g.developer <> ''`
   return query(
     `WITH RECURSIVE developer_parts AS (
-       SELECT g.id, g.slug, g.title, g.title_zh, g.title_i18n, g.title_localized, g.icon, g.cover, g.platform, g.plays,
+       SELECT g.id, g.slug, g.title, g.title_zh, g.title_i18n, g.title_localized, g.icon, g.cover, g.platform, g.plays, g.updated_at,
               TRIM(SUBSTRING_INDEX(REPLACE(g.developer, '，', ','), ',', 1)) AS developer,
               CASE WHEN LOCATE(',', REPLACE(g.developer, '，', ',')) > 0
                    THEN SUBSTRING(REPLACE(g.developer, '，', ','), LOCATE(',', REPLACE(g.developer, '，', ',')) + 1)
                    ELSE '' END AS rest
          FROM games g ${filter.join} ${baseWhere}
        UNION ALL
-       SELECT id, slug, title, title_zh, title_i18n, title_localized, icon, cover, platform, plays,
+       SELECT id, slug, title, title_zh, title_i18n, title_localized, icon, cover, platform, plays, updated_at,
               TRIM(SUBSTRING_INDEX(rest, ',', 1)) AS developer,
               CASE WHEN LOCATE(',', rest) > 0 THEN SUBSTRING(rest, LOCATE(',', rest) + 1) ELSE '' END AS rest
          FROM developer_parts
         WHERE rest <> ''
      )
      SELECT ranked.developer, ranked.n, ranked.slug, ranked.title, ranked.title_zh, ranked.title_i18n, ranked.title_localized,
-            ranked.icon, ranked.cover, ranked.platform,
+            ranked.icon, ranked.cover, ranked.platform, ranked.updated_at,
             d.logo, d.description, d.description_en, d.homepage
        FROM (
-         SELECT developer, slug, title, title_zh, title_i18n, title_localized, icon, cover, platform,
+         SELECT developer, slug, title, title_zh, title_i18n, title_localized, icon, cover, platform, updated_at,
                 COUNT(*)     OVER (PARTITION BY developer)                                 AS n,
                 ROW_NUMBER() OVER (PARTITION BY developer ORDER BY plays DESC, id ASC)     AS rn
            FROM developer_parts

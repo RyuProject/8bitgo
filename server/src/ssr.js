@@ -10,7 +10,7 @@ import { readFileSync, existsSync, statSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { loadForRoute } from './content.js'
-import { CACHE } from './cache.js'
+import { CACHE, cloudflareCacheControl, setCacheHeaders } from './cache.js'
 import { HTML_CACHE_TAG, edgePurgeEnabled } from './edge-purge.js'
 import { earlyHintLinks, promoteSsrStylesheet, retargetCoverHints } from './early-hints.js'
 import { localePreloadTag } from './locale-preload.js'
@@ -243,7 +243,7 @@ export async function renderPage(req, res, next) {
           const first = pathname.split('/').filter(Boolean)[0]
           const prefix = LANG_SEG.has(first) ? `/${first}` : ''
           const target = `${prefix}/games/${encodeURIComponent(data.game.slug)}${qs ? `?${qs}` : ''}`
-          return res.set('Cache-Control', CACHE.meta).redirect(301, target)
+          return setCacheHeaders(res, CACHE.meta).redirect(301, target)
         }
       }
     }
@@ -352,6 +352,7 @@ export async function renderPage(req, res, next) {
     // 只有正常的可缓存页面才在 Cloudflare 上长缓存；404 / 隔离页 / 登录回调保持原样
     // 大陆入口（EdgeOne）不经过 Cloudflare、也没有清缓存通道，不发这个头，免得哪天 EdgeOne 认了它
     const longEdgeCache = !cnSite && cacheControl === CACHE.page && Boolean(CACHE.pageEdge) && edgePurgeEnabled()
+    const cloudflareCache = longEdgeCache ? CACHE.pageEdge : cloudflareCacheControl(cacheControl)
     res
       .status(notFound ? 404 : 200)
       .set({
@@ -360,7 +361,7 @@ export async function renderPage(req, res, next) {
         'Cache-Control': cacheControl,
         // 后台改内容后按这个标签清掉边缘上的全部 HTML（edge-purge.js）；Cloudflare 不会把它发给访客
         'Cache-Tag': HTML_CACHE_TAG,
-        ...(longEdgeCache ? { 'Cloudflare-CDN-Cache-Control': CACHE.pageEdge } : {}),
+        ...(cloudflareCache ? { 'Cloudflare-CDN-Cache-Control': cloudflareCache } : {}),
         Vary: 'Accept-Encoding',
         ...(earlyHints ? { Link: earlyHints } : {}),
         ...(isolatedDocument

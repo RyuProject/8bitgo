@@ -376,7 +376,7 @@ function withQueryParam(url: string, name: string, value: string): string {
  * 注定被浏览器拦掉的第三方请求，也不用把任意目标 URL 暴露给一个开放代理。
  */
 export function gameMediaUrl(
-  game: { slug: string; cover?: string; video?: string; updatedAt?: string },
+  game: { slug: string; cover?: string | null; video?: string | null; updatedAt?: string },
   kind: GameMediaKind,
 ): string {
   const value = String(game[kind] || '').trim()
@@ -461,8 +461,15 @@ export function coverPosterWidth(sizes = ''): number {
 /** 根据卡片像素档选压缩率：小档减传输，大档保细节；LCP 优先图单独使用 q45。 */
 export function coverQualityForSizes(sizes = '', priority = false): CoverImageQuality {
   if (priority) return 45
-  // 240px 图线上实测 q60 比 q75 少约 19.8% 字节；更大候选保留 q75，避免封面细节变软。
-  return coverPosterWidth(sizes) <= 320 ? 60 : 75
+  // 小卡按 CSS 槽宽判断，而不是按 2x 候选宽度：240px 卡片即便高密屏挑到 480w，
+  // 典型源图也只有 300px，q60 能减字节且不会丢掉源图里不存在的细节。
+  const slotWidths = sizes
+    .split(',')
+    .map((part) => part.match(/(?:^|\s)(\d+(?:\.\d+)?)px\s*$/))
+    .map((match) => match ? Number(match[1]) : 0)
+    .filter((width) => Number.isFinite(width) && width > 0)
+  // `100vw` / `auto, 100vw` 没有固定槽宽，保守保留较高质量。
+  return slotWidths.length && Math.max(...slotWidths) <= 240 ? 60 : 75
 }
 
 function transformedCoverUrl(
@@ -497,8 +504,8 @@ export function coverImageUrl(
  *
  * 只处理本站封面域下的 `covers/` 原图：外链走同源代理；小缩略图也从主图边缘变换。
  * 用 `/cdn-cgi/image/` 而不是在 Worker 里转码，是因为变换结果由 Cloudflare 边缘直接缓存，
- * 而且按浏览器 Accept 自动给 AVIF / WebP；源图仍经 Worker 读 R2，缓存寿命跟着源图
- * 的 s-maxage=600 走，所以「换封面 10 分钟内生效」不变。
+ * 而且按浏览器 Accept 自动给 AVIF / WebP；源图仍经 Worker 读 R2。新游戏封面带版本查询串，
+ * Worker 给这种地址 30 天边缘缓存；换图时页面地址会跟着更新。旧的无版本直链仍按 10 分钟过期。
  * fit=scale-down 保证高档请求不会把较小的源封面放大。
  *
  * 构建期开关 VITE_COVER_TRANSFORM=1：本地开发的封面根地址没有 /cdn-cgi/，开了只会全部 404。

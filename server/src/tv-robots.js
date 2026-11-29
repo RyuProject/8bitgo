@@ -29,7 +29,7 @@ import { SITE_LANGUAGES, SITE_DEFAULT_LANGUAGE } from '../../shared/site-languag
 import { isTvHost } from '../../shared/tv-host.js'
 import { publicSiteUrl } from './site-urls.js'
 import { requestHostname } from './url-normalize.js'
-import { CACHE } from './cache.js'
+import { CACHE, setCacheHeaders } from './cache.js'
 
 /** 各语言根的路径：默认语言是 `/`，其余是 `/<code>` */
 export function tvAllowedPaths() {
@@ -74,8 +74,7 @@ export function tvRobots(req, res, next) {
     return next()
   }
   if (!isTvHost(requestHostname(req), siteHost)) return next()
-  return res
-    .set('Cache-Control', CACHE.meta)
+  return setCacheHeaders(res, CACHE.meta)
     .type('text/plain; charset=utf-8')
     .send(tvRobotsTxt())
 }

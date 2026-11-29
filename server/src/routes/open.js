@@ -21,7 +21,7 @@ import { listGames, recordPlay as recordGamePlay } from '../games-repo.js'
 import { ping, query, queryOne, withTransaction } from '../db.js'
 import { take, isMeaningfulIp } from '../rateLimit.js'
 import { assetPublicUrl, downloadPublicUrl, publicSiteUrl } from '../site-urls.js'
-import { CACHE } from '../cache.js'
+import { CACHE, publicApi } from '../cache.js'
 import { clientIpFrom } from '../presence.js'
 import { tokenVersionOf } from '../auth.js'
 import { openClaimsStillValid } from '../open/revocation.js'
@@ -633,7 +633,7 @@ openRouter.get('/v1/games', optionalApp(), async (req, res, next) => {
     */
     const slugs = result.items.map((g) => g.slug)
     const items = await openGamesBySlugs(slugs, lang)
-    res.set('Cache-Control', CACHE.api)
+    publicApi(res)
     res.json(openPage({ ...result, items }))
   } catch (e) {
     next(e)
@@ -701,7 +701,7 @@ openRouter.get('/v1/games/:slug', optionalApp(), async (req, res, next) => {
     const [item] = await openGamesBySlugs([String(req.params.slug)], lang)
     // 下架 / 成人 / 不存在，对外都是同一个 404：区分开就成了「这游戏是不是被下架了」的查询器
     if (!item) return fail(res, 404, 'not_found', '没有这款游戏')
-    res.set('Cache-Control', CACHE.api)
+    publicApi(res)
     res.json(item)
   } catch (e) {
     next(e)

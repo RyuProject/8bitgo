@@ -16,7 +16,7 @@ import { terrariaFrameworkProxy } from './terraria.js'
 import { celesteFrameworkProxy } from './celeste.js'
 import { diabloCoreProxy } from './diablo.js'
 import { ADMIN_AUTH_DISABLED, adminBackdoorFatal, authSecretsFatal, optionalUser } from './auth.js'
-import { CACHE, noStore, staticCacheHeaders } from './cache.js'
+import { CACHE, noStore, setCacheHeaders, staticCacheHeaders } from './cache.js'
 import { gzipResponse } from './compress.js'
 import { precompressedStatic } from './precompressed-static.js'
 import { runtimeVersionGuard } from './runtime-version-guard.js'
@@ -455,7 +455,7 @@ if (ssrAvailable()) {
   // /linux.html 与 /linux 是同一页，301 收成一个 URL，避免重复页
   app.get('/linux.html', (req, res) => {
     const qs = req.originalUrl.includes('?') ? req.originalUrl.slice(req.originalUrl.indexOf('?')) : ''
-    res.set('Cache-Control', CACHE.meta).redirect(301, `/linux${qs}`)
+    setCacheHeaders(res, CACHE.meta).redirect(301, `/linux${qs}`)
   })
   app.get('/linux', (_req, res) => {
     res.set({
@@ -556,7 +556,7 @@ if (ssrAvailable()) {
       })
     }
     // 固定 URL（不含哈希），走「引擎」那档短缓存；见 cache.js 里 /web/ 的说明
-    res.set('Cache-Control', CACHE.engine)
+    setCacheHeaders(res, CACHE.engine)
     /*
       源站副本是大陆访客的镜像入口（经 cn.8bitgo.com / EdgeOne，见 html5.ts 的 cnMirrorHtml5Entry），
       PvZ 与 CS1.6 的登记入口都要和 Pages 版一样带生命周期桥 / 游戏 SDK / 媒体桥；注入不了就照发原文件。

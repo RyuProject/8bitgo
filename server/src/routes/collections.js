@@ -21,7 +21,7 @@ import { query, queryOne, withTransaction } from '../db.js'
 import { playIdentity } from '../playcount.js'
 import { requireUser, optionalUser, hasAbility } from '../auth.js'
 import { attachRelations } from '../games-repo.js'
-import { readI18nMap } from '../mappers.js'
+import { dateTimeIso, readI18nMap } from '../mappers.js'
 import { take, takeAnonymous, clientKey, isMeaningfulIp } from '../rateLimit.js'
 import { shouldIndexCollection } from '../../../shared/collection-seo.js'
 /*
@@ -96,7 +96,7 @@ async function coversFor(ids) {
   const gholes = gameIds.map(() => '?').join(',')
   // 只取画封面要用的几列（形状对齐 src/types.ts 的 CoverGame），不走 attachRelations
   const gameRows = await query(
-    `SELECT id, slug, title, title_zh, title_i18n, title_localized, platform, icon, cover, video FROM games WHERE id IN (${gholes}) AND hidden = 0`,
+    `SELECT id, slug, title, title_zh, title_i18n, title_localized, platform, icon, cover, video, updated_at FROM games WHERE id IN (${gholes}) AND hidden = 0`,
     gameIds,
   )
   const byId = new Map(gameRows.map((r) => [String(r.id), coverGame(r)]))
@@ -115,6 +115,7 @@ function coverGame(r) {
   g.titleLocalized = readI18nMap(r.title_localized)
   if (r.cover) g.cover = r.cover
   if (r.video) g.video = r.video
+  if (r.updated_at) g.updatedAt = dateTimeIso(r.updated_at)
   return g
 }
 

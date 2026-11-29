@@ -1,11 +1,10 @@
 /**
  * 缓存策略集中在这里。
  *
- * 站点前面是 Cloudflare，所以每条策略同时给两个对象看：
- *   max-age    —— 浏览器自己缓存多久
- *   s-maxage   —— Cloudflare 边缘节点缓存多久（会覆盖 max-age）
- *   stale-while-revalidate —— 过期后先把旧的给用户，同时后台悄悄回源更新，
- *                             这样用户永远不会为了「刷新」而等待
+ * Cache-Control 保留浏览器 / 其它 CDN 的策略；Cloudflare 另收专用头。
+ * 原因是 Cloudflare 把 Cache-Control 里的 s-maxage 当成 proxy-revalidate，
+ * 和 stale-while-revalidate 同时出现时会禁用后台刷新。setCacheHeaders() 会把 s-maxage
+ * 转成 Cloudflare-CDN-Cache-Control 里的 max-age，让两种策略分别生效。
  *
  * ⚠️ 光有响应头还不够：Cloudflare 默认只缓存静态后缀，HTML 和 /api 是不缓存的。
  * 需要在控制台加一条 Cache Rule 才会生效，见 server/README.md 的「Cloudflare 缓存」一节。
@@ -125,7 +124,7 @@ function isVersionedRequest(res) {
 
 export function staticCacheHeaders(res, filePath) {
   const p = filePath.replace(/\\/g, '/')
-  const set = (v) => res.setHeader('Cache-Control', v)
+  const set = (v) => setCacheHeaders(res, v)
 
   /*
     不该被收录的静态 HTML：`__*.html` 是本地复现用的调试页（标题是中文调试说明），
@@ -270,6 +269,33 @@ export function noStore(_req, res, next) {
  * 个别接口对「拿到旧的」特别敏感，传第二个参数换一档更短的（见 CACHE.bios）。
  */
 export function publicApi(res, policy = CACHE.api) {
-  res.setHeader('Cache-Control', policy)
+  setCacheHeaders(res, policy)
   res.setHeader('Vary', 'Accept-Encoding')
+}
+
+/**
+ * `s-maxage` 在 Cloudflare 会隐含 proxy-revalidate，与 stale-while-revalidate 冲突。
+ * 单独发 Cloudflare 专用策略，让浏览器 / EdgeOne 保持原 Cache-Control，同时让 CF 真正能后台刷新。
+ */
+export function cloudflareCacheControl(policy) {
+  const value = String(policy || '')
+  const directives = value.split(',').map((part) => part.trim().toLowerCase())
+  if (!directives.includes('public')) return null
+  if (directives.some((part) => /^(?:private|no-store|no-cache|must-revalidate|proxy-revalidate)(?:=|$)/.test(part))) {
+    return null
+  }
+
+  const sharedAge = directives.find((part) => /^s-maxage=\d+$/.test(part))
+  if (!sharedAge) return null
+  const edgePolicy = `max-age=${sharedAge.slice('s-maxage='.length)}`
+  const stale = directives.find((part) => /^stale-while-revalidate=\d+$/.test(part))
+  return stale ? `${edgePolicy}, ${stale}` : edgePolicy
+}
+
+/** 将同一份公开缓存策略分别交给浏览器/其它 CDN 与 Cloudflare。 */
+export function setCacheHeaders(res, policy) {
+  res.setHeader('Cache-Control', policy)
+  const cloudflarePolicy = cloudflareCacheControl(policy)
+  if (cloudflarePolicy) res.setHeader('Cloudflare-CDN-Cache-Control', cloudflarePolicy)
+  return res
 }

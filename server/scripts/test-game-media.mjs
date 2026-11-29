@@ -88,6 +88,7 @@ test('封面从数据库记录的 URL 同源流出，并补齐 COEP 所需响应
   assert.equal(response.body, 'cover-bytes')
   assert.equal(response.getHeader('cross-origin-resource-policy'), 'same-origin')
   assert.equal(response.getHeader('cache-control'), 'public, max-age=86400, s-maxage=86400, stale-while-revalidate=86400')
+  assert.equal(response.getHeader('cloudflare-cdn-cache-control'), 'max-age=86400, stale-while-revalidate=86400')
   assert.equal(calls[0].url, 'https://media.example/cover.webp')
   assert.ok(calls[0].init.dispatcher, '真实请求必须携带建连时再次校验 DNS 的 dispatcher')
 })

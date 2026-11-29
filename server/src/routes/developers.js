@@ -16,7 +16,7 @@
 import { Router } from 'express'
 import { requireAbility } from '../auth.js'
 import { invalidateContent } from '../content.js'
-import { readI18nMap } from '../mappers.js'
+import { dateTimeIso, readI18nMap } from '../mappers.js'
 import { listDeveloperProfiles, upsertDeveloperProfile, deleteDeveloperProfile } from '../games-repo.js'
 
 export const developersRouter = Router()
@@ -50,6 +50,7 @@ developersRouter.get('/', requireAbility('content:edit'), async (_req, res, next
               icon: r.icon,
               cover: r.cover || undefined,
               platform: r.platform,
+              updatedAt: dateTimeIso(r.updated_at),
             }
           : undefined,
       })),

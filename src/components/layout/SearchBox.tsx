@@ -13,7 +13,7 @@ import { useT } from '@/services/i18n'
 import { gameTitle, platformLabel } from '@/services/i18nData'
 import { useLang } from '@/services/lang'
 import { fetchSuggest, rememberSearch, recentSearches, clearRecentSearches, searchEnabled, type SuggestItem } from '@/services/search'
-import { coverImageUrl, romUrlForKey } from '@/services/roms'
+import { coverImageUrl, coverQualityForSizes, gameMediaUrl, reportCoverLoadFailure } from '@/services/roms'
 
 const DEBOUNCE_MS = 200
 
@@ -233,15 +233,22 @@ export function SearchBox({ className, full, onSubmitted }: Props) {
                   )}
                 >
                   {/* 封面存的是对象 key，得先拼成公开地址，直接用会裂图 */}
-                  {romUrlForKey(item.cover ?? '') ? (
+                  {item.cover ? (
                     <img
-                      src={coverImageUrl(romUrlForKey(item.cover ?? ''), 96)}
+                      src={coverImageUrl(gameMediaUrl(item, 'cover'), 96, undefined, undefined, coverQualityForSizes('96px'))}
                       alt=""
                       loading="lazy"
                       onError={(e) => {
                         const image = e.currentTarget
-                        const original = romUrlForKey(item.cover ?? '')
-                        if (original && image.src !== original) image.src = original
+                        reportCoverLoadFailure(image.currentSrc || image.src)
+                        const original = gameMediaUrl(item, 'cover')
+                        let resolvedOriginal = original
+                        try {
+                          resolvedOriginal = new URL(original, image.ownerDocument.baseURI).href
+                        } catch {
+                          /* 非浏览器测试环境保留原值 */
+                        }
+                        if (original && image.src !== resolvedOriginal) image.src = original
                         else image.style.visibility = 'hidden'
                       }}
                       className="h-9 w-9 shrink-0 rounded bg-white/5 object-cover"

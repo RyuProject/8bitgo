@@ -358,7 +358,9 @@ export function GameCover({
   // 标准封面小图直接从主图变换；AVIF 暂不能走 CDN 变换，只复用历史缩略图。
   const legacyAvifThumbKey = thumb && game.cover && /\.avif$/i.test(game.cover) ? coverThumbKey(game.cover) : ''
   const legacyAvifThumbSrc = legacyAvifThumbKey ? romUrlForKey(legacyAvifThumbKey) : ''
-  const coverSizes = sizes || (thumb ? '96px' : '')
+  // `auto` 让支持它的懒加载浏览器按真实卡片宽度挑档；240px 是 eager 和旧浏览器的上限回退，
+  // 避免原先用 100vw 时，小卡片在桌面视口误取 480px 封面。
+  const coverSizes = sizes || (thumb ? '96px' : 'auto, 240px')
   // LCP 图保持 PSI 验证过的 q45；小卡片按实测用 q60，大卡片保留 q75。
   const coverQuality = coverQualityForSizes(coverSizes, priority)
   // 只有 AVIF 需要沿用旧 -96 对象；其它格式只发一个 96px 主图变换请求。
@@ -381,7 +383,7 @@ export function GameCover({
   const posterSrcSet = videoSrc && coverSrc && !thumb
     ? (transformFailed ? '' : imgSrc === coverSrc ? srcSet : coverSrcSet(coverSrc, undefined, undefined, coverSizes, coverQuality))
     : ''
-  const posterSizes = coverSizes || (priority || eager ? '100vw' : 'auto, 100vw')
+  const posterSizes = coverSizes
 
   const posterSrc = coverSrc
     ? useLegacyAvifThumb ? legacyAvifThumbSrc : coverImageUrl(coverSrc, thumb ? 96 : coverPosterWidth(coverSizes), undefined, undefined, coverQuality)
@@ -428,18 +430,15 @@ export function GameCover({
             <source
               media={sourceMedia}
               srcSet={srcSet || imgSrc}
-              sizes={srcSet ? coverSizes || (priority || eager ? '100vw' : 'auto, 100vw') : undefined}
+              sizes={srcSet ? coverSizes : undefined}
             />
           )}
           <img
             ref={coverImageRef}
             src={sourceMedia ? undefined : imgSrc}
             srcSet={sourceMedia ? undefined : srcSet || undefined}
-            /*
-              懒加载图用 sizes="auto" 让浏览器按真实布局宽度挑档；不认 auto 的浏览器和首屏 eager 图
-              默认退回 100vw。已知尺寸的卡片由调用方显式传 sizes，避免窄图误取大档。
-            */
-            sizes={srcSet && !sourceMedia ? coverSizes || (priority || eager ? '100vw' : 'auto, 100vw') : undefined}
+            /* 已知尺寸由调用方给出；未知尺寸使用真实布局宽度，旧浏览器回退到 240px 卡片槽宽。 */
+            sizes={srcSet && !sourceMedia ? coverSizes : undefined}
             alt={title}
             // 首屏那几张必须 eager：对着 LCP 图片加 loading="lazy"，
             // 等于让浏览器先跳过它、发现完别的资源再回头下，LCP 反而更慢

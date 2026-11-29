@@ -145,11 +145,11 @@ globalThis.__fakeDb = {
       return g ? [{ id: g.id }] : []
     }
     // 封面用的瘦身查询（列名对齐 coverGame()）
-    if (q.startsWith('SELECT id, slug, title, title_zh, title_i18n, title_localized, platform, icon, cover, video FROM games WHERE id IN')) {
+    if (q.startsWith('SELECT id, slug, title, title_zh, title_i18n, title_localized, platform, icon, cover, video, updated_at FROM games WHERE id IN')) {
       const ids = params.map(String)
       return games
         .filter((g) => ids.includes(String(g.id)) && !g.hidden)
-        .map((g) => ({ id: g.id, slug: g.slug, title: g.title, title_zh: g.title_zh ?? null, title_i18n: g.title_i18n ?? null, title_localized: g.title_localized ?? null, platform: g.platform, icon: g.icon ?? '🎮', cover: g.cover ?? null, video: g.video ?? null }))
+        .map((g) => ({ id: g.id, slug: g.slug, title: g.title, title_zh: g.title_zh ?? null, title_i18n: g.title_i18n ?? null, title_localized: g.title_localized ?? null, platform: g.platform, icon: g.icon ?? '🎮', cover: g.cover ?? null, video: g.video ?? null, updated_at: g.updated_at ?? null }))
     }
     if (q.startsWith('SELECT * FROM games WHERE id IN')) {
       const ids = params.slice(0, params.length).map(String)
@@ -479,7 +479,7 @@ process.on('exit', () => {
   collections.push({ id: 2, user_id: AUTHOR, title: '空的', kind: '', description: '', hidden: 0, updated_at: new Date(), created_at: new Date() })
   // 按时间递增放入 5 款：全给出来，最新的在最前，四宫格摆的就是前四张
   for (let i = 0; i < 5; i++) {
-    games.push({ id: 100 + i, slug: `g${i}`, title: `G${i}`, platform: 'nes', hidden: 0, cover: `covers/g${i}.jpg` })
+    games.push({ id: 100 + i, slug: `g${i}`, title: `G${i}`, platform: 'nes', hidden: 0, cover: `covers/g${i}.jpg`, updated_at: new Date('2026-11-28T18:24:46.000Z') })
     items.push({ collection_id: 2, game_id: 100 + i, created_at: new Date(Date.UTC(2026, 2, i + 1)) })
   }
   const detail = await (await call('GET', '/2')).json()
@@ -488,6 +488,7 @@ process.on('exit', () => {
   ok(detail.collection.gameCount === 5, '游戏数报的是全部，不是封面的张数')
   const cover0 = detail.collection.covers[0]
   ok(cover0.cover === 'covers/g4.jpg' && cover0.platform === 'nes' && !('description' in cover0) && !('genres' in cover0), '⭐ 封面是瘦身版：有 cover / platform，没有简介和类型（首页那一栏的数据量）')
+  ok(cover0.updatedAt === '2026-11-28T18:24:46.000Z', '封面瘦身数据保留更新时间，允许长缓存按版本更新')
   // 再塞到 13 款：封面上限 12
   for (let i = 5; i < 13; i++) {
     games.push({ id: 100 + i, slug: `g${i}`, title: `G${i}`, platform: 'nes', hidden: 0 })

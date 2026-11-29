@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type RefObject } from 'react'
 import { Link } from 'react-router-dom'
 import type { Collection, CoverGame } from '@/types'
 import { cx } from '@/lib/format'
-import { coverImageUrl, romUrlForKey } from '@/services/roms'
+import { coverImageUrl, coverQualityForSizes, coverSrcSet, gameMediaUrl, reportCoverLoadFailure } from '@/services/roms'
 import { GameCover } from './GameCover'
 import { useT, fmt } from '@/services/i18n'
 import { usePrefersReducedMotion } from '@/lib/motion'
@@ -205,7 +205,15 @@ function Tile({ game, eager, priority, deferCover, still }: { game: CoverGame; e
   }, [incoming])
   const onCurLoaded = () => setIncoming((v) => (v?.phase === 'settling' ? null : v))
 
-  const incomingSrc = incoming?.game.cover ? romUrlForKey(incoming.game.cover) : ''
+  const incomingSrc = incoming?.game.cover ? gameMediaUrl(incoming.game, 'cover') : ''
+  const incomingQuality = coverQualityForSizes(COLLECTION_TILE_IMAGE_SIZES)
+  const incomingSrcSet = incomingSrc
+    ? coverSrcSet(incomingSrc, undefined, undefined, COLLECTION_TILE_IMAGE_SIZES, incomingQuality)
+    : ''
+  const incomingDisplaySrc = incomingSrc
+    ? coverImageUrl(incomingSrc, 240, undefined, undefined, incomingQuality)
+    : ''
+  const incomingTransformAvailable = Boolean(incomingSrcSet || (incomingSrc && incomingDisplaySrc !== incomingSrc))
 
   return (
     <div className="relative h-full w-full">
@@ -229,7 +237,9 @@ function Tile({ game, eager, priority, deferCover, still }: { game: CoverGame; e
         >
           {incomingSrc ? (
             <img
-              src={incomingSrc}
+              src={incomingDisplaySrc}
+              srcSet={incomingSrcSet || undefined}
+              sizes={incomingSrcSet ? COLLECTION_TILE_IMAGE_SIZES : undefined}
               alt=""
               aria-hidden
               loading="eager"
@@ -242,7 +252,25 @@ function Tile({ game, eager, priority, deferCover, still }: { game: CoverGame; e
                 if (typeof img.decode === 'function') img.decode().then(go, go)
                 else go()
               }}
-              onError={() => setIncoming((v) => (v && v.game.slug === incoming.game.slug ? null : v))}
+              onError={(event) => {
+                const image = event.currentTarget
+                // 轮播图也要报告变换故障；否则额度耗尽后每次轮播都会重复请求坏变体。
+                reportCoverLoadFailure(image.currentSrc || image.src)
+                // 变换额度或 CDN 暂时故障时只退回一次原图，先清 srcset 避免浏览器立刻重选失败变体。
+                let original = incomingSrc
+                try {
+                  // src 可能是同源相对地址；比较解析后的值，避免失败时把同一原图反复重新赋值。
+                  original = new URL(incomingSrc, image.ownerDocument.baseURI).href
+                } catch {
+                  /* 非浏览器测试环境保留原值 */
+                }
+                if (incomingSrc && incomingTransformAvailable && image.src !== original) {
+                  image.removeAttribute('srcset')
+                  image.src = incomingSrc
+                } else {
+                  setIncoming((v) => (v && v.game.slug === incoming.game.slug ? null : v))
+                }
+              }}
             />
           ) : (
             <GameCover game={incoming.game} ratio="square" showTitle={false} showBadge={false} still className="h-full w-full" />
@@ -307,19 +335,32 @@ function useCoverRotation(pool: CoverGame[], rootRef: RefObject<HTMLDivElement |
             return copy
           })
         }
-        const originalUrl = game.cover ? romUrlForKey(game.cover) : ''
-        const url = originalUrl ? coverImageUrl(originalUrl, 240) : ''
+        const originalUrl = game.cover ? gameMediaUrl(game, 'cover') : ''
+        const quality = coverQualityForSizes(COLLECTION_TILE_IMAGE_SIZES)
+        const srcSet = originalUrl
+          ? coverSrcSet(originalUrl, undefined, undefined, COLLECTION_TILE_IMAGE_SIZES, quality)
+          : ''
+        const url = originalUrl ? coverImageUrl(originalUrl, 240, undefined, undefined, quality) : ''
         if (url) {
           // 先把字节**和解码**都做完再换：Tile 那边还会再等一次 load+decode 兜底（见 Tile 注释），
           // 这里先做完，那一步就几乎是瞬时的
           const img = new Image()
+          let fellBackToOriginal = false
+          img.sizes = COLLECTION_TILE_IMAGE_SIZES
+          if (srcSet) img.srcset = srcSet
           img.onload = () => {
             if (typeof img.decode === 'function') img.decode().then(swap, swap)
             else swap()
           }
           // 变换失败时退回原图；两条都失败才跳过，避免 CDN 暂时故障卡住整张合集轮播。
           img.onerror = () => {
-            if (originalUrl && img.src !== originalUrl) img.src = originalUrl
+            // 离屏预载路径绕过 GameCover 的错误处理，也必须参与页面级熔断。
+            reportCoverLoadFailure(img.currentSrc || img.src)
+            if (originalUrl && !fellBackToOriginal && (srcSet || url !== originalUrl)) {
+              fellBackToOriginal = true
+              img.srcset = ''
+              img.src = originalUrl
+            }
           }
           img.src = url
         } else {

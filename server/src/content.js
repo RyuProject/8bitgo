@@ -13,7 +13,7 @@
 import { listGames, listHomePicks, getGameBySlug, platformCounts, genreCounts, developerCounts, verifiedFlashGameCount, filteredGameFacetCounts, romLanguageCounts } from './games-repo.js'
 import { getPublicCollectionDetail, listPublicCollections, topCollections } from './routes/collections.js'
 import { query } from './db.js'
-import { readI18nMap } from './mappers.js'
+import { dateTimeIso, readI18nMap } from './mappers.js'
 import { attachPostTags } from './routes/posts.js'
 import { listPublicFriendLinks } from './friend-links.js'
 import { loadVisibleNotice } from './site-notice.js'
@@ -220,6 +220,7 @@ export async function loadFacets({ includeDevelopers = false, platforms: only, g
             icon: r.icon,
             cover: r.cover || undefined,
             platform: r.platform,
+            updatedAt: dateTimeIso(r.updated_at),
           }
         : undefined,
     })),

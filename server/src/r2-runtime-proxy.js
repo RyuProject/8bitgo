@@ -7,6 +7,7 @@
  */
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
+import { setCacheHeaders } from './cache.js'
 
 /** Accept-Encoding 不是简单的 includes('br')：`br;q=0` 明确表示不接受。 */
 export function acceptsBrotli(value) {
@@ -111,7 +112,7 @@ export function createR2RuntimeProxy({
       if (!upstream || !selected) return res.status(404).end()
       if (upstream.status === 304) {
         await upstream.body?.cancel().catch(() => {})
-        res.setHeader('Cache-Control', asset.cacheControl)
+        setCacheHeaders(res, asset.cacheControl)
         if (selected.brotli) res.setHeader('Content-Encoding', 'br')
         appendVary(res, 'Accept-Encoding')
         return res.status(304).end()
@@ -137,7 +138,7 @@ export function createR2RuntimeProxy({
         res.setHeader('Content-Encoding', 'br')
       }
       appendVary(res, 'Accept-Encoding')
-      res.setHeader('Cache-Control', asset.cacheControl)
+      setCacheHeaders(res, asset.cacheControl)
       res.setHeader('Cross-Origin-Resource-Policy', 'same-origin')
       res.setHeader('X-Content-Type-Options', 'nosniff')
       for (const [name, value] of Object.entries(extraHeaders(file))) res.setHeader(name, value)

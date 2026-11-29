@@ -14,7 +14,7 @@ import { useT, fmt } from '@/services/i18n'
 import { gameTitle, platformLabel } from '@/services/i18nData'
 import { useLang } from '@/services/lang'
 import { fetchSearchFallback, searchEnabled, type SearchFallback } from '@/services/search'
-import { coverImageUrl, romUrlForKey } from '@/services/roms'
+import { coverImageUrl, coverQualityForSizes, gameMediaUrl, reportCoverLoadFailure } from '@/services/roms'
 
 export function SearchRescue({ q, onPick }: { q: string; onPick?: (q: string) => void }) {
   const t = useT()
@@ -71,17 +71,24 @@ export function SearchRescue({ q, onPick }: { q: string; onPick?: (q: string) =>
                 className="flex items-center gap-2 rounded-xl border border-line bg-surface p-2 transition hover:border-brand"
               >
                 {/* 封面存的是对象 key，得先拼成公开地址，直接用会裂图 */}
-                {romUrlForKey(g.cover ?? '') ? (
+                {g.cover ? (
                   <img
                     // 40px 的位置先取 96px 边缘变换；变换失败就退回主图
-                    src={coverImageUrl(romUrlForKey(g.cover ?? ''), 96)}
+                    src={coverImageUrl(gameMediaUrl(g, 'cover'), 96, undefined, undefined, coverQualityForSizes('96px'))}
                     alt=""
                     loading="lazy"
                     decoding="async"
                     onError={(e) => {
                       const el = e.currentTarget
-                      const full = romUrlForKey(g.cover ?? '')
-                      if (full && !el.src.endsWith(full)) el.src = full
+                      reportCoverLoadFailure(el.currentSrc || el.src)
+                      const full = gameMediaUrl(g, 'cover')
+                      let resolvedFull = full
+                      try {
+                        resolvedFull = new URL(full, el.ownerDocument.baseURI).href
+                      } catch {
+                        /* 非浏览器测试环境保留原值 */
+                      }
+                      if (full && el.src !== resolvedFull) el.src = full
                       else el.style.visibility = 'hidden'
                     }}
                     className="h-10 w-10 shrink-0 rounded bg-white/5 object-cover"

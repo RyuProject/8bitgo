@@ -1,5 +1,5 @@
 import { query } from '../db.js'
-import { CACHE } from '../cache.js'
+import { CACHE, setCacheHeaders } from '../cache.js'
 import { localizedPublicUrl, publicSiteUrl, sitemapImagePublicUrl } from '../site-urls.js'
 import { SITE_DEFAULT_LANGUAGE, SITE_LANGUAGES } from '../../../shared/site-languages.js'
 import { ENABLED_PLATFORM_IDS, GENRE_IDS } from '../../../shared/site-taxonomy.js'
@@ -242,7 +242,7 @@ export async function gameSitemap(req, res, next) {
   try {
     const language = String(req.params.language || '')
     if (!languageCodes.has(language)) {
-      return res.status(404).set('Cache-Control', CACHE.notFound).type('text/plain').send('Not Found')
+      return setCacheHeaders(res, CACHE.notFound).status(404).type('text/plain').send('Not Found')
     }
     const { rows, gate } = await sitemapRows(
       'games',
@@ -250,7 +250,7 @@ export async function gameSitemap(req, res, next) {
       `SELECT slug, cover, added_at, created_at, updated_at, description, COALESCE((SELECT GROUP_CONCAT(DISTINCT gr.lang ORDER BY gr.lang) FROM game_roms gr WHERE gr.game_id = games.id AND CHAR_LENGTH(TRIM(gr.object_key)) > 0), '') AS rom_languages FROM games WHERE hidden = 0${ENABLED_PLATFORM_SQL} ORDER BY id ASC`,
       `SELECT slug, cover, added_at, created_at, updated_at, description, description_en, description_i18n, COALESCE((SELECT GROUP_CONCAT(DISTINCT gr.lang ORDER BY gr.lang) FROM game_roms gr WHERE gr.game_id = games.id AND CHAR_LENGTH(TRIM(gr.object_key)) > 0), '') AS rom_languages FROM games WHERE hidden = 0${ENABLED_PLATFORM_SQL} ORDER BY id ASC`,
     )
-    res.setHeader('Cache-Control', CACHE.meta)
+    setCacheHeaders(res, CACHE.meta)
     res.setHeader('Vary', 'Accept-Encoding')
     res.type('application/xml; charset=utf-8').send(buildGameSitemap(rows, language, publicSiteUrl(), { gate }))
   } catch (error) {
@@ -282,14 +282,14 @@ export async function postSitemap(req, res, next) {
   try {
     const language = String(req.params.language || '')
     if (!languageCodes.has(language)) {
-      return res.status(404).set('Cache-Control', CACHE.notFound).type('text/plain').send('Not Found')
+      return setCacheHeaders(res, CACHE.notFound).status(404).type('text/plain').send('Not Found')
     }
     const { rows, gate } = await sitemapRows(
       'posts',
       'SELECT slug, `date`, created_at, updated_at, title_i18n, excerpt_i18n, content_i18n FROM posts WHERE published = 1 ORDER BY id ASC',
       'SELECT slug, `date`, created_at, updated_at FROM posts WHERE published = 1 ORDER BY id ASC',
     )
-    res.setHeader('Cache-Control', CACHE.meta)
+    setCacheHeaders(res, CACHE.meta)
     res.setHeader('Vary', 'Accept-Encoding')
     res.type('application/xml; charset=utf-8').send(buildPostSitemap(rows, language, publicSiteUrl(), { gate }))
   } catch (error) {
@@ -383,10 +383,10 @@ export async function taxonomySitemap(req, res, next) {
   try {
     const language = String(req.params.language || '')
     if (!languageCodes.has(language)) {
-      return res.status(404).set('Cache-Control', CACHE.notFound).type('text/plain').send('Not Found')
+      return setCacheHeaders(res, CACHE.notFound).status(404).type('text/plain').send('Not Found')
     }
     const rows = await taxonomyRows()
-    res.setHeader('Cache-Control', CACHE.meta)
+    setCacheHeaders(res, CACHE.meta)
     res.setHeader('Vary', 'Accept-Encoding')
     res.type('application/xml; charset=utf-8').send(buildTaxonomySitemap(rows, language))
   } catch (error) {
@@ -448,10 +448,10 @@ export async function collectionSitemap(_req, res, next) {
   try {
     const rows = await collectionSitemapRows()
     if (!indexableCollectionRows(rows).length) {
-      res.setHeader('Cache-Control', CACHE.notFound)
+      setCacheHeaders(res, CACHE.notFound)
       return res.status(404).type('text/plain; charset=utf-8').send('没有达到收录标准的公开合集')
     }
-    res.setHeader('Cache-Control', CACHE.meta)
+    setCacheHeaders(res, CACHE.meta)
     res.setHeader('Vary', 'Accept-Encoding')
     res.type('application/xml; charset=utf-8').send(buildCollectionSitemap(rows))
   } catch (error) {
@@ -587,7 +587,7 @@ export async function sitemapIndex(_req, res, next) {
     const collectionsLastmod = dateOnly(latestDate(eligibleCollections, (row) => row.updated_at || row.created_at))
     // 平台页 / 类型页的内容就是那批游戏，所以跟着游戏的最新更新时间走。
     const taxonomyLastmod = gamesLastmod
-    res.setHeader('Cache-Control', CACHE.meta)
+    setCacheHeaders(res, CACHE.meta)
     res.setHeader('Vary', 'Accept-Encoding')
     res.type('application/xml; charset=utf-8').send(
       buildSitemapIndex({

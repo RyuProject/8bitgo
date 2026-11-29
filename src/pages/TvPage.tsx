@@ -9,7 +9,7 @@ import { useT, fmt } from '@/services/i18n'
 import { useLang } from '@/services/lang'
 import { useSeo } from '@/services/seo'
 import { tvOrigin } from '@/services/tvHost'
-import { coverImageUrl, coverSrcSet, romUrlForKey } from '@/services/roms'
+import { coverImageUrl, coverSrcSet, gameMediaUrl, reportCoverLoadFailure } from '@/services/roms'
 import { cx } from '@/lib/format'
 import { gradientFor } from '@/lib/gradients'
 import { fetchTv, fetchTvWall, computeRotation, type TvSignal } from '@/services/tv'
@@ -319,7 +319,7 @@ function Preview({ games, lang, t }: { games: Game[]; lang: Lang; t: ReturnType<
 
 /** 屏幕背景：有封面用封面图（带缓慢推近），没有用程序化渐变 + emoji */
 function ScreenBackground({ game, iconClassName }: { game: Game; iconClassName?: string }) {
-  const coverSrc = game.cover ? romUrlForKey(game.cover) : ''
+  const coverSrc = game.cover ? gameMediaUrl(game, 'cover') : ''
   const placeholderSrc = coverSrc ? coverImageUrl(coverSrc, 96) : ''
   const [loadedCover, setLoadedCover] = useState('')
   const [failedTransformSrc, setFailedTransformSrc] = useState('')
@@ -337,7 +337,10 @@ function ScreenBackground({ game, iconClassName }: { game: Game; iconClassName?:
             aria-hidden
             fetchPriority="low"
             decoding="async"
-            onError={() => setPlaceholderFailed(true)}
+            onError={(event) => {
+              reportCoverLoadFailure(event.currentTarget.currentSrc || event.currentTarget.src)
+              setPlaceholderFailed(true)
+            }}
             className="absolute inset-0 h-full w-full scale-105 object-cover blur-md"
           />
         )}
@@ -351,7 +354,8 @@ function ScreenBackground({ game, iconClassName }: { game: Game; iconClassName?:
           fetchPriority="high"
           decoding="async"
           onLoad={() => setLoadedCover(coverSrc)}
-          onError={() => {
+          onError={(event) => {
+            reportCoverLoadFailure(event.currentTarget.currentSrc || event.currentTarget.src)
             if (!transformFailed && coverDisplaySrc !== coverSrc) setFailedTransformSrc(coverSrc)
           }}
           className={cx('tv-kenburns absolute inset-0 h-full w-full object-cover transition-opacity duration-300', loadedCover !== coverSrc && 'opacity-0')}

@@ -3,7 +3,7 @@ import { requireAbility, hasAbility, optionalUser, roleOfRequest } from '../auth
 import { invalidateContent } from '../content.js'
 import { publicApi } from '../cache.js'
 import { playIdentity } from '../playcount.js'
-import { gameApiToPartialRow, relationsInPatch, dateOnly, readI18nMap } from '../mappers.js'
+import { gameApiToPartialRow, relationsInPatch, dateOnly, dateTimeIso, readI18nMap } from '../mappers.js'
 import { isAdultByBirthDate } from '../../../shared/age.js'
 import { gameSupportsNetplay, netplayModeFromInput } from '../../../shared/netplay-players.js'
 import { query } from '../db.js'
@@ -321,6 +321,7 @@ gamesRouter.get('/facets', async (_req, res, next) => {
               icon: r.icon,
               cover: r.cover || undefined,
               platform: r.platform,
+              updatedAt: dateTimeIso(r.updated_at),
             }
           : undefined,
       })),

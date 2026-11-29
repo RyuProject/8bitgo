@@ -11,6 +11,7 @@ import { BlockList, isIP } from 'node:net'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { Agent } from 'undici'
+import { setCacheHeaders } from './cache.js'
 
 const MEDIA_KINDS = new Set(['cover', 'video'])
 const MAX_REDIRECTS = 3
@@ -205,7 +206,7 @@ export function createGameMediaProxy({
       }, { fetchImpl, lookupImpl, dispatcher })
 
       if (upstream.status === 304) {
-        res.setHeader('Cache-Control', cacheControl)
+        setCacheHeaders(res, cacheControl)
         copyHeader(upstream, res, 'etag')
         copyHeader(upstream, res, 'last-modified')
         return res.status(304).end()
@@ -224,7 +225,7 @@ export function createGameMediaProxy({
 
       res.status(upstream.status)
       res.setHeader('Content-Type', contentType)
-      res.setHeader('Cache-Control', cacheControl)
+      setCacheHeaders(res, cacheControl)
       res.setHeader('Cross-Origin-Resource-Policy', 'same-origin')
       res.setHeader('X-Content-Type-Options', 'nosniff')
       /*

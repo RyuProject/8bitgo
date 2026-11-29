@@ -3,7 +3,7 @@
  * 放在 index.js 里的话，测试一 import 就把服务器起起来了。
  * 回归：`npm run test:robots`。
  */
-import { CACHE } from './cache.js'
+import { CACHE, setCacheHeaders } from './cache.js'
 import { publicSiteUrl } from './site-urls.js'
 import { tvRedirect } from '../../shared/tv-host.js'
 import { SITE_DEFAULT_LANGUAGE, SITE_LANGUAGES } from '../../shared/site-languages.js'
@@ -194,8 +194,8 @@ export function normalizeUrl(req, res, next) {
   const unknownSiteSubdomain =
     hostname.endsWith(`.${site.host}`) && hostname !== site.wwwHost && hostname !== site.tvHost
   if (unknownSiteSubdomain) {
-    return res
-      .set({ 'Cache-Control': CACHE.notFound, 'X-Robots-Tag': 'noindex, nofollow' })
+    return setCacheHeaders(res, CACHE.notFound)
+      .set('X-Robots-Tag', 'noindex, nofollow')
       .status(404)
       .type('text/plain')
       .send('Not Found')
@@ -241,9 +241,9 @@ export function normalizeUrl(req, res, next) {
   */
   const tv = tvRedirect({ hostname, pathname: clean, siteOrigin: origin })
   if (tv) {
-    return res.set('Cache-Control', CACHE.meta).redirect(301, tv.origin + tv.path + search)
+    return setCacheHeaders(res, CACHE.meta).redirect(301, tv.origin + tv.path + search)
   }
 
   if (!prefix && clean === pathname) return next()
-  return res.set('Cache-Control', CACHE.meta).redirect(301, prefix + clean + search)
+  return setCacheHeaders(res, CACHE.meta).redirect(301, prefix + clean + search)
 }
