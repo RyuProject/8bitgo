@@ -39,7 +39,7 @@ for (let width = 1; width <= 480; width++) {
   const candidates = [...srcSet.matchAll(/width=(\d+),[^\s]+ (\d+)w/g)]
   const requestedWidths = candidates.map((match) => Number(match[1]))
   const descriptors = candidates.map((match) => Number(match[2]))
-  assert.ok(candidates.length > 0 && candidates.length <= 3, '每个卡片尺寸只保留有限候选')
+  assert.ok(candidates.length > 0 && candidates.length <= 4, '每个卡片尺寸只保留有限候选')
   assert.deepEqual(requestedWidths, descriptors, 'srcset 描述符必须与变换 URL 的宽度一致')
   assert.deepEqual([...requestedWidths].sort((a, b) => a - b), requestedWidths, '候选宽度必须递增且无重复')
   assert.ok(requestedWidths.every((value) => sharedCoverWidths.has(value)), '不同卡片尺寸必须归并到共享档')
@@ -69,9 +69,23 @@ assert.equal(
 )
 assert.equal(
   coverSrcSet(`${base}/covers/kof.webp`, base, 'auto', '(min-width: 1280px) 211px, (min-width: 1024px) 158px, 141px'),
-  `${base}/cdn-cgi/image/width=240,quality=75,format=auto,fit=scale-down/covers/kof.webp 240w, ` +
+  `${base}/cdn-cgi/image/width=160,quality=75,format=auto,fit=scale-down/covers/kof.webp 160w, ` +
+    `${base}/cdn-cgi/image/width=240,quality=75,format=auto,fit=scale-down/covers/kof.webp 240w, ` +
     `${base}/cdn-cgi/image/width=480,quality=75,format=auto,fit=scale-down/covers/kof.webp 480w`,
-  '媒体断点值不能混入图宽，卡片实际宽度决定生成的响应档位',
+  '媒体断点值不能混入图宽；要把所有实际槽宽分支纳入响应档位',
+)
+assert.equal(
+  coverSrcSet(`${base}/covers/kof.webp`, base, 'auto', '(max-width: 607px) calc(50vw - 24px), 240px'),
+  `${base}/cdn-cgi/image/width=160,quality=75,format=auto,fit=scale-down/covers/kof.webp 160w, ` +
+    `${base}/cdn-cgi/image/width=240,quality=75,format=auto,fit=scale-down/covers/kof.webp 240w, ` +
+    `${base}/cdn-cgi/image/width=320,quality=75,format=auto,fit=scale-down/covers/kof.webp 320w, ` +
+    `${base}/cdn-cgi/image/width=480,quality=75,format=auto,fit=scale-down/covers/kof.webp 480w`,
+  '必须解析手机 calc 和桌面 px 分支，让浏览器按实际 sizes 选择最贴近的共享档',
+)
+assert.equal(
+  coverPosterWidth('(max-width: 607px) calc(50vw - 24px), 240px'),
+  480,
+  '响应式 poster 的最大槽宽应覆盖 2x 屏幕，同时受共享变换上限约束',
 )
 assert.equal(coverPosterWidth('111px'), 240, '视频 poster 应按实际卡片尺寸生成并吸附到不低于目标的共享 2x 宽度')
 assert.equal(
