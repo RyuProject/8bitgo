@@ -699,7 +699,9 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
           if (remoteBits === undefined) {
             const now = performance.now()
             if (netplayRemoteWaitStartedAt === null) netplayRemoteWaitStartedAt = now
-            const foreground = document.visibilityState !== 'hidden' && document.hasFocus()
+            // 测试壳或旧 WebView 可能没有 hasFocus；缺少时沿用 visibilityState，不能让联机帧循环抛错。
+            const focused = typeof document.hasFocus !== 'function' || document.hasFocus()
+            const foreground = document.visibilityState !== 'hidden' && focused
             if (gbaLinkRemoteWaitExpired(netplayRemoteWaitStartedAt, now, foreground)) {
               throw new Error('对端输入长时间未到达，已停止联机以避免游戏无限卡住；请重新连接后继续')
             }
