@@ -96,32 +96,44 @@ function DetailStageFrame({
       <div className="overflow-hidden rounded-t-2xl border border-line bg-black">
         <div
           className={cx(
-            'relative w-full overflow-hidden bg-black',
-            platformId ? mobileScreenAspect(platformId) : 'aspect-video',
+            'relative flex w-full flex-col overflow-hidden bg-black',
             DETAIL_PAGE_STAGE_ASPECT,
             stageHeightCap(false),
           )}
         >
-          {backdrop && <div className="absolute inset-0 opacity-60 blur-sm">{backdrop}</div>}
-          <div className="scanlines absolute inset-0" aria-hidden />
-          <div className="absolute inset-0 bg-gradient-to-t from-black via-black/60 to-black/20" />
-          <div className="absolute inset-0 flex flex-col items-center justify-center gap-4 px-6 text-center lg:gap-6">
-            {(stagePoster || displayTitle) && (
-              <div className="flex max-w-full flex-col items-center gap-3 lg:gap-4">
-                {stagePoster && (
-                  <div aria-hidden className="size-[72px] overflow-hidden rounded-[7px] drop-shadow-[0_4px_3.35px_rgba(0,0,0,0.1)] max-sm:hidden lg:size-[111px]">
-                    {stagePoster}
-                  </div>
-                )}
-                {displayTitle && (
-                  <p className="max-w-full truncate text-xl font-extrabold leading-tight tracking-[-0.35px] text-[#f2f4f8] lg:text-[30px] lg:leading-9">
-                    {displayTitle}
-                  </p>
-                )}
-              </div>
+          <div
+            className={cx(
+              'relative w-full flex-none overflow-hidden bg-black sm:flex-1 sm:aspect-auto',
+              platformId ? mobileScreenAspect(platformId) : 'aspect-video',
             )}
-            {children}
+          >
+            {backdrop && <div className="absolute inset-0 opacity-60 blur-sm">{backdrop}</div>}
+            <div className="scanlines absolute inset-0" aria-hidden />
+            <div className="absolute inset-0 bg-gradient-to-t from-black via-black/60 to-black/20" />
+            <div className="absolute inset-0 flex flex-col items-center justify-center gap-4 px-6 text-center lg:gap-6">
+              {(stagePoster || displayTitle) && (
+                <div className="flex max-w-full flex-col items-center gap-3 lg:gap-4">
+                  {stagePoster && (
+                    <div aria-hidden className="size-[72px] overflow-hidden rounded-[7px] drop-shadow-[0_4px_3.35px_rgba(0,0,0,0.1)] max-sm:hidden lg:size-[111px]">
+                      {stagePoster}
+                    </div>
+                  )}
+                  {displayTitle && (
+                    <p className="max-w-full truncate text-xl font-extrabold leading-tight tracking-[-0.35px] text-[#f2f4f8] lg:text-[30px] lg:leading-9">
+                      {displayTitle}
+                    </p>
+                  )}
+                </div>
+              )}
+              {children}
+            </div>
           </div>
+          {/*
+            手机端真实播放器把工具栏排在画面比例框之后；占位若只画画面，播放器挂载时会多出约一行高度，
+            把详情资料向下推并产生 CLS。真实工具栏手机端是 44px 按钮 + 12px 内边距 + 1px 边线，
+            桌面端是 32px 按钮 + 16px 内边距 + 1px 边线；桌面端这行本来就在 2:1 舞台比例内。
+          */}
+          <div aria-hidden className="h-[57px] shrink-0 border-t border-line bg-surface sm:h-[49px]" />
         </div>
       </div>
       {/* 弹幕栏占位：和 LiveChatBar variant="page" 一样高（py-2 + 40px 输入框 + 底边框） */}

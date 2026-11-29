@@ -12,6 +12,7 @@
  * 一个字都不用碰，反正整个加载期间都被遮罩盖着。
  */
 import { diagLog } from '@/services/startupDiagnostics'
+import { classifyRomRoute, type RomRouteClass } from '@/services/romHostConfig'
 import { memoryRomBlob, memoryRomOf } from '@/services/memoryRom'
 import { rememberRomHostForUrl } from '@/services/romHosts'
 import {
@@ -284,7 +285,7 @@ export async function fetchWithProgress(
     /** 只记录 Worker 对当前响应的完整性要求；缓存时用于区分必校验和旧版可选清单。 */
     onIntegrityRequired?: (required: boolean) => void
     /** 真实 ROM 请求阶段；不把本机续传读出的字节当成网络首字节。 */
-    onNetworkStage?: (stage: 'start' | 'first-byte' | 'complete') => void
+    onNetworkStage?: (stage: 'start' | 'first-byte' | 'complete', route?: RomRouteClass) => void
     /** 需要整块 ArrayBuffer 的调用方可设上限，防止未知长度的响应耗尽标签页内存。 */
     maxBytes?: number
     /** 已知 Content-Length 时直接写目标缓冲，适用于受限的大文件，避免“分片 + 整块”双份驻留。 */
@@ -306,9 +307,9 @@ export async function fetchWithProgress(
     highWater = Math.max(highWater, value.loaded ?? 0)
     return progress({ ...value, loaded: highWater, ratio: value.total ? Math.min(highWater / value.total, 1) : value.ratio }, flush)
   }
-  const reportNetworkStage = (stage: 'start' | 'first-byte' | 'complete') => {
+  const reportNetworkStage = (stage: 'start' | 'first-byte' | 'complete', route?: RomRouteClass) => {
     if (phase !== 'rom') return
-    try { opts.onNetworkStage?.(stage) }
+    try { opts.onNetworkStage?.(stage, route) }
     catch { /* 观测回调不能改变 ROM 下载结果 */ }
   }
   let networkStarted = false
@@ -375,7 +376,7 @@ export async function fetchWithProgress(
         }
         if (buf.byteLength > 0) reportNetworkFirstByte()
         emit({ phase, loaded: buf.byteLength, total: buf.byteLength, ratio: 1 }, true)
-        reportNetworkStage('complete')
+        reportNetworkStage('complete', classifyRomRoute(res.url || candidate))
         return buf
       }
 
@@ -392,7 +393,7 @@ export async function fetchWithProgress(
       )
       if (buffer) {
         emit({ phase, loaded, total: loaded, ratio: 1 }, true)
-        reportNetworkStage('complete')
+        reportNetworkStage('complete', classifyRomRoute(res.url || candidate))
         return buffer.buffer
       }
       const out = new Uint8Array(loaded)
@@ -402,7 +403,7 @@ export async function fetchWithProgress(
         at += c.byteLength
       }
       emit({ phase, loaded, total: loaded, ratio: 1 }, true)
-      reportNetworkStage('complete')
+      reportNetworkStage('complete', classifyRomRoute(res.url || candidate))
       return out.buffer
     } catch (error) {
       // 失败收尾：掐掉还挂着的响应体（校验失败 / 超上限后不再读），别让它在后台继续占连接。
@@ -509,7 +510,9 @@ export interface BlobFetchOptions {
   phase?: LoadPhase
   onProgress?: ProgressSink
   /** 下载器已确认真实网络请求的开始 / 首字节 / 完成；本机续传分片不会伪装成网络字节。 */
-  onNetworkStage?: (stage: 'start' | 'first-byte' | 'complete') => void
+  onNetworkStage?: (stage: 'start' | 'first-byte' | 'complete', route?: RomRouteClass) => void
+  /** 内部钩子：只记录最终进入 ROM 的完整响应 / 分片来源。 */
+  onNetworkTransfer?: (url: string) => void
   signal?: AbortSignal
   check?: (res: Response) => void
   /** 当前响应是否被 Worker 标为必校验；只供 ROM 缓存保存，不参与校验判定。 */
@@ -1002,11 +1005,13 @@ export async function fetchBlobWithProgress(url: string, opts: BlobFetchOptions 
   const retries = opts.retries ?? CHUNK_RETRIES
   const phase = opts.phase ?? 'rom'
   const reportedNetworkStages = new Set<'start' | 'first-byte' | 'complete'>()
-  const reportNetworkStage = (stage: 'start' | 'first-byte' | 'complete') => {
+  const networkRoutes = new Set<Exclude<RomRouteClass, 'mixed'>>()
+  const reportNetworkRoute = (url: string) => networkRoutes.add(classifyRomRoute(url))
+  const reportNetworkStage = (stage: 'start' | 'first-byte' | 'complete', route?: RomRouteClass) => {
     if (reportedNetworkStages.has(stage)) return
     reportedNetworkStages.add(stage)
     if (phase !== 'rom') return
-    try { opts.onNetworkStage?.(stage) }
+    try { opts.onNetworkStage?.(stage, route) }
     catch { /* 观测回调不能改变 ROM 下载结果 */ }
   }
   let highWater = 0
@@ -1107,6 +1112,7 @@ export async function fetchBlobWithProgress(url: string, opts: BlobFetchOptions 
   const guardedOpts: BlobFetchOptions = {
     ...opts,
     onNetworkStage: reportNetworkStage,
+    onNetworkTransfer: reportNetworkRoute,
     check: checkIntegrity,
     verifyPart,
     verifyWhole,
@@ -1170,7 +1176,10 @@ export async function fetchBlobWithProgress(url: string, opts: BlobFetchOptions 
         { ...guardedOpts, alternateUrl: alternates[0] ?? '', routePool: [currentUrl, ...alternates] },
         guard,
       )
-      if (reportedNetworkStages.has('start')) reportNetworkStage('complete')
+      if (reportedNetworkStages.has('start')) {
+        const routes = [...networkRoutes]
+        reportNetworkStage('complete', routes.length === 0 ? 'unknown' : routes.length === 1 ? routes[0] : 'mixed')
+      }
       if (integrityRequired && !integrityWholeVerified) {
         const manifest = await requireManifest(blob.size)
         if (!manifest) throw new RomIntegrityError('本站要求校验此 ROM / BIOS，但 SHA-256 清单不可用')
@@ -1451,7 +1460,7 @@ async function blobWithProgressGuarded(url: string, opts: GuardedFetchOptions, g
   }
 
   /** 服务器忽略 Range 时把 200 当整份读；已缓存的残片全部作废，不能混着拼。 */
-  const takeWhole = async (response: Response): Promise<Blob> => {
+  const takeWhole = async (response: Response, routeUrl: string): Promise<Blob> => {
     const res = opts.verifyWhole ? await opts.verifyWhole(response) : response
     const encoded = Boolean(res.headers.get('content-encoding'))
     const len = Number(res.headers.get('content-length'))
@@ -1466,8 +1475,11 @@ async function blobWithProgressGuarded(url: string, opts: GuardedFetchOptions, g
       if (blob.size > 0) opts.onNetworkStage?.('first-byte')
       emitTotal(blob.size, blob.size, true)
       if (await flushPartSavesBeforeReturn()) void clearResume()
-      if (memoryRomOf(blob)) return keepInMemory(blob.size) ? blob : new Blob([await blob.arrayBuffer()], { type })
-      return blob.type === type ? blob : new Blob([blob], { type })
+      const output = memoryRomOf(blob)
+        ? keepInMemory(blob.size) ? blob : new Blob([await blob.arrayBuffer()], { type })
+        : blob.type === type ? blob : new Blob([blob], { type })
+      opts.onNetworkTransfer?.(routeUrl)
+      return output
     }
     const { chunks, loaded } = await drain(
       res.body,
@@ -1482,6 +1494,7 @@ async function blobWithProgressGuarded(url: string, opts: GuardedFetchOptions, g
     )
     emitTotal(loaded, loaded, true)
     if (await flushPartSavesBeforeReturn()) void clearResume()
+    opts.onNetworkTransfer?.(routeUrl)
     return keepInMemory(loaded) ? memoryRomBlob(memoryParts(chunks), type) : new Blob(chunks as BlobPart[], { type })
   }
 
@@ -1793,6 +1806,7 @@ async function blobWithProgressGuarded(url: string, opts: GuardedFetchOptions, g
   const runningParts = new Map<number, { route: string; startedAt: number; headersAt: number }>()
   const hedges = new Map<number, Promise<void>>()
   let wholeResponse: Response | null = null
+  let wholeResponseRoute = ''
   let fatalError: unknown
 
   const abortActive = (except = -1) => {
@@ -1909,6 +1923,7 @@ async function blobWithProgressGuarded(url: string, opts: GuardedFetchOptions, g
           */
           if (!wholeResponse) {
             wholeResponse = res
+            wholeResponseRoute = res.url || answer.route
             abortActive(index)
           } else {
             void res.body?.cancel().catch(() => {})
@@ -1920,6 +1935,7 @@ async function blobWithProgressGuarded(url: string, opts: GuardedFetchOptions, g
         if (wholeResponse) return
         noteTransfer(running.route, part.size, monotonicNow() - running.headersAt)
         if (!commitPart(index, part, 'main')) return
+        opts.onNetworkTransfer?.(res.url || running.route)
         await queuePartSave(total, index, part)
         return
       } catch (error) {
@@ -2063,7 +2079,7 @@ async function blobWithProgressGuarded(url: string, opts: GuardedFetchOptions, g
           并发要藏的是单连接的拥塞窗口和 RTT，衡量它该看正文流速；握手慢由 fetchRange 的响应头对冲去管。
         */
         const sampleStartedAt = answer.headersAt
-        if (first.status !== 206) return takeWhole(first)
+        if (first.status !== 206) return takeWhole(first, first.url || firstRoute)
 
         const firstTotal = assertContentRange(first, 0, chunkBytes - 1)
         if (firstTotal > maxBytes || Math.ceil(firstTotal / chunkBytes) > MAX_BLOB_PARTS) {
@@ -2167,6 +2183,7 @@ async function blobWithProgressGuarded(url: string, opts: GuardedFetchOptions, g
         }
         firstRangeInFlight = 0
         parts[0] = firstPart
+        opts.onNetworkTransfer?.(first.url || firstRoute)
         // 提前分片可能先于首片下完，completed 里已经有它们
         completed += firstPart.size
         emitInitialRangeProgress(true)
@@ -2281,6 +2298,7 @@ async function blobWithProgressGuarded(url: string, opts: GuardedFetchOptions, g
       if (wholeResponse) return
       noteTransfer(served, part.size, monotonicNow() - headersAt)
       if (!commitPart(index, part, 'hedge')) return
+      opts.onNetworkTransfer?.(answer.res.url || served)
       diagLog('download', 'info', `分片 ${index} 由 ${romRouteOrigin(served)} 先下完`)
       await queuePartSave(total, index, part)
     } catch (error) {
@@ -2337,7 +2355,7 @@ async function blobWithProgressGuarded(url: string, opts: GuardedFetchOptions, g
   if (earlyTasks.size) await Promise.all(earlyTasks.values())
   if (resumedIntegrityVerification) await resumedIntegrityVerification
   if (fatalError !== undefined) throw fatalError
-  if (wholeResponse) return takeWhole(wholeResponse)
+  if (wholeResponse) return takeWhole(wholeResponse, wholeResponseRoute || url)
 
   let complete = parts as Blob[]
   if (opts.verifyCompletedParts) complete = await opts.verifyCompletedParts(complete, total)

@@ -273,13 +273,9 @@ export function isS3ApiUrl(url: string): boolean {
   return /r2\.cloudflarestorage\.com/i.test(url)
 }
 
-/** key 的每一段单独编码，保留斜杠 */
+/** key 的每一段单独编码，保留斜杠。 */
 export function encodeKey(key: string): string {
-  return key
-    .replace(/^\/+/, '')
-    .split('/')
-    .map((seg) => encodeURIComponent(seg))
-    .join('/')
+  return key.replace(/^\/+/, '').split('/').map((segment) => encodeURIComponent(segment)).join('/')
 }
 
 /**
@@ -1997,9 +1993,16 @@ function classifyRomUploadError(error: unknown): RomUploadErrorClass {
   if (error instanceof Error && error.name === 'AbortError') return 'cancelled'
   const message = error instanceof Error ? error.message : String(error)
   if (/已取消|cancel/i.test(message)) return 'cancelled'
-  if (/SHA-256|完整性|ETag|清单|校验失败/i.test(message)) return 'integrity'
+  if (/SHA-256|完整性|ETag|清单|校验失败|响应不完整|对象大小不符|长度不符/i.test(message)) return 'integrity'
   // 配置和断网提示也会提到 Worker；先识别它们，避免宽泛的 Worker 词匹配污染存储故障分组。
-  if (/配置|权限|ADMIN_TOKEN|尚未配置|浏览器不能|地址是不是|该地址不是|Worker 地址|不是有效 JSON/i.test(message)) return 'configuration'
+  if (/配置|权限|ADMIN_TOKEN|尚未配置|浏览器不能|地址是不是|该地址不是|Worker 地址|不是有效 JSON|请求体超限|单请求.*上限/i.test(message)) return 'configuration'
+  const httpStatus = /\bHTTP\s+(\d{3})\b/i.exec(message)
+  if (httpStatus) {
+    const status = Number(httpStatus[1])
+    if (status === 408 || status === 425 || status === 429) return 'network'
+    if (status === 413 || (status >= 400 && status < 500)) return 'configuration'
+    if (status >= 500 && status < 600) return 'storage'
+  }
   if (/网络|fetch|timeout|超时|连接/i.test(message)) return 'network'
   if (/Worker|R2|HTTP 5\d\d|502|503|504|合并分片/i.test(message)) return 'storage'
   return 'other'
@@ -2177,33 +2180,6 @@ function encodeIntegrityManifestHeader(manifest: unknown): string {
  * XHR 一定会带，拿不到类型时带的是 application/octet-stream，于是 Worker 的兜底永远轮不上。
  * 多 SWF 包里逐个上传的是 Blob（从 zip 里解出来的，没有 type），所以在这边补齐。
  */
-export function guessUploadType(key: string): string {
-  const ext = key.toLowerCase().match(/\.([a-z0-9]+)$/)?.[1] ?? ''
-  const map: Record<string, string> = {
-    swf: 'application/x-shockwave-flash',
-    xml: 'text/xml',
-    txt: 'text/plain; charset=utf-8',
-    json: 'application/json',
-    jpg: 'image/jpeg',
-    jpeg: 'image/jpeg',
-    png: 'image/png',
-    gif: 'image/gif',
-    // 封面统一压成 WebP 之后必须有这一条：Blob（不是 File）没有 type，
-    // 少了它封面会被当成 application/octet-stream 存进 R2，浏览器直接下载而不是显示
-    webp: 'image/webp',
-    avif: 'image/avif',
-    mp4: 'video/mp4',
-    webm: 'video/webm',
-    mp3: 'audio/mpeg',
-    wav: 'audio/wav',
-    flv: 'video/x-flv',
-    zip: 'application/zip',
-    // 8BG 自己带版本、编解码器和原始文件名，不能伪装成 zip；明确类型也方便 CDN 排查。
-    '8bg': 'application/x-8bitgo-rom',
-  }
-  return map[ext] ?? 'application/octet-stream'
-}
-
 /**
  * 通过 Worker 上传文件到 R2，带进度回调。
  *
@@ -2372,6 +2348,18 @@ export async function uploadRom(
     ),
     activityOptions,
   )
+}
+
+/** 仅供含 Blob 而非 File 的上传调用补齐 MIME 类型。 */
+export function guessUploadType(key: string): string {
+  const ext = key.toLowerCase().match(/\.([a-z0-9]+)$/)?.[1] ?? ''
+  const map: Record<string, string> = {
+    swf: 'application/x-shockwave-flash', xml: 'text/xml', txt: 'text/plain; charset=utf-8',
+    json: 'application/json', jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif',
+    webp: 'image/webp', avif: 'image/avif', mp4: 'video/mp4', webm: 'video/webm', mp3: 'audio/mpeg',
+    wav: 'audio/wav', flv: 'video/x-flv', zip: 'application/zip', '8bg': 'application/x-8bitgo-rom',
+  }
+  return map[ext] ?? 'application/octet-stream'
 }
 
 /**

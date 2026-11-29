@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { Suspense, useEffect, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { fetchMyStats, logout, updateProfile, useAuthReady, useCurrentUser, type MeStats } from '@/services/auth'
 import { openAuthModal } from '@/services/authModal'
@@ -18,14 +18,16 @@ import { AccountSection } from '@/components/profile/AccountSection'
 import { CloudSaves } from '@/components/profile/CloudSaves'
 import { MyCollections } from '@/components/profile/MyCollections'
 import { DangerZone } from '@/components/profile/DangerZone'
+import { lazyNamed } from '@/routes/lazy'
 import { isStaff } from '../../shared/roles.js'
 // 头像选项和服务端校验共用一张表（shared/avatar.js）——
 // 各写一份就会出现「界面上能选、存进去被 400 拒掉」
 import { AVATARS, normalizeAvatar } from '../../shared/avatar.js'
 
 const GRID = 'adaptive-game-grid'
+const GameRomSubmissions = lazyNamed(() => import('@/components/profile/GameRomSubmissions'), 'GameRomSubmissions')
 
-type Tab = 'games' | 'collections' | 'saves' | 'account'
+type Tab = 'games' | 'collections' | 'saves' | 'submissions' | 'account'
 
 export function ProfilePage() {
   const t = useT()
@@ -117,6 +119,7 @@ export function ProfilePage() {
     { id: 'games', label: t.profile.title },
     { id: 'collections', label: t.collections.mine },
     { id: 'saves', label: t.account.savesTitle },
+    { id: 'submissions', label: t.profile.romSubmissions },
     { id: 'account', label: t.account.title },
   ]
 
@@ -225,13 +228,12 @@ export function ProfilePage() {
       </dl>
 
       {/* 分栏。个人中心装的东西越来越多，一路铺下去要滚很久才能到「账号与安全」 */}
-      <div role="tablist" aria-label={t.profile.title} className="flex gap-1.5 overflow-x-auto">
+      <div role="group" aria-label={t.profile.title} className="flex gap-1.5 overflow-x-auto">
         {TABS.map((x) => (
           <button
             key={x.id}
-            role="tab"
             type="button"
-            aria-selected={tab === x.id}
+            aria-pressed={tab === x.id}
             onClick={() => setTab(x.id)}
             className={cx(
               'h-10 shrink-0 rounded-2xl border-2 px-4 text-sm font-bold transition',
@@ -280,6 +282,12 @@ export function ProfilePage() {
       {tab === 'collections' && <MyCollections />}
 
       {tab === 'saves' && <CloudSaves />}
+
+      {tab === 'submissions' && (
+        <Suspense fallback={<div className="h-32 animate-pulse rounded-xl bg-surface-2" />}>
+          <GameRomSubmissions userId={user.id} />
+        </Suspense>
+      )}
 
       {tab === 'account' && (
         <div className="space-y-4">

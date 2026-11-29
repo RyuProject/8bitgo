@@ -1120,3 +1120,58 @@ CREATE TABLE IF NOT EXISTS oauth_save_daily_usage (
   PRIMARY KEY (app_id, usage_date),
   CONSTRAINT fk_osdu_app FOREIGN KEY (app_id) REFERENCES oauth_apps(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ---------- 用户 ROM 投稿（私有暂存 + 管理员审核） ----------
+CREATE TABLE IF NOT EXISTS game_rom_submissions (
+  id                 CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL PRIMARY KEY,
+  user_id            VARCHAR(40) NULL,
+  request_id         CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  request_hash       CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  title              VARCHAR(120) NOT NULL,
+  platform           VARCHAR(32) NOT NULL,
+  release_year       SMALLINT UNSIGNED NULL,
+  description        TEXT NULL,
+  source_url         VARCHAR(500) NULL,
+  rights_confirmed   TINYINT(1) NOT NULL DEFAULT 0,
+  status             VARCHAR(16) NOT NULL DEFAULT 'uploading',
+  review_note        TEXT NULL,
+  reviewer_id        VARCHAR(40) NULL,
+  imported_game_slug VARCHAR(120) NULL,
+  created_at         TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at         TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  submitted_at       DATETIME NULL,
+  reviewed_at        DATETIME NULL,
+  expires_at         DATETIME NOT NULL,
+  UNIQUE KEY uq_game_rom_submission_request (user_id, request_id),
+  KEY idx_game_rom_submission_queue (status, created_at),
+  KEY idx_game_rom_submission_owner (user_id, created_at),
+  KEY idx_game_rom_submission_expiry (status, expires_at),
+  CONSTRAINT fk_game_rom_submission_owner FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL,
+  CONSTRAINT fk_game_rom_submission_reviewer FOREIGN KEY (reviewer_id) REFERENCES users(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS game_rom_submission_files (
+  id            CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL PRIMARY KEY,
+  submission_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  position      TINYINT UNSIGNED NOT NULL,
+  original_name VARCHAR(200) NOT NULL,
+  extension     VARCHAR(8) NOT NULL,
+  size_bytes    BIGINT UNSIGNED NOT NULL,
+  object_key    VARCHAR(500) NOT NULL,
+  created_at    TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE KEY uq_game_rom_submission_position (submission_id, position),
+  UNIQUE KEY uq_game_rom_submission_object (object_key),
+  CONSTRAINT fk_game_rom_submission_file FOREIGN KEY (submission_id) REFERENCES game_rom_submissions(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS game_rom_submission_reviews (
+  id            BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  submission_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  reviewer_id   VARCHAR(40) NULL,
+  action        VARCHAR(16) NOT NULL,
+  note          TEXT NULL,
+  created_at    TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  KEY idx_game_rom_submission_review (submission_id, created_at),
+  CONSTRAINT fk_game_rom_submission_review FOREIGN KEY (submission_id) REFERENCES game_rom_submissions(id) ON DELETE CASCADE,
+  CONSTRAINT fk_game_rom_submission_review_user FOREIGN KEY (reviewer_id) REFERENCES users(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
