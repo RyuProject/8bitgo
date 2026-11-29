@@ -109,7 +109,7 @@ check('游戏库和专题只把首张 LCP 封面提升到高优先级，首页�
   assert.match(read('src/services/roms.ts'), /function transformedCoverUrl[\s\S]*width=\$\{boundedWidth\},quality=\$\{quality\},format=\$\{format\},fit=scale-down/, 'poster 转换必须限制最大宽度并保留质量策略和不放大策略')
   assert.match(cover, /quality = 75/, '详情页封面保留默认画质')
   assert.match(cover, /const coverQuality = priority \? 45 : quality/, '首屏 LCP 优先封面继续使用更高压缩率')
-  assert.match(card, /quality=\{60\}/, '游戏列表卡片使用更小的压缩档减少图片传输')
+  assert.match(card, /quality=\{45\}/, '游戏列表缩略图与首屏封面共用轻量压缩档减少图片传输')
 })
 
 check('ROM 语言数量使用足够对比度的继承色', () => {
