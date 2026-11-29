@@ -383,3 +383,10 @@
 - 单独运行 `test:psx-lowmem` 曾超过默认单项 120 秒，测试聚合器现在把 CPU / 磁盘 / 墙钟敏感套件串行执行，并为该核心检查设 300 秒上限（显式 `--timeout` 仍优先）。在获准本机回环监听的环境中，全量 `npm test` 首轮 307/308，唯一失败是 `test:html5-embed-login` 仍断言详情页旧的 eager preload；详情页现已移除后台预热，播放器只在启动器 hover / 键盘聚焦时预热。同步更新测试后单项通过，全量回归 308/308 通过，用时 157 秒。`node --check scripts/run-tests.mjs` 与 `git diff --check` 通过。
 - J2ME 备用播放器的 tracked `public/j2me-web` 是历史构建快照；`npm run prebuild` / `npm run predev` 会从 `vendor/j2me-web` 重建并覆盖它。用独立临时输出目录构建验证后，生成的 HTML 正确引用本次 JS hash `embed-Cl6gqZdt.js`，和旧跟踪快照的 `embed-BksfUQPv.js` 不同；部署全量构建会先重建，因此生产不会沿用旧引用。该验证没有改写工作区里的生成目录。
 - 最新 main 集成后，修正首页优先封面同步解码对应的测试断言；`npm test` 311/311 通过，7 项因缺少 Playwright / 数据库 / 邮件凭据按套件定义跳过。`npx tsc -b --pretty false --verbose` 与 `npm run build` 的完整 prebuild、客户端和服务端构建通过；`git diff --check` 通过。生产构建仍会输出一条现有的 `src/emulator/index.ts` 动态导入与静态导入并存提示，本轮没有改变其导入关系。
+
+## 2026-11-29：ROM 续传读取合并 IndexedDB 事务
+
+- 带版本 ROM 的首个 Range 之前，续传仓库需要检查会话与已下载分片。此前会话与分片分别开事务、顺序等待；现在只在有效会话的请求回调内读取对应分片，让读取共用一个只读事务。无会话或无效会话仍不会扫描分片索引；存储故障仍按无续传处理，ROM 网络下载与内容校验策略不变。
+- `test:download-resume-quota` 新增事务数、空会话不扫索引和真实恢复首片断言；该测试、`test:chunked-fetch`、`test:romcache`、`test:rom-integrity`、`test:ejs-download`、`test:load-progress` 均通过；改动文件单独严格 TypeScript 检查通过。测试运行树未安装依赖；仅对需要 `esbuild` 的既有测试使用本机依赖解析器，未改写用户工作区依赖。
+- 隔离工作树的全量 `npm test` 尝试为 293/312，7 项按套件要求跳过。17 项失败是工作树缺少被忽略的 npm 包或运行时资源；`server:test:netplay:hardening` 缺少本机私密配置，`server:test:presence` 的外部 IP 归属请求不可达。Terraria 检查单项失败仅因工作树缺少 `node_modules/.bin/esbuild`；用主工作区现成二进制直接解析同一产物通过。故全量结果不作为通过结论，改动相关专项回归均单独通过。
+- 这减少了一次事务创建 / 完成往返，但没有真实浏览器 A/B 计时，因此不量化提速。仍不调整上传并发或 ROM / EJS 线路优先级：生产近 30 天后台上传样本为 0，客户端不同线路样本量小且未按同一用户、同款 ROM 配对；部署后应继续收集管理员上传和冷 / 热开局的分段数据。
