@@ -40,7 +40,8 @@ interface Props {
  * 惰性图要等滚动才真正开始下载，首屏省这几个字节、换来一屏占位格，不划算。
  * 大盘列表（/games、平台页、类型页）共用这一个数，免得各写一份。
  */
-export const ABOVE_FOLD_CARDS = 8
+// 首图是唯一高优先级请求；前 4 张覆盖手机两行、桌面首行，其余延迟加载，避免屏外图和 LCP 争带宽。
+export const ABOVE_FOLD_CARDS = 4
 /** 607px 以下页面容器仍是两列，卡宽为 50vw−24px；桌面最大约 254px，避免手机也按 240px 误选大图。 */
 export const GAME_CARD_IMAGE_SIZES = '(max-width: 607px) calc(50vw - 24px), 240px'
 

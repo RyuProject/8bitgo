@@ -35,7 +35,7 @@ assert.match(cover, /imageSrcSet: posterSrcSet, imageSizes: posterSizes/)
 assert.match(gameCard, /GAME_CARD_IMAGE_SIZES = '\(max-width: 607px\) calc\(50vw - 24px\), 240px'/)
 assert.match(gameCard, /eager=\{eager\}/)
 assert.match(gameCard, /priority=\{priority\}[\s\S]*quality=\{45\}/,
-  '游戏卡片把轻量压缩档限制在 q45，priority 仍由 GameCover 单独选择更高优先级策略')
+  '列表卡片采用 q45 压缩，优先级由 GameCover 单独选择')
 assert.match(gameCard, /deferMedia=\{deferCover\}/)
 assert.match(
   gameCard,

@@ -449,6 +449,95 @@ for (const [input, expected] of [[-3, 0], [2.9, 2], [99, 8], [Number.NaN, 2]]) {
   guest.close()
 }
 
+// 默认可靠有序的数据通道可能持续重传而不及时进入 failed；锁步缺帧必须有前台超时，并暂停本地后台计时。
+{
+  const originalSetTimeout = globalThis.setTimeout
+  const originalClearTimeout = globalThis.clearTimeout
+  const originalDocument = Object.getOwnPropertyDescriptor(globalThis, 'document')
+  const originalPerformance = Object.getOwnPropertyDescriptor(globalThis, 'performance')
+  const originalAddEventListener = Object.getOwnPropertyDescriptor(globalThis, 'addEventListener')
+  const originalRemoveEventListener = Object.getOwnPropertyDescriptor(globalThis, 'removeEventListener')
+  const timers = new Map()
+  const windowListeners = new Map()
+  const documentListeners = new Map()
+  let nextTimerId = 1
+  let now = 1_000
+  let focused = true
+  const testDocument = {
+    visibilityState: 'visible',
+    hasFocus: () => focused,
+    addEventListener: (type, listener) => documentListeners.set(type, listener),
+    removeEventListener: (type) => documentListeners.delete(type),
+  }
+  globalThis.setTimeout = (callback, delay) => {
+    const id = nextTimerId++
+    timers.set(id, { callback: () => { timers.delete(id); callback() }, delay })
+    return id
+  }
+  globalThis.clearTimeout = (id) => timers.delete(id)
+  globalThis.addEventListener = (type, listener) => windowListeners.set(type, listener)
+  globalThis.removeEventListener = (type) => windowListeners.delete(type)
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: testDocument })
+  Object.defineProperty(globalThis, 'performance', { configurable: true, value: { now: () => now } })
+  try {
+    let error = ''
+    const guest = new JsnesNetplay(baseOptions({ seat: 1, onError: (message) => { error = message } }))
+    guest.ready = true
+    assert.equal(guest.remoteBitsFor(4), undefined)
+    const firstTimer = [...timers.values()][0]
+    assert.equal(firstTimer.delay, 25_000, '前台锁步等待应有有限截止时间')
+    guest.onData({ kind: 'input', frame: 4, bits: 5 })
+    firstTimer.callback()
+    assert.equal(error, '', '计时器触发竞态时，已经收到的输入不能误报超时')
+    assert.equal(guest.remoteBitsFor(4), 5, '对端迟到的帧仍可正常推进锁步')
+    assert.equal(windowListeners.size + documentListeners.size, 0, '帧到达后必须移除前后台监听')
+
+    assert.equal(guest.remoteBitsFor(5), undefined)
+    assert.equal([...timers.values()][0].delay, 25_000, '前台锁步等待应有有限截止时间')
+    now += 3_000
+    focused = false
+    windowListeners.get('blur')()
+    assert.equal(timers.size, 0, '窗口失焦时应暂停看门狗')
+    now += 60_000
+    focused = true
+    windowListeners.get('focus')()
+    assert.equal([...timers.values()][0].delay, 22_000, '窗口失焦期间不能累计等待时间')
+    now += 2_000
+    testDocument.visibilityState = 'hidden'
+    documentListeners.get('visibilitychange')()
+    assert.equal(timers.size, 0, '标签页隐藏时应暂停看门狗')
+    now += 120_000
+    testDocument.visibilityState = 'visible'
+    documentListeners.get('visibilitychange')()
+    const resumed = [...timers.values()][0]
+    assert.equal(resumed.delay, 20_000, '标签页后台时间不能累计到对端超时')
+    now += 20_000
+    resumed.callback()
+    assert.match(error, /等待对端游戏输入超时/)
+    assert.equal(timers.size, 0, '失败收尾必须清掉锁步看门狗')
+    assert.equal(windowListeners.size + documentListeners.size, 0, '失败收尾必须移除前后台监听')
+    guest.close()
+
+    const disposed = new JsnesNetplay(baseOptions())
+    disposed.remoteBitsFor(9)
+    assert.equal(timers.size, 1)
+    disposed.close()
+    assert.equal(timers.size, 0, '主动离房时必须清除待处理输入超时')
+    assert.equal(windowListeners.size + documentListeners.size, 0, '主动离房时必须移除前后台监听')
+  } finally {
+    globalThis.setTimeout = originalSetTimeout
+    globalThis.clearTimeout = originalClearTimeout
+    if (originalAddEventListener) Object.defineProperty(globalThis, 'addEventListener', originalAddEventListener)
+    else delete globalThis.addEventListener
+    if (originalRemoveEventListener) Object.defineProperty(globalThis, 'removeEventListener', originalRemoveEventListener)
+    else delete globalThis.removeEventListener
+    if (originalDocument) Object.defineProperty(globalThis, 'document', originalDocument)
+    else delete globalThis.document
+    if (originalPerformance) Object.defineProperty(globalThis, 'performance', originalPerformance)
+    else delete globalThis.performance
+  }
+}
+
 // 合法锁步输入允许领先 120 帧的抖动余量；更远的帧要快速结束会卡死当前帧的异常会话。
 {
   let error = ''
@@ -503,7 +592,7 @@ for (const [input, expected] of [[-3, 0], [2.9, 2], [99, 8], [Number.NaN, 2]]) {
   assert.equal(guest.sendLocal(480, 0), true)
   for (let frame = 0; frame < 600; frame++) guest.onData({ kind: 'input', frame, bits: 1 })
   guest.pruneRemote(300)
-  assert.equal(guest.remoteBitsFor(100), undefined)
+  assert.equal(guest.remoteByFrame[100], undefined, '已修剪的旧帧不能残留在输入缓存')
   assert.equal(guest.remoteBitsFor(599), 1)
   assert.equal(guest.sendLocal(780, 0), true)
   for (let frame = 600; frame < 900; frame++) guest.onData({ kind: 'input', frame, bits: 1 })
