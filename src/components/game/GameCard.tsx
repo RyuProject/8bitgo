@@ -103,8 +103,8 @@ export const GameCard = memo(function GameCard({ game, className, coverRatio = '
           deferMedia={deferCover}
           videoMode={videoMode}
           videoPreviewActive={previewActive ? true : undefined}
-          // 首屏优先图和主动加载的卡片都提供真实槽宽，避免按 100vw 选到过大的封面档。
-          sizes={coverSizes ?? (priority || eager ? GAME_CARD_IMAGE_SIZES : undefined)}
+          // 懒加载也传真实槽宽：浏览器才能在响应候选里选实际卡片所需档位，不把半屏卡片按 100vw 误算。
+          sizes={coverSizes ?? GAME_CARD_IMAGE_SIZES}
         />
         {rank !== undefined && (
           <span className="text-pixel absolute right-2 top-2 rounded bg-black/60 px-1.5 py-1 text-[11px] text-coin backdrop-blur">

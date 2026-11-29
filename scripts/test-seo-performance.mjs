@@ -70,7 +70,7 @@ check('游戏库提升实测 LCP 候选封面，专题仍只提升首图，首�
   const rankCard = read('src/components/game/GameRankCard.tsx')
   assert.match(card, /priority\?: boolean/, '普通游戏卡没有 LCP 优先级入口')
   assert.match(card, /<GameCover[^>]+priority=\{priority\}/, '普通游戏卡没有把优先级传给封面')
-  assert.match(card, /sizes=\{coverSizes \?\? \(priority \|\| eager \? GAME_CARD_IMAGE_SIZES : undefined\)\}/, '首屏方卡应按实际卡宽选择封面档，不能默认按 100vw 下载')
+  assert.match(card, /sizes=\{coverSizes \?\? GAME_CARD_IMAGE_SIZES\}/, '首屏与懒加载方卡都应按实际卡宽选择封面档，不能把半屏卡片按 100vw 下载')
   assert.match(card, /deferMedia=\{deferCover\}/, '普通游戏卡没有把延迟挂载策略传给封面')
   assert.doesNotMatch(wideCard, /priority=\{priority\}/, '首页下方宽卡不争抢首屏图片优先级')
   assert.match(wideCard, /deferMedia=\{deferCover\}/, '首页宽卡没有把延迟挂载策略传给封面')
