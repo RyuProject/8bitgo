@@ -33,8 +33,10 @@ interface ImportMetaEnv {
   readonly VITE_COVER_URL?: string
   /** 页面开在 cn.8bitgo.com 时改用的封面域（EdgeOne，见 shared/cn-host.js） */
   readonly VITE_CN_COVER_URL?: string
-  /** `1` 时卡片封面走 Cloudflare Image Transformations（见 services/roms.ts coverSrcSet） */
+  /** `1` 时卡片封面走 Cloudflare Image Transformations（见 services/gameMedia.ts coverSrcSet） */
   readonly VITE_COVER_TRANSFORM?: string
+  /** 免费额度恢复前暂停变换；留空则不暂停。 */
+  readonly VITE_COVER_TRANSFORM_RESUME_AT?: string
   readonly VITE_ROM_API_URL?: string
   readonly VITE_ROM_PREFIX?: string
 }

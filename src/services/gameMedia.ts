@@ -5,7 +5,13 @@
  * 引入 romUrlForKey，会把线路测速、故障恢复等只在选 ROM 时需要的代码也带进首屏脚本。
  */
 import { coverCdnHint } from './cnHost'
-import { reportCoverCdnFailure, selectedCoverCdn, startCoverCdnProbe, subscribeCoverCdn } from './coverCdn'
+import {
+  coverTransformationsAllowed,
+  reportCoverCdnFailure,
+  selectedCoverCdn,
+  startCoverCdnProbe,
+  subscribeCoverCdn,
+} from './coverCdn'
 import { ENV_ROM_BASE, ENV_ROM_DOWNLOAD, ENV_ROM_MIRROR } from './romHostConfig'
 
 const ROM_BASE_KEY = '8bitgo.rom.base'
@@ -55,7 +61,7 @@ export function coverCdnProbeConfig() {
     preferred: (hint === 'cn' ? cn || primary : primary || cn) || romBase(),
     decided: hint !== '',
     cnBase: cn,
-    transformEnabled: import.meta.env.VITE_COVER_TRANSFORM === '1',
+    transformEnabled: import.meta.env.VITE_COVER_TRANSFORM === '1' && coverTransformationsAllowed(),
   }
 }
 
@@ -149,7 +155,7 @@ export function gameVideoFallbackUrl(game: { slug: string; video?: string }, cur
 
 const DEFAULT_COVER_SLOT_WIDTH = 240
 // 中间密度档让 240px 卡片在约 1.6x 屏幕上请求 384px，不必跨档下 480px 大图。
-const COVER_WIDTH_SCALES = [2 / 3, 1, 4 / 3, 1.6, 2] as const
+const COVER_WIDTH_SCALES = [1, 1.6, 2] as const
 const COVER_WIDTH_BUCKETS = [96, 160, 240, 320, 384, 480] as const
 const MAX_COVER_WIDTH = COVER_WIDTH_BUCKETS[COVER_WIDTH_BUCKETS.length - 1]
 type CoverImageWidth = number
@@ -188,6 +194,7 @@ function transformedCoverUrl(
   quality: CoverImageQuality = 75,
 ): string {
   const prefix = `${base}/covers/`
+  if (!coverTransformationsAllowed()) return ''
   // AVIF 源图在 Cloudflare Image Resizing 上返回 415，直接沿用已压缩源图，不发必失败的变换请求。
   if (!base || !/^https:\/\//i.test(base) || !src.startsWith(prefix) || /\.avif(?:[?#]|$)/i.test(src)) return ''
   const path = src.slice(base.length + 1)
@@ -198,7 +205,7 @@ function transformedCoverUrl(
 export function coverImageUrl(
   src: string,
   width: CoverImageWidth = coverPosterWidth(),
-  base = import.meta.env.VITE_COVER_TRANSFORM === '1' ? getCoverBase() : '',
+  base = import.meta.env.VITE_COVER_TRANSFORM === '1' && coverTransformationsAllowed() ? getCoverBase() : '',
   format: 'auto' | 'webp' = base && base === getCnCoverBase() ? 'webp' : 'auto',
   quality: CoverImageQuality = 75,
 ): string {
@@ -207,7 +214,7 @@ export function coverImageUrl(
 
 export function coverSrcSet(
   src: string,
-  base = import.meta.env.VITE_COVER_TRANSFORM === '1' ? getCoverBase() : '',
+  base = import.meta.env.VITE_COVER_TRANSFORM === '1' && coverTransformationsAllowed() ? getCoverBase() : '',
   format: 'auto' | 'webp' = base && base === getCnCoverBase() ? 'webp' : 'auto',
   sizes = '',
   quality: CoverImageQuality = 75,

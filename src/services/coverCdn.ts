@@ -30,6 +30,7 @@ const STORAGE_KEY = '8bitgo.cover-cdn.v1'
 const CACHE_TTL_MS = 6 * 60 * 60 * 1000
 const RETRY_COOLDOWN_MS = 60 * 1000
 const PROBE_TIMEOUT_MS = 2500
+const TRANSFORM_RESUME_AT = Date.parse(import.meta.env?.VITE_COVER_TRANSFORM_RESUME_AT || '')
 
 const subscribers = new Set<() => void>()
 let selection: StoredChoice | null = null
@@ -95,6 +96,11 @@ const FAILURE_THRESHOLD = 3
 const FAILURE_WINDOW_MS = 15_000
 const failedBases = new Set<string>()
 const recentFailures = new Map<string, { url: string; at: number }[]>()
+
+/** 月度免费额度用完时暂停生成新变换；到期后随访客页加载自动恢复。 */
+export function coverTransformationsAllowed(): boolean {
+  return !Number.isFinite(TRANSFORM_RESUME_AT) || Date.now() >= TRANSFORM_RESUME_AT
+}
 
 export function reportCoverCdnFailure(url: string, candidates: string[]): void {
   if (!url) return
