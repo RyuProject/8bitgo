@@ -30,6 +30,8 @@ assert.deepEqual(shapeRomNetworkSize({
 }, '大小分组只返回粗档与聚合耗时，所有阶段保留各自样本数')
 assert.equal(shapeRomNetworkSize({ size_bucket: 'https://assets.example/rom.zip', country: 'ip' }).sizeBucket, 'unknown',
   '未通过白名单的大小档和地区值不得返回后台')
+assert.equal(normalizeStartupEvent({ ...base, event: 'rom_network_complete', detail: 'rom-size:unknown' }).detail,
+  'rom-size:unknown', '未知大小只用固定粗档上报，帮助发现未能采集 Content-Length 的客户端')
 assert.equal(normalizeStartupEvent({ ...base, event: 'fallback_started', detail: 'core:melondsds>melonds-compat:wasm-crash' }).event,
   'fallback_started', '运行时与核心兜底阶段必须进入漏斗白名单')
 assert.equal(normalizeStartupEvent({ ...base, event: 'fallback_first_frame' }).event, 'fallback_first_frame', '兜底首帧要和真正可玩分开统计')
@@ -374,6 +376,8 @@ assert.match(metricsSource, /coreRoutes: coreRouteRows\.map\(shapeCoreRoute\)/, 
 assert.match(metricsSource, /const ROM_NETWORK_SIZE_QUERY = `/, 'ROM 网络阶段必须支持按粗对象大小分桶的独立聚合')
 assert.match(metricsSource, /romNetworkSizes: romNetworkSizeRows\.map\(shapeRomNetworkSize\)/, '后台响应返回经过档位白名单过滤的 ROM 大小汇总')
 assert.match(metricsSource, /rom_network_complete'[\s\S]*e\.detail END\) AS size_detail/, '大小桶只从 ROM 下载完整事件读取')
+assert.match(metricsSource, /WHEN 'rom-size:unknown' THEN 'unknown'[\s\S]*size_detail IN \([^)]*'rom-size:unknown'/,
+  '无法读取对象长度的新版样本也要进入未知档，区分缺失大小与旧版客户端')
 assert.match(metricsSource, /after_first_byte'[\s\S]*complete_ms - first_byte_ms[\s\S]*first_byte_runtime = complete_runtime/, '大小分组首字节后耗时必须同启动、同运行时配对')
 assert.match(metricsSource, /core_warm_key/, '汇总查询必须读取核心预热的身份标记')
 assert.match(metricsSource, /core_load_key/, '汇总查询必须读取模拟器实际加载的核心身份标记')

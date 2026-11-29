@@ -877,11 +877,12 @@ const ROM_NETWORK_SIZE_QUERY = `
              WHEN 'rom-size:le8MiB' THEN 'le8MiB'
              WHEN 'rom-size:8to64MiB' THEN '8to64MiB'
              WHEN 'rom-size:gt64MiB' THEN 'gt64MiB'
+             WHEN 'rom-size:unknown' THEN 'unknown'
            END AS size_bucket,
            start_ms, first_byte_ms, complete_ms,
            start_runtime, first_byte_runtime, complete_runtime
       FROM network_attempts
-     WHERE size_detail IN ('rom-size:le8MiB', 'rom-size:8to64MiB', 'rom-size:gt64MiB')
+     WHERE size_detail IN ('rom-size:le8MiB', 'rom-size:8to64MiB', 'rom-size:gt64MiB', 'rom-size:unknown')
   ), network_samples AS (
     SELECT country, size_bucket, 'total' AS stage,
            complete_ms - start_ms AS duration_ms
