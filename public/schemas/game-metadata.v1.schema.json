@@ -1,0 +1,127 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://8bitgo.com/schemas/game-metadata.v1.schema.json",
+  "title": "8BitGo game metadata exchange v1",
+  "description": "Versioned, metadata-only import format for the 8BitGo admin game form.",
+  "type": "object",
+  "required": ["schema", "requestId", "game", "metadata"],
+  "properties": {
+    "$schema": { "const": "https://8bitgo.com/schemas/game-metadata.v1.schema.json" },
+    "schema": { "const": "8bitgo.game-metadata.v1" },
+    "requestId": { "type": "string", "minLength": 10, "maxLength": 100, "pattern": "^[a-z0-9-]+$" },
+    "game": {
+      "type": "object",
+      "required": ["slug", "platform"],
+      "properties": {
+        "slug": { "type": "string", "maxLength": 200 },
+        "platform": { "type": "string", "maxLength": 40 },
+        "platformLabel": { "type": "string", "maxLength": 100 },
+        "romLanguages": { "type": "array", "items": { "type": "string", "maxLength": 10 }, "uniqueItems": true },
+        "romFiles": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["language", "fileName"],
+            "properties": { "language": { "type": "string", "maxLength": 10 }, "fileName": { "type": "string", "maxLength": 160 } },
+            "additionalProperties": false
+          }
+        },
+        "current": { "type": "object" }
+      },
+      "additionalProperties": false
+    },
+    "allowed": {
+      "type": "object",
+      "properties": {
+        "genres": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "name"],
+            "properties": { "id": { "type": "string" }, "name": { "type": "string" } },
+            "additionalProperties": false
+          }
+        },
+        "descriptionLanguages": { "$ref": "#/$defs/languages" },
+        "titleLanguages": { "$ref": "#/$defs/languages" }
+      },
+      "additionalProperties": false
+    },
+    "metadata": {
+      "type": "object",
+      "minProperties": 1,
+      "properties": {
+        "title": { "$ref": "#/$defs/optionalTitle" },
+        "titleZh": { "$ref": "#/$defs/optionalTitle" },
+        "titleLocalized": { "$ref": "#/$defs/localizedTitles" },
+        "genres": {
+          "type": "array",
+          "maxItems": 5,
+          "uniqueItems": true,
+          "description": "Only ids listed in allowed.genres are valid for this game form.",
+          "items": { "type": "string", "minLength": 1, "maxLength": 20 }
+        },
+        "year": { "type": ["integer", "null"], "minimum": 1950, "maximum": 2100 },
+        "developers": { "type": "array", "maxItems": 8, "uniqueItems": true, "items": { "type": "string", "minLength": 1, "maxLength": 200, "pattern": "^[^,，]+$" } },
+        "descriptions": { "$ref": "#/$defs/localizedDescriptions" },
+        "tags": {
+          "type": "array",
+          "uniqueItems": true,
+          "anyOf": [{ "maxItems": 0 }, { "minItems": 3, "maxItems": 8 }],
+          "items": { "type": "string", "minLength": 1, "maxLength": 50, "pattern": "^[^,，]+$" }
+        }
+      },
+      "additionalProperties": false
+    },
+    "evidence": {
+      "type": "array",
+      "maxItems": 30,
+      "items": {
+        "type": "object",
+        "required": ["field", "source", "url", "confidence"],
+        "properties": {
+          "field": { "$ref": "#/$defs/evidenceField" },
+          "source": { "type": "string", "maxLength": 200 },
+          "url": { "type": "string", "format": "uri", "pattern": "^https?://" },
+          "confidence": { "enum": ["high", "medium"] },
+          "note": { "type": "string", "maxLength": 500 }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "languages": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["code", "label"],
+        "properties": { "code": { "type": "string", "maxLength": 10 }, "label": { "type": "string", "maxLength": 80 } },
+        "additionalProperties": false
+      }
+    },
+    "optionalTitle": { "type": ["string", "null"], "maxLength": 200 },
+    "evidenceField": {
+      "anyOf": [
+        { "enum": ["title", "titleZh", "genres", "year", "developers", "tags"] },
+        { "type": "string", "pattern": "^titleLocalized\\.[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$" },
+        { "type": "string", "pattern": "^descriptions\\.[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$" }
+      ]
+    },
+    "localizedTitles": {
+      "type": "object",
+      "propertyNames": { "pattern": "^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$" },
+      "additionalProperties": { "type": "string", "maxLength": 200 }
+    },
+    "localizedDescriptions": {
+      "type": "object",
+      "propertyNames": { "pattern": "^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$" },
+      "properties": {
+        "zh-Hans": { "type": "string", "maxLength": 16000 },
+        "en": { "type": "string", "maxLength": 16000 }
+      },
+      "additionalProperties": { "type": "string", "maxLength": 4000 }
+    }
+  }
+}
