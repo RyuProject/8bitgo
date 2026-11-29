@@ -168,6 +168,31 @@ assert.equal(isolatedEmbedFor('diablo'), undefined, 'Diablo 不需要 COOP/COEP�
   assert.equal(chosen, 'backup', '备用域名样本明显更快时应整份改走备用源')
   assert.equal(routeCalls, 2, '两个不同域名各取一份小样本')
 
+  const parentListeners = new Set()
+  let parentListenerAdds = 0
+  let parentListenerRemoves = 0
+  const parentSignal = {
+    aborted: false,
+    addEventListener(type, listener) {
+      if (type !== 'abort') return
+      parentListenerAdds++
+      parentListeners.add(listener)
+    },
+    removeEventListener(type, listener) {
+      if (type !== 'abort') return
+      parentListenerRemoves++
+      parentListeners.delete(listener)
+    },
+  }
+  await chooseFasterRomRoute(
+    { url: 'https://primary-cleanup.example.com/large.zip', size: 64 * 1024 * 1024 },
+    { url: 'https://backup-cleanup.example.com/large.zip', size: 64 * 1024 * 1024 },
+    { fetchImpl: routeFetch, sampleBytes: 1024, timeoutMs: 2000, cacheResults: false, signal: parentSignal },
+  )
+  assert.equal(parentListenerAdds, 1, '双线路测速共用一次父取消监听')
+  assert.equal(parentListenerRemoves, 1, '测速完成后必须移除父取消监听')
+  assert.equal(parentListeners.size, 0, '多次 ROM 选路不能把取消监听留在长驻页面')
+
   routeCalls = 0
   assert.equal(
     await chooseFasterRomRoute(
