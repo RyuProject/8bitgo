@@ -1,11 +1,26 @@
 import type { LoadPhase } from './types'
 
 /**
+ * 优选线路会把游戏从根相对地址改写到另一个资源域；引擎拿到绝对地址后，
+ * 只用 startsWith 会把同一路径的 ROM 误分成配套资源，漏掉网络计时和致命下载错误。
+ */
+function matchesGameUrl(url: string, gameUrl: string): boolean {
+  if (!url || !gameUrl) return false
+  if (url.startsWith(gameUrl)) return true
+  try {
+    return new URL(url, 'https://8bitgo.invalid').pathname ===
+      new URL(gameUrl, 'https://8bitgo.invalid').pathname
+  } catch {
+    return false
+  }
+}
+
+/**
  * 引擎下载按用途分类。独立成纯函数，是为了把“核心 404 不能回落坏 CDN”写进 Node 回归测试，
  * 而不用在测试里加载整份依赖浏览器环境的 EmulatorJS 适配器。
  */
 export function emulatorJsDownloadPhase(url: string, gameUrl = ''): LoadPhase {
-  if (url && gameUrl && url.startsWith(gameUrl)) return 'rom'
+  if (matchesGameUrl(url, gameUrl)) return 'rom'
   if (/\/cores\/|-wasm\.data/.test(url)) return 'engine'
   return 'assets'
 }
@@ -14,6 +29,6 @@ export function emulatorJsDownloadPhase(url: string, gameUrl = ''): LoadPhase {
 export function isCriticalEmulatorJsDownload(url: string, gameUrl = '', biosUrl = ''): boolean {
   if (!url) return false
   return emulatorJsDownloadPhase(url, gameUrl) === 'engine'
-    || Boolean(gameUrl && url.startsWith(gameUrl))
+    || matchesGameUrl(url, gameUrl)
     || Boolean(biosUrl && url.startsWith(biosUrl))
 }

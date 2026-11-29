@@ -230,6 +230,11 @@ await check('自托管核心下载失败会立即终止，不回落到已知损�
   assert.equal(isCriticalEmulatorJsDownload(game, game, bios), true)
   assert.equal(isCriticalEmulatorJsDownload(bios, game, bios), true)
   assert.equal(isCriticalEmulatorJsDownload('/socket.io/socket.io.js', game, bios), false)
+  const relativeGame = '/roms/gba/pokemon-sapphire.en.gba'
+  const preferredRomHost = 'https://rom.8bitgo.com/roms/gba/pokemon-sapphire.en.gba?romv=v1'
+  assert.equal(emulatorJsDownloadPhase(preferredRomHost, relativeGame), 'rom')
+  assert.equal(isCriticalEmulatorJsDownload(preferredRomHost, relativeGame), true)
+  assert.equal(emulatorJsDownloadPhase('https://rom.8bitgo.com/roms/gba/other-game.gba', relativeGame), 'assets')
 })
 
 await check('MAME 路径解析失败不会被误判为成功启动', async () => {
