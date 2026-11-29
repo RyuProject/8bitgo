@@ -477,7 +477,7 @@ export function AdminOverview() {
             sub={`平均可玩 ${startupTime(startup?.summary.avgPlayableMs ?? null)}`}
           />
         </div>
-        <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3 xl:grid-cols-11">
+        <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-5 2xl:grid-cols-8">
           <Stat
             label="点击开始 → 资源完成"
             value={startupTime(startup?.summary.avgResourceMs ?? null)}
@@ -492,6 +492,26 @@ export function AdminOverview() {
             label="ROM 本机缓存命中"
             value={startup?.summary.romCacheHits ?? 0}
             sub="仅统计播放器明确标记的本机缓存；不包含浏览器 HTTP 缓存"
+          />
+          <Stat
+            label="ROM 缓存查询"
+            value={startupTime(startup?.summary.avgRomCacheLookupMs ?? null)}
+            sub={`${startup?.summary.romCacheLookupSamples ?? 0} 个未命中样本；从 ROM 读取开始到网络请求发出`}
+          />
+          <Stat
+            label="ROM 缓存命中准备"
+            value={startupTime(startup?.summary.avgRomCacheHitMs ?? null)}
+            sub={`${startup?.summary.romCacheHitSamples ?? 0} 个命中样本；包含本地读取与校验`}
+          />
+          <Stat
+            label="ROM 网络首字节"
+            value={startupTime(startup?.summary.avgRomNetworkFirstByteMs ?? null)}
+            sub={`${startup?.summary.romNetworkFirstByteSamples ?? 0} 个样本；从首个真实请求到首个网络数据块`}
+          />
+          <Stat
+            label="ROM 网络传输"
+            value={startupTime(startup?.summary.avgRomNetworkTransferMs ?? null)}
+            sub={`${startup?.summary.romNetworkTransferSamples ?? 0} 个完整样本；包括重试与切线`}
           />
           <Stat
             label="8BG 解包"

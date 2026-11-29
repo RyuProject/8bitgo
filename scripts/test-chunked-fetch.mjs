@@ -120,9 +120,13 @@ console.log('一、拼接正确性')
 await check('正好整数片', async () => {
   const size = 4096
   const { fetchImpl, calls } = server(size)
-  const blob = await fetchBlobWithProgress('u', { fetchImpl, chunkBytes: 1024 })
+  const networkStages = []
+  const blob = await fetchBlobWithProgress('u', {
+    fetchImpl, chunkBytes: 1024, onNetworkStage: (stage) => networkStages.push(stage),
+  })
   expectExact(await readAll(blob), size)
   assert.equal(calls.length, 4)
+  assert.deepEqual(networkStages, ['start', 'first-byte', 'complete'], '网络阶段只报真实请求、真实正文和完整交付')
 })
 
 await check('最后一片不满（最容易拼错的情况）', async () => {
@@ -331,14 +335,17 @@ await check('所有分片都已落盘：刷新后零网络请求也能完成合�
   const resumeStore = memoryResumeStore()
   await resumeStore.put('rom?v=1', size, 1024, 0, new Blob([bodyFor(0, 1023)]))
   await resumeStore.put('rom?v=1', size, 1024, 1, new Blob([bodyFor(1024, 2047)]))
+  const networkStages = []
   const blob = await fetchBlobWithProgress('u', {
     fetchImpl: async () => { throw new Error('不应该联网') },
     chunkBytes: 1024,
     resumeKey: 'rom?v=1',
     resumeStore,
+    onNetworkStage: (stage) => networkStages.push(stage),
   })
   expectExact(await readAll(blob), size)
   assert.equal(resumeStore.sessions.has('rom?v=1'), false)
+  assert.deepEqual(networkStages, [], '完全由本机续传片恢复时不能伪报网络首字节或网络完成')
 })
 
 await check('临时存储不可用：降级为普通下载，不影响开局', async () => {

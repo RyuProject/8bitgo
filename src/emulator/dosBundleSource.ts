@@ -99,6 +99,7 @@ export async function prepareRemoteDosBundle(
   signal: AbortSignal,
   maxBundleBytes = DEFAULT_DOS_BUNDLE_BLOB_BYTES,
   maxUnpackedBytes = DEFAULT_DOS_BUNDLE_UNPACKED_BYTES,
+  onNetworkStage?: (stage: 'start' | 'first-byte' | 'complete') => void,
 ): Promise<DosBundleBlob> {
   if (!Number.isSafeInteger(maxBundleBytes) || maxBundleBytes <= 0 ||
       !Number.isSafeInteger(maxUnpackedBytes) || maxUnpackedBytes <= 0) {
@@ -167,6 +168,7 @@ export async function prepareRemoteDosBundle(
   const download = (resume: boolean) => fetchBlobWithProgress(url, {
     phase: 'rom',
     onProgress,
+    onNetworkStage,
     signal,
     alternateUrls: alternateRomUrls(url),
     maxBytes: maxStoredBytes,

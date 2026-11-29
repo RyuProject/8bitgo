@@ -16,6 +16,9 @@ const EVENTS = new Set([
   'rom_load_start',
   'rom_load_complete',
   'rom_cache_hit',
+  'rom_network_start',
+  'rom_network_first_byte',
+  'rom_network_complete',
   'rom_unpack_start',
   'rom_unpack_complete',
   'core_warm_start',
@@ -47,7 +50,8 @@ const EVENTS = new Set([
 ])
 /** 页面阶段可合批，异常现场事件仍走单独接口以保留原有限流与诊断处理。 */
 const BATCHABLE_EVENTS = new Set([
-  'download_complete', 'rom_load_start', 'rom_load_complete', 'rom_cache_hit', 'rom_unpack_start', 'rom_unpack_complete',
+  'download_complete', 'rom_load_start', 'rom_load_complete', 'rom_cache_hit',
+  'rom_network_start', 'rom_network_first_byte', 'rom_network_complete', 'rom_unpack_start', 'rom_unpack_complete',
   'core_warm_start', 'core_warm_first_byte', 'core_warm_complete',
   'core_load_start', 'core_load_first_byte', 'core_load_complete',
   'core_cache_hit', 'runtime_ready', 'first_frame', 'fallback_first_frame', 'fallback_playable', 'game_playable',
@@ -296,6 +300,14 @@ export function shapePhaseTiming(row = {}) {
     avgRomLoadMs: average('avg_rom_load_ms'),
     romLoadSamples: numeric(row, 'rom_load_samples'),
     romCacheHits: numeric(row, 'rom_cache_hits'),
+    avgRomCacheLookupMs: average('avg_rom_cache_lookup_ms'),
+    romCacheLookupSamples: numeric(row, 'rom_cache_lookup_samples'),
+    avgRomCacheHitMs: average('avg_rom_cache_hit_ms'),
+    romCacheHitSamples: numeric(row, 'rom_cache_hit_samples'),
+    avgRomNetworkFirstByteMs: average('avg_rom_network_first_byte_ms'),
+    romNetworkFirstByteSamples: numeric(row, 'rom_network_first_byte_samples'),
+    avgRomNetworkTransferMs: average('avg_rom_network_transfer_ms'),
+    romNetworkTransferSamples: numeric(row, 'rom_network_transfer_samples'),
     avgRomUnpackMs: average('avg_rom_unpack_ms'),
     romUnpackSamples: numeric(row, 'rom_unpack_samples'),
     avgCoreWarmMs: average('avg_core_warm_ms'),
@@ -473,6 +485,10 @@ const PHASE_TIMING_QUERY = `
            MIN(CASE WHEN e.event = 'rom_load_start' THEN e.elapsed_ms END) AS rom_start_ms,
            MIN(CASE WHEN e.event = 'rom_load_complete' THEN e.elapsed_ms END) AS rom_complete_ms,
            MAX(CASE WHEN e.event = 'rom_cache_hit' THEN 1 ELSE 0 END) AS rom_cache_hit,
+           MIN(CASE WHEN e.event = 'rom_cache_hit' THEN e.elapsed_ms END) AS rom_cache_hit_ms,
+           MIN(CASE WHEN e.event = 'rom_network_start' THEN e.elapsed_ms END) AS rom_network_start_ms,
+           MIN(CASE WHEN e.event = 'rom_network_first_byte' THEN e.elapsed_ms END) AS rom_network_first_byte_ms,
+           MIN(CASE WHEN e.event = 'rom_network_complete' THEN e.elapsed_ms END) AS rom_network_complete_ms,
            MIN(CASE WHEN e.event = 'rom_unpack_start' THEN e.elapsed_ms END) AS rom_unpack_start_ms,
            MIN(CASE WHEN e.event = 'rom_unpack_complete' THEN e.elapsed_ms END) AS rom_unpack_complete_ms,
            MIN(CASE WHEN e.event = 'core_warm_start' THEN e.elapsed_ms END) AS core_warm_start_ms,
@@ -491,6 +507,9 @@ const PHASE_TIMING_QUERY = `
            MAX(CASE WHEN e.event = 'rom_load_start' THEN e.runtime END) AS rom_start_runtime,
            MAX(CASE WHEN e.event = 'rom_load_complete' THEN e.runtime END) AS rom_complete_runtime,
            MAX(CASE WHEN e.event = 'rom_cache_hit' THEN e.runtime END) AS rom_cache_runtime,
+           MAX(CASE WHEN e.event = 'rom_network_start' THEN e.runtime END) AS rom_network_start_runtime,
+           MAX(CASE WHEN e.event = 'rom_network_first_byte' THEN e.runtime END) AS rom_network_first_byte_runtime,
+           MAX(CASE WHEN e.event = 'rom_network_complete' THEN e.runtime END) AS rom_network_complete_runtime,
            MAX(CASE WHEN e.event = 'rom_unpack_start' THEN e.runtime END) AS rom_unpack_start_runtime,
            MAX(CASE WHEN e.event = 'rom_unpack_complete' THEN e.runtime END) AS rom_unpack_complete_runtime,
            MAX(CASE WHEN e.event = 'core_warm_start' THEN e.runtime END) AS core_warm_start_runtime,
@@ -506,7 +525,8 @@ const PHASE_TIMING_QUERY = `
       FROM game_startup_events e
      WHERE e.created_at >= ? AND e.attempt_id <> ''
        AND e.event IN ('start_click', 'download_complete', 'first_frame', 'game_playable',
-                       'rom_load_start', 'rom_load_complete', 'rom_cache_hit', 'rom_unpack_start', 'rom_unpack_complete', 'core_warm_start',
+                       'rom_load_start', 'rom_load_complete', 'rom_cache_hit', 'rom_network_start', 'rom_network_first_byte',
+                       'rom_network_complete', 'rom_unpack_start', 'rom_unpack_complete', 'core_warm_start',
                        'core_warm_first_byte', 'core_warm_complete', 'core_cache_hit',
                        'core_load_start', 'core_load_first_byte', 'core_load_complete', 'runtime_ready')
      GROUP BY e.game_id, e.visit_id, e.attempt_id
@@ -533,6 +553,32 @@ const PHASE_TIMING_QUERY = `
      FROM attempt_events
      WHERE started_ms IS NOT NULL AND rom_start_ms IS NOT NULL AND rom_complete_ms >= rom_start_ms
        AND rom_start_runtime = rom_complete_runtime
+    UNION ALL
+    SELECT game_id, country, rom_network_start_runtime AS runtime, 'rom_cache_lookup' AS stage,
+           rom_network_start_ms - rom_start_ms AS duration_ms
+      FROM attempt_events
+     WHERE started_ms IS NOT NULL AND rom_start_ms IS NOT NULL AND rom_network_start_ms >= rom_start_ms
+       AND rom_start_runtime = rom_network_start_runtime
+    UNION ALL
+    SELECT game_id, country, rom_cache_runtime AS runtime, 'rom_cache_hit_prepare' AS stage,
+           rom_cache_hit_ms - rom_start_ms AS duration_ms
+      FROM attempt_events
+     WHERE started_ms IS NOT NULL AND rom_cache_hit = 1 AND rom_start_ms IS NOT NULL
+       AND rom_cache_hit_ms >= rom_start_ms AND rom_start_runtime = rom_cache_runtime
+    UNION ALL
+    SELECT game_id, country, rom_network_first_byte_runtime AS runtime, 'rom_network_first_byte' AS stage,
+           rom_network_first_byte_ms - rom_network_start_ms AS duration_ms
+      FROM attempt_events
+     WHERE started_ms IS NOT NULL AND rom_network_start_ms IS NOT NULL
+       AND rom_network_first_byte_ms >= rom_network_start_ms
+       AND rom_network_start_runtime = rom_network_first_byte_runtime
+    UNION ALL
+    SELECT game_id, country, rom_network_complete_runtime AS runtime, 'rom_network_transfer' AS stage,
+           rom_network_complete_ms - rom_network_start_ms AS duration_ms
+      FROM attempt_events
+     WHERE started_ms IS NOT NULL AND rom_network_start_ms IS NOT NULL
+       AND rom_network_complete_ms >= rom_network_start_ms
+       AND rom_network_start_runtime = rom_network_complete_runtime
     UNION ALL
     SELECT game_id, country, rom_unpack_complete_runtime AS runtime, 'rom_unpack' AS stage,
            rom_unpack_complete_ms - rom_unpack_start_ms AS duration_ms
@@ -616,7 +662,15 @@ const PHASE_TIMING_QUERY = `
          AVG(CASE WHEN p.stage = 'resource_to_runtime_ready' THEN p.duration_ms END) AS avg_resource_to_runtime_ready_ms,
          SUM(p.stage = 'resource_to_runtime_ready') AS resource_to_runtime_ready_samples,
          AVG(CASE WHEN p.stage = 'rom_unpack' THEN p.duration_ms END) AS avg_rom_unpack_ms,
-         SUM(p.stage = 'rom_unpack') AS rom_unpack_samples
+         SUM(p.stage = 'rom_unpack') AS rom_unpack_samples,
+         AVG(CASE WHEN p.stage = 'rom_cache_lookup' THEN p.duration_ms END) AS avg_rom_cache_lookup_ms,
+         SUM(p.stage = 'rom_cache_lookup') AS rom_cache_lookup_samples,
+         AVG(CASE WHEN p.stage = 'rom_cache_hit_prepare' THEN p.duration_ms END) AS avg_rom_cache_hit_ms,
+         SUM(p.stage = 'rom_cache_hit_prepare') AS rom_cache_hit_samples,
+         AVG(CASE WHEN p.stage = 'rom_network_first_byte' THEN p.duration_ms END) AS avg_rom_network_first_byte_ms,
+         SUM(p.stage = 'rom_network_first_byte') AS rom_network_first_byte_samples,
+         AVG(CASE WHEN p.stage = 'rom_network_transfer' THEN p.duration_ms END) AS avg_rom_network_transfer_ms,
+         SUM(p.stage = 'rom_network_transfer') AS rom_network_transfer_samples
     FROM phase_samples p
   UNION ALL
   SELECT 'game', g.slug, COALESCE(NULLIF(g.title_zh, ''), g.title),
@@ -632,7 +686,11 @@ const PHASE_TIMING_QUERY = `
          SUM(p.stage = 'core_cache_hit'),
          SUM(p.stage = 'core_warm_match'), SUM(p.stage = 'core_warm_match' AND p.duration_ms > 0),
          AVG(CASE WHEN p.stage = 'resource_to_runtime_ready' THEN p.duration_ms END), SUM(p.stage = 'resource_to_runtime_ready'),
-         AVG(CASE WHEN p.stage = 'rom_unpack' THEN p.duration_ms END), SUM(p.stage = 'rom_unpack')
+         AVG(CASE WHEN p.stage = 'rom_unpack' THEN p.duration_ms END), SUM(p.stage = 'rom_unpack'),
+         AVG(CASE WHEN p.stage = 'rom_cache_lookup' THEN p.duration_ms END), SUM(p.stage = 'rom_cache_lookup'),
+         AVG(CASE WHEN p.stage = 'rom_cache_hit_prepare' THEN p.duration_ms END), SUM(p.stage = 'rom_cache_hit_prepare'),
+         AVG(CASE WHEN p.stage = 'rom_network_first_byte' THEN p.duration_ms END), SUM(p.stage = 'rom_network_first_byte'),
+         AVG(CASE WHEN p.stage = 'rom_network_transfer' THEN p.duration_ms END), SUM(p.stage = 'rom_network_transfer')
     FROM phase_samples p JOIN games g ON g.id = p.game_id
    GROUP BY p.game_id, g.slug, g.title_zh, g.title
   UNION ALL
@@ -649,7 +707,11 @@ const PHASE_TIMING_QUERY = `
          SUM(p.stage = 'core_cache_hit'),
          SUM(p.stage = 'core_warm_match'), SUM(p.stage = 'core_warm_match' AND p.duration_ms > 0),
          AVG(CASE WHEN p.stage = 'resource_to_runtime_ready' THEN p.duration_ms END), SUM(p.stage = 'resource_to_runtime_ready'),
-         AVG(CASE WHEN p.stage = 'rom_unpack' THEN p.duration_ms END), SUM(p.stage = 'rom_unpack')
+         AVG(CASE WHEN p.stage = 'rom_unpack' THEN p.duration_ms END), SUM(p.stage = 'rom_unpack'),
+         AVG(CASE WHEN p.stage = 'rom_cache_lookup' THEN p.duration_ms END), SUM(p.stage = 'rom_cache_lookup'),
+         AVG(CASE WHEN p.stage = 'rom_cache_hit_prepare' THEN p.duration_ms END), SUM(p.stage = 'rom_cache_hit_prepare'),
+         AVG(CASE WHEN p.stage = 'rom_network_first_byte' THEN p.duration_ms END), SUM(p.stage = 'rom_network_first_byte'),
+         AVG(CASE WHEN p.stage = 'rom_network_transfer' THEN p.duration_ms END), SUM(p.stage = 'rom_network_transfer')
     FROM phase_samples p
    GROUP BY p.runtime
   UNION ALL
@@ -666,7 +728,11 @@ const PHASE_TIMING_QUERY = `
          SUM(p.stage = 'core_cache_hit'),
          SUM(p.stage = 'core_warm_match'), SUM(p.stage = 'core_warm_match' AND p.duration_ms > 0),
          AVG(CASE WHEN p.stage = 'resource_to_runtime_ready' THEN p.duration_ms END), SUM(p.stage = 'resource_to_runtime_ready'),
-         AVG(CASE WHEN p.stage = 'rom_unpack' THEN p.duration_ms END), SUM(p.stage = 'rom_unpack')
+         AVG(CASE WHEN p.stage = 'rom_unpack' THEN p.duration_ms END), SUM(p.stage = 'rom_unpack'),
+         AVG(CASE WHEN p.stage = 'rom_cache_lookup' THEN p.duration_ms END), SUM(p.stage = 'rom_cache_lookup'),
+         AVG(CASE WHEN p.stage = 'rom_cache_hit_prepare' THEN p.duration_ms END), SUM(p.stage = 'rom_cache_hit_prepare'),
+         AVG(CASE WHEN p.stage = 'rom_network_first_byte' THEN p.duration_ms END), SUM(p.stage = 'rom_network_first_byte'),
+         AVG(CASE WHEN p.stage = 'rom_network_transfer' THEN p.duration_ms END), SUM(p.stage = 'rom_network_transfer')
     FROM phase_samples p
    GROUP BY p.country`
 

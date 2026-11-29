@@ -144,6 +144,7 @@ export async function loadGameBytes(
   signal?: AbortSignal,
   limits: GameBytesLimits = {},
   onRomLoadStart?: () => void,
+  onRomNetworkStage?: (stage: 'start' | 'first-byte' | 'complete') => void,
 ): Promise<LoadedGameBytes> {
   // 在任何缓存 / 文件 / 网络 await 之前记开始；首字节或缓存命中进度都可能已经太晚。
   onRomLoadStart?.()
@@ -175,7 +176,9 @@ export async function loadGameBytes(
           if (limits.validateBlob) await limits.validateBlob(blob)
           else if (limits.validate) limits.validate(await readBlobArrayBuffer(blob, signal))
         }
-    const extracted = await loadRemoteArchiveRom(game, onProgress, signal, validateExtracted, limits.maxUnpackedBytes)
+    const extracted = await loadRemoteArchiveRom(
+      game, onProgress, signal, validateExtracted, limits.maxUnpackedBytes, onRomNetworkStage,
+    )
     assertSizeLimit(extracted.blob.size, limits.maxUnpackedBytes, '游戏文件')
     const data = await readBlobArrayBuffer(extracted.blob, signal)
     if (signal?.aborted) throw new DOMException('已取消', 'AbortError')
@@ -299,6 +302,7 @@ export async function loadGameBytes(
   const data = cacheKey
       ? await (await fetchBlobWithProgress(game, {
         phase: 'rom', onProgress: reportDownloadProgress, signal, resumeKey: cacheKey, check, maxBytes: limits.maxBytes,
+        onNetworkStage: onRomNetworkStage,
         onIntegrityRequired: noteIntegrityRequired,
         onIntegrityManifestVerified: noteDownloadManifest,
         alternateUrls: alternateRomUrls(game),
@@ -306,6 +310,7 @@ export async function loadGameBytes(
       })).arrayBuffer()
       : await fetchWithProgress(game, {
         phase: 'rom', onProgress: reportDownloadProgress, signal, check, maxBytes: limits.maxBytes,
+        onNetworkStage: onRomNetworkStage,
         onIntegrityRequired: noteIntegrityRequired,
         alternateUrls: alternateRomUrls(game),
         // 已知长度的小 ROM 直接写最终缓冲；无上限下载封顶 32 MiB，未知/压缩长度仍沿用分块拼接。

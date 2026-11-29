@@ -779,6 +779,7 @@ async function readRom(
   windowsGuest = false,
   preferReadyBundleBlob = false,
   onRomLoadStart?: () => void,
+  onRomNetworkStage?: (stage: 'start' | 'first-byte' | 'complete') => void,
 ): Promise<
   | { name: string; buf: ArrayBuffer; bundleBlob?: undefined }
   | { name: string; bundleBlob: Blob; buf?: undefined }
@@ -812,6 +813,7 @@ async function readRom(
         signal ?? new AbortController().signal,
         bundleBlobLimit,
         bundleUnpackedLimit,
+        onRomNetworkStage,
       )
       if (loaded.ready) return { name: loaded.name, bundleBlob: loaded.blob }
       if (loaded.blob.size > arrayBufferLimit) {
@@ -837,7 +839,7 @@ async function readRom(
   }
   // 需要 ArrayBuffer 重打包的 DOS 路径按设备限量；大包先走 Blob 透传，不能让手机标签页被连续分配杀掉。
   const limits = { maxBytes: arrayBufferLimit, maxUnpackedBytes: arrayBufferLimit }
-  const loaded = await loadGameBytes(game, onProgress, signal, limits)
+  const loaded = await loadGameBytes(game, onProgress, signal, limits, undefined, onRomNetworkStage)
   return { name: loaded.name, buf: loaded.data }
 }
 
@@ -1726,6 +1728,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
             Boolean(systemUrl),
             preferReadyBundleBlob,
             options.onRomLoadStart,
+            options.onRomNetworkStage,
           ),
         (error) => isRomNetworkFailure(error) ? 'network' : 'content',
       )

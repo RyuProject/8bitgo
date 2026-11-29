@@ -2240,7 +2240,8 @@ export function EmulatorPlayer({
     let fallbackInteractionReported = false
     let fallbackOutcomeReported = false
     const batchedStartupPhases = new Set<StartupEventName>([
-      'rom_load_start', 'rom_load_complete', 'rom_cache_hit', 'rom_unpack_start', 'rom_unpack_complete',
+      'rom_load_start', 'rom_load_complete', 'rom_cache_hit',
+      'rom_network_start', 'rom_network_first_byte', 'rom_network_complete', 'rom_unpack_start', 'rom_unpack_complete',
       'core_warm_start', 'core_warm_first_byte', 'core_warm_complete', 'core_cache_hit',
       'core_load_start', 'core_load_first_byte', 'core_load_complete', 'runtime_ready',
       'fallback_first_frame', 'fallback_playable',
@@ -2724,6 +2725,11 @@ export function EmulatorPlayer({
         // accept() 会在真实进度跑满阶段时推进状态机；此处只负责记录开局漏斗事件。
       },
       onRomLoadStart: markRomLoadStarted,
+      onRomNetworkStage: (stage) => {
+        if (stage === 'start') reportStartup('rom_network_start')
+        else if (stage === 'first-byte') reportStartup('rom_network_first_byte')
+        else reportStartup('rom_network_complete')
+      },
       // EmulatorJS 的阶段文字变化 / 内部网络活动不会总带来新的字节进度；这些活动仍应刷新外层启动超时。
       onStartupActivity: () => {
         if (!isCurrent()) return
