@@ -12,6 +12,7 @@ import { arcadeCoreForRomData, supportsFbneoRomData } from '../src/emulator/arca
 import {
   emulatorJsDownloadPhase,
   isCriticalEmulatorJsDownload,
+  isHttpEmulatorJsRequest,
 } from '../src/emulator/emulatorjsDownload.ts'
 import { writeFsInjections } from '../src/emulator/fsInjection.ts'
 import { arcadeArchiveLayoutProblem, prepareArcadeArchive } from '../src/lib/arcadeArchive.ts'
@@ -57,8 +58,8 @@ await check('EmulatorJS 在 ROM 请求发出前报告阶段开始', () => {
   const integrityCheck = emulatorjsAdapter.indexOf("if (res.headers.get('X-8BitGo-Integrity-Required') === 'sha256-v1')", fetchStart)
   assert.ok(firstByteTap > fetchStart && firstByteTap < integrityCheck,
     'ROM 首字节要在完整性校验读取原始流时计时，不能等校验结束后才误报')
-  assert.match(emulatorjsAdapter, /parsed\.protocol === 'http:' \|\| parsed\.protocol === 'https:'/,
-    '本机 blob: ROM 不得伪装成网络下载')
+  assert.match(emulatorjsAdapter, /isHttpEmulatorJsRequest\(url, \[win\.document\.baseURI, ctx\.gameUrl\]\)/,
+    'srcdoc 的 null origin 应回退到文档或 ROM 基址，同时保留本机 blob 排除')
   assert.match(emulatorjsAdapter, /if \(phase === 'rom'\) reportRomNetworkStage\(url, 'complete'\)/,
     'EmulatorJS 必须等引擎读完整个 ROM 响应流后才记网络完成')
 })
@@ -235,6 +236,8 @@ await check('自托管核心下载失败会立即终止，不回落到已知损�
   assert.equal(emulatorJsDownloadPhase(preferredRomHost, relativeGame), 'rom')
   assert.equal(isCriticalEmulatorJsDownload(preferredRomHost, relativeGame), true)
   assert.equal(emulatorJsDownloadPhase('https://rom.8bitgo.com/roms/gba/other-game.gba', relativeGame), 'assets')
+  assert.equal(isHttpEmulatorJsRequest(relativeGame, ['null', 'about:srcdoc', preferredRomHost]), true)
+  assert.equal(isHttpEmulatorJsRequest('blob:https://8bitgo.com/local-rom', ['about:srcdoc', preferredRomHost]), false)
 })
 
 await check('MAME 路径解析失败不会被误判为成功启动', async () => {

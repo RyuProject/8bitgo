@@ -27,7 +27,7 @@ import { arcadeButtonIdsFor, EJS_ARCADE_DEFAULT_CONTROLS, EJS_DEFAULT_CONTROLS, 
 import type { Capability, CaptureSources, LoadPhase, LoadProgress, MameArcadeDiskSource, MountOptions, RuntimeHandle, StageMode } from '../types'
 import { canCreateWebgl, canCreateWebgl2 } from '../webglSupport'
 import { fetchBlobWithProgress, fetchWithProgress, isRomNetworkFailure, throttleProgress, withResumeTimeout } from '../loadProgress'
-import { emulatorJsDownloadPhase, isCriticalEmulatorJsDownload } from '../emulatorjsDownload'
+import { emulatorJsDownloadPhase, isCriticalEmulatorJsDownload, isHttpEmulatorJsRequest } from '../emulatorjsDownload'
 import { downloadResumeStore, mameChdResumeStore } from '../downloadResume'
 import {
   romCacheDelete,
@@ -1746,12 +1746,7 @@ function installNetTap(
   let romNetworkFirstByteReported = false
   let romNetworkCompleteReported = false
   const isHttpRequest = (url: string) => {
-    try {
-      const parsed = new URL(url, win.location.origin)
-      return parsed.protocol === 'http:' || parsed.protocol === 'https:'
-    } catch {
-      return false
-    }
+    return isHttpEmulatorJsRequest(url, [win.document.baseURI, ctx.gameUrl])
   }
   const reportRomNetworkStage = (url: string, stage: 'start' | 'first-byte' | 'complete') => {
     if (!ctx.live() || emulatorJsDownloadPhase(url, ctx.gameUrl) !== 'rom' || !isHttpRequest(url)) return
