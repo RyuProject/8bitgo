@@ -398,8 +398,8 @@ export function GamesPage() {
           {inf.items.length > 0 ? (
             <div className="mt-4 adaptive-game-grid" aria-busy={state.status === 'loading'}>
               {inf.items.map((g, i) => (
-                // 首屏这几张的封面立即加载，避免一进页面先看到一屏占位格
-                <GameCard key={g.slug} game={g} coverRatio="square" eager={i < ABOVE_FOLD_CARDS} priority={i === 0} coverSizes={GAME_CARD_IMAGE_SIZES} />
+                // PSI 在 /en/games 上测到首屏第 3 张封面是 LCP；前三张同时提到高优先级，避免目标图排在首图之后。
+                <GameCard key={g.slug} game={g} coverRatio="square" eager={i < ABOVE_FOLD_CARDS} priority={i < 3} coverSizes={GAME_CARD_IMAGE_SIZES} />
               ))}
             </div>
           ) : (
