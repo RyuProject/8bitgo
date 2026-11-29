@@ -38,7 +38,7 @@ assert.match(adapter, /const \{ header \} = await inspectRomPackBlob\(stored\)[\
 assert.match(adapter, /maxUnpackedBytes: options\.platform === 'nds' \? MAX_NDS_ROM_BYTES \+ 32 \* 1024 \* 1024 : undefined/)
 assert.match(adapter, /stored\.size > options\.maxBytes/, '历史缓存不能绕过本版网络下载上限')
 assert.match(adapter, /const prepared = await prepare\(cached\)[\s\S]{0,170}onProgress\?\.\(\{ phase: 'rom',[\s\S]{0,100}cached: true/, '坏缓存不能先把进度报成 100%')
-assert.match(adapter, /loadRemoteArchiveRom\(remoteGameUrl,[\s\S]{0,130}prepareAbort\.signal, validateNds\)/, '外站 ZIP 的 NDS 也必须在缓存命中时验 ROM')
+assert.match(adapter, /loadRemoteArchiveRom\(remoteGameUrl,[\s\S]{0,180}prepareAbort\.signal, validateNds, undefined, options\.onRomNetworkStage\)/, '外站 ZIP 的 NDS 必须保留取消、ROM 校验与网络阶段回调')
 assert.match(archive, /await validate\?\.\(cached\)[\s\S]{0,180}onProgress\?\.\(\{ phase: 'rom'/, '外站 ZIP 坏缓存不能先报 100%')
 assert.match(archive, /await romCacheDelete\(cacheKey\)/, '外站 ZIP 坏缓存必须删除后回源')
 assert.match(archive, /await validate\?\.\(blob\)[\s\S]{0,180}romCachePutBlob/, '网络新包必须验完再写缓存')

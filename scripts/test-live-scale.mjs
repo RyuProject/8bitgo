@@ -291,7 +291,7 @@ check('看直播或联机时播放器缩到 8 列；自己玩时播放器整行�
   // 看直播 / 联机仍是 12 列里的 8/4；自己玩时网格换成「正文 + 341px 右栏」，播放器跨两列整行
   assert.match(
     GDP,
-    /twoColumn \? 'gap-8 lg:grid-cols-12' : 'gap-x-6 gap-y-5 xl:grid-cols-\[minmax\(0,1fr\)_341px\]'/,
+    /twoColumn \? 'gap-8 lg:grid-cols-12' : 'gap-x-6 gap-y-5 xl:gap-y-\[21px\] xl:grid-cols-\[minmax\(0,1fr\)_341px\]'/,
     '网格两种形态的列定义不对',
   )
   assert.match(

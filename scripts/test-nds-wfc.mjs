@@ -4,7 +4,7 @@ import vm from 'node:vm'
 import { fileURLToPath } from 'node:url'
 import { fixSockfsDgramPoll, installNdsWfcRuntime, isWorldAtWarNdsRomHeader, loadNdsWfcSettings, ndsWfcMacAddress, ndsWfcSocketUrl, saveNdsWfcSettings } from '../src/emulator/ndsWfc.ts'
 import { NDS_WFC_SETTINGS_PATH, NDS_WFC_SETTINGS_SIZE } from '../src/emulator/ndsStartup.ts'
-import { buildDnsAReply, dnsAnswerIpsFor, disposeNdsWfcDnsShim, installNdsWfcDnsShim, LocalDnsSocket, parseDnsQuestion, parseRelayUrl, PooledSocket, RetryingWebSocket, sanitizeDnsTable } from '../src/emulator/ndsWfcDns.ts'
+import { buildDnsAReply, dnsAnswerIpsFor, disposeNdsWfcDnsShim, installNdsWfcDnsShim, LocalDnsSocket, parseDnsQuestion, parseRelayUrl, PooledSocket, RelayPool, RetryingWebSocket, sanitizeDnsTable } from '../src/emulator/ndsWfcDns.ts'
 
 async function waitFor(predicate, message, timeoutMs = 1_000) {
   const deadline = Date.now() + timeoutMs
@@ -141,6 +141,42 @@ class FakeRealSocket {
   send(data) { this.sent.push(typeof data === 'string' ? data : new Uint8Array(data)) }
   close() { this.readyState = 3 }
 }
+
+// 断网时浏览器有时不会给预热 WSS 发 close；池位必须按握手时限回收并退避重建。
+class PoolHandshakeSocket {
+  static created = []
+  readyState = 0
+  constructor(url, protocols) {
+    this.url = url
+    this.protocols = protocols
+    PoolHandshakeSocket.created.push(this)
+    if (PoolHandshakeSocket.created.length > 1) {
+      setTimeout(() => {
+        if (this.readyState !== 0) return
+        this.readyState = 1
+        this.onopen?.({ type: 'open' })
+      }, 0)
+    }
+  }
+  send() {}
+  close() { this.readyState = 3 }
+}
+PoolHandshakeSocket.created.length = 0
+const selfHealingPool = new RelayPool('wss://8bitgo.com/pool', PoolHandshakeSocket, 1, undefined, 10)
+await waitFor(() => PoolHandshakeSocket.created.length >= 2, 'CONNECTING 预热连接超时后必须退避并重建', 1_500)
+await waitFor(() => PoolHandshakeSocket.created[1].readyState === 1, '重建后的连接应能进入 OPEN')
+assert.equal(PoolHandshakeSocket.created[0].readyState, 3, '无 close 事件的卡死握手也必须主动关闭')
+PoolHandshakeSocket.created[0].readyState = 1
+PoolHandshakeSocket.created[0].onopen?.({ type: 'late-open' })
+assert.equal(PoolHandshakeSocket.created[0].readyState, 3, '超时后的迟到握手不能重新污染连接池')
+const selfHealedSocket = selfHealingPool.take()
+assert.equal(selfHealedSocket, PoolHandshakeSocket.created[1], '回补的健康连接可重新供给 WFC TCP')
+selfHealedSocket.close()
+selfHealingPool.stop()
+const stoppedPoolSocketCount = PoolHandshakeSocket.created.length
+await new Promise((resolve) => setTimeout(resolve, 30))
+assert.equal(PoolHandshakeSocket.created.length, stoppedPoolSocketCount, 'teardown 必须取消池内握手计时器与后续回补')
+
 const shimWin = { WebSocket: FakeRealSocket }
 const dnsTable = { server: '178.62.43.212', answers: { 'nas.nintendowifi.net': ['178.62.43.212'] } }
 assert.equal(installNdsWfcDnsShim(shimWin, dnsTable, '/api/nds-wfc/socket/'), true)
@@ -273,6 +309,54 @@ for (const ws of FakeRealSocket.pooled()) { ws.readyState = 1; ws.onopen({}) }
 assert.ok(new eagerWin.WebSocket(`wss://8bitgo.com/api/nds-wfc/socket/${'A'.repeat(32)}/tcp/198.62.122.140/80`, ['binary']) instanceof PooledSocket,
   '第一条 TCP（conntest）也要直接用预热连接')
 
+// 已 OPEN 的空闲池连接若被边缘立即断开，也必须退避回补，不能在移动端切网时同步重连风暴。
+FakeRealSocket.created.length = 0
+const coolingWin = { WebSocket: FakeRealSocket }
+const coolingPoolUrl = `wss://8bitgo.com/api/nds-wfc/socket/${'E'.repeat(32)}/pool/${'c'.repeat(16)}`
+assert.equal(installNdsWfcDnsShim(coolingWin, dnsTable, '/api/nds-wfc/socket/', coolingPoolUrl), true)
+const coolingPool = coolingWin.WebSocket.__8bitgoWfcDns.pool
+const coolingSockets = FakeRealSocket.pooled().slice()
+for (const ws of coolingSockets) { ws.readyState = 1; ws.onopen({}) }
+coolingSockets[0].readyState = 3
+coolingSockets[0].onclose({ code: 1006 })
+assert.equal(FakeRealSocket.pooled().length, 4, '已打开后被断开的空闲连接不能同步回补')
+await waitFor(() => FakeRealSocket.pooled().length === 5, '退避后应回补一条空闲连接')
+coolingPool.stop()
+
+// 成功的预热握手会重置连续失败计数，不能把旧失败和一次之后的断线拼成会话过期。
+FakeRealSocket.created.length = 0
+const recoveredHandshakeWin = { WebSocket: FakeRealSocket }
+let recoveredHandshakeCalls = 0
+const recoveredHandshakeUrl = `wss://8bitgo.com/api/nds-wfc/socket/${'H'.repeat(32)}/pool/${'c'.repeat(16)}`
+assert.equal(installNdsWfcDnsShim(recoveredHandshakeWin, dnsTable, '/api/nds-wfc/socket/', recoveredHandshakeUrl,
+  async () => { recoveredHandshakeCalls++; return null }), true)
+const recoveredHandshakePool = recoveredHandshakeWin.WebSocket.__8bitgoWfcDns.pool
+const recoveredHandshakeSockets = FakeRealSocket.pooled().slice()
+recoveredHandshakeSockets[0].onclose({ code: 1006 })
+recoveredHandshakeSockets[1].readyState = 1
+recoveredHandshakeSockets[1].onopen({})
+recoveredHandshakeSockets[1].readyState = 3
+recoveredHandshakeSockets[1].onclose({ code: 1006 })
+assert.equal(recoveredHandshakeCalls, 0, '成功连接后一次断线不足以触发整个会话刷新')
+recoveredHandshakePool.stop()
+
+// 退避期间若另一条预热连接已成功交给客体，链路已恢复，应立即继续补池而不是继续等旧计时器。
+FakeRealSocket.created.length = 0
+const resumedWin = { WebSocket: FakeRealSocket }
+const resumedPoolUrl = `wss://8bitgo.com/api/nds-wfc/socket/${'G'.repeat(32)}/pool/${'c'.repeat(16)}`
+assert.equal(installNdsWfcDnsShim(resumedWin, dnsTable, '/api/nds-wfc/socket/', resumedPoolUrl), true)
+const resumedPool = resumedWin.WebSocket.__8bitgoWfcDns.pool
+const resumedSockets = FakeRealSocket.pooled().slice()
+for (const ws of resumedSockets) { ws.readyState = 1; ws.onopen({}) }
+resumedSockets[0].readyState = 3
+resumedSockets[0].onclose({ code: 1006 })
+assert.equal(FakeRealSocket.pooled().length, 4)
+const resumedSocket = resumedPool.take()
+assert.ok(resumedSocket, '剩余的健康预热连接仍可交给客体')
+assert.equal(FakeRealSocket.pooled().length, 6, '确认有健康连接后应立即补满空缺池位')
+resumedSocket.close()
+resumedPool.stop()
+
 // 同一 iframe 重开游戏后会换会话令牌；旧池必须关闭并按新令牌重建，否则会把首条连接送去过期会话。
 FakeRealSocket.created.length = 0
 const rotatingWin = { WebSocket: FakeRealSocket }
@@ -308,6 +392,29 @@ assert.equal(recoveringWin.WebSocket.__8bitgoWfcDns.poolUrl, recoveredPoolUrl, '
 assert.equal(FakeRealSocket.pooled().filter((ws) => ws.url === recoveredPoolUrl).length, 4, '恢复后重新预热完整连接池')
 recoveringWin.WebSocket.__8bitgoWfcDns.pool.stop()
 
+// 旧池失败后的会话刷新若跨越重开返回，不能把较新的连接池回滚成旧令牌。
+FakeRealSocket.created.length = 0
+const staleRecoveryWin = { WebSocket: FakeRealSocket }
+const staleRecoveryA = `wss://8bitgo.com/api/nds-wfc/socket/${'D'.repeat(32)}/pool/${'e'.repeat(16)}`
+const staleRecoveryB = `wss://8bitgo.com/api/nds-wfc/socket/${'E'.repeat(32)}/pool/${'e'.repeat(16)}`
+let finishOldRecovery
+assert.equal(installNdsWfcDnsShim(staleRecoveryWin, dnsTable, '/api/nds-wfc/socket/', staleRecoveryA, () => new Promise((resolve) => {
+  finishOldRecovery = resolve
+})), true)
+const staleRecoverySockets = FakeRealSocket.pooled().slice()
+staleRecoverySockets[0].onclose({ code: 1006 })
+staleRecoverySockets[1].onclose({ code: 1006 })
+assert.equal(typeof finishOldRecovery, 'function', '连接池失败后应开始异步取新会话')
+assert.equal(installNdsWfcDnsShim(staleRecoveryWin, dnsTable, '/api/nds-wfc/socket/', staleRecoveryB), true)
+const currentRecoverySockets = FakeRealSocket.pooled().filter((ws) => ws.url === staleRecoveryB)
+assert.equal(currentRecoverySockets.length, 4)
+const currentRecoveryPool = staleRecoveryWin.WebSocket.__8bitgoWfcDns.pool
+finishOldRecovery({ table: dnsTable, poolUrl: `wss://8bitgo.com/api/nds-wfc/socket/${'F'.repeat(32)}/pool/${'e'.repeat(16)}` })
+await new Promise((resolve) => setTimeout(resolve, 10))
+assert.equal(staleRecoveryWin.WebSocket.__8bitgoWfcDns.poolUrl, staleRecoveryB, '过期恢复响应不能覆盖玩家已切换的新池')
+assert.equal(staleRecoveryWin.WebSocket.__8bitgoWfcDns.pool, currentRecoveryPool, '过期恢复响应必须保留新池对象')
+currentRecoveryPool.stop()
+
 // 销毁模拟器时必须关掉已分配的 TCP / DNS socket 和未使用的预热连接，避免快速重开时旧会话残留。
 FakeRealSocket.created.length = 0
 const disposalWin = { WebSocket: FakeRealSocket }
@@ -315,7 +422,7 @@ const disposalPoolUrl = `wss://8bitgo.com/api/nds-wfc/socket/${'F'.repeat(32)}/p
 assert.equal(installNdsWfcDnsShim(disposalWin, dnsTable, '/api/nds-wfc/socket/', disposalPoolUrl), true)
 const disposalPoolSockets = FakeRealSocket.pooled().slice()
 for (const ws of disposalPoolSockets) { ws.readyState = 1; ws.onopen({}) }
-const disposalDns = new disposalWin.WebSocket(`wss://8bitgo.com/api/nds-wfc/socket/${'F'.repeat(32)}/udp/178.62.43.212/53/8/${'f'.repeat(16)}`)
+new disposalWin.WebSocket(`wss://8bitgo.com/api/nds-wfc/socket/${'F'.repeat(32)}/udp/178.62.43.212/53/8/${'f'.repeat(16)}`)
 const disposalTcp = new disposalWin.WebSocket(`wss://8bitgo.com/api/nds-wfc/socket/${'F'.repeat(32)}/tcp/178.62.43.212/443`)
 assert.ok(disposalTcp instanceof PooledSocket)
 assert.equal(disposalWin.WebSocket.__8bitgoWfcDns.activeSockets.size, 2)
@@ -364,4 +471,8 @@ assert.ok(shippedJs.includes('var Module=moduleArg;'), '核心不再直接使用
 assert.ok(shippedJs.includes('Module["FS"]=FS'), '核心没有导出 FS，UDP poll 修补拿不到 socket')
 const shippedWasm = execFileSync('7z', ['x', '-so', archive, 'melondsds_libretro.wasm'], { maxBuffer: 16 * 1024 * 1024 })
 assert.ok(shippedWasm.includes(Buffer.from('/8bitgo-wfc-mac.txt')), '发布核心没有登记逐浏览器 MAC 选项，RetroArch 会静默回退共享默认地址')
+// 握手时限会让未清理的测试连接池继续退避回补；所有模拟器窗口都按真实 teardown 关闭，避免测试进程挂住。
+for (const testWindow of [shimWin, eagerWin, coolingWin, recoveredHandshakeWin, resumedWin, rotatingWin, recoveringWin, staleRecoveryWin, disposalWin]) {
+  disposeNdsWfcDnsShim(testWindow)
+}
 console.log('NDS WFC：核心工厂注入及 TCP/UDP 目标路由检查通过')

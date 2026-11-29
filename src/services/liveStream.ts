@@ -206,10 +206,34 @@ export function openLiveStream(
     let replaced = false
     let timedOut = false
     let removeExternalAbort: (() => void) | null = null
+    let visibilityBound = false
+
+    const pageHidden = () => typeof document !== 'undefined' && document.visibilityState === 'hidden'
+    const startSilenceWatchdog = () => {
+      if (silenceTimer || pageHidden()) return
+      silenceTimer = setInterval(() => {
+        // 后台标签页会被浏览器节流；回前台后再给完整窗口，避免先于已缓冲的心跳误判断线。
+        if (!pageHidden() && phase === 1 && performance.now() - lastByteAt > silenceMs) end('silent')
+      }, Math.max(1_000, Math.round(silenceMs / 5)))
+    }
+    const onVisibilityChange = () => {
+      if (phase !== 1) return
+      if (pageHidden()) {
+        if (silenceTimer) clearInterval(silenceTimer)
+        silenceTimer = 0
+        return
+      }
+      lastByteAt = performance.now()
+      startSilenceWatchdog()
+    }
 
     const stop = () => {
       if (silenceTimer) clearInterval(silenceTimer)
       silenceTimer = 0
+      if (visibilityBound && typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibilityChange)
+        visibilityBound = false
+      }
       removeExternalAbort?.()
       removeExternalAbort = null
       try {
@@ -281,6 +305,10 @@ export function openLiveStream(
         phase = 1
         clearTimeout(welcomeTimer)
         ;(connection as { welcome: LiveStreamWelcome }).welcome = welcome
+        if (typeof document !== 'undefined') {
+          document.addEventListener('visibilitychange', onVisibilityChange)
+          visibilityBound = true
+        }
         try {
           handlers.onWelcome?.(welcome, connection)
         } catch (e) {
@@ -291,10 +319,7 @@ export function openLiveStream(
           resolve(connection)
           return
         }
-        silenceTimer = setInterval(() => {
-          // 后台标签页的定时器会被节流，晚到也没关系：比的是「最后一个字节」到现在多久
-          if (phase === 1 && performance.now() - lastByteAt > silenceMs) end('silent')
-        }, Math.max(1_000, Math.round(silenceMs / 5)))
+        startSilenceWatchdog()
         resolve(connection)
         return
       }

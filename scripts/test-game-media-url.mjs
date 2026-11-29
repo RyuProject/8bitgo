@@ -58,6 +58,7 @@ assert.equal(
   `${base}/cdn-cgi/image/width=160,quality=75,format=auto,fit=scale-down/covers/kof.webp 160w, ` +
     `${base}/cdn-cgi/image/width=240,quality=75,format=auto,fit=scale-down/covers/kof.webp 240w, ` +
     `${base}/cdn-cgi/image/width=320,quality=75,format=auto,fit=scale-down/covers/kof.webp 320w, ` +
+    `${base}/cdn-cgi/image/width=384,quality=75,format=auto,fit=scale-down/covers/kof.webp 384w, ` +
     `${base}/cdn-cgi/image/width=480,quality=75,format=auto,fit=scale-down/covers/kof.webp 480w`,
   '媒体断点值不能混入图宽，卡片实际宽度决定生成的响应档位',
 )

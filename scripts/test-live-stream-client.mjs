@@ -265,6 +265,58 @@ await check('静默看门狗：太久一个字节都没有就判死（中间设�
   }
 })
 
+await check('后台标签页暂停静默看门狗，回前台后重新给完整心跳窗口', async () => {
+  const ends = []
+  const originalDocument = Object.getOwnPropertyDescriptor(globalThis, 'document')
+  const originalPerfNow = performance.now
+  const originalSetInterval = globalThis.setInterval
+  const originalClearInterval = globalThis.clearInterval
+  const listeners = new Map()
+  const activeIntervals = new Set()
+  let tick
+  let nextInterval = 0
+  let monotonicNow = performance.now()
+  const testDocument = {
+    visibilityState: 'visible',
+    addEventListener: (type, listener) => listeners.set(type, listener),
+    removeEventListener: (type) => listeners.delete(type),
+  }
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: testDocument })
+  globalThis.setInterval = (fn) => { tick = fn; const id = ++nextInterval; activeIntervals.add(id); return id }
+  globalThis.clearInterval = (id) => activeIntervals.delete(id)
+  performance.now = () => monotonicNow
+  const s = streamResponse()
+  try {
+    const p = openLiveStream('r1', 'k', { onEvent() {}, onEnd: (reason) => ends.push(reason) }, {
+      fetchImpl: async () => s.response,
+      silenceMs: 3_000,
+    })
+    s.push(frame('welcome', WELCOME))
+    const conn = await p
+    assert.equal(activeIntervals.size, 1)
+    testDocument.visibilityState = 'hidden'
+    listeners.get('visibilitychange')()
+    assert.equal(activeIntervals.size, 0, '切后台时应停止静默计时器')
+    monotonicNow += 60_000
+    tick()
+    assert.deepEqual(ends, [], '后台停留时间不能触发静默断线')
+    testDocument.visibilityState = 'visible'
+    listeners.get('visibilitychange')()
+    assert.equal(activeIntervals.size, 1, '回前台后应恢复看门狗')
+    monotonicNow += 3_001
+    tick()
+    assert.deepEqual(ends, ['silent'], '前台恢复后若仍没有心跳，仍要判定连接静默')
+    assert.equal(listeners.size, 0, '静默收尾要移除前后台监听')
+    conn.close()
+  } finally {
+    performance.now = originalPerfNow
+    globalThis.setInterval = originalSetInterval
+    globalThis.clearInterval = originalClearInterval
+    if (originalDocument) Object.defineProperty(globalThis, 'document', originalDocument)
+    else delete globalThis.document
+  }
+})
+
 await check('一个事件处理抛错不会把整条流判死', async () => {
   const ends = []
   const seen = []

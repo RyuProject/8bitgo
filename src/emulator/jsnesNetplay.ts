@@ -110,6 +110,8 @@ const DISCONNECT_GRACE_MS = 10_000
 /** Cloudflare 会关闭双向静默的 WebSocket；信令在游戏过程中仍需保活以支持 ICE 重协商。 */
 const SIGNAL_HEARTBEAT_MS = 25_000
 const SIGNAL_HEARTBEAT_TIMEOUT_MS = 10_000
+/** 可靠数据通道可能一直重传；输入帧卡住时不能只看 connectionState 就无限冻住。 */
+const REMOTE_INPUT_TIMEOUT_MS = 25_000
 const STATE_CHUNK_CHARS = 12 * 1024
 const MAX_STATE_CHARS = 8 * 1024 * 1024
 /** 状态以 12 KiB 小块发送，限制单条消息可避免坏对端在移动端触发大块 JSON 解析。 */
@@ -153,6 +155,11 @@ export class JsnesNetplay {
   private heartbeatDeadlineTimer = 0
   private heartbeatSequence = 0
   private heartbeatId = ''
+  private remoteWaitFrame: number | null = null
+  private remoteWaitTimer = 0
+  private remoteWaitStartedAt: number | null = null
+  private remoteWaitElapsedMs = 0
+  private remoteWaitListenersBound = false
   private closing = false
   private ready = false
   private peerHello = false
@@ -478,6 +485,7 @@ export class JsnesNetplay {
       }
       this.remoteByFrame[frame] = bits
       this.remoteFrameCount++
+      if (this.remoteWaitFrame === frame) this.clearRemoteWait()
     }
   }
 
@@ -671,7 +679,91 @@ export class JsnesNetplay {
 
   /** 取某帧的对方输入（可能尚未到达，返回 undefined） */
   remoteBitsFor(frame: number): number | undefined {
-    return this.remoteByFrame[frame]
+    const bits = this.remoteByFrame[frame]
+    if (bits !== undefined) {
+      if (this.remoteWaitFrame === frame) this.clearRemoteWait()
+      return bits
+    }
+    if (!this.closing && this.remoteWaitFrame !== frame) {
+      this.clearRemoteWait()
+      this.remoteWaitFrame = frame
+      this.armRemoteWait(frame)
+    }
+    return undefined
+  }
+
+  private clearRemoteWait() {
+    window.clearTimeout(this.remoteWaitTimer)
+    this.remoteWaitTimer = 0
+    this.remoteWaitFrame = null
+    this.remoteWaitStartedAt = null
+    this.remoteWaitElapsedMs = 0
+    if (this.remoteWaitListenersBound) {
+      window.removeEventListener('blur', this.onRemoteWaitBlur)
+      window.removeEventListener('focus', this.onRemoteWaitFocus)
+      if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', this.onRemoteWaitVisibility)
+      this.remoteWaitListenersBound = false
+    }
+  }
+
+  private armRemoteWait(frame: number) {
+    if (this.remoteWaitListenersBound) return
+    window.addEventListener('blur', this.onRemoteWaitBlur)
+    window.addEventListener('focus', this.onRemoteWaitFocus)
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', this.onRemoteWaitVisibility)
+    this.remoteWaitListenersBound = true
+    this.resumeRemoteWait(frame)
+  }
+
+  private checkRemoteWait(frame: number) {
+    this.remoteWaitTimer = 0
+    if (this.closing || this.remoteWaitFrame !== frame || this.remoteByFrame[frame] !== undefined) return
+    if (!this.isRemoteWaitForeground()) {
+      this.pauseRemoteWait()
+      return
+    }
+    const elapsed = this.remoteWaitElapsedMs + (this.remoteWaitStartedAt === null
+      ? 0
+      : Math.max(0, performance.now() - this.remoteWaitStartedAt))
+    if (elapsed < REMOTE_INPUT_TIMEOUT_MS) {
+      // 部分浏览器可能提前触发带小数延迟的计时器；保存已用时后重新排剩余预算。
+      this.remoteWaitElapsedMs = elapsed
+      this.remoteWaitStartedAt = null
+      return this.resumeRemoteWait(frame)
+    }
+    this.clearRemoteWait()
+    this.fail(new Error('等待对端游戏输入超时，联机已结束'))
+  }
+
+  private isRemoteWaitForeground(): boolean {
+    if (typeof document === 'undefined') return true
+    // macOS 等系统会让被其它窗口遮住的页面继续保持 visible，但可能暂停或显著降频 rAF。
+    return document.visibilityState !== 'hidden' && (typeof document.hasFocus !== 'function' || document.hasFocus())
+  }
+
+  private pauseRemoteWait() {
+    if (this.remoteWaitFrame === null) return
+    if (this.remoteWaitStartedAt !== null) {
+      this.remoteWaitElapsedMs += Math.max(0, performance.now() - this.remoteWaitStartedAt)
+      this.remoteWaitStartedAt = null
+    }
+    window.clearTimeout(this.remoteWaitTimer)
+    this.remoteWaitTimer = 0
+  }
+
+  private resumeRemoteWait(frame = this.remoteWaitFrame) {
+    if (frame === null || this.closing || this.remoteByFrame[frame] !== undefined) return
+    if (!this.isRemoteWaitForeground() || this.remoteWaitStartedAt !== null) return
+    this.remoteWaitStartedAt = performance.now()
+    const remaining = REMOTE_INPUT_TIMEOUT_MS - this.remoteWaitElapsedMs
+    this.remoteWaitTimer = window.setTimeout(() => this.checkRemoteWait(frame), Math.max(0, remaining))
+  }
+
+  private readonly onRemoteWaitBlur = () => this.pauseRemoteWait()
+  private readonly onRemoteWaitFocus = () => this.resumeRemoteWait()
+  private readonly onRemoteWaitVisibility = () => {
+    if (this.isRemoteWaitForeground()) this.resumeRemoteWait()
+    else this.pauseRemoteWait()
   }
 
   /** 清掉比某帧更老的输入缓存 */
@@ -697,6 +789,7 @@ export class JsnesNetplay {
     window.clearTimeout(this.disconnectTimer)
     window.clearInterval(this.heartbeatTimer)
     window.clearTimeout(this.heartbeatDeadlineTimer)
+    this.clearRemoteWait()
     this.connectTimer = 0
     this.peerTimer = 0
     this.disconnectTimer = 0
