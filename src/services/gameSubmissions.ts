@@ -56,8 +56,9 @@ export function cancelGameSubmission(id: string) {
   return api.del<{ ok: boolean }>(`/api/game-submissions/${encodeURIComponent(id)}`)
 }
 
-export function fetchGameSubmissionQueue(status = 'pending') {
-  return api.get<{ items: GameSubmission[] }>(`/api/admin/game-submissions?status=${encodeURIComponent(status)}&limit=50`, true)
+export function fetchGameSubmissionQueue(status = 'pending', cursor = '', limit = 50) {
+  const query = new URLSearchParams({ status, limit: String(limit), ...(cursor ? { cursor } : {}) })
+  return api.get<{ items: GameSubmission[]; nextCursor: string }>(`/api/admin/game-submissions?${query}`, true)
 }
 export function reviewGameSubmission(id: string, action: 'approve' | 'reject', note: string) {
   return api.post<{ id: string; status: GameSubmissionStatus }>(`/api/admin/game-submissions/${encodeURIComponent(id)}/review`, { action, note }, true)

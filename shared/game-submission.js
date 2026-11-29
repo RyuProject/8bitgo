@@ -56,6 +56,49 @@ export const ALLOWED_GAME_SUBMISSION_EXT = [...new Set([
   'cso', 'zso', 'isz', 'gcm', 'rvz', 'ciso', 'gcz', 'wbfs', 'wad', 'dol', 'elf', 'prx',
 ])]
 
+/** 统一清理文件名，避免服务端存下的名称与浏览器续传时看到的名称不一致。 */
+export function submissionFileNameOf(filename) {
+  const name = [...String(filename || '').replace(/[\\/]/g, '_')]
+    .filter((character) => {
+      const code = character.codePointAt(0) ?? 0
+      return !(code <= 0x08 || code === 0x0b || code === 0x0c || (code >= 0x0e && code <= 0x1f) || code === 0x7f)
+    })
+    .join('')
+  return name
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 200)
+}
+
+/** 文件名按不区分大小写的方式判重，避免恢复多文件上传时无法确认内容归属。 */
+export function submissionFileNameKey(filename) {
+  return submissionFileNameOf(filename).normalize('NFC').toLowerCase()
+}
+
+/** 按服务端记录的顺序还原文件，兼容手机文件选择器改变多选顺序。 */
+export function orderGameSubmissionFiles(expected, selected) {
+  if (!Array.isArray(expected) || !Array.isArray(selected) || expected.length !== selected.length) return null
+  const expectedNames = new Set()
+  const available = new Map()
+  for (const file of selected) {
+    const name = submissionFileNameKey(file?.name)
+    const key = `${name}\u0000${Number(file?.size)}`
+    const matches = available.get(key) || []
+    matches.push(file)
+    available.set(key, matches)
+  }
+  const ordered = []
+  for (const file of [...expected].sort((a, b) => Number(a.position) - Number(b.position))) {
+    const name = submissionFileNameKey(file?.originalName)
+    if (!name || expectedNames.has(name)) return null
+    expectedNames.add(name)
+    const matches = available.get(`${name}\u0000${Number(file?.size)}`)
+    if (!matches?.length) return null
+    ordered.push(matches.shift())
+  }
+  return ordered
+}
+
 /**
  * 默认大小上限（MB），服务端可用 SUBMIT_ROM_MAX_FILE_MB / SUBMIT_ROM_MAX_TOTAL_MB 覆盖。
  *

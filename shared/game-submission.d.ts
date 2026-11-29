@@ -16,5 +16,12 @@ export const GAME_SUBMISSION_PLATFORM_IDS: string[]
 export const DEFAULT_SUBMIT_MAX_FILE_MB: number
 export const DEFAULT_SUBMIT_MAX_TOTAL_MB: number
 
+export function submissionFileNameOf(filename: unknown): string
+export function submissionFileNameKey(filename: unknown): string
+export function orderGameSubmissionFiles<T extends { name: string; size: number }>(
+  expected: Array<{ originalName: string; size: number; position: number }>,
+  selected: T[],
+): T[] | null
+
 export function romExtOf(filename: unknown): string
 export function isAllowedRomExt(filename: unknown): boolean

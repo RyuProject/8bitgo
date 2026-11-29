@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type ChangeEvent, type FormEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react'
 import { Button } from '@/components/ui/Button'
 import { formatBytes } from '@/lib/emulator'
 import { useT } from '@/services/i18n'
@@ -14,7 +14,7 @@ import {
   type GameSubmissionStatus,
 } from '@/services/gameSubmissions'
 import { ALLOWED_GAME_SUBMISSION_EXT } from '../../../shared/game-submission.js'
-import { GAME_SUBMISSION_PLATFORM_IDS } from '../../../shared/game-submission.js'
+import { GAME_SUBMISSION_PLATFORM_IDS, orderGameSubmissionFiles, submissionFileNameKey } from '../../../shared/game-submission.js'
 
 const STATES: Record<GameSubmissionStatus, keyof ReturnType<typeof useT>['profile']> = {
   uploading: 'romSubmissionStatusUploading', pending: 'romSubmissionStatusPending',
@@ -84,10 +84,10 @@ export function GameRomSubmissions({ userId }: { userId: string }) {
   const [sourceUrl, setSourceUrl] = useState('')
   const [rightsConfirmed, setRightsConfirmed] = useState(false)
   const [selectedFiles, setSelectedFiles] = useState<File[]>([])
+  const operationBusy = useRef(false)
   const accept = useMemo(() => ALLOWED_GAME_SUBMISSION_EXT.map((ext) => `.${ext}`).join(','), [])
 
   const load = useCallback(async () => {
-    setError('')
     try {
       const result = await fetchMyGameSubmissions()
       setItems(result.items)
@@ -97,7 +97,11 @@ export function GameRomSubmissions({ userId }: { userId: string }) {
   }, [])
   useEffect(() => { void load() }, [load])
 
-  const uploadFiles = async (submissionId: string, files: File[]) => {
+  const uploadFiles = async (submissionId: string, files: File[], operationReserved = false) => {
+    if (!operationReserved) {
+      if (operationBusy.current) return
+      operationBusy.current = true
+    }
     setBusyId(submissionId)
     setProgress(0)
     setError('')
@@ -108,8 +112,8 @@ export function GameRomSubmissions({ userId }: { userId: string }) {
       const expected = [...credentials.files].sort((a, b) => a.position - b.position)
       const workerApi = credentials.workerUrl?.trim()
       if (!workerApi) throw new Error('ROM 暂存服务暂时不可用，请稍后重试。')
-      if (expected.length !== files.length || expected.some((entry, index) =>
-        entry.originalName !== files[index]?.name || entry.size !== files[index]?.size)) {
+      const orderedFiles = orderGameSubmissionFiles(expected, files)
+      if (!orderedFiles) {
         throw new Error(t.profile.romSubmissionFileMismatch)
       }
       if (expected.some((entry) => entry.sizeMismatch)) throw new Error('暂存对象长度与投稿记录不符，请撤回后重新提交。')
@@ -119,7 +123,7 @@ export function GameRomSubmissions({ userId }: { userId: string }) {
       for (let i = 0; i < expected.length; i++) {
         const entry = expected[i]
         if (entry.uploaded) continue
-        const file = files[i]
+        const file = orderedFiles[i]
         await uploadRomMultipart(file, entry.key, (pct) => {
           setProgress(Math.min(99, Math.round(((completeBytes + entry.size * pct / 100) / total) * 100)))
         }, undefined, undefined, false, undefined, undefined, { api: workerApi, token: entry.token })
@@ -130,22 +134,33 @@ export function GameRomSubmissions({ userId }: { userId: string }) {
       setProgress(100)
       await load()
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause))
+      const message = cause instanceof Error ? cause.message : String(cause)
       await load()
-    } finally { setBusyId('') }
+      setError(message)
+    } finally {
+      if (!operationReserved) {
+        operationBusy.current = false
+        setBusyId('')
+      }
+    }
   }
 
   const submit = async (event: FormEvent) => {
     event.preventDefault()
     setError('')
-    if (busyId) return
+    if (operationBusy.current) return
     if (!rightsConfirmed) { setError(t.profile.romSubmissionRightsRequired); return }
     if (!selectedFiles.length || selectedFiles.length > 8) { setError('请选择 1–8 个 ROM 文件。'); return }
+    if (new Set(selectedFiles.map((file) => submissionFileNameKey(file.name))).size !== selectedFiles.length) {
+      setError(t.profile.romSubmissionDuplicateFile)
+      return
+    }
     const total = selectedFiles.reduce((sum, file) => sum + file.size, 0)
     if (selectedFiles.some((file) => file.size <= 0 || file.size > 256 * 1024 * 1024) || total > 512 * 1024 * 1024) {
       setError('单个文件不能超过 256 MB，每次提交总量不能超过 512 MB。')
       return
     }
+    operationBusy.current = true
     setBusyId('new')
     try {
       // 建单响应可能在弱网下丢失。把短期幂等编号与轻量头/中/尾文件指纹保存在当前标签页，
@@ -165,25 +180,30 @@ export function GameRomSubmissions({ userId }: { userId: string }) {
       })
       clearDraft(userId)
       await load()
-      if (created.status === 'uploading') await uploadFiles(created.id, selectedFiles)
+      if (created.status === 'uploading') await uploadFiles(created.id, selectedFiles, true)
       setTitle(''); setYear(''); setDescription(''); setSourceUrl(''); setRightsConfirmed(false); setSelectedFiles([])
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause))
-    } finally { setBusyId('') }
+    } finally {
+      operationBusy.current = false
+      setBusyId('')
+    }
   }
 
   const resume = (item: GameSubmission, event: ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(event.currentTarget.files || [])
     event.currentTarget.value = ''
-    if (files.length) void uploadFiles(item.id, files)
+    if (files.length && !operationBusy.current) void uploadFiles(item.id, files)
   }
 
   const cancel = async (item: GameSubmission) => {
+    if (operationBusy.current) return
     if (!window.confirm(t.profile.romSubmissionCancelConfirm)) return
+    operationBusy.current = true
     setBusyId(item.id); setError('')
     try { await cancelGameSubmission(item.id); await load() }
     catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)) }
-    finally { setBusyId('') }
+    finally { operationBusy.current = false; setBusyId('') }
   }
 
   return (
@@ -214,11 +234,14 @@ export function GameRomSubmissions({ userId }: { userId: string }) {
             {t.profile.romSubmissionDescription}
             <textarea maxLength={2000} rows={3} value={description} onChange={(event) => setDescription(event.target.value)} className="rounded-lg border border-line bg-surface-2 px-3 py-2" />
           </label>
-          <label className="grid gap-1.5 text-sm font-medium sm:col-span-2">
-            {t.profile.romSubmissionFiles}
-            <input type="file" multiple accept={accept} onChange={(event) => setSelectedFiles(Array.from(event.target.files || []))} className="block w-full rounded-lg border border-line bg-surface-2 p-2 text-sm file:mr-3 file:rounded-md file:border-0 file:bg-brand-soft file:px-3 file:py-1.5" />
-            {selectedFiles.length > 0 && <span className="text-xs text-dim">{selectedFiles.length} · {formatBytes(selectedFiles.reduce((sum, file) => sum + file.size, 0))}</span>}
-          </label>
+          <div className="grid gap-1.5 text-sm font-medium sm:col-span-2">
+            <label htmlFor="game-rom-submission-files">{t.profile.romSubmissionFiles}</label>
+            <input id="game-rom-submission-files" type="file" multiple accept={accept} onChange={(event) => setSelectedFiles(Array.from(event.target.files || []))} className="block w-full rounded-lg border border-line bg-surface-2 p-2 text-sm file:mr-3 file:rounded-md file:border-0 file:bg-brand-soft file:px-3 file:py-1.5" />
+            {selectedFiles.length > 0 && <div className="text-xs text-dim">
+              <p>{selectedFiles.length} · {formatBytes(selectedFiles.reduce((sum, file) => sum + file.size, 0))}</p>
+              <ul className="mt-1 space-y-0.5">{selectedFiles.map((file, index) => <li key={`${index}:${file.name}:${file.size}:${file.lastModified}`} className="break-all">{file.name} · {formatBytes(file.size)}</li>)}</ul>
+            </div>}
+          </div>
           <label className="flex items-start gap-2 text-sm sm:col-span-2">
             <input type="checkbox" checked={rightsConfirmed} onChange={(event) => setRightsConfirmed(event.target.checked)} className="mt-1" />
             <span>{t.profile.romSubmissionRights}</span>
@@ -249,13 +272,13 @@ export function GameRomSubmissions({ userId }: { userId: string }) {
             <ul className="mt-3 space-y-1 text-xs text-dim">{item.files.map((file) => <li key={file.id}>{file.name} · {formatBytes(file.size)}</li>)}</ul>
             {item.reviewNote && <p className="mt-3 rounded-lg bg-surface-2 p-3 text-sm">{t.profile.romSubmissionReviewNote}: {item.reviewNote}</p>}
             {canResume && <div className="mt-3">
-              <label className="inline-flex cursor-pointer items-center rounded-lg border border-line px-3 py-2 text-sm font-semibold hover:bg-surface-2">
+              <label className={`inline-flex items-center rounded-lg border border-line px-3 py-2 text-sm font-semibold hover:bg-surface-2 ${busyId ? 'pointer-events-none opacity-50' : 'cursor-pointer'}`}>
                 {t.profile.romSubmissionResume}
-                <input type="file" multiple accept={accept} className="sr-only" onChange={(event) => resume(item, event)} />
+                <input type="file" multiple accept={accept} disabled={Boolean(busyId)} className="sr-only" onChange={(event) => resume(item, event)} />
               </label>
               <p className="mt-1 text-xs text-dim">{t.profile.romSubmissionUploadHelp}</p>
             </div>}
-            {canCancel && <button type="button" disabled={busyId === item.id} onClick={() => void cancel(item)} className="mt-3 text-xs font-semibold text-live hover:underline">{t.profile.romSubmissionCancel}</button>}
+            {canCancel && <button type="button" disabled={Boolean(busyId)} onClick={() => void cancel(item)} className="mt-3 text-xs font-semibold text-live hover:underline disabled:opacity-50">{t.profile.romSubmissionCancel}</button>}
           </article>
         })}
       </section>

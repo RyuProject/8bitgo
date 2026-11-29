@@ -334,7 +334,7 @@
     "test:ai-hotfix": "node scripts/test-ai-hotfix.mjs",
     "test:game-cache-subscriptions": "node --experimental-strip-types scripts/test-game-cache-subscriptions.mjs",
     "test:game-metadata-spec": "node --experimental-strip-types --import ./scripts/helpers/ts-register.mjs scripts/test-game-metadata-spec.mjs",
-    "test:game-submissions": "node --test server/scripts/test-game-submissions-policy.mjs && node --test worker/tests/upload-credential.test.mjs"
+    "test:game-submissions": "node --test server/scripts/test-game-submissions-policy.mjs server/scripts/test-game-submission-files.mjs server/scripts/test-game-submission-cursor.mjs && node --test worker/tests/upload-credential.test.mjs"
   },
   "dependencies": {
     "@bokuweb/zstd-wasm": "^0.0.27",

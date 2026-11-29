@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Button } from '@/components/ui/Button'
 import {
   fetchGameSubmissionQueue,
@@ -11,6 +11,7 @@ import {
 const TABS = [
   ['pending', '待审核'], ['approved', '待导入'], ['rejected', '未通过'], ['all', '全部'],
 ] as const
+const PAGE_SIZE = 50
 
 /** 管理页只需显示文件大小，避免依赖包含模拟器键位与核心配置的大型通用模块。 */
 function formatSubmissionBytes(bytes: number): string {
@@ -21,18 +22,38 @@ function formatSubmissionBytes(bytes: number): string {
 
 export function AdminGameSubmissions() {
   const [filter, setFilter] = useState('pending')
+  const [cursors, setCursors] = useState([''])
   const [items, setItems] = useState<GameSubmission[]>([])
+  const [loading, setLoading] = useState(true)
+  const [nextCursor, setNextCursor] = useState('')
   const [busy, setBusy] = useState('')
   const [error, setError] = useState('')
   const [notes, setNotes] = useState<Record<string, string>>({})
   const [slugs, setSlugs] = useState<Record<string, string>>({})
+  const loadVersion = useRef(0)
+  const cursor = cursors[cursors.length - 1] || ''
 
   const load = useCallback(async () => {
+    const version = ++loadVersion.current
     setError('')
-    try { setItems((await fetchGameSubmissionQueue(filter)).items) }
-    catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)) }
-  }, [filter])
-  useEffect(() => { void load() }, [load])
+    setItems([])
+    setNextCursor('')
+    setLoading(true)
+    try {
+      const result = await fetchGameSubmissionQueue(filter, cursor, PAGE_SIZE)
+      if (version !== loadVersion.current) return
+      setItems(result.items)
+      setNextCursor(result.nextCursor || '')
+    } catch (cause) {
+      if (version === loadVersion.current) setError(cause instanceof Error ? cause.message : String(cause))
+    } finally {
+      if (version === loadVersion.current) setLoading(false)
+    }
+  }, [filter, cursor])
+  useEffect(() => {
+    void load()
+    return () => { loadVersion.current++ }
+  }, [load])
 
   const review = async (item: GameSubmission, action: 'approve' | 'reject') => {
     setBusy(item.id); setError('')
@@ -63,11 +84,11 @@ export function AdminGameSubmissions() {
           用户文件留在私有暂存区。批准只代表可以进入管理员导入流程；请先用现有游戏编辑器核对文件、ROM 完整性和可启动性，导入正式游戏库后再标记完成。
         </p>
       </header>
-      <div className="flex gap-2 overflow-x-auto" role="tablist" aria-label="投稿状态">
-        {TABS.map(([value, label]) => <button key={value} type="button" role="tab" aria-selected={filter === value} onClick={() => setFilter(value)} className={`shrink-0 rounded-lg border px-3 py-2 text-sm ${filter === value ? 'border-brand bg-brand-soft font-semibold' : 'border-line bg-surface'}`}>{label}</button>)}
+      <div className="flex gap-2 overflow-x-auto" role="group" aria-label="投稿状态筛选">
+        {TABS.map(([value, label]) => <button key={value} type="button" aria-pressed={filter === value} onClick={() => { setFilter(value); setCursors(['']) }} className={`shrink-0 rounded-lg border px-3 py-2 text-sm ${filter === value ? 'border-brand bg-brand-soft font-semibold' : 'border-line bg-surface'}`}>{label}</button>)}
       </div>
       {error && <p role="alert" className="rounded-lg bg-live/10 p-3 text-sm text-live">{error}</p>}
-      {items.length === 0 ? <p className="rounded-xl border border-dashed border-line py-10 text-center text-sm text-muted">{error ? '暂时无法读取投稿。' : '此筛选下没有投稿。'}</p> : <div className="space-y-3">
+      {loading ? <p className="rounded-xl border border-dashed border-line py-10 text-center text-sm text-muted" aria-live="polite">正在读取投稿…</p> : items.length === 0 ? <p className="rounded-xl border border-dashed border-line py-10 text-center text-sm text-muted">{error ? '暂时无法读取投稿。' : '此筛选下没有投稿。'}</p> : <div className="space-y-3">
         {items.map((item) => <article key={item.id} className="rounded-xl border border-line bg-surface p-4 sm:p-5">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
@@ -99,6 +120,11 @@ export function AdminGameSubmissions() {
           </div>}
         </article>)}
       </div>}
+      {(cursors.length > 1 || nextCursor) && <nav className="flex items-center justify-between gap-3" aria-label="投稿分页">
+        <Button size="sm" variant="secondary" disabled={loading || Boolean(busy) || cursors.length <= 1} onClick={() => setCursors((value) => value.slice(0, -1))}>上一页</Button>
+        <span className="text-xs text-muted">第 {cursors.length} 页</span>
+        <Button size="sm" variant="secondary" disabled={loading || Boolean(busy) || !nextCursor} onClick={() => setCursors((value) => [...value, nextCursor])}>下一页</Button>
+      </nav>}
     </div>
   )
 }

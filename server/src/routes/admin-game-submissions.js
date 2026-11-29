@@ -5,6 +5,7 @@ import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { query, queryOne, withTransaction } from '../db.js'
 import { requireAbility } from '../auth.js'
+import { decodeGameSubmissionCursor, encodeGameSubmissionCursor } from '../game-submission-cursor.js'
 
 export const adminGameSubmissionsRouter = Router()
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
@@ -33,30 +34,45 @@ adminGameSubmissionsRouter.get('/', reviewGuard, async (req, res, next) => {
     const state = String(req.query.status || 'pending')
     if (state !== 'all' && !ALLOWED_STATES.has(state)) return bad(res, 400, '筛选状态无效')
     const limit = Math.min(100, Math.max(1, Number.parseInt(String(req.query.limit || '50'), 10) || 50))
-    const offset = Math.min(5000, Math.max(0, Number.parseInt(String(req.query.offset || '0'), 10) || 0))
-    const where = state === 'all' ? '' : 'WHERE s.status = ?'
-    const params = state === 'all' ? [limit, offset] : [state, limit, offset]
+    const cursorToken = String(req.query.cursor || '')
+    const cursor = decodeGameSubmissionCursor(cursorToken)
+    if (cursorToken && !cursor) return bad(res, 400, '分页游标无效')
+    const conditions = []
+    const params = []
+    if (state !== 'all') { conditions.push('s.status = ?'); params.push(state) }
+    if (cursor) {
+      conditions.push('(s.created_at > ? OR (s.created_at = ? AND s.id > ?))')
+      params.push(cursor.createdAt, cursor.createdAt, cursor.id)
+    }
+    const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : ''
+    params.push(limit + 1)
+    // 审核会改变状态并让队列变短；按固定创建顺序继续游标，避免 offset 把后续投稿跳过去。
     const rows = await query(`SELECT s.id, s.user_id, s.title, s.platform, s.release_year, s.description, s.source_url,
         s.status, s.review_note, s.created_at, s.submitted_at, s.reviewed_at, s.expires_at,
+        DATE_FORMAT(s.created_at, '%Y-%m-%d %H:%i:%s') AS cursor_created_at,
         u.nickname AS submitter_nickname, u.email AS submitter_email, u.email_verified_at,
         s.imported_game_slug
       FROM game_rom_submissions s LEFT JOIN users u ON u.id = s.user_id ${where}
-      ORDER BY CASE WHEN s.status = 'pending' THEN 0 ELSE 1 END, s.created_at ASC LIMIT ? OFFSET ?`, params)
-    const ids = rows.map((row) => row.id)
+      ORDER BY s.created_at ASC, s.id ASC LIMIT ?`, params)
+    const hasMore = rows.length > limit
+    const pageRows = hasMore ? rows.slice(0, limit) : rows
+    const ids = pageRows.map((row) => row.id)
     const files = ids.length ? await query(`SELECT id, submission_id, original_name, extension, size_bytes, position
       FROM game_rom_submission_files WHERE submission_id IN (${ids.map(() => '?').join(',')}) ORDER BY position`, ids) : []
     const grouped = new Map(ids.map((id) => [id, []]))
     for (const file of files) grouped.get(file.submission_id)?.push({
       id: file.id, name: file.original_name, extension: file.extension, size: Number(file.size_bytes), position: file.position,
     })
-    res.json({ items: rows.map((row) => ({
+    const items = pageRows.map((row) => ({
       id: row.id, userId: row.user_id, title: row.title, platform: row.platform, year: row.release_year,
       description: row.description || '', sourceUrl: row.source_url || '', status: row.status,
       reviewNote: row.review_note || '', createdAt: row.created_at, submittedAt: row.submitted_at,
       reviewedAt: row.reviewed_at, expiresAt: row.expires_at, importedGameSlug: row.imported_game_slug || '',
       submitter: { nickname: row.submitter_nickname || '已注销账号', email: row.submitter_email || '', emailVerified: Boolean(row.email_verified_at) },
       files: grouped.get(row.id) || [],
-    })) })
+    }))
+    const last = pageRows.at(-1)
+    res.json({ items, nextCursor: hasMore && last ? encodeGameSubmissionCursor(last.cursor_created_at, last.id) : '' })
   } catch (error) { next(error) }
 })
 

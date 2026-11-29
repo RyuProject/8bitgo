@@ -228,13 +228,12 @@ export function ProfilePage() {
       </dl>
 
       {/* 分栏。个人中心装的东西越来越多，一路铺下去要滚很久才能到「账号与安全」 */}
-      <div role="tablist" aria-label={t.profile.title} className="flex gap-1.5 overflow-x-auto">
+      <div role="group" aria-label={t.profile.title} className="flex gap-1.5 overflow-x-auto">
         {TABS.map((x) => (
           <button
             key={x.id}
-            role="tab"
             type="button"
-            aria-selected={tab === x.id}
+            aria-pressed={tab === x.id}
             onClick={() => setTab(x.id)}
             className={cx(
               'h-10 shrink-0 rounded-2xl border-2 px-4 text-sm font-bold transition',

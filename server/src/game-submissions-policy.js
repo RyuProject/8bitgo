@@ -1,4 +1,4 @@
-import { ALLOWED_GAME_SUBMISSION_EXT, GAME_SUBMISSION_PLATFORM_IDS, romExtOf } from '../../shared/game-submission.js'
+import { ALLOWED_GAME_SUBMISSION_EXT, GAME_SUBMISSION_PLATFORM_IDS, romExtOf, submissionFileNameKey, submissionFileNameOf } from '../../shared/game-submission.js'
 
 export const GAME_SUBMISSION_MAX_FILES = 8
 export const GAME_SUBMISSION_MAX_FILE_BYTES = 256 * 1024 * 1024
@@ -34,12 +34,16 @@ export function normalizeGameSubmission(input) {
   }
   let total = 0
   const files = []
+  const names = new Set()
   for (let i = 0; i < input.files.length; i++) {
     const raw = input.files[i] || {}
-    const originalName = cleanText(String(raw.name || '').replace(/[\\/]/g, '_'), 200)
+    const originalName = submissionFileNameOf(raw.name)
     const size = Number(raw.size)
     const ext = romExtOf(originalName)
     if (!originalName || !EXTENSIONS.has(ext)) return { error: `文件「${originalName || i + 1}」的格式不在支持列表中` }
+    const fileNameKey = submissionFileNameKey(originalName)
+    if (names.has(fileNameKey)) return { error: `文件名「${originalName}」重复，请重命名后再提交` }
+    names.add(fileNameKey)
     if (!Number.isSafeInteger(size) || size <= 0 || size > GAME_SUBMISSION_MAX_FILE_BYTES) {
       return { error: `单个文件不能超过 ${GAME_SUBMISSION_MAX_FILE_BYTES / 1024 / 1024} MB` }
     }
