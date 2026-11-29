@@ -250,6 +250,73 @@ body {
   container-type: inline-size;
 }
 
+/*
+  首页精选首卡是当前手机端 LCP；其后的榜单、合集、分类和 FAQ 都在首屏外，却仍有上千个节点。
+  只在手机端对这些后续栏目跳过离屏布局和绘制，并给每栏留量过的占位高度：滚到附近再完整渲染，
+  SSR 文本、链接和键盘焦点仍保留，避免用「不输出正文」换首屏分数，也避免滚动时页面突然变长。
+*/
+@supports (content-visibility: auto) and (contain-intrinsic-block-size: auto 1px) {
+  @media (max-width: 639px) {
+    .home-deferred-section {
+      content-visibility: auto;
+    }
+
+    .home-deferred-section--platforms {
+      contain-intrinsic-block-size: auto 320px;
+    }
+
+    .home-deferred-section--card-row {
+      contain-intrinsic-block-size: auto 380px;
+    }
+
+    .home-deferred-section--popular {
+      contain-intrinsic-block-size: auto 500px;
+    }
+
+    .home-deferred-section--collections {
+      contain-intrinsic-block-size: auto 580px;
+    }
+
+    .home-deferred-section--genres {
+      contain-intrinsic-block-size: auto 1100px;
+    }
+
+    .home-deferred-section--faq {
+      contain-intrinsic-block-size: auto 600px;
+    }
+  }
+
+  @media (min-width: 640px) and (max-width: 767px) {
+    .home-deferred-section {
+      content-visibility: auto;
+    }
+
+    .home-deferred-section--platforms {
+      contain-intrinsic-block-size: auto 320px;
+    }
+
+    .home-deferred-section--card-row {
+      contain-intrinsic-block-size: auto 380px;
+    }
+
+    .home-deferred-section--popular {
+      contain-intrinsic-block-size: auto 620px;
+    }
+
+    .home-deferred-section--collections {
+      contain-intrinsic-block-size: auto 620px;
+    }
+
+    .home-deferred-section--genres {
+      contain-intrinsic-block-size: auto 720px;
+    }
+
+    .home-deferred-section--faq {
+      contain-intrinsic-block-size: auto 600px;
+    }
+  }
+}
+
 .adaptive-game-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

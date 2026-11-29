@@ -102,7 +102,7 @@ export function MostPlayedSection({ games }: { games: Game[] }) {
   const t = useT()
   if (!games.length) return null
   return (
-    <section className="container-x">
+    <section className="container-x home-deferred-section home-deferred-section--popular">
       <SectionHeader
         title={t.sections.popularTitle}
         subtitle={t.sections.popularSubtitle}
@@ -142,7 +142,7 @@ export function PlatformsSection({ facets }: { facets?: Facets }) {
   // 局部变量避开 platforms 这个名字：模块顶部的同名导入才是静态平台表
   const shown = platformsWithCount(facets).slice(0, 8)
   return (
-    <section className="container-x">
+    <section className="container-x home-deferred-section home-deferred-section--platforms">
       <SectionHeader title={t.sections.platformsTitle} subtitle={t.sections.platformsSubtitle} icon="🎮" moreTo="/platforms" />
       <HScroll itemClassName="w-52 sm:w-56">
         {shown.map((p) => (
@@ -157,7 +157,7 @@ export function PlatformsSection({ facets }: { facets?: Facets }) {
 export function LatestSection({ games }: { games: Game[] }) {
   const t = useT()
   return (
-    <section className="container-x">
+    <section className="container-x home-deferred-section home-deferred-section--card-row">
       <SectionHeader title={t.sections.latestTitle} subtitle={t.sections.latestSubtitle} icon="✨" moreTo="/games?sort=newest" />
       <HScroll itemClassName="w-64 sm:w-72">
         {games.map((g, i) => (
@@ -173,7 +173,7 @@ export function LatestSection({ games }: { games: Game[] }) {
 export function TogetherSection({ games }: { games: Game[] }) {
   const t = useT()
   return (
-    <section className="container-x">
+    <section className="container-x home-deferred-section home-deferred-section--card-row">
       <SectionHeader
         title={t.sections.togetherTitle}
         subtitle={t.sections.togetherSubtitle}
@@ -205,7 +205,7 @@ export function CollectionsSection({ collections }: { collections: Collection[] 
   const t = useT()
   if (!collections.length) return null
   return (
-    <section className="container-x">
+    <section className="container-x home-deferred-section home-deferred-section--collections">
       <SectionHeader
         title={t.collections.title}
         subtitle={t.collections.subtitle}
@@ -287,7 +287,7 @@ export function GenreGridSection({
   })).filter((c) => c.games.length > 0)
 
   return (
-    <section className="container-x">
+    <section className="container-x home-deferred-section home-deferred-section--genres">
       <SectionHeader title={t.sections.genreGridTitle} subtitle={t.sections.genreGridSubtitle} icon="🧭" moreTo="/genres" />
 
       {/* 大类型卡片：横向滑动 */}
@@ -427,7 +427,7 @@ export function ToolsSection() {
 export function FaqSection({ links = [] }: { links?: FriendLink[] }) {
   const t = useT()
   return (
-    <section className="container-x">
+    <section className="container-x home-deferred-section home-deferred-section--faq">
       <div className="grid grid-cols-1 gap-8 lg:grid-cols-12">
         <div className="lg:col-span-4">
           <SectionHeader title={t.sections.faqTitle} subtitle={t.sections.faqSubtitle} icon="❓" />
