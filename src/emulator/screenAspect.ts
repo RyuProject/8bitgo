@@ -150,8 +150,9 @@ export function desktopScreenAspect(platform: PlatformId, geometry?: { width: nu
 }
 
 /**
- * 游戏详情页（2026-11 新版设计稿）桌面端舞台：默认 2:1（设计稿 1144×564），比 16:9 矮约 11%，
- * 让标题和资料在常见 1440×900 屏上露出首屏。
+ * 游戏详情页（2026-11 新版设计稿）舞台：中等宽度沿用 2:1；设计稿桌面外框为 1144×564，
+ * 边框四边各占 1px，因此内层比例按 1142×562，
+ * 比 16:9 矮约 11%，让标题和资料在常见 1440×900 屏上露出首屏。
  *
  * 只改「默认那一档」：双屏机型上下叠时 desktopScreenAspect 给的 3:2 / 4:3 原样保留 ——
  * 2:3 的画面放进 2:1 的框只剩四分之一宽，那是比黑边更糟的取舍（理由同上面那段）。
@@ -159,7 +160,7 @@ export function desktopScreenAspect(platform: PlatformId, geometry?: { width: nu
  *
  * ⚠️ 返回值必须是完整类名字面量（Tailwind 扫源码文本），别拼字符串。
  */
-export const DETAIL_PAGE_STAGE_ASPECT = 'sm:aspect-[2/1]'
+export const DETAIL_PAGE_STAGE_ASPECT = 'sm:aspect-[2/1] xl:aspect-[571/281]'
 
 export function detailPageScreenAspect(platform: PlatformId, geometry?: { width: number; height: number } | null): string {
   const base = desktopScreenAspect(platform, geometry)
