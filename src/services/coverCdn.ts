@@ -32,6 +32,7 @@ const RETRY_COOLDOWN_MS = 60 * 1000
 const PROBE_TIMEOUT_MS = 2500
 const TRANSFORM_FAILURE_THRESHOLD = 3
 const TRANSFORM_FAILURE_WINDOW_MS = 15_000
+const TRANSFORM_RESUME_AT = Date.parse(import.meta.env.VITE_COVER_TRANSFORM_RESUME_AT || '')
 
 const subscribers = new Set<() => void>()
 let selection: StoredChoice | null = null
@@ -146,7 +147,8 @@ export function reportCoverTransformFailure(url: string, candidates: string[]): 
 
 /** 只在当前页面会话内熔断；刷新后可重新探测，避免把临时边缘故障永久记住。 */
 export function coverTransformationsAllowed(): boolean {
-  return !transformsDisabled
+  const pausedUntilReset = Number.isFinite(TRANSFORM_RESUME_AT) && Date.now() < TRANSFORM_RESUME_AT
+  return !transformsDisabled && !pausedUntilReset
 }
 
 export function subscribeCoverCdn(listener: () => void): () => void {

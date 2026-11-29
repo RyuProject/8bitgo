@@ -97,7 +97,7 @@ check('游戏库和专题只把首张 LCP 封面提升到高优先级，首页�
   assert.match(cover, /sizes=\{activePosterSrcSet \? posterSizes : undefined\}/, '视频 poster 必须按真实卡片宽度选择图片档位')
   assert.match(cover, /loading=\{priority \? 'eager' : 'lazy'\}/, '非首屏视频 poster 必须参与原生懒加载')
   assert.match(cover, /fallbackPoster/, '图片转换失败时视频 poster 必须退回源图')
-  assert.match(read('src/services/roms.ts'), /const COVER_WIDTH_SCALES = \[2 \/ 3, 1, 4 \/ 3, 1\.6, 2\]/, '封面宽度必须从实际 sizes 与密度倍率生成，不能维护固定像素表')
+  assert.match(read('src/services/roms.ts'), /const COVER_WIDTH_SCALES = \[1, 1\.6, 2\]/, '封面变体限制为三档并覆盖常见像素密度')
   assert.match(read('src/services/roms.ts'), /const COVER_WIDTH_BUCKETS = \[96, 160, 240, 320, 384, 480\]/, '自动生成的卡片宽度必须归并到有限共享档，避免每种尺寸都产生独立变换')
   assert.match(read('src/services/roms.ts'), /const MAX_COVER_WIDTH = COVER_WIDTH_BUCKETS\[COVER_WIDTH_BUCKETS\.length - 1\]/, '最大变换尺寸必须有明确上限，避免产生超大派生图')
   assert.match(read('src/services/roms.ts'), /function coverWidthBucket\(width: number\): number/, '共享宽度归并必须保留比当前展示目标更大的候选')

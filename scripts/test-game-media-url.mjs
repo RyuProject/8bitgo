@@ -55,9 +55,7 @@ assert.equal(gameMediaUrl({ slug: 'empty' }, 'cover'), '')
 const base = 'https://image.8bitgo.com'
 assert.equal(
   coverSrcSet(`${base}/covers/kof%2097.webp`, base),
-  `${base}/cdn-cgi/image/width=160,quality=75,format=auto,fit=scale-down/covers/kof%2097.webp 160w, ` +
-    `${base}/cdn-cgi/image/width=240,quality=75,format=auto,fit=scale-down/covers/kof%2097.webp 240w, ` +
-    `${base}/cdn-cgi/image/width=320,quality=75,format=auto,fit=scale-down/covers/kof%2097.webp 320w, ` +
+  `${base}/cdn-cgi/image/width=240,quality=75,format=auto,fit=scale-down/covers/kof%2097.webp 240w, ` +
     `${base}/cdn-cgi/image/width=384,quality=75,format=auto,fit=scale-down/covers/kof%2097.webp 384w, ` +
     `${base}/cdn-cgi/image/width=480,quality=75,format=auto,fit=scale-down/covers/kof%2097.webp 480w`,
 )
@@ -69,24 +67,20 @@ assert.equal(
 )
 assert.equal(
   coverSrcSet(`${base}/covers/kof.webp`, base, 'auto', '240px', 60),
-  `${base}/cdn-cgi/image/width=160,quality=60,format=auto,fit=scale-down/covers/kof.webp 160w, ` +
-    `${base}/cdn-cgi/image/width=240,quality=60,format=auto,fit=scale-down/covers/kof.webp 240w, ` +
-    `${base}/cdn-cgi/image/width=320,quality=60,format=auto,fit=scale-down/covers/kof.webp 320w, ` +
+  `${base}/cdn-cgi/image/width=240,quality=60,format=auto,fit=scale-down/covers/kof.webp 240w, ` +
     `${base}/cdn-cgi/image/width=384,quality=60,format=auto,fit=scale-down/covers/kof.webp 384w, ` +
     `${base}/cdn-cgi/image/width=480,quality=60,format=auto,fit=scale-down/covers/kof.webp 480w`,
   'srcset 中所有分辨率候选应统一使用首屏压缩质量',
 )
 assert.equal(
   coverSrcSet(`${base}/covers/kof.webp`, base, 'auto', '120px'),
-  `${base}/cdn-cgi/image/width=96,quality=75,format=auto,fit=scale-down/covers/kof.webp 96w, ` +
-    `${base}/cdn-cgi/image/width=160,quality=75,format=auto,fit=scale-down/covers/kof.webp 160w, ` +
+  `${base}/cdn-cgi/image/width=160,quality=75,format=auto,fit=scale-down/covers/kof.webp 160w, ` +
     `${base}/cdn-cgi/image/width=240,quality=75,format=auto,fit=scale-down/covers/kof.webp 240w`,
   'srcset 档位应根据实际卡片宽度自动生成并归并到共享宽度档',
 )
 assert.equal(
   coverSrcSet(`${base}/covers/kof.webp`, base, 'auto', '(min-width: 1280px) 211px, (min-width: 1024px) 158px, 141px'),
-  `${base}/cdn-cgi/image/width=96,quality=75,format=auto,fit=scale-down/covers/kof.webp 96w, ` +
-    `${base}/cdn-cgi/image/width=160,quality=75,format=auto,fit=scale-down/covers/kof.webp 160w, ` +
+  `${base}/cdn-cgi/image/width=160,quality=75,format=auto,fit=scale-down/covers/kof.webp 160w, ` +
     `${base}/cdn-cgi/image/width=240,quality=75,format=auto,fit=scale-down/covers/kof.webp 240w, ` +
     `${base}/cdn-cgi/image/width=320,quality=75,format=auto,fit=scale-down/covers/kof.webp 320w, ` +
     `${base}/cdn-cgi/image/width=384,quality=75,format=auto,fit=scale-down/covers/kof.webp 384w, ` +
@@ -123,9 +117,7 @@ assert.equal(
 )
 assert.equal(
   coverSrcSet(`${base}/covers/kof.webp`, base, 'auto', '288px'),
-  `${base}/cdn-cgi/image/width=240,quality=75,format=auto,fit=scale-down/covers/kof.webp 240w, ` +
-    `${base}/cdn-cgi/image/width=320,quality=75,format=auto,fit=scale-down/covers/kof.webp 320w, ` +
-    `${base}/cdn-cgi/image/width=384,quality=75,format=auto,fit=scale-down/covers/kof.webp 384w, ` +
+  `${base}/cdn-cgi/image/width=320,quality=75,format=auto,fit=scale-down/covers/kof.webp 320w, ` +
     `${base}/cdn-cgi/image/width=480,quality=75,format=auto,fit=scale-down/covers/kof.webp 480w`,
   '首页最大宽卡的候选上限为480px，避免继续产生大图变换',
 )
@@ -153,9 +145,7 @@ assert.equal(coverSrcSet(`${base}/covers/kof.webp`), '')
 const cnBase = 'https://image-cn.8bitgo.com'
 assert.equal(
   coverSrcSet(`${cnBase}/covers/kof.webp`, cnBase, 'webp'),
-  `${cnBase}/cdn-cgi/image/width=160,quality=75,format=webp,fit=scale-down/covers/kof.webp 160w, ` +
-    `${cnBase}/cdn-cgi/image/width=240,quality=75,format=webp,fit=scale-down/covers/kof.webp 240w, ` +
-    `${cnBase}/cdn-cgi/image/width=320,quality=75,format=webp,fit=scale-down/covers/kof.webp 320w, ` +
+  `${cnBase}/cdn-cgi/image/width=240,quality=75,format=webp,fit=scale-down/covers/kof.webp 240w, ` +
     `${cnBase}/cdn-cgi/image/width=384,quality=75,format=webp,fit=scale-down/covers/kof.webp 384w, ` +
     `${cnBase}/cdn-cgi/image/width=480,quality=75,format=webp,fit=scale-down/covers/kof.webp 480w`,
 )

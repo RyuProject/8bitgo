@@ -35,6 +35,8 @@ interface ImportMetaEnv {
   readonly VITE_CN_COVER_URL?: string
   /** `1` 时卡片封面走 Cloudflare Image Transformations（见 services/roms.ts coverSrcSet） */
   readonly VITE_COVER_TRANSFORM?: string
+  /** 图片变换额度重置前暂停生成变换 URL；时间为 ISO 8601。 */
+  readonly VITE_COVER_TRANSFORM_RESUME_AT?: string
   readonly VITE_ROM_API_URL?: string
   readonly VITE_ROM_PREFIX?: string
 }
