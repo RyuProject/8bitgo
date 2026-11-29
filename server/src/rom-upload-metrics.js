@@ -164,7 +164,7 @@ export async function romUploadStats(days = 7, query = defaultQuery) {
   const rows = await query(
     `WITH ranked AS (
        SELECT size_band, upload_mode, region, device_class, network_type,
-              outcome, duration_ms, measured_mbps, prepare_ms, first_part_ms,
+              outcome, error_class, duration_ms, measured_mbps, prepare_ms, first_part_ms,
               transfer_ms, finalize_ms, server_wait_ms, hash_wait_ms, concurrency, resumed,
               ROW_NUMBER() OVER (
                 PARTITION BY size_band, upload_mode, region, device_class, network_type

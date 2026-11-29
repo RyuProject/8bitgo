@@ -2401,10 +2401,11 @@ export async function prepareRemoteArcadeRom(
   onProgress: MountOptions['onProgress'],
   signal: AbortSignal,
   onRomLoadStart?: MountOptions['onRomLoadStart'],
+  onRomNetworkStage?: MountOptions['onRomNetworkStage'],
 ): Promise<PreparedArcadeRom> {
   onRomLoadStart?.()
   if (romArchiveRef(url)) {
-    const extracted = await loadRemoteArchiveRom(url, onProgress, signal)
+    const extracted = await loadRemoteArchiveRom(url, onProgress, signal, undefined, undefined, onRomNetworkStage)
     if (signal.aborted) throw new DOMException('已取消', 'AbortError')
     if (!/\.zip$/i.test(extracted.name)) throw new InvalidArcadeArchiveError(extracted.name)
     const prepared = await prepareArcadeArchiveForEngine(extracted.blob, extracted.name)
@@ -2460,6 +2461,7 @@ export async function prepareRemoteArcadeRom(
   const download = (mode: 'resume' | 'fresh' | 'memory' | 'preemptive-memory') => fetchBlobWithProgress(url, {
     phase: 'rom',
     onProgress,
+    onNetworkStage: onRomNetworkStage,
     signal,
     alternateUrls: alternateRomUrls(url),
     // 街机大包与 NDS 共用 8MB Range 断点续传。romCacheKey 只对带 romv /
@@ -2573,6 +2575,7 @@ export async function prepareRemoteDiscRom(
     resumeAcrossRefresh?: boolean
     forceRomRefresh?: boolean
     onRomLoadStart?: MountOptions['onRomLoadStart']
+    onRomNetworkStage?: MountOptions['onRomNetworkStage']
     validate?: (blob: Blob) => Promise<void>
     maxBytes?: number
     maxUnpackedBytes?: number
@@ -2655,6 +2658,7 @@ export async function prepareRemoteDiscRom(
   const download = (mode: 'resume' | 'fresh' | 'memory' | 'preemptive-memory') => fetchBlobWithProgress(url, {
     phase: 'rom',
     onProgress,
+    onNetworkStage: options.onRomNetworkStage,
     signal,
     alternateUrls: alternateRomUrls(url),
     maxBytes: options.maxBytes,
@@ -5342,7 +5346,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
           const extracted = await loadRemoteArchiveRom(remoteGameUrl, (p) => {
             beat()
             options.onProgress?.(p)
-          }, prepareAbort.signal, validateNds)
+          }, prepareAbort.signal, validateNds, undefined, options.onRomNetworkStage)
           if (destroyed) return
           preparedArcadeBlobUrl = URL.createObjectURL(extracted.blob)
           preparedRomBlob = extracted.blob
@@ -5372,6 +5376,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
               resumeAcrossRefresh: Boolean(romCacheKey(remoteGameUrl)),
               forceRomRefresh: options.forceRomRefresh,
               onRomLoadStart: options.onRomLoadStart,
+              onRomNetworkStage: options.onRomNetworkStage,
               validate: validateNds,
               // 外层 8BG 的密文和清单会略大于裸卡带，但绝不能让错误响应宣称几百 GB。
               maxBytes: options.platform === 'nds' ? MAX_NDS_ROM_BYTES + 64 * 1024 * 1024 : undefined,
@@ -5430,6 +5435,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
               {
                 resumeAcrossRefresh: true,
                 onRomLoadStart: options.onRomLoadStart,
+                onRomNetworkStage: options.onRomNetworkStage,
                 validate: validateNds,
                 // N64、Mega CD 等直链不是 DS 卡带，不能套 512MB 的 NDS 格式上限。
                 maxBytes: options.platform === 'nds' ? MAX_NDS_ROM_BYTES + 32 * 1024 * 1024 : undefined,
@@ -5469,7 +5475,11 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
             },
             prepareAbort.signal,
             // PS1 的原始 ISO/PBP 和 CHD 一样会被弱网中断；只按 romv 内容版本决定能否跨刷新拼片。
-            { resumeAcrossRefresh: Boolean(romCacheKey(remoteGameUrl)), onRomLoadStart: options.onRomLoadStart },
+            {
+              resumeAcrossRefresh: Boolean(romCacheKey(remoteGameUrl)),
+              onRomLoadStart: options.onRomLoadStart,
+              onRomNetworkStage: options.onRomNetworkStage,
+            },
           )
           if (destroyed) {
             URL.revokeObjectURL(prepared.url)
@@ -5497,6 +5507,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
             },
             prepareAbort.signal,
             options.onRomLoadStart,
+            options.onRomNetworkStage,
           )
           if (destroyed) {
             URL.revokeObjectURL(prepared.url)

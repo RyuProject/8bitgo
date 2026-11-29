@@ -10,6 +10,9 @@ export type StartupEventName =
   | 'rom_load_start'
   | 'rom_load_complete'
   | 'rom_cache_hit'
+  | 'rom_network_start'
+  | 'rom_network_first_byte'
+  | 'rom_network_complete'
   | 'rom_unpack_start'
   | 'rom_unpack_complete'
   | 'core_warm_start'
@@ -69,7 +72,8 @@ const sent = new Set<string>()
 const DIAGNOSTIC_EVENTS = new Set<StartupEventName>(['failed', 'timeout', 'slow_start', 'recovered'])
 /** 高频阶段可以等到首帧一起上报；异常和超时仍走原来的单事件诊断路径。 */
 const BATCHABLE_EVENTS = new Set<StartupEventName>([
-  'download_complete', 'rom_load_start', 'rom_load_complete', 'rom_cache_hit', 'rom_unpack_start', 'rom_unpack_complete',
+  'download_complete', 'rom_load_start', 'rom_load_complete', 'rom_cache_hit',
+  'rom_network_start', 'rom_network_first_byte', 'rom_network_complete', 'rom_unpack_start', 'rom_unpack_complete',
   'core_warm_start', 'core_warm_first_byte', 'core_warm_complete',
   'core_load_start', 'core_load_first_byte', 'core_load_complete',
   'core_cache_hit', 'runtime_ready', 'first_frame', 'fallback_first_frame', 'fallback_playable', 'game_playable',

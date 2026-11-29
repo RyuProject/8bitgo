@@ -58,6 +58,7 @@ assert.equal(
   `${base}/cdn-cgi/image/width=160,quality=75,format=auto,fit=scale-down/covers/kof%2097.webp 160w, ` +
     `${base}/cdn-cgi/image/width=240,quality=75,format=auto,fit=scale-down/covers/kof%2097.webp 240w, ` +
     `${base}/cdn-cgi/image/width=320,quality=75,format=auto,fit=scale-down/covers/kof%2097.webp 320w, ` +
+    `${base}/cdn-cgi/image/width=384,quality=75,format=auto,fit=scale-down/covers/kof%2097.webp 384w, ` +
     `${base}/cdn-cgi/image/width=480,quality=75,format=auto,fit=scale-down/covers/kof%2097.webp 480w`,
 )
 assert.equal(coverSrcSet(`${base}/covers/kof.webp`, ''), '')
@@ -71,6 +72,7 @@ assert.equal(
   `${base}/cdn-cgi/image/width=160,quality=60,format=auto,fit=scale-down/covers/kof.webp 160w, ` +
     `${base}/cdn-cgi/image/width=240,quality=60,format=auto,fit=scale-down/covers/kof.webp 240w, ` +
     `${base}/cdn-cgi/image/width=320,quality=60,format=auto,fit=scale-down/covers/kof.webp 320w, ` +
+    `${base}/cdn-cgi/image/width=384,quality=60,format=auto,fit=scale-down/covers/kof.webp 384w, ` +
     `${base}/cdn-cgi/image/width=480,quality=60,format=auto,fit=scale-down/covers/kof.webp 480w`,
   'srcset 中所有分辨率候选应统一使用首屏压缩质量',
 )
@@ -87,6 +89,7 @@ assert.equal(
     `${base}/cdn-cgi/image/width=160,quality=75,format=auto,fit=scale-down/covers/kof.webp 160w, ` +
     `${base}/cdn-cgi/image/width=240,quality=75,format=auto,fit=scale-down/covers/kof.webp 240w, ` +
     `${base}/cdn-cgi/image/width=320,quality=75,format=auto,fit=scale-down/covers/kof.webp 320w, ` +
+    `${base}/cdn-cgi/image/width=384,quality=75,format=auto,fit=scale-down/covers/kof.webp 384w, ` +
     `${base}/cdn-cgi/image/width=480,quality=75,format=auto,fit=scale-down/covers/kof.webp 480w`,
   '各媒体断点分别生成并合并候选，手机和桌面能按实际槽宽挑档',
 )
@@ -107,7 +110,10 @@ assert.equal(coverQualityForSizes('240px'), 60, '240px 卡片按 CSS 槽宽用�
 assert.equal(coverQualityForSizes('288px'), 75, '大于 240px 的宽卡片保留 q75 细节')
 assert.equal(coverQualityForSizes('auto, 240px'), 60, '自动适配卡片按具体回退槽宽选择压缩质量')
 assert.equal(coverQualityForSizes('auto, 100vw'), 75, '无法解析的宽度保守保留 q75')
+assert.equal(coverQualityForSizes('288px', false, 60), 60, '调用方设置的卡片画质只作为上限，不会被大卡自动档覆盖')
+assert.equal(coverQualityForSizes('120px', false, 75), 60, '小卡仍按实际尺寸自动选择 q60')
 assert.equal(coverQualityForSizes('120px', true), 45, 'LCP 优先图沿用 PSI 验证过的 q45')
+assert.equal(coverQualityForSizes('288px', true, 60), 45, '首屏优先级覆盖卡片画质上限，保持 q45')
 assert.equal(
   coverSrcSet(`${base}/covers/kof.webp`, base, 'auto', '212px'),
   coverSrcSet(`${base}/covers/kof.webp`, base, 'auto', '211px'),
@@ -117,6 +123,7 @@ assert.equal(
   coverSrcSet(`${base}/covers/kof.webp`, base, 'auto', '288px'),
   `${base}/cdn-cgi/image/width=240,quality=75,format=auto,fit=scale-down/covers/kof.webp 240w, ` +
     `${base}/cdn-cgi/image/width=320,quality=75,format=auto,fit=scale-down/covers/kof.webp 320w, ` +
+    `${base}/cdn-cgi/image/width=384,quality=75,format=auto,fit=scale-down/covers/kof.webp 384w, ` +
     `${base}/cdn-cgi/image/width=480,quality=75,format=auto,fit=scale-down/covers/kof.webp 480w`,
   '首页最大宽卡的候选上限为480px，避免继续产生大图变换',
 )
@@ -147,6 +154,7 @@ assert.equal(
   `${cnBase}/cdn-cgi/image/width=160,quality=75,format=webp,fit=scale-down/covers/kof.webp 160w, ` +
     `${cnBase}/cdn-cgi/image/width=240,quality=75,format=webp,fit=scale-down/covers/kof.webp 240w, ` +
     `${cnBase}/cdn-cgi/image/width=320,quality=75,format=webp,fit=scale-down/covers/kof.webp 320w, ` +
+    `${cnBase}/cdn-cgi/image/width=384,quality=75,format=webp,fit=scale-down/covers/kof.webp 384w, ` +
     `${cnBase}/cdn-cgi/image/width=480,quality=75,format=webp,fit=scale-down/covers/kof.webp 480w`,
 )
 

@@ -124,7 +124,7 @@ assert.match(jsdos, /inspectRemoteRomPack\(game, signal\)/)
 assert.match(jsdos, /const loadLimits = dosLoadLimitsForBrowser\(\)/)
 assert.match(jsdos, /const arrayBufferLimit = loadLimits\.arrayBufferBytes/)
 assert.match(jsdos, /const limits = \{ maxBytes: arrayBufferLimit, maxUnpackedBytes: arrayBufferLimit }/)
-assert.match(jsdos, /loadGameBytes\(game, onProgress, signal, limits\)/)
+assert.match(jsdos, /loadGameBytes\(game, onProgress, signal, limits, undefined, onRomNetworkStage\)/)
 assert.match(jsdos, /请先发布并绑定 Sockdrive/)
 assert.match(jsdos, /verifySockdriveForLaunch\(\s*sockdriveUrl,\s*abort\.signal,\s*Boolean\(systemUrl\),\s*\(\) => options\.onStartupActivity\?\.\(\)\s*\)/)
 

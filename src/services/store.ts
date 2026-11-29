@@ -292,6 +292,18 @@ export interface StartupAggregate {
   romLoadSamples: number
   /** 播放器明确标记为本机缓存完成的 ROM 次数；不包含浏览器 HTTP 缓存命中。 */
   romCacheHits: number
+  /** 从 ROM 读取开始到首次真实网络请求前的缓存索引 / 本地校验时间。 */
+  avgRomCacheLookupMs: number | null
+  romCacheLookupSamples: number
+  /** 本机 ROM 缓存命中后，读取并校验到可交给运行时的平均时间。 */
+  avgRomCacheHitMs: number | null
+  romCacheHitSamples: number
+  /** 真实 ROM 网络请求开始到首个正文数据块的等待时间。 */
+  avgRomNetworkFirstByteMs: number | null
+  romNetworkFirstByteSamples: number
+  /** 真实 ROM 网络下载阶段的均值与样本数；包含该次下载中的重试与线路切换。 */
+  avgRomNetworkTransferMs: number | null
+  romNetworkTransferSamples: number
   /** 8BG 解密 / 解包成功耗时与有效样本数；未完成的尝试不进入均值。 */
   avgRomUnpackMs: number | null
   romUnpackSamples: number

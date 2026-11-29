@@ -32,9 +32,10 @@ assert.match(cover, /const activePosterSrcSet = posterSrc === poster \? posterSr
 assert.match(cover, /srcSet=\{activePosterSrcSet \|\| undefined\}/)
 assert.match(cover, /sizes=\{activePosterSrcSet \? posterSizes : undefined\}/)
 assert.match(cover, /imageSrcSet: posterSrcSet, imageSizes: posterSizes/)
-assert.match(gameCard, /GAME_CARD_IMAGE_SIZES = '240px'/)
+assert.match(gameCard, /GAME_CARD_IMAGE_SIZES = '\(max-width: 607px\) calc\(50vw - 24px\), 240px'/)
 assert.match(gameCard, /eager=\{eager\}/)
-assert.match(gameCard, /priority=\{priority\}/)
+assert.match(gameCard, /priority=\{priority\}[\s\S]*quality=\{60\}/,
+  '列表卡片用 60 档压缩，priority 封面仍由 GameCover 单独选择更高优先级策略')
 assert.match(gameCard, /deferMedia=\{deferCover\}/)
 assert.match(
   gameCard,

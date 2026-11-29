@@ -16,6 +16,7 @@ export async function loadRemoteArchiveRom(
   signal?: AbortSignal,
   validate?: (blob: Blob) => Promise<void>,
   maxRomBytes = MAX_ROM_BYTES,
+  onNetworkStage?: (stage: 'start' | 'first-byte' | 'complete') => void,
 ): Promise<{ name: string; blob: Blob; bytes: number; fromCache: boolean }> {
   const ref = romArchiveRef(url)
   if (!ref) throw new Error('ROM 地址缺少 ZIP 内文件标记')
@@ -49,10 +50,11 @@ export async function loadRemoteArchiveRom(
     archive = cacheKey
       ? await (await fetchBlobWithProgress(ref.sourceUrl, {
           phase: 'rom', onProgress, signal, maxBytes: MAX_ARCHIVE_BYTES,
+          onNetworkStage,
           resumeKey: cacheKey, cache: 'no-store', check,
         })).arrayBuffer()
       : await fetchWithProgress(ref.sourceUrl, {
-          phase: 'rom', onProgress, signal, maxBytes: MAX_ARCHIVE_BYTES, cache: 'no-store', check,
+          phase: 'rom', onProgress, onNetworkStage, signal, maxBytes: MAX_ARCHIVE_BYTES, cache: 'no-store', check,
         })
   } catch (error) {
     if (signal?.aborted) throw error

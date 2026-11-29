@@ -414,16 +414,16 @@ export function gameVideoFallbackUrl(game: { slug: string; video?: string }, cur
 
 /**
  * 变换宽度从实际 sizes 提示计算，避免 CSS 卡片尺寸变化后还要手工维护另一份档位表。
- * 候选覆盖约 2/3 倍、1 倍、4/3 倍和 2 倍展示宽度，再向上吸附到共享宽度档：
- * 4/3 档补上约 160px 卡片在 2x 屏上所需的 320px，避免浏览器从 240px 一步跳到 480px。
+ * 候选覆盖约 2/3 倍、1 倍、4/3 倍、1.6 倍和 2 倍展示宽度，再向上吸附到共享宽度档：
+ * 1.6 档补上 240px 卡片在中等像素密度屏上所需的 384px，避免浏览器从 320px 一步跳到 480px。
  * 不同页面上尺寸相近的卡片会复用同一批 Cloudflare 变换结果。
  * 不支持解析的 sizes（如 auto / vw）用列表卡片的 240px 最大宽度生成候选，浏览器仍会按真实布局尺寸挑选。
  * 480px 是最大候选，不是预存文件；fit=scale-down 会让 300px 原图保持原尺寸，只有更大的源图才会输出更大档。
  * 96px 小图也从同一份主图按需变换，避免给每款游戏永久保存一份缩略图。
  */
 const DEFAULT_COVER_SLOT_WIDTH = 240
-const COVER_WIDTH_SCALES = [2 / 3, 1, 4 / 3, 2] as const
-const COVER_WIDTH_BUCKETS = [96, 160, 240, 320, 480] as const
+const COVER_WIDTH_SCALES = [2 / 3, 1, 4 / 3, 1.6, 2] as const
+const COVER_WIDTH_BUCKETS = [96, 160, 240, 320, 384, 480] as const
 const MAX_COVER_WIDTH = COVER_WIDTH_BUCKETS[COVER_WIDTH_BUCKETS.length - 1]
 type CoverImageWidth = number
 type CoverImageQuality = 45 | 60 | 75
@@ -458,7 +458,7 @@ export function coverPosterWidth(sizes = ''): number {
 }
 
 /** 根据卡片像素档选压缩率：小档减传输，大档保细节；LCP 优先图单独使用 q45。 */
-export function coverQualityForSizes(sizes = '', priority = false): CoverImageQuality {
+export function coverQualityForSizes(sizes = '', priority = false, qualityCap: 60 | 75 = 75): CoverImageQuality {
   if (priority) return 45
   // 小卡按 CSS 槽宽判断，而不是按 2x 候选宽度：240px 卡片即便高密屏挑到 480w，
   // 典型源图也只有 300px，q60 能减字节且不会丢掉源图里不存在的细节。
@@ -467,8 +467,9 @@ export function coverQualityForSizes(sizes = '', priority = false): CoverImageQu
     .map((part) => part.match(/(?:^|\s)(\d+(?:\.\d+)?)px\s*$/))
     .map((match) => match ? Number(match[1]) : 0)
     .filter((width) => Number.isFinite(width) && width > 0)
-  // `100vw` / `auto, 100vw` 没有固定槽宽，保守保留较高质量。
-  return slotWidths.length && Math.max(...slotWidths) <= 240 ? 60 : 75
+  // `100vw` / `auto, 100vw` 没有固定槽宽，保守保留较高质量；卡片可传 q60 上限，详情默认 q75。
+  const selected: CoverImageQuality = slotWidths.length && Math.max(...slotWidths) <= 240 ? 60 : 75
+  return selected > qualityCap ? qualityCap : selected
 }
 
 function transformedCoverUrl(

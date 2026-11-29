@@ -27,6 +27,9 @@ assert.equal(normalizeStartupEvent({ ...base, event: 'core_load_first_byte' }).e
 assert.equal(normalizeStartupEvent({ ...base, event: 'rom_unpack_start' }).event, 'rom_unpack_start')
 assert.equal(normalizeStartupEvent({ ...base, event: 'rom_unpack_complete' }).event, 'rom_unpack_complete')
 assert.equal(normalizeStartupEvent({ ...base, event: 'rom_cache_hit' }).event, 'rom_cache_hit')
+for (const event of ['rom_network_start', 'rom_network_first_byte', 'rom_network_complete']) {
+  assert.equal(normalizeStartupEvent({ ...base, event }).event, event, `${event} 应进入匿名 ROM 阶段漏斗`)
+}
 assert.equal(normalizeStartupEvent({ ...base, event: 'core_warm_start', detail: 'fbneo-legacy-wasm.data' }).detail,
   'fbneo-legacy-wasm.data', '核心身份只保留受控的静态文件名，不应被 URL 脱敏误删')
 assert.equal(normalizeStartupEvent({ ...base, event: 'core_load_start', detail: 'fbneo-wasm.data|edge' }).detail,
@@ -69,6 +72,9 @@ const startupBatch = normalizeStartupEventBatch([
   { ...base, event: 'rom_unpack_start', elapsedMs: 45 },
   { ...base, event: 'rom_unpack_complete', elapsedMs: 180 },
   { ...base, event: 'rom_cache_hit', elapsedMs: 180 },
+  { ...base, event: 'rom_network_start', elapsedMs: 180 },
+  { ...base, event: 'rom_network_first_byte', elapsedMs: 260 },
+  { ...base, event: 'rom_network_complete', elapsedMs: 900 },
   { ...base, event: 'core_warm_first_byte', elapsedMs: 180 },
   { ...base, event: 'core_warm_complete', elapsedMs: 420 },
   { ...base, event: 'core_load_start', elapsedMs: 440 },
@@ -77,7 +83,7 @@ const startupBatch = normalizeStartupEventBatch([
   { ...base, event: 'download_complete', elapsedMs: 600 },
   { ...base, event: 'first_frame', elapsedMs: 800 },
 ])
-assert.equal(startupBatch.length, 11, '同一次开局的 ROM 缓存、解包、核心读取和画面阶段可以合批上报')
+assert.equal(startupBatch.length, 14, '同一次开局的 ROM 缓存、网络、解包、核心读取和画面阶段可以合批上报')
 assert.throws(() => normalizeStartupEventBatch([
   { ...base, event: 'rom_load_start' },
   { ...base, attemptId: 'another-attempt', event: 'first_frame' },
@@ -101,6 +107,14 @@ assert.deepEqual(shapePhaseTiming({
   avg_rom_unpack_ms: '1240.5',
   rom_unpack_samples: '3',
   rom_cache_hits: '2',
+  avg_rom_cache_lookup_ms: '14.2',
+  rom_cache_lookup_samples: '5',
+  avg_rom_cache_hit_ms: '32.6',
+  rom_cache_hit_samples: '2',
+  avg_rom_network_first_byte_ms: '80.6',
+  rom_network_first_byte_samples: '4',
+  avg_rom_network_transfer_ms: '1240.5',
+  rom_network_transfer_samples: '3',
   avg_core_first_byte_ms: '80.6',
   core_first_byte_samples: '2',
   avg_core_load_ms: '120.7',
@@ -121,6 +135,14 @@ assert.deepEqual(shapePhaseTiming({
   avgRomUnpackMs: 1241,
   romUnpackSamples: 3,
   romCacheHits: 2,
+  avgRomCacheLookupMs: 14,
+  romCacheLookupSamples: 5,
+  avgRomCacheHitMs: 33,
+  romCacheHitSamples: 2,
+  avgRomNetworkFirstByteMs: 81,
+  romNetworkFirstByteSamples: 4,
+  avgRomNetworkTransferMs: 1241,
+  romNetworkTransferSamples: 3,
   avgCoreWarmMs: null,
   coreWarmSamples: 0,
   avgCoreFirstByteMs: 81,
@@ -147,6 +169,14 @@ assert.deepEqual(shapePhaseTiming(), {
   avgRomUnpackMs: null,
   romUnpackSamples: 0,
   romCacheHits: 0,
+  avgRomCacheLookupMs: null,
+  romCacheLookupSamples: 0,
+  avgRomCacheHitMs: null,
+  romCacheHitSamples: 0,
+  avgRomNetworkFirstByteMs: null,
+  romNetworkFirstByteSamples: 0,
+  avgRomNetworkTransferMs: null,
+  romNetworkTransferSamples: 0,
   avgCoreWarmMs: null,
   coreWarmSamples: 0,
   avgCoreFirstByteMs: null,
@@ -184,6 +214,7 @@ const migration = readFileSync(new URL('./migrate.mjs', import.meta.url), 'utf8'
 const metricsSource = readFileSync(new URL('../src/startup-metrics.js', import.meta.url), 'utf8')
 const startupFunnelSource = readFileSync(new URL('../../src/services/startupFunnel.ts', import.meta.url), 'utf8')
 const playerSource = readFileSync(new URL('../../src/emulator/EmulatorPlayer.tsx', import.meta.url), 'utf8')
+const loadProgressSource = readFileSync(new URL('../../src/emulator/loadProgress.ts', import.meta.url), 'utf8')
 const html5Adapter = readFileSync(new URL('../../src/emulator/adapters/html5.ts', import.meta.url), 'utf8')
 const adminRoute = readFileSync(new URL('../src/routes/admin.js', import.meta.url), 'utf8')
 assert.match(schema, /CREATE TABLE IF NOT EXISTS game_startup_events/)
@@ -239,6 +270,10 @@ assert.match(metricsSource, /query\(PHASE_TIMING_QUERY, \[cutoff\]\)/, '四个�
 assert.match(metricsSource, /core_warm_first_byte/, '核心首字节必须进入阶段配对查询')
 assert.match(metricsSource, /core_load_first_byte/, '模拟器实际读取核心的首字节必须进入阶段配对查询')
 assert.match(metricsSource, /core_load_complete/, '模拟器实际核心读取结束必须进入阶段配对查询')
+assert.match(metricsSource, /rom_network_start_ms[\s\S]*rom_network_first_byte_ms[\s\S]*rom_network_complete_ms/,
+  'ROM 网络首字节与完整传输必须按同一次启动配对')
+assert.match(metricsSource, /'rom_cache_lookup' AS stage[\s\S]*'rom_cache_hit_prepare' AS stage/,
+  'ROM 缓存未命中查询与命中准备时间必须分开统计')
 assert.match(metricsSource, /const CORE_ROUTE_TIMING_QUERY = `/, '核心实际读取必须提供按线路分类的独立聚合')
 assert.match(metricsSource, /e\.detail LIKE '%\|edge'/, '核心线路聚合只能从经过约束的 EdgeOne 类别标记取值')
 assert.match(metricsSource, /coreRoutes: coreRouteRows\.map\(shapeCoreRoute\)/, '后台响应应返回脱敏后的核心线路聚合')
@@ -270,6 +305,12 @@ assert.deepEqual(batchableEvents(startupFunnelSource, 'BATCHABLE_EVENTS'), batch
 assert.match(playerSource, /rom-pack-unpack-start[\s\S]*reportStartup\('rom_unpack_start'\)/, '播放器应把解包开始标记映射到启动漏斗')
 assert.match(playerSource, /rom-pack-unpack-complete[\s\S]*reportStartup\('rom_unpack_complete'\)/, '播放器应把成功解包标记映射到启动漏斗')
 assert.match(playerSource, /next\.phase === 'rom' && next\.romCacheHit[\s\S]*reportStartup\('rom_cache_hit'\)/, '播放器只把明确标记的 ROM 本机缓存计为命中')
+assert.match(playerSource, /onRomNetworkStage: \(stage\) => \{[\s\S]*reportStartup\('rom_network_start'\)[\s\S]*reportStartup\('rom_network_first_byte'\)[\s\S]*reportStartup\('rom_network_complete'\)/,
+  '播放器只接收下载器确认的 ROM 网络阶段，且不混进进度条')
+assert.match(loadProgressSource, /opts\.onNetworkStage\?\.\('start'\)/, '真实 HTTP 请求开始时应触发 ROM 网络计时')
+assert.match(loadProgressSource, /onNetworkByte\?\.\(\)/, '只有响应流实际读到网络字节时才触发首字节')
+assert.match(loadProgressSource, /reportedNetworkStages\.has\('start'\)[\s\S]*reportNetworkStage\('complete'\)/,
+  'ROM 完成事件只在本局实际发起网络请求后出现')
 assert.match(playerSource, /next\.phase === 'starting' && !isRomPackProgress/, '8BG 分块进度不能提前结束 ROM 获取阶段')
 assert.match(readFileSync(new URL('../src/routes/games.js', import.meta.url), 'utf8'), /normalizeStartupEventBatch\(req\.body\.events\)/, '启动路由识别并校验阶段批次')
 assert.match(adminRoute, /startupStats\(req\.query\.days, req\.query\.q\)/, '后台故障列表支持按游戏搜索')

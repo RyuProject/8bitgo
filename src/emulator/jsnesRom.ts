@@ -83,6 +83,7 @@ export async function readJsnesRom(
   onProgress?: (progress: LoadProgress) => void,
   signal?: AbortSignal,
   onRomLoadStart?: () => void,
+  onRomNetworkStage?: (stage: 'start' | 'first-byte' | 'complete') => void,
 ): Promise<ArrayBuffer> {
   let loaded: Awaited<ReturnType<typeof loadGameBytes>>
   try {
@@ -94,7 +95,7 @@ export async function readJsnesRom(
       validate: validateJsnesContainer,
       // 外层 ZIP 已验过 CRC；普通 NES 成员读头部即可，避免为缓存校验再读一遍整张 ROM。
       ...(isRemoteArchive ? { validateBlob: validateJsnesBlob } : {}),
-    }, onRomLoadStart)
+    }, onRomLoadStart, onRomNetworkStage)
   } catch (error) {
     // 大文件走 onUnsupported，让播放器切到 EmulatorJS；否则纯 JS 字符串转换会在移动端耗尽内存。
     if (error instanceof RangeError) throw new JsnesRomTooLargeError()

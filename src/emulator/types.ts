@@ -226,6 +226,8 @@ export interface MountOptions {
    */
   debug?: boolean
   onProgress?: (progress: LoadProgress) => void
+  /** ROM 下载器回传真实请求阶段；不经进度条，避免本机续传字节冒充网络吞吐。 */
+  onRomNetworkStage?: (stage: 'start' | 'first-byte' | 'complete') => void
   /** ROM 的真实读取开始时回调；用于把缓存读取、线路探测和首字节等待计入阶段统计，不改变进度条。 */
   onRomLoadStart?: () => void
   /** 引擎内部仍在推进启动阶段时通知播放器，避免外层无进度看门狗误判卡死。 */

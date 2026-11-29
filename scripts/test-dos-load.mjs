@@ -404,7 +404,9 @@ check('DOS 整包与资料片按设备内存、移动端和弱网收紧预算', 
 check('本地 DOS ZIP 目录检查与 8BG 解包都响应离页取消', () => {
   assert.match(jsdos, /readBlobRange\(game,\s*0,\s*4,\s*10_000,\s*signal\)/)
   assert.match(jsdos, /isReadyJsdosBundleBlob\(game,\s*30_000,\s*signal,\s*bundleUnpackedLimit\)/)
-  assert.match(jsdos, /prepareRemoteDosBundle\([\s\S]{0,300}?bundleBlobLimit,[\s\S]{0,100}?bundleUnpackedLimit,\s*\)/)
+  assert.match(jsdos, /prepareRemoteDosBundle\([\s\S]{0,300}?bundleBlobLimit,[\s\S]{0,100}?bundleUnpackedLimit,\s*(?:onRomNetworkStage,\s*)?\)/)
+  assert.match(jsdos, /prepareRemoteDosBundle\([\s\S]{0,300}?bundleBlobLimit,[\s\S]{0,100}?bundleUnpackedLimit,\s*onRomNetworkStage,\s*\)/,
+    '远端 DOS ROM 阶段应把下载器网络计时接回启动漏斗')
   assert.match(jsdos, /makeJsdosBundle\([\s\S]{0,800}?dosLoadLimitsForBrowser\(\)\.bundleUnpackedBytes/)
   assert.match(jsdos, /makeWindowsGameLayer\([\s\S]{0,500}?dosLoadLimitsForBrowser\(\)\.bundleUnpackedBytes/)
   assert.match(jsdos, /readBlobRange\(loaded\.blob,\s*0,\s*loaded\.blob\.size,\s*ROM_PACK_READ_TIMEOUT_MS,\s*signal\)/,

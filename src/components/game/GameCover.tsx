@@ -52,6 +52,8 @@ interface Props {
    * 视频故意不跟随这个开关预取：触屏设备把 MP4 当首屏资源时，一张卡就能吃掉数 MB。
    */
   priority?: boolean
+  /** 普通游戏卡片使用更小的压缩档；详情大图仍保留默认画质。 */
+  quality?: 60 | 75
   /** 游戏卡片使用 hover；非卡片封面保留原有的视口自动预览。 */
   videoMode?: 'hover' | 'visible'
   /** 可选的卡片级悬停状态，使指针移到标题区域时预览仍继续播放。 */
@@ -336,6 +338,7 @@ export function GameCover({
   reserveBottomRight = false,
   titleRight,
   priority = false,
+  quality = 75,
   videoMode = 'visible',
   videoPreviewActive,
   still = false,
@@ -403,8 +406,8 @@ export function GameCover({
   // `auto` 让支持它的懒加载浏览器按真实卡片宽度挑档；240px 是 eager 和旧浏览器的上限回退，
   // 避免原先用 100vw 时，小卡片在桌面视口误取 480px 封面。
   const coverSizes = sizes || (thumb ? '96px' : 'auto, 240px')
-  // LCP 图保持 PSI 验证过的 q45；小卡片按实测用 q60，大卡片保留 q75。
-  const coverQuality = coverQualityForSizes(coverSizes, priority)
+  // 按真实槽宽自动选压缩档；调用方的卡片画质只做上限，首屏优先级仍由 q45 单独处理。
+  const coverQuality = coverQualityForSizes(coverSizes, priority, quality)
   // 只有 AVIF 需要沿用旧 -96 对象；其它格式只发一个 96px 主图变换请求。
   const [legacyThumbFailed, setLegacyThumbFailed] = useState(false)
   useEffect(() => setLegacyThumbFailed(false), [legacyAvifThumbSrc])
