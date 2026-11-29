@@ -43,6 +43,19 @@ check('首屏优先封面同步解码以缩短 LCP 绘制等待，其余封面�
     '只有调用方指定的首屏封面提升网络优先级')
 })
 
+check('首页首屏后的重型栏目跳过离屏绘制并预留高度', () => {
+  const sections = read('src/components/home/sections.tsx')
+  const css = read('src/index.css')
+  for (const section of ['platforms', 'card-row', 'popular', 'collections', 'genres', 'faq']) {
+    assert.match(sections, new RegExp(`home-deferred-section--${section}`), `首页缺少 ${section} 栏目的离屏标记`)
+  }
+  assert.match(css, /@supports \(content-visibility: auto\) and \(contain-intrinsic-block-size: auto 1px\)/, '离屏渲染需要能力检测')
+  assert.equal((css.match(/^\s+content-visibility: auto;$/gm) ?? []).length, 2, '只在手机端断点启用离屏渲染')
+  assert.equal((css.match(/^\s+contain-intrinsic-block-size: auto \d+px;$/gm) ?? []).length, 12, '两组手机断点的每种栏目都必须预留高度')
+  const picked = sections.slice(sections.indexOf('export function PickedSection'), sections.indexOf('/* ---------------- 最多人玩'))
+  assert.doesNotMatch(picked, /home-deferred-section/, '精选首卡是移动端 LCP，必须保持立即绘制')
+})
+
 check('游戏库和专题只把首张 LCP 封面提升到高优先级，首页延后加载下方栏目封面', () => {
   const card = read('src/components/game/GameCard.tsx')
   const wideCard = read('src/components/game/GameCardWide.tsx')
