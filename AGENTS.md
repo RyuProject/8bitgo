@@ -3508,7 +3508,7 @@ ROM 存储和其它站级入口全部是管理员权限。后台列表统一带 
 否则两边分叉。确认稳定后可退租。
 
 - **本机 SSH 登录生产机**：使用 `ssh root@38.76.186.225`（22 端口）。省略 `root@` 会套用本机用户名，
-  生产机不会接受该账号的密钥。2026-11-29 复核 root 登录成功，远端主机名为 `ecskbvbd`；线上仓库在 `main`、HEAD `3c5ba190`，与 `origin/main` 同步且工作树干净；`8bitgo.service` 正常，当前运行最近一次成功发布的 `48aa4b7c`。之后尝试发布 `5a09e10f` 和 `3c5ba190` 均在预构建 `test:dos-load` 检查失败，未改写 `dist/`，因此服务仍运行 `48aa4b7c`。不要把私钥、密码或 token 写进仓库。
+  生产机不会接受该账号的密钥。2026-11-29 复核 root 登录成功，远端主机名为 `ecskbvbd`。人工发布执行 `cd /var/www/8bitgo && BRANCH=main ./deploy/redeploy.sh`。03:39:38 UTC 的部署记录确认 `24f546ea` 构建、迁移、健康检查和三款游戏启动冒烟均通过；之后 `main` 更新到 `d6cc041e`。截至 03:48:42 UTC，远端 `main` 与 `origin/main` 同步、工作树干净，`8bitgo.service` active；`d6cc041e` 的第一次构建在运行时预压缩阶段中止（保留日志没有给出明确原因），第二次发布已进入构建阶段，尚无完成记录，因此最近确认成功的发布仍为 `24f546ea`。不要把私钥、密码或 token 写进仓库。
 - **人工发布入口**：登录后执行 `cd /var/www/8bitgo && BRANCH=main ./deploy/redeploy.sh`。该脚本负责备份、拉取指定分支、构建、健康检查和失败回滚；生产常规发布显式使用 `BRANCH=main`，避免其他发布会话把服务器切到临时分支后误发布临时分支。确需发布其他分支时，再明确设置相应 `BRANCH`。
   不要用简化的 `git pull && npm install && npm run build && systemctl restart 8bitgo` 替代它。
 
