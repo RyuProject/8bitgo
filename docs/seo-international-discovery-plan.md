@@ -1,14 +1,16 @@
 # 8BitGo 国际搜索与 AI 可发现性方案
 
-更新日期：2026-11-29
+更新日期：2026-11-30
 
 目标：让玩家用自己的语言、游戏名、平台、类型和版本信息找到真正能玩的游戏；让搜索引擎与 AI 抓取器能直接读懂页面、语言、可玩版本和实体关系。
 
 ## 先看结论
 
-### 2026-11-29 当前生产复核
+### 2026-11-30 当前生产复核
 
 本节更新生产现状；下方 11-26 的抓取、性能与数据库记录保留为历史快照，不能再当作当前标题覆盖状态。
+
+- **热门榜第 27《合金弹头 2》制作方、类型与版本内容纠错（2026-11-30，生产已修正）**：生产 `metal-slug-2-super-vehicle-001ii` 有 91 次游玩，仅绑定英文 Neo Geo 街机 ROM `roms/arcade/mslug2.zip.8bg`。SNK 官方 NEOGEO 目录将本作列为 SNK 的 Action 游戏，记录 MVS 1998-02-23、家用 ROM-cart 1998-04-02、Neo Geo CD 1998-06-25；SNK 官方 30 周年资料确认它是系列第二作，新增 Eri / Fio、骆驼型 Camel Slug 和木乃伊陷阱。原数据库开发商填为 Nazca、类型为 platformer / shooter，现改为 SNK 与 action / shooter；标题、年份、Neo Geo 街机平台、ROM 与双人字段保留。旧中英文简介把《合金弹头 X》的“吃下大量食物后变胖”机制误写成本作，SNK 官方历史页明确将该机制列在《合金弹头 X》；同时移除难以从官方资料核实的掉帧归因、任务 / 武器细节和跨平台移植清单。简介现聚焦本作身份、四名角色、骆驼型 Slug、木乃伊陷阱和双人游玩；标签由 14 个 MAME / ROM 词及近义变体收敛为 8 个游戏名、平台、动作射击玩法与中英检索词。写入前以两份原简介 SHA-256、标题、开发商、类型、ROM 和完整旧标签集作并发保护；生产 API 回读确认 SNK、action / shooter、双语简介与 8 个标签。简中、英文、日文 SSR 均 HTTP 200，H1 和 `VideoGame.name` 匹配各 UI 标题，`VideoGame.author` 为 SNK，genre 随界面本地化；日文 UI 使用英文游戏名并 canonical 到英文页。英文 JSON-LD 简介已更新；英文 sitemap 收录，简中与日文 sitemap 不收录（无对应 ROM）。本轮只更新后台内容和审计文档，线上即时生效。[SNK 官方 NEOGEO 目录（SNK、Action 与各平台发行日期）](https://neogeomuseum.snk-corp.co.jp/english/catalogue/index.php)、[SNK 官方《合金弹头》30 周年历史页（本作角色、Camel Slug、木乃伊陷阱及《X》的变身机制）](https://snk-corp.co.jp/anniversary/metalslug30th/history/)、[中文详情页](https://8bitgo.com/games/metal-slug-2-super-vehicle-001ii)、[英文详情页](https://8bitgo.com/en/games/metal-slug-2-super-vehicle-001ii)。
 
 - **热门榜第 18《双截龙（Neo-Geo）》简介与检索标签校对（2026-11-29，生产已修正）**：生产 `double-dragon-neo-geo` 有 150 次游玩，仅绑定英文街机 ROM `roms/arcade/doubledr.zip.8bg`。SNK 官方目录确认本作为 Technos 开发的 Neo Geo 格斗游戏，MVS 于 1995-03-03、AES 于 1995-03-31、Neo Geo CD 于 1995-06-02 发行；街机博物馆资料记录双人对战、10 名可选角色、四种攻击与蓄力超必杀，并说明其改编自真人电影。原简介还声称 Technos 最后一款《双截龙》、低血量充能更快、龙化变身、场景破坏及 PlayStation 移植；未找到足以支持这些细节的可靠资料，因此从中英文正文移除。简介现聚焦作品身份、对战形式、角色数、基本攻击与蓄力超必杀，并说明本站运行 Neo Geo 街机版。标题 `Double Dragon (Neo-Geo)` / `双截龙格斗`、年份、Technos、格斗类型、英文 ROM 和双人字段未改；标签由 10 个重复及混语言词收敛为 8 个中英文游戏名、平台、开发商和玩法词。生产 API 回读确认简介、标签生效，游玩量仍为 150。中文、英文、日文 SSR 均 HTTP 200：简中与英文 `VideoGame.name` 对应各自 UI 标题；日文界面因没有日文 ROM 回退显示英文标题并 canonical 到英文页。三种页面的 JSON-LD 均含新简介且不再包含已删除说法；英文 sitemap 收录，简中与日文 sitemap 不收录（目前只有英文 ROM）。本次改动是后台内容数据与审计记录，生产即时生效，无需重部署代码。[SNK 官方 NEOGEO 目录（发行日期、开发商、类型）](https://neogeomuseum.snk-corp.co.jp/english/catalogue/index.php)、[International Arcade Museum 游戏资料（双人、角色与玩法）](https://www.arcade-museum.com/Videogame/double-dragon-neogeo)、[中文详情页](https://8bitgo.com/games/double-dragon-neo-geo)、[英文详情页](https://8bitgo.com/en/games/double-dragon-neo-geo)。
 
