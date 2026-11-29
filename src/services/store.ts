@@ -290,6 +290,9 @@ export interface StartupAggregate {
   /** ROM 可观测获取阶段的均值与样本数；流式光盘不把按需读取误算为整盘下载完成。 */
   avgRomLoadMs: number | null
   romLoadSamples: number
+  /** ROM 获取阶段的最近秩 P50 / P90；后台只在样本不少于 20 时展示。 */
+  romLoadP50Ms: number | null
+  romLoadP90Ms: number | null
   /** 播放器明确标记为本机缓存完成的 ROM 次数；不包含浏览器 HTTP 缓存命中。 */
   romCacheHits: number
   /** 从 ROM 读取开始到首次真实网络请求前的缓存索引 / 本地校验时间。 */
@@ -301,24 +304,43 @@ export interface StartupAggregate {
   /** 真实 ROM 网络请求开始到首个正文数据块的等待时间。 */
   avgRomNetworkFirstByteMs: number | null
   romNetworkFirstByteSamples: number
+  romNetworkFirstByteP50Ms: number | null
+  romNetworkFirstByteP90Ms: number | null
+  /** 同一启动内首字节至 ROM 下载器取回完整内容；只能用首字节与完成事件都存在的配对样本。 */
+  avgRomNetworkBodyMs: number | null
+  romNetworkBodySamples: number
+  romNetworkBodyP50Ms: number | null
+  romNetworkBodyP90Ms: number | null
   /** 真实 ROM 网络下载阶段的均值与样本数；包含该次下载中的重试与线路切换。 */
   avgRomNetworkTransferMs: number | null
   romNetworkTransferSamples: number
+  romNetworkTransferP50Ms: number | null
+  romNetworkTransferP90Ms: number | null
   /** 8BG 解密 / 解包成功耗时与有效样本数；未完成的尝试不进入均值。 */
   avgRomUnpackMs: number | null
   romUnpackSamples: number
+  romUnpackP50Ms: number | null
+  romUnpackP90Ms: number | null
   /** EmulatorJS 核心预热的均值与样本数；缓存命中单独计数。 */
   avgCoreWarmMs: number | null
   coreWarmSamples: number
+  coreWarmP50Ms: number | null
+  coreWarmP90Ms: number | null
   /** EmulatorJS 核心预热开始到首块字节的等待，以及有效样本数。 */
   avgCoreFirstByteMs: number | null
   coreFirstByteSamples: number
+  coreFirstByteP50Ms: number | null
+  coreFirstByteP90Ms: number | null
   /** 模拟器实际读取核心数据文件的完整时间与有效样本数；包含浏览器 HTTP 缓存命中。 */
   avgCoreLoadMs: number | null
   coreLoadSamples: number
+  coreLoadP50Ms: number | null
+  coreLoadP90Ms: number | null
   /** 实际核心请求开始到首块数据交给引擎的等待时间。 */
   avgCoreLoadFirstByteMs: number | null
   coreLoadFirstByteSamples: number
+  coreLoadFirstByteP50Ms: number | null
+  coreLoadFirstByteP90Ms: number | null
   coreCacheHits: number
   /** 可配对的核心预热与实际加载样本，以及核心文件不一致的次数。 */
   coreWarmMatchSamples: number
@@ -350,6 +372,23 @@ export interface StartupStats {
     avgCoreLoadMs: number | null
     coreLoadFirstByteSamples: number
     avgCoreLoadFirstByteMs: number | null
+  }>
+  /** ROM 网络耗时按粗略对象大小与国家聚合；不含精确文件大小、URL 或主机名。 */
+  romNetworkSizes: Array<{
+    sizeBucket: 'le8MiB' | '8to64MiB' | 'gt64MiB' | 'unknown'
+    country: string
+    networkSamples: number
+    avgNetworkMs: number | null
+    networkP50Ms: number | null
+    networkP90Ms: number | null
+    firstByteSamples: number
+    avgFirstByteMs: number | null
+    firstByteP50Ms: number | null
+    firstByteP90Ms: number | null
+    afterFirstByteSamples: number
+    avgAfterFirstByteMs: number | null
+    afterFirstByteP50Ms: number | null
+    afterFirstByteP90Ms: number | null
   }>
   /** 按一次启动归并后的自动兜底路线表现。 */
   fallbackRoutes: Array<{

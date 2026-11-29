@@ -362,11 +362,11 @@ const FACTS = [
     id: 'startup-health-metrics',
     where: 'no-account',
     doc: 'privacy',
-    what: '第一方启动漏斗记录启动阶段、耗时与粗粒度国家，但不落 IP、User-Agent、ROM 地址或账号 ID',
-    probe: ['server/src/startup-metrics.js', 'game_startup_events'],
+    what: '第一方启动漏斗记录启动阶段、耗时、粗粒度国家和 ROM 大小档位，不记录精确字节数，也不落 IP、User-Agent、ROM 地址或账号 ID',
+    probe: ['server/src/startup-metrics.js', 'game_startup_events', 'src/services/startupFunnel.ts', 'startupRomSizeBucket'],
     say: {
-      zh: ['游戏启动阶段与耗时|遊戲啟動階段與耗時', '不保存 IP', 'User-Agent', 'ROM 地址|ROM 位址', '账号 ID|帳號 ID'],
-      en: ['Game-startup stages and timing', 'do not store the IP address', 'User-Agent', 'ROM URL', 'account ID'],
+      zh: ['游戏启动阶段与耗时|遊戲啟動階段與耗時', '粗略大小档位|粗略大小級別', '精确字节数|精確位元組數', '不保存 IP', 'User-Agent', 'ROM 地址|ROM 位址', '账号 ID|帳號 ID'],
+      en: ['Game-startup stages and timing', 'coarse ROM size band', 'exact byte count', 'do not store the IP address', 'User-Agent', 'ROM URL', 'account ID'],
     },
   },
   {

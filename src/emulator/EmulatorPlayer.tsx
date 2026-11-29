@@ -107,7 +107,7 @@ import {
 import { FEATURES } from '@/config/features'
 import { desktopScreenAspect, detailPageScreenAspect, liveStageStyle, mobileScreenAspect, stableLiveGeometry, stageHeightCap } from './screenAspect'
 import { recordPlay } from '@/services/store'
-import { newStartupId, recordStartupEvent, recordStartupEvents, shouldReportFallbackRoute, type StartupEvent, type StartupEventName } from '@/services/startupFunnel'
+import { newStartupId, recordStartupEvent, recordStartupEvents, shouldReportFallbackRoute, startupRomSizeBucket, type StartupEvent, type StartupEventName } from '@/services/startupFunnel'
 import { diagLog, registerDiagnosticSnapshot } from '@/services/startupDiagnostics'
 import { createStartupProgressTrace } from './startupProgressTrace'
 import { sameLiveControls, sameRuntimeCaps, sameRuntimeGeometry, sameRuntimeScreenLayout } from './playerRuntimeState'
@@ -2229,6 +2229,7 @@ export function EmulatorPlayer({
     let romLoadStarted = false
     let romLoadCompleted = false
     let romLoadStreaming = false
+    let romLargestObservedObjectBytes = 0
     let romCacheHitReported = false
     let romUnpackStarted = false
     let romUnpackCompleted = false
@@ -2685,6 +2686,10 @@ export function EmulatorPlayer({
       onProgress: (next) => {
         if (!isCurrent()) return
         noteStartupActivity()
+        if (next.phase === 'rom') {
+          const total = Number(next.total)
+          if (Number.isSafeInteger(total) && total > romLargestObservedObjectBytes) romLargestObservedObjectBytes = total
+        }
         if (next.phase === 'rom' && next.romCacheHit && !romCacheHitReported) {
           romCacheHitReported = true
           reportStartup('rom_cache_hit')
@@ -2728,7 +2733,7 @@ export function EmulatorPlayer({
       onRomNetworkStage: (stage) => {
         if (stage === 'start') reportStartup('rom_network_start')
         else if (stage === 'first-byte') reportStartup('rom_network_first_byte')
-        else reportStartup('rom_network_complete')
+        else reportStartup('rom_network_complete', `rom-size:${startupRomSizeBucket(romLargestObservedObjectBytes)}`)
       },
       // EmulatorJS 的阶段文字变化 / 内部网络活动不会总带来新的字节进度；这些活动仍应刷新外层启动超时。
       onStartupActivity: () => {
