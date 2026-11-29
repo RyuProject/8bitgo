@@ -13,5 +13,8 @@ assert.equal((source.match(/<Suspense fallback=\{null\}>[\s\S]*?<LazyTouchPad\b/
 assert.match(playerChunk, /onPointerDown=\{preloadPlayer\}/, '鼠标开始操作时才预载播放器，避免只悬停就下载整套运行时')
 assert.doesNotMatch(playerChunk, /onPointerEnter=\{preloadPlayer\}/, '只悬停开始按钮不能预载播放器')
 assert.match(playerChunk, /onFocusCapture=\{preloadPlayer\}/, '键盘聚焦开始控件时仍可提前预载播放器')
+assert.match(playerChunk, /'relative flex w-full flex-col overflow-hidden bg-black',[\s\S]*?DETAIL_PAGE_STAGE_ASPECT[\s\S]*?stageHeightCap\(false\)/, '详情页占位的桌面比例与高度上限必须落在播放器外框')
+assert.match(playerChunk, /'relative w-full flex-none overflow-hidden bg-black sm:flex-1 sm:aspect-auto',[\s\S]*?mobileScreenAspect\(platformId\)/, '移动端占位画面必须沿用真实播放器的平台比例')
+assert.match(playerChunk, /h-\[45px\].*sm:h-\[49px\]/, '占位必须为真实播放器工具栏预留对应高度，避免挂载时推移详情内容')
 
 console.log('✅ 触屏手柄已从播放器主模块拆出，并只为确实需要的触屏会话预载')
