@@ -5,11 +5,12 @@ import { build } from 'esbuild'
 
 globalThis.__jsnesLoadOptions = null
 globalThis.__jsnesLoadedData = null
+globalThis.__jsnesLoadedBlob = null
 globalThis.__jsnesLoadError = null
 
 const bundled = await build({
   stdin: {
-    contents: "export * from './src/emulator/jsnesRom.ts'; export { JSNES_MAX_ROM_BYTES } from './src/emulator/nesMapper.ts'; export { isZip, listZipEntries, crc32 } from './src/lib/unzip.ts'",
+    contents: "export * from './src/emulator/jsnesRom.ts'; export { JSNES_MAX_ROM_BYTES } from './src/emulator/nesMapper.ts'; export { isZip, listZipEntries, crc32 } from './src/lib/unzip.ts'; export { assertNesRomBlob } from './src/lib/romValidation.ts'",
     resolveDir: process.cwd(),
     sourcefile: 'jsnes-rom-test-entry.ts',
     loader: 'ts',
@@ -28,7 +29,9 @@ const bundled = await build({
           export async function loadGameBytes() {
             globalThis.__jsnesLoadOptions = arguments[3]
             if (globalThis.__jsnesLoadError) throw globalThis.__jsnesLoadError
-            globalThis.__jsnesLoadOptions?.validate?.(globalThis.__jsnesLoadedData)
+            const options = globalThis.__jsnesLoadOptions
+            if (options?.validateBlob) await options.validateBlob(globalThis.__jsnesLoadedBlob)
+            else options?.validate?.(globalThis.__jsnesLoadedData)
             return { data: globalThis.__jsnesLoadedData }
           }
         `,
@@ -39,7 +42,7 @@ const bundled = await build({
   }],
 })
 
-const { JSNES_MAX_ROM_BYTES, JsnesRomTooLargeError, isZip, listZipEntries, crc32, prepareJsnesRom, readJsnesRom } = await import(
+const { JSNES_MAX_ROM_BYTES, JsnesRomTooLargeError, isZip, listZipEntries, crc32, prepareJsnesRom, readJsnesRom, assertNesRomBlob } = await import(
   `data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].contents).toString('base64')}`
 )
 
@@ -83,6 +86,9 @@ function storedZip(name, data, { declaredSize = data.byteLength, compressedSize 
 
 const rom = makeRom()
 const raw = rom.buffer.slice(rom.byteOffset, rom.byteOffset + rom.byteLength)
+await assertNesRomBlob(new Blob([raw]))
+await assert.rejects(assertNesRomBlob(new Blob([raw.slice(0, 12)])), /不是有效的 NES ROM/, 'Blob 头部检查也要拒绝截断内容')
+await assert.rejects(assertNesRomBlob(new Blob([rom.subarray(0, 1024)])), /下载不完整/, 'Blob 总长度必须兑现 iNES 头声明的容量')
 assert.equal((await prepareJsnesRom(raw)).byteLength, rom.byteLength, '裸 iNES 保持零拷贝快路径')
 
 const archive = storedZip('game.nes', rom)
@@ -110,6 +116,12 @@ await readJsnesRom('https://rom.example/game.nes')
 assert.equal(globalThis.__jsnesLoadOptions.maxBytes, JSNES_MAX_ROM_BYTES, '网络 ROM 下载有硬上限')
 assert.equal(globalThis.__jsnesLoadOptions.maxUnpackedBytes, JSNES_MAX_ROM_BYTES, '8BG 解包有硬上限')
 assert.equal(typeof globalThis.__jsnesLoadOptions.validate, 'function', 'ROM 格式校验在持久缓存写入前运行')
+
+globalThis.__jsnesLoadedData = raw
+globalThis.__jsnesLoadedBlob = new Blob([raw])
+globalThis.__jsnesLoadedBlob.arrayBuffer = async () => { throw new Error('普通 NES 成员校验不应读取整份 Blob') }
+await readJsnesRom('https://rom.example/game.nes.zip#rom=game.nes')
+assert.equal(typeof globalThis.__jsnesLoadOptions.validateBlob, 'function', '远程 ZIP 内 ROM 使用 Blob 头校验，避免额外整包读取')
 
 globalThis.__jsnesLoadedData = bomb
 await assert.rejects(readJsnesRom('https://rom.example/bomb.zip'), JsnesRomTooLargeError, '超大 ZIP 在缓存之前失败关闭')

@@ -3,6 +3,8 @@
  * 用法： node server/scripts/test-netplay-hardening.mjs
  */
 import { createServer } from 'node:http'
+import { readFile } from 'node:fs/promises'
+import { gunzipSync, gzipSync } from 'node:zlib'
 import express from 'express'
 import { io as ioc } from 'socket.io-client'
 import { testGameRoomPolicy } from './helpers/netplay-game-policy.mjs'
@@ -15,6 +17,18 @@ process.env.NETPLAY_STATE_BUDGET_BYTES = '64'
 const { attachNetplay, MAX_DATA_MESSAGE_BYTES } = await import('../src/netplay.js')
 import { iceRouter } from '../src/routes/ice.js'
 
+// 正常走有限输出的 zlib；特殊夹具暂停一次解压，确定性复现旧房主的异步请求晚到。
+let finishSlowInflate
+let slowInflateStarted
+const slowInflateReady = new Promise((resolve) => { slowInflateStarted = resolve })
+const inflateState = (body) => {
+  if (body[3] === 0x80) {
+    slowInflateStarted()
+    return new Promise((resolve) => { finishSlowInflate = resolve })
+  }
+  return gunzipSync(body, { maxOutputLength: 12 * 1024 * 1024 })
+}
+
 let pass = 0, fail = 0
 const ok = (condition, message) => {
   if (condition) {
@@ -24,6 +38,16 @@ const ok = (condition, message) => {
     fail++
     console.log('❌ ' + message)
   }
+}
+const iceSource = await readFile(new URL('../src/routes/ice.js', import.meta.url), 'utf8')
+for (const name of [
+  'ICE_PER_IP_PER_HOUR', 'ICE_GLOBAL_PER_MIN',
+  'ICE_CF_FALLBACK_PER_IP_PER_HOUR', 'ICE_CF_FALLBACK_GLOBAL_PER_MIN',
+]) {
+  ok(iceSource.includes(`envNumberOrZero('${name}'`), `${name} 必须用有界安全解析，配置拼错不能静默取消 TURN 限流`)
+}
+for (const name of ['TURN_CF_TTL_SEC', 'TURN_CF_FALLBACK_TTL_SEC', 'TURN_CF_TIMEOUT_MS']) {
+  ok(iceSource.includes(`envNumber('${name}'`), `${name} 必须校验范围，避免无效 TTL / 超时拖坏弱网兜底`)
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 const waitFor = async (test, timeout = 2500) => {
@@ -50,7 +74,7 @@ const flushRoomMessages = (sender, receiver, timeout = 2500) => new Promise((res
 const app = express()
 app.use('/api/netplay/ice', iceRouter)
 const httpServer = createServer(app)
-attachNetplay(httpServer, app, ['*'], { resolveGamePolicy: testGameRoomPolicy })
+attachNetplay(httpServer, app, ['*'], { resolveGamePolicy: testGameRoomPolicy, inflateState })
 await new Promise((r) => httpServer.listen(0, '127.0.0.1', r))
 const port = httpServer.address().port
 const base = `http://127.0.0.1:${port}`
@@ -81,11 +105,16 @@ ok(typeof guestToken === 'string' && guestToken !== hostToken, '访客拿到不�
 ok(guestUsers && !JSON.stringify(guestUsers).includes(hostToken), 'users 广播里不含任何人的令牌')
 
 console.log('\n── 存档鉴权 ──')
-const put = (token, userHeader) =>
+const put = (token, userHeader, revision, body = Buffer.from('SAVEDATA')) =>
   fetch(`${base}/api/netplay/rooms/r1/state`, {
     method: 'POST',
-    headers: { 'content-type': 'application/octet-stream', ...(token ? { 'x-netplay-token': token } : {}), ...(userHeader ? { 'x-netplay-user': userHeader } : {}) },
-    body: Buffer.from('SAVEDATA'),
+    headers: {
+      'content-type': 'application/octet-stream',
+      ...(token ? { 'x-netplay-token': token } : {}),
+      ...(userHeader ? { 'x-netplay-user': userHeader } : {}),
+      ...(revision !== undefined ? { 'x-netplay-state-revision': String(revision) } : {}),
+    },
+    body,
   })
 ok((await put(hostToken)).ok, '房主用令牌能上传存档')
 ok((await put(guestToken)).status === 403, '访客用自己的令牌上传被拒')
@@ -428,6 +457,52 @@ console.log('\n── 第三批：存档预算 ──')
 const big = await fetch(`${base}/api/netplay/rooms/r1/state`, { method: 'POST', headers: { 'content-type': 'application/octet-stream', 'x-netplay-token': hostToken }, body: Buffer.alloc(100, 1) })
 ok(big.status === 507, `超出总预算的存档被拒（${big.status}）`)
 ok((await put(hostToken)).ok, '预算内的照常')
+const oversizedExpanded = await fetch(`${base}/api/netplay/rooms/r1/state`, {
+  method: 'POST',
+  headers: { 'content-type': 'application/octet-stream', 'x-netplay-token': hostToken },
+  body: gzipSync(Buffer.alloc(12 * 1024 * 1024 + 1)),
+})
+ok(oversizedExpanded.status === 413, `gzip 展开超出上限应被拒绝（${oversizedExpanded.status}）`)
+const invalidGzip = await fetch(`${base}/api/netplay/rooms/r1/state`, {
+  method: 'POST',
+  headers: { 'content-type': 'application/octet-stream', 'x-netplay-token': hostToken },
+  body: Buffer.from([0x1f, 0x8b, 0, 0]),
+})
+ok(invalidGzip.status === 400, `损坏 gzip 存档应被拒绝（${invalidGzip.status}）`)
+const afterRejectedGzip = await fetch(`${base}/api/netplay/rooms/r1/state`, { headers: { 'x-netplay-token': hostToken } })
+ok(Buffer.from(await afterRejectedGzip.arrayBuffer()).equals(Buffer.from('SAVEDATA')), '拒绝坏 gzip 后原有有效存档仍保留')
+const validGzipState = gzipSync(Buffer.from('GZIP_STATE'))
+const validGzipUpload = await fetch(`${base}/api/netplay/rooms/r1/state`, {
+  method: 'POST',
+  headers: { 'content-type': 'application/octet-stream', 'x-netplay-token': hostToken },
+  body: validGzipState,
+})
+ok(validGzipUpload.ok, '合法 gzip 存档仍可上传')
+const storedGzipState = await fetch(`${base}/api/netplay/rooms/r1/state`, { headers: { 'x-netplay-token': hostToken } })
+ok(Buffer.from(await storedGzipState.arrayBuffer()).equals(validGzipState), '服务端保留压缩格式，正常下载端可自行解压')
+
+console.log('\n── 存档版本乱序保护 ──')
+ok((await put(hostToken, undefined, 1, Buffer.from('REVISION_ONE'))).ok, '递增版本可以更新当前存档')
+ok((await put(hostToken, undefined, 1, Buffer.from('DUPLICATE'))).status === 409, '重复版本不会覆盖已保存的快照')
+ok((await put(hostToken, undefined, undefined, Buffer.from('LEGACY'))).status === 409, '版本化后旧客户端的无版本请求不能回滚存档')
+ok((await put(hostToken, undefined, 0, Buffer.from('INVALID'))).status === 400, '非法版本号失败关闭')
+ok((await put(hostToken, undefined, 2, Buffer.from('REVISION_TWO'))).ok, '较新版本仍能正常保存')
+const latestVersionedState = await fetch(`${base}/api/netplay/rooms/r1/state`, { headers: { 'x-netplay-token': hostToken } })
+ok(Buffer.from(await latestVersionedState.arrayBuffer()).equals(Buffer.from('REVISION_TWO')), '旧 / 重复版本被拒后最新存档仍可读取')
+
+// 解压会 await：旧版本先进入解压，新版本先完成写入时，旧请求返回后必须二次检查版本。
+console.log('\n── 异步解压期间的存档乱序 ──')
+const slowOldUpload = put(hostToken, undefined, 3, Buffer.from([0x1f, 0x8b, 0x08, 0x80]))
+await Promise.race([
+  slowInflateReady,
+  sleep(2_000).then(() => { throw new Error('慢解压夹具没有进入服务端') }),
+])
+const newerUpload = await put(hostToken, undefined, 4, Buffer.from('NEWER_STATE'))
+ok(newerUpload.ok, '慢解压期间较新版本可以先提交')
+finishSlowInflate(Buffer.from('STALE_STATE'))
+ok((await slowOldUpload).status === 409, '解压后到达的旧版本会在写入前被拒绝')
+const stateAfterRace = await fetch(`${base}/api/netplay/rooms/r1/state`, { headers: { 'x-netplay-token': hostToken } })
+ok(Buffer.from(await stateAfterRace.arrayBuffer()).equals(Buffer.from('NEWER_STATE')), '异步旧请求不能回滚已写入的新存档')
 
 console.log('\n── ICE 下发 ──')
 const ice1 = await (await fetch(`${base}/api/netplay/ice`)).json()

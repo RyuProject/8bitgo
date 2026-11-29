@@ -1,6 +1,5 @@
-import { useEffect, useState } from 'react'
-import type { Collection } from '@/types'
-import { addGameToCollection, myCollections } from '@/services/collections'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { addGameToCollection, myCollectionOptions, type CollectionOption } from '@/services/collections'
 import { CollectionFormDialog } from './CollectionFormDialog'
 import { Button } from '@/components/ui/Button'
 import { useT, fmt } from '@/services/i18n'
@@ -19,29 +18,45 @@ interface Props {
  */
 export function AddToCollectionDialog({ gameSlug, onClose }: Props) {
   const t = useT()
-  const [list, setList] = useState<Collection[] | null>(null)
+  const onCloseRef = useRef(onClose)
+  onCloseRef.current = onClose
+  const [list, setList] = useState<CollectionOption[] | null>(null)
   const [creating, setCreating] = useState(false)
-  const [busyId, setBusyId] = useState<number | null>(null)
+  const [busyIds, setBusyIds] = useState<Set<number>>(new Set())
   /** 这一次弹窗里已经加进去的合集，用来把按钮换成「已加入」 */
   const [done, setDone] = useState<Set<number>>(new Set())
   const [error, setError] = useState<string | null>(null)
 
-  const load = () =>
-    myCollections()
+  const loadOptions = useCallback((signal?: AbortSignal) => {
+    setError(null)
+    return myCollectionOptions(signal)
       .then((r) => setList(r.items))
-      .catch((e: unknown) => setError(e instanceof Error ? e.message : String(e)))
+      .catch((e: unknown) => {
+        if (!signal?.aborted) setError(e instanceof Error ? e.message : String(e))
+      })
+  }, [])
 
   useEffect(() => {
-    void load()
-  }, [])
+    const controller = new AbortController()
+    void loadOptions(controller.signal)
+    return () => controller.abort()
+  }, [loadOptions])
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !creating) onCloseRef.current()
+    }
+    document.addEventListener('keydown', onKeyDown)
+    return () => document.removeEventListener('keydown', onKeyDown)
+  }, [creating])
 
   // 一个都没有：直接进新建，省掉一次「先关掉再去建」的往返
   useEffect(() => {
     if (list && list.length === 0) setCreating(true)
   }, [list])
 
-  const add = async (c: Collection) => {
-    setBusyId(c.id)
+  const add = async (c: Pick<CollectionOption, 'id'>) => {
+    setBusyIds((prev) => new Set(prev).add(c.id))
     setError(null)
     try {
       await addGameToCollection(c.id, gameSlug)
@@ -49,7 +64,11 @@ export function AddToCollectionDialog({ gameSlug, onClose }: Props) {
     } catch (e) {
       setError(e instanceof Error ? e.message : t.collections.saveFailed)
     } finally {
-      setBusyId(null)
+      setBusyIds((prev) => {
+        const next = new Set(prev)
+        next.delete(c.id)
+        return next
+      })
     }
   }
 
@@ -59,22 +78,35 @@ export function AddToCollectionDialog({ gameSlug, onClose }: Props) {
         onClose={() => (list && list.length === 0 ? onClose() : setCreating(false))}
         onSaved={async (c) => {
           setCreating(false)
+          setList((prev) => [
+            { id: c.id, title: c.title, gameCount: c.gameCount },
+            ...(prev ?? []).filter((item) => item.id !== c.id),
+          ])
           // 新建之后顺手把这款游戏放进去 —— 玩家点「加入合集」的意图就是这个
           await add(c)
-          await load()
         }}
       />
     )
   }
 
   return (
-    <div className="fixed inset-0 z-[80] flex items-center justify-center overflow-y-auto bg-black/50 p-4 backdrop-blur-sm">
-      <div className="w-full max-w-md rounded-2xl border border-line bg-surface p-5 shadow-2xl">
-        <h2 className="text-lg font-bold">{t.collections.addToTitle}</h2>
+    <div
+      className="fixed inset-0 z-[80] flex items-center justify-center overflow-y-auto bg-black/50 p-4 backdrop-blur-sm"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="add-to-collection-title"
+    >
+      <div className="my-auto flex max-h-[calc(100vh-2rem)] w-full max-w-md flex-col rounded-2xl border border-line bg-surface p-5 shadow-2xl supports-[height:100dvh]:max-h-[calc(100dvh-2rem)]">
+        <h2 id="add-to-collection-title" className="text-lg font-bold">{t.collections.addToTitle}</h2>
 
-        {error && <p className="mt-3 text-xs text-live">{error}</p>}
+        {error && (
+          <div className="mt-3 flex items-center justify-between gap-3 text-xs">
+            <p className="text-live">{error}</p>
+            {list === null && <Button variant="ghost" size="sm" onClick={() => void loadOptions()}>{t.common.retry}</Button>}
+          </div>
+        )}
 
-        <div className="mt-4 max-h-72 space-y-2 overflow-y-auto">
+        <div className="mt-4 max-h-72 min-h-10 flex-1 space-y-2 overflow-y-auto">
           {list === null ? (
             <div className="h-10 animate-pulse rounded-lg bg-surface-2" />
           ) : (
@@ -91,7 +123,7 @@ export function AddToCollectionDialog({ gameSlug, onClose }: Props) {
                   <Button
                     size="sm"
                     variant={added ? 'primary' : 'secondary'}
-                    disabled={added || busyId === c.id}
+                    disabled={added || busyIds.has(c.id)}
                     onClick={() => void add(c)}
                     className={cx('shrink-0')}
                   >

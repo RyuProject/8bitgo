@@ -436,6 +436,11 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
       updateBattery()
     }
   }
+  const onWindowFocusChange = () => {
+    // macOS 等系统会让被其他窗口遮住的页面继续保持 visible，但暂停或显著降频 RAF。
+    // 切出窗口时不应把浏览器调度暂停误报为网络断流；切回时从完整等待窗口重新计时。
+    netplayRemoteWaitStartedAt = null
+  }
   const onPageHide = () => updateBattery()
 
   const releaseExtraKeys = () => {
@@ -499,6 +504,8 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     window.removeEventListener('keydown', extraKeysDown, true)
     window.removeEventListener('keyup', extraKeysUp, true)
     window.removeEventListener('blur', releaseExtraKeys)
+    window.removeEventListener('blur', onWindowFocusChange)
+    window.removeEventListener('focus', onWindowFocusChange)
     document.removeEventListener('visibilitychange', onVisibilityChange)
     window.removeEventListener('pagehide', onPageHide)
     if (unlockAudio) {
@@ -692,7 +699,10 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
           if (remoteBits === undefined) {
             const now = performance.now()
             if (netplayRemoteWaitStartedAt === null) netplayRemoteWaitStartedAt = now
-            if (gbaLinkRemoteWaitExpired(netplayRemoteWaitStartedAt, now, document.visibilityState !== 'hidden')) {
+            // 测试壳或旧 WebView 可能没有 hasFocus；缺少时沿用 visibilityState，不能让联机帧循环抛错。
+            const focused = typeof document.hasFocus !== 'function' || document.hasFocus()
+            const foreground = document.visibilityState !== 'hidden' && focused
+            if (gbaLinkRemoteWaitExpired(netplayRemoteWaitStartedAt, now, foreground)) {
               throw new Error('对端输入长时间未到达，已停止联机以避免游戏无限卡住；请重新连接后继续')
             }
             return false
@@ -881,6 +891,8 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
       window.addEventListener('keydown', extraKeysDown, true)
       window.addEventListener('keyup', extraKeysUp, true)
       window.addEventListener('blur', releaseExtraKeys)
+      window.addEventListener('blur', onWindowFocusChange)
+      window.addEventListener('focus', onWindowFocusChange)
       gamepadRaf = requestAnimationFrame(pollGamepad)
       document.addEventListener('visibilitychange', onVisibilityChange)
       window.addEventListener('pagehide', onPageHide)

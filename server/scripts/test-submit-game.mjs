@@ -336,10 +336,9 @@ process.on('exit', () => {
   reset()
   {
     /**
-     * 为什么单独测这一条：Content-Length 那道预检是**可以绕开**的 —— 用分块传输
-     * （Transfer-Encoding: chunked）发上来就没有这个头。真绕开了的话，
-     * 24MB 会先老老实实进内存，然后才轮到 handler 里那句总量复核。
-     * 所以那句复核不是重复检查，是这条路径上唯一的一道闸。
+     * 为什么单独测这一条：Content-Length 那道预检可以被 chunked 传输绕开。
+     * 即使缺头，聚合存储器也必须在缓存超过总量上限前拒绝，而不是等 handler
+     * 收齐所有语言附件后才判断。
      */
     const boundary = '----8bitgotest'
     const parts = []
@@ -377,7 +376,8 @@ process.on('exit', () => {
       body: stream,
       duplex: 'half',
     })
-    ok(res.status === 413, `分块上传绕开了 Content-Length，仍然被总量复核拦下（${res.status}）`)
+    const bodyJson = await res.json().catch(() => ({}))
+    ok(res.status === 413 && /附件合计/.test(bodyJson.error || ''), `分块上传缺少 Content-Length 时仍由流式总量闸拒绝（${res.status}）`)
     ok(lastMail === null, '没有发信')
   }
 

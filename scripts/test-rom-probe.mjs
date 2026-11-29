@@ -281,11 +281,11 @@ assert.equal(isolatedEmbedFor('diablo'), undefined, 'Diablo 不需要 COOP/COEP�
   const response = () => new Response(new Uint8Array(1024), { status: 206 })
   const fetchImpl = async (url, init) => {
     if (new URL(url).hostname.startsWith('primary-')) {
-      // 主线路保持未决，直到备用样本胜出后被取消；并发测试阻塞事件循环时，定时器可能同时醒来，
-      // 让慢主线也被记进缓存，随后把 128 条 LRU 容量测成两倍，误判热门备用线已被淘汰。
+      // 主源始终等选路器取消，不用 100ms 定时模拟慢路；避免调度暂停把两个样本都写进测速缓存并污染容量边界。
       return await new Promise((_, reject) => {
-        if (init.signal.aborted) reject(new Error('aborted'))
-        else init.signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
+        const abort = () => reject(new Error('aborted'))
+        if (init.signal.aborted) abort()
+        else init.signal.addEventListener('abort', abort, { once: true })
       })
     }
     backupCalls++
@@ -377,10 +377,59 @@ assert.equal(isolatedEmbedFor('diablo'), undefined, 'Diablo 不需要 COOP/COEP�
   assert.equal(fetched, 0, '大陆访客不发探针')
   assert.equal(await chooseRomHost(primary, mirror, { ...cached, fetchImpl: counting }), 'mirror', '缓存里已改成镜像')
 
+  // 明文 ROM 与 8BG 密文有不同首选域；同一 localStorage 项必须同时留住两对域名的测速结论。
+  const multiStorage = new Map()
+  const multiCached = { cacheResults: true, storage: {
+    getItem: (key) => multiStorage.get(key) ?? null,
+    setItem: (key, value) => multiStorage.set(key, value),
+  }, fetchImpl: counting, hints: {} }
+  const plainPrimary = 'https://rom-choice.example.com'
+  const packedPrimary = 'https://download-choice.example.com'
+  const sharedMirror = 'https://edge-choice.example.com'
+  clearRomHostChoice()
+  assert.equal(await chooseRomHost(plainPrimary, sharedMirror, { ...multiCached, prefer: 'mirror' }), 'mirror')
+  assert.equal(await chooseRomHost(packedPrimary, sharedMirror, { ...multiCached, prefer: 'mirror' }), 'mirror')
+  const storedChoices = JSON.parse(multiStorage.get('8bitgo.rom-host.v1'))
+  assert.equal(storedChoices.choices.length, 2, '两对域名都保留在有界持久缓存中')
+  clearRomHostChoice()
+  assert.equal(await chooseRomHost(plainPrimary, sharedMirror, { ...multiCached, prefer: 'primary', hints: { saveData: true } }), 'mirror', '重载后恢复明文域名对结论')
+  assert.equal(await chooseRomHost(packedPrimary, sharedMirror, { ...multiCached, prefer: 'primary', hints: { saveData: true } }), 'mirror', '重载后恢复密文域名对结论')
+  assert.equal(fetched, 0, '恢复两对缓存时不发送探针')
+
+  // 单页应用切换很多外链游戏时，内存线路缓存与 localStorage 都只能保留最近 32 对。
+  // 触碰过的热点应继续留在内存；冷线路对从两层缓存淘汰后回到默认线路。
+  const lruStorage = new Map()
+  const lruCached = { ...multiCached, storage: {
+    getItem: (key) => lruStorage.get(key) ?? null,
+    setItem: (key, value) => lruStorage.set(key, value),
+  } }
+  const routePair = (index) => [`https://lru-primary-${index}.example.com`, `https://lru-mirror-${index}.example.com`]
+  clearRomHostChoice()
+  for (let index = 0; index < 32; index++) {
+    const [routePrimary, routeMirror] = routePair(index)
+    assert.equal(await chooseRomHost(routePrimary, routeMirror, { ...lruCached, prefer: 'mirror' }), 'mirror')
+  }
+  const [hotPrimary, hotMirror] = routePair(0)
+  assert.equal(await chooseRomHost(hotPrimary, hotMirror, { ...lruCached, prefer: 'primary', hints: { saveData: true } }), 'mirror', '读取线路结论会刷新内存 LRU 热度')
+  for (let index = 32; index < 40; index++) {
+    const [routePrimary, routeMirror] = routePair(index)
+    assert.equal(await chooseRomHost(routePrimary, routeMirror, { ...lruCached, prefer: 'mirror' }), 'mirror')
+  }
+  assert.equal(await chooseRomHost(hotPrimary, hotMirror, { ...lruCached, prefer: 'primary', hints: { saveData: true } }), 'mirror', '被访问过的热点在超过缓存容量后仍留在内存')
+  const [coldPrimary, coldMirror] = routePair(1)
+  assert.equal(await chooseRomHost(coldPrimary, coldMirror, { ...lruCached, prefer: 'primary', hints: { saveData: true } }), 'primary', '最久未使用的线路对从内存和持久缓存淘汰')
+  const lruChoices = JSON.parse(lruStorage.get('8bitgo.rom-host.v1'))
+  assert.equal(lruChoices.choices.length, 32, '持久缓存维持 32 对上限')
+  clearRomHostChoice()
+  const [latestPrimary, latestMirror] = routePair(39)
+  assert.equal(await chooseRomHost(latestPrimary, latestMirror, { ...lruCached, prefer: 'primary', hints: { saveData: true } }), 'mirror', '同毫秒写入时最近线路对仍排在持久缓存前部')
+  assert.equal(fetched, 0, '内存与持久缓存的 LRU 验证不发网络探针')
+
   const roms = readFileSync(new URL('../src/services/roms.ts', import.meta.url), 'utf8')
-  assert.match(roms, /chooseRomHost\(getRomBase\(\), getRomMirrorBase\(\), \{[\s\S]{0,120}?prefer: coverCdnHint\(\) === 'cn' \? 'mirror' : 'primary'/, '所有平台都选线路，大陆访客默认镜像')
+  assert.match(roms, /primaryRomUrl\(url, !isRomPackUrl\(key\), getRomBase\(\), getRomMirrorBase\(\)\)/, '明文与 8BG ROM 按各自首选域测速')
+  assert.match(roms, /chooseRomHost\(primaryOrigin, mirrorOrigin, \{[\s\S]{0,120}?prefer: coverCdnHint\(\) === 'cn' \? 'mirror' : 'primary'/, '各线路对沿用原默认选择，大陆访客优先镜像')
   assert.doesNotMatch(roms, /MIRROR_RACE_ANY_SIZE_PLATFORMS/, '不再按平台 / 大小决定要不要测')
-  assert.match(roms, /Promise\.race\(\[\s*choice,[\s\S]*?ROM_HOST_WAIT_MS/, '开局对测速只做有限等待，测速本身在后台跑完')
+  assert.match(roms, /Promise\.race\(\[\s*route\.choice,[\s\S]*?ROM_HOST_WAIT_MS/, '开局对测速只做有限等待，测速本身在后台跑完')
   // 网络失败的语言锁：一次抖动 / CDN 5xx / 失速不会触发 window 'online'，被跳过的主地址必须在每轮自动重试前回到候选链，
   // 锁住的一轮整体算「没问出来」（同语言备用源 404 也不算确定缺失），放弃时也按读不到报。
   assert.match(roms, /finish\(uncertain \|\| Boolean\(langLock\), traces, Boolean\(langLock\)\)/, '语言锁下的一轮按 uncertain 进自动重试')

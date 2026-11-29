@@ -1,8 +1,8 @@
 /**
- * 播放器的懒加载壳。详情页只 import 这一个文件；EmulatorPlayer 本体独立分块，
- * 适配器再按选中的运行时动态加载 —— 见 project 记忆「模拟器不进主包」。
+ * 播放器的懒加载壳。详情页只 import 这一个文件；普通单机详情页先画轻量启动界面，
+ * 玩家靠近操作区或开始游戏时才取 EmulatorPlayer 本体，适配器再按运行时动态加载。
  */
-import { Suspense, type ReactNode } from 'react'
+import { Suspense, useState, type ReactNode } from 'react'
 import { lazyNamed } from '@/routes/lazy'
 import type { ComponentProps } from 'react'
 import type { EmulatorPlayer as EmulatorPlayerType } from './EmulatorPlayer'
@@ -10,6 +10,10 @@ import { useT } from '@/services/i18n'
 import { allowsSpeculativePlayerPreload, type NetworkHint } from './preloadPolicy'
 import { DETAIL_PAGE_STAGE_ASPECT, mobileScreenAspect, stageHeightCap } from './screenAspect'
 import { cx } from '@/lib/format'
+import { Button, buttonClasses } from '@/components/ui/Button'
+import { romLanguageLabel, type RomSlotLang } from '@/config/languages'
+import shareIcon from '@/assets/game-detail/share.svg?no-inline'
+import downloadIcon from '@/assets/game-detail/download.svg?no-inline'
 import type { PlatformId } from '@/types'
 
 const loadPlayer = () => import('./EmulatorPlayer')
@@ -17,15 +21,13 @@ const LazyPlayer = lazyNamed(loadPlayer, 'EmulatorPlayer')
 
 let preloaded = false
 /**
- * 提前把播放器 chunk 拉下来（只下载、不挂载）。
+ * 玩家把鼠标移到启动控件或键盘聚焦时，提前拉播放器 chunk（只下载、不挂载）。
  *
- * 详情页要先过一遍年龄门（GameAgeGuard 的 access 接口，no-store）才挂播放器，而 lazy() 是
- * 挂载那一刻才开始下载 —— 两件事本来互不相干，却被串成了一条：接口 300ms + chunk 几百 KB，
- * 玩家白等一段。详情页确认是内嵌游戏后调这个，chunk 和接口并行；等门放行时 LazyPlayer 拿到的是
- * 同一个模块 promise（ESM 模块缓存），Suspense 几乎不会再挂占位。
+ * 启动壳出现前年龄门已放行；这里把玩家明确靠近操作区的意图和 chunk 下载并行，
+ * 点击时直接复用同一个 ESM 模块 promise。仅浏览页面时不再提前取几十 KB 的播放器代码。
  * 失败不用管：真正挂载时 lazy() 会再试一次，那时才由它报错。
  */
-export function preloadPlayer(): void {
+function preloadPlayer(): void {
   if (preloaded) return
   const connection = typeof navigator === 'undefined'
     ? undefined
@@ -64,7 +66,33 @@ export function DetailStagePlaceholder({
   label: string
 }) {
   return (
-    <div aria-busy="true">
+    <DetailStageFrame backdrop={backdrop} displayTitle={displayTitle} stagePoster={stagePoster} platformId={platformId} busy>
+      <div role="status" aria-live="polite" className="flex flex-col items-center gap-3 text-center">
+        <span className="h-8 w-8 animate-spin rounded-full border-2 border-white/25 border-t-brand" aria-hidden />
+        <span className="text-xs font-medium tracking-wide text-white/70">{label}</span>
+      </div>
+    </DetailStageFrame>
+  )
+}
+
+/** 年龄门、播放器分块等待和轻量启动壳共用同一舞台，状态变化时不改变版位几何。 */
+function DetailStageFrame({
+  backdrop,
+  displayTitle,
+  stagePoster,
+  platformId,
+  busy = false,
+  children,
+}: {
+  backdrop?: ReactNode
+  displayTitle?: string
+  stagePoster?: ReactNode
+  platformId?: PlatformId
+  busy?: boolean
+  children: ReactNode
+}) {
+  return (
+    <div aria-busy={busy || undefined}>
       <div className="overflow-hidden rounded-t-2xl border border-line bg-black">
         <div
           className={cx(
@@ -92,10 +120,7 @@ export function DetailStagePlaceholder({
                 )}
               </div>
             )}
-            <div role="status" aria-live="polite" className="flex flex-col items-center gap-3 text-center">
-              <span className="h-8 w-8 animate-spin rounded-full border-2 border-white/25 border-t-brand" aria-hidden />
-              <span className="text-xs font-medium tracking-wide text-white/70">{label}</span>
-            </div>
+            {children}
           </div>
         </div>
       </div>
@@ -163,7 +188,141 @@ function PlayerFallback({
   )
 }
 
+type LauncherAction = 'start' | 'download' | 'open'
+
+const PAGE_ICON_BUTTON =
+  'inline-grid h-12 place-items-center border-[1.25px] border-line-strong bg-white px-4 shadow-[0_4px_0_0_var(--color-line-strong)] transition-[transform,box-shadow,background-color] duration-100 hover:bg-surface-2 active:translate-y-[3px] active:shadow-none focus-visible:relative focus-visible:z-10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand focus-visible:ring-offset-2 focus-visible:ring-offset-black disabled:pointer-events-none disabled:opacity-65'
+
+function canDeferPagePlayer(props: PlayerProps): boolean {
+  // 自动播放、联机、房间面板与异常 ROM 路径依赖播放器在页面初始化时挂载，继续走旧路径。
+  if (!props.pagePresentation || props.autoStart || props.fill || props.debug) return false
+  if (props.invite || props.cloudInvite || props.watch || props.liveInvite) return false
+  if (props.livePanelSlot || props.matchPanelSlot || props.onPageMatchRequest) return false
+  if ((props.maxPlayers ?? 1) > 1 || props.platform.id === 'psp') return false
+  // 可选 DOS 资料片要在开局前勾选；轻量壳不呈现该选项时必须保留完整播放器入口。
+  if (props.dosExtras?.some((extra) => extra.optional)) return false
+  if (props.romUnavailable || props.romUnreachable) return false
+  // 仅在云端 ROM 正在探测或已确认可用时先画启动壳；没有可玩的 URL 就保留原有本地选 ROM 流程。
+  return Boolean(props.romUrl || props.romChecking)
+}
+
+function PagePlayerLauncher({
+  props,
+  onStart,
+  onDownload,
+  onOpenPlayer,
+}: {
+  props: PlayerProps
+  onStart: () => void
+  onDownload: () => void
+  onOpenPlayer: () => void
+}) {
+  const t = useT()
+  const romReady = Boolean(props.romUrl) && !props.romChecking && !props.romUnavailable
+
+  return (
+    <DetailStageFrame
+      backdrop={props.backdrop}
+      displayTitle={props.displayTitle}
+      stagePoster={props.stagePoster}
+      platformId={props.platform.id}
+      busy={Boolean(props.romChecking)}
+    >
+      <div className="flex min-h-[30px] items-center justify-center">
+        <p
+          role={romReady ? 'status' : undefined}
+          aria-live={romReady ? 'polite' : undefined}
+          aria-hidden={!romReady}
+          className={cx(
+            'inline-flex items-center gap-2 rounded-full border border-emerald-200/25 bg-emerald-950/55 px-3 py-1.5 text-xs font-semibold text-emerald-50 shadow-sm backdrop-blur',
+            !romReady && 'invisible',
+          )}
+        >
+          <span aria-hidden className="size-2 rounded-full bg-brand shadow-[0_0_10px_var(--color-brand)]" />
+          {t.player.readyToPlay}
+        </p>
+      </div>
+      <span
+        className="inline-flex flex-wrap items-center justify-center gap-4"
+        onPointerEnter={preloadPlayer}
+        onFocusCapture={preloadPlayer}
+      >
+        <Button size="lg" disabled={Boolean(props.romChecking)} onClick={onStart}>
+          <span aria-hidden>▶</span>{' '}{props.romChecking ? t.player.checkingCloud : t.player.start}
+        </Button>
+        {(props.onShare || props.romUrl || props.romChecking) && (
+          <span className="inline-flex items-stretch">
+            {props.onShare && (
+              <button
+                type="button"
+                onClick={props.onShare}
+                aria-label={t.game.share}
+                title={t.game.share}
+                className={cx(PAGE_ICON_BUTTON, props.romUrl ? '-mr-px rounded-l-2xl' : 'rounded-2xl')}
+              >
+                <img src={shareIcon} alt="" width={23} height={22} draggable={false} className="block h-[22px] w-[23px] shrink-0" />
+              </button>
+            )}
+            {props.romUrl ? (
+              <button
+                type="button"
+                onClick={onDownload}
+                aria-label={t.player.downloadRom}
+                title={`${t.player.downloadRom} · ${t.player.downloadRomHint}`}
+                className={cx(PAGE_ICON_BUTTON, props.onShare ? 'rounded-r-2xl' : 'rounded-2xl')}
+              >
+                <img src={downloadIcon} alt="" width={20} height={20} draggable={false} className="block h-5 w-5 shrink-0" />
+              </button>
+            ) : props.romChecking ? (
+              <span aria-hidden className={cx(PAGE_ICON_BUTTON, 'invisible pointer-events-none', props.onShare ? 'rounded-r-2xl' : 'rounded-2xl')}>
+                <img src={downloadIcon} alt="" width={20} height={20} draggable={false} className="block h-5 w-5 shrink-0" />
+              </span>
+            ) : null}
+          </span>
+        )}
+      </span>
+      {props.romChecking && !props.romUrl && (
+        <Button size="sm" variant="secondary" onClick={onOpenPlayer}>
+          {t.player.pickRom}
+        </Button>
+      )}
+      {props.romLangs && props.romLangs.length > 1 && props.onRomLangChange && (
+        <label className="relative" title={t.player.romLangTitle}>
+          <span className="sr-only">{t.player.romLang}</span>
+          <select
+            value={props.romLangSelection ?? props.romLang ?? ''}
+            onChange={(event) => props.onRomLangChange?.(event.currentTarget.value as RomSlotLang)}
+            className={cx(buttonClasses('secondary', 'sm'), 'cursor-pointer appearance-none pr-7')}
+          >
+            {!props.romLang && <option value="">{t.player.romLang}</option>}
+            {props.romLangs.map((lang) => <option key={lang} value={lang}>{romLanguageLabel(lang)}</option>)}
+          </select>
+          <span aria-hidden className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-[10px] text-muted">▾</span>
+        </label>
+      )}
+      {props.romLangs?.length === 1 && (
+        <span title={t.player.romLangTitle} className="inline-flex h-8 items-center rounded-2xl border-2 border-line-strong bg-surface px-3 text-xs font-bold text-fg max-sm:hidden">
+          <span className="sr-only">{t.player.romLang}: </span>
+          {romLanguageLabel(props.romLangs[0]!)}
+        </span>
+      )}
+    </DetailStageFrame>
+  )
+}
+
 export function EmulatorPlayer(props: PlayerProps) {
+  const [deferredAction, setDeferredAction] = useState<LauncherAction | null>(null)
+  if (canDeferPagePlayer(props) && deferredAction === null) {
+    return (
+      <PagePlayerLauncher
+        props={props}
+        onStart={() => setDeferredAction('start')}
+        onDownload={() => setDeferredAction('download')}
+        onOpenPlayer={() => setDeferredAction('open')}
+      />
+    )
+  }
+
   return (
     <Suspense
       fallback={
@@ -177,7 +336,11 @@ export function EmulatorPlayer(props: PlayerProps) {
         />
       }
     >
-      <LazyPlayer {...props} />
+      <LazyPlayer
+        {...props}
+        autoStart={Boolean(props.autoStart || deferredAction === 'start')}
+        initialAction={deferredAction === 'download' ? 'download' : undefined}
+      />
     </Suspense>
   )
 }

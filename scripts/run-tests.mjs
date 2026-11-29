@@ -48,14 +48,26 @@ const MANUAL = {
 const AGGREGATES = new Set(['server:test:netplay:all'])
 
 /**
- * 绑**固定端口**的套件，必须串行；需要 HTTP 服务的测试尽量监听系统分配的临时端口，
- * 避免不同工作树里的测试进程互相抢占同一个端口。
+ * 绑固定端口、压满 CPU / 磁盘或依赖真实墙钟的套件必须串行；HTTP 测试尽量用系统临时端口，
+ * 避免并行争用把有效回归误报成超时或吞吐失败。
  */
 const SERIAL = new Set([
   'server:test:netplay', // 9921
   'server:test:saves', // 9941
+  'server:test:backup', // 隔离脚本要反复启动 shell / gzip 子进程，并行争 CPU 时会超出单项上限
+  'server:test:presence', // 用真实本机 RTT 判断网络质量，并行负载会把样本推过阈值
+  'server:test:mail:smtp', // 验证 SMTP 无响应的请求时限，并行调度会污染墙钟断言
+  'server:test:ratelimit', // 检查亚毫秒级请求路径耗时，必须避免并行基准互相抢 CPU
+  'test:cs15', // 流式校验约 870MB 的真实地图包
+  'test:cs16', // 流式校验约 746MB 的真实地图包
+  'test:r2-upload-client', // 异步指标发送与并发闸门对事件循环时序敏感，并行负载会扰动顺序断言
+  'test:ppsspp', // 多个 Worker / Wasm 回归在并行读盘时会超过单项时限
+  'test:ruffle-runtime', // 大型压缩 SWF 的流式扫描受并行 CPU 争用影响
+  'server:test:ipx', // WebSocket close 回调负责回收房间；并行拥塞可能超过固定等待窗口
+  'test:rompack', // AES-GCM 并发解包回归使用真实计时器；并行压缩任务会放大调度抖动并打乱故障先后
   'test:rom-probe', // 用真实计时器比较线路速度；并行 CPU 负载会把快慢响应挤进同一轮事件循环
   'test:rom-route-health', // 线路对冲有真实毫秒上限；并行 CPU 负载会把模拟线路延迟放大成假失败
+  'test:cover-cdn', // 通过真实定时器模拟两条线路的响应先后；并行 CPU 负载会让快慢计时落到同一轮
 ])
 
 /** 只在特定平台能跑的 */
@@ -76,6 +88,8 @@ const has = (name) => args.includes(`--${name}`)
 const jobs = Math.max(1, Number(flag('jobs', 4)) || 4)
 const only = args.includes('--only') ? flag('only', '') : ''
 const timeoutMs = Math.max(5000, Number(flag('timeout', 120000)) || 120000)
+/** 大型核心归档逐个解压校验，单独运行也超过默认两分钟；不能被聚合器提前杀掉。 */
+const TIMEOUT_BY_TEST = new Map([['test:psx-lowmem', 300_000]])
 
 /**
  * npm 还会再起一层真正的 node 测试进程。只 `child.kill()` 会留下孙进程继续占端口、握着
@@ -152,6 +166,7 @@ if (has('list')) {
 const run = (t) =>
   new Promise((resolve) => {
     const started = Date.now()
+    const testTimeoutMs = has('timeout') ? timeoutMs : (TIMEOUT_BY_TEST.get(t.id) ?? timeoutMs)
     const child = spawn('npm', ['run', '--silent', t.script], {
       cwd: t.cwd,
       env: { ...process.env, FORCE_COLOR: '0' },
@@ -163,9 +178,9 @@ const run = (t) =>
     child.stdout.on('data', (d) => (out += d))
     child.stderr.on('data', (d) => (out += d))
     const killer = setTimeout(() => {
-      out += `\n[run-tests] 超过 ${Math.round(timeoutMs / 1000)}s，强制结束`
+      out += `\n[run-tests] 超过 ${Math.round(testTimeoutMs / 1000)}s，强制结束`
       killTree(child)
-    }, timeoutMs)
+    }, testTimeoutMs)
     child.on('close', (code) => {
       clearTimeout(killer)
       running.delete(child)

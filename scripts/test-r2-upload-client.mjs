@@ -1030,9 +1030,15 @@ console.log('✅ 残留列表翻完所有页；清理失败会报错')
   const file = new File([new Uint8Array(24 * 1024 * 1024 + 1)], 'stable-url.iso', { lastModified: 321 })
   const partUrls = []
   const partNumbers = []
+  const partMarkers = []
   globalThis.fetch = async (url, init) => {
     const target = String(url)
-    if (target.endsWith('?uploads')) return Response.json({ uploadId: 'up-header', marker: '_uploads/header.marker', partNumberInHeader: true })
+    if (target.endsWith('?uploads')) {
+      const createBody = JSON.parse(init.body)
+      assert.equal(createBody.size, file.size)
+      assert.equal(createBody.partSize, PART_SIZE)
+      return Response.json({ uploadId: 'up-header', marker: '_uploads/header.marker', partNumberInHeader: true, partSizeEnforced: true })
+    }
     if (target.includes('uploadId=up-header') && init?.method === 'POST') {
       const parts = JSON.parse(init.body).parts
       assert.deepEqual(parts.map(part => part.partNumber), [1, 2, 3, 4])
@@ -1043,13 +1049,15 @@ console.log('✅ 残留列表翻完所有页；清理失败会报错')
   xhrResponse = (xhr) => {
     partUrls.push(new URL(xhr.url).href)
     partNumbers.push(xhr.headers['x-8bg-part-number'])
+    partMarkers.push(new URL(xhr.url).searchParams.get('marker'))
     return { status: 200, body: JSON.stringify({ etag: `header-${xhr.headers['x-8bg-part-number']}` }) }
   }
   assert.equal((await uploadRomMultipart(file, 'roms/ps2/stable-url.iso')).size, file.size)
   assert.equal(new Set(partUrls).size, 1, '所有分片共用 uploadId URL，不再把 partNumber 放入 query')
   assert.deepEqual(partNumbers.sort(), ['1', '2', '3', '4'])
+  assert.deepEqual(partMarkers, Array(4).fill('_uploads/header.marker'), 'Worker 启用计划校验时每片都带同一会话 marker')
 }
-console.log('✅ 新 Worker 能力协商后，分片 URL 固定且 partNumber 请求头逐片递增')
+console.log('✅ 新 Worker 协商计划校验后，分片 URL 固定且每片携带 marker 与 partNumber 请求头')
 
 // 大文件账本按最多四个已完成分片批量落盘，合并前仍完整保存所有 ETag。
 {
@@ -1342,7 +1350,10 @@ round = 1
 failAfterFirstPart = false
 const checkingProgress = []
 await uploadRomMultipart(changedFile, 'roms/ps2/collision.iso', (_pct, stage) => {
-  if (stage?.checkingTotal !== undefined) checkingProgress.push([stage.checkingParts, stage.checkingTotal])
+  if (stage?.checkingTotal !== undefined) {
+    const pair = [stage.checkingParts, stage.checkingTotal]
+    if (JSON.stringify(checkingProgress.at(-1)) !== JSON.stringify(pair)) checkingProgress.push(pair)
+  }
 })
 assert.equal(creates, 1, '相同文件元数据可以安全续用原 R2 multipart 会话')
 assert.equal(uploadedParts[1].filter((part) => part === 1).length, 1, '未命中稀疏样本的已上传片必须重新核验并覆盖')
@@ -1479,6 +1490,110 @@ await uploadRomMultipart(verifiedV2File, verifiedV2Key, undefined, undefined,
   verifiedV2Work.manifest, true, verifiedV2Work.fingerprintPart)
 assert.deepEqual(verifiedV2Uploads, [2], 'v2 本地续传验证成功时只上传缺失分片')
 console.log('✅ 新版完整性块指纹可跨刷新核验并复用已上传分片')
+
+// 已完成分片的本地核验可以和缺片上行重叠，但核验未结束前不能提交完整分片清单。
+{
+  const overlapKey = 'roms/ps2/overlap-resume.iso'
+  const overlapFile = new File([new Uint8Array(PART_SIZE + 1)], 'overlap-resume.iso', { lastModified: 3213 })
+  const overlapFingerprint = await fingerprintRomUploadFile(overlapFile)
+  const priorHash = 'ab'.repeat(16)
+  globalThis.localStorage.setItem('8bitgo.rom.multipart', JSON.stringify({ [overlapKey]: {
+    key: overlapKey,
+    uploadId: 'up-ident-overlap',
+    marker: '_uploads/ident-overlap.marker',
+    partSize: PART_SIZE,
+    fileName: overlapFile.name,
+    fileSize: overlapFile.size,
+    lastModified: overlapFile.lastModified,
+    fileFingerprint: overlapFingerprint,
+    requestId: 'abcdef0123456789abcdef012345678c',
+    requestSignature: 'overlap-signature',
+    partNumberInHeader: true,
+    contentType: 'application/octet-stream',
+    parts: [{ partNumber: 1, etag: 'old-part-1', contentHash: priorHash, contentHashVersion: 2 }],
+    updatedAt: Date.now(),
+  } }))
+  let markVerificationStarted
+  let releaseVerification
+  const verificationStarted = new Promise((resolve) => { markVerificationStarted = resolve })
+  const verificationGate = new Promise((resolve) => { releaseVerification = resolve })
+  const overlappingUploads = []
+  let completed = false
+  globalThis.fetch = async (url, init) => {
+    if (String(url).includes('uploadId=up-ident-overlap') && init?.method === 'POST') {
+      const parts = JSON.parse(init.body).parts
+      assert.deepEqual(parts.map((part) => part.partNumber), [1, 2], '合并必须等旧片核验完成')
+      completed = true
+      return Response.json({ ok: true, key: overlapKey, size: overlapFile.size })
+    }
+    throw new Error(`unexpected request: ${url}`)
+  }
+  xhrResponse = (xhr) => {
+    const number = Number(xhr.headers['x-8bg-part-number'])
+    overlappingUploads.push(number)
+    return { status: 200, body: JSON.stringify({ etag: `overlap-${number}` }) }
+  }
+  const fingerprintPart = async (start) => {
+    if (start === 0) {
+      markVerificationStarted()
+      await verificationGate
+      return priorHash
+    }
+    return 'cd'.repeat(16)
+  }
+  const uploadTask = uploadRomMultipart(overlapFile, overlapKey, undefined, undefined, undefined, false, fingerprintPart)
+  await verificationStarted
+  for (let attempt = 0; attempt < 20 && !overlappingUploads.includes(2); attempt++) {
+    await new Promise((resolve) => setImmediate(resolve))
+  }
+  assert.deepEqual(overlappingUploads, [2], '缺失分片应在旧片本地核验期间开始上行')
+  assert.equal(completed, false, '未核验旧片不能提前进入 complete')
+  releaseVerification()
+  assert.equal((await uploadTask).size, overlapFile.size)
+  assert.equal(completed, true)
+}
+console.log('✅ 续传旧片核验与缺片上行重叠，且合并仍等待完整性确认')
+
+// 缺片上传失败时，不能继续等一个尚未完成的旧片摘要才把错误交还给管理页。
+{
+  const failureKey = 'roms/ps2/overlap-resume-failure.iso'
+  const failureFile = new File([new Uint8Array(PART_SIZE + 1)], 'overlap-resume-failure.iso', { lastModified: 3214 })
+  globalThis.localStorage.setItem('8bitgo.rom.multipart', JSON.stringify({ [failureKey]: {
+    key: failureKey,
+    uploadId: 'up-ident-overlap-failure',
+    marker: '_uploads/ident-overlap-failure.marker',
+    partSize: PART_SIZE,
+    fileName: failureFile.name,
+    fileSize: failureFile.size,
+    lastModified: failureFile.lastModified,
+    fileFingerprint: await fingerprintRomUploadFile(failureFile),
+    requestId: 'abcdef0123456789abcdef012345678d',
+    requestSignature: 'overlap-failure-signature',
+    partNumberInHeader: true,
+    contentType: 'application/octet-stream',
+    parts: [{ partNumber: 1, etag: 'old-part-1', contentHash: 'ef'.repeat(16), contentHashVersion: 2 }],
+    updatedAt: Date.now(),
+  } }))
+  const failedParts = []
+  globalThis.fetch = async (url) => { throw new Error(`unexpected request after failed upload: ${url}`) }
+  xhrResponse = (xhr) => {
+    failedParts.push(Number(xhr.headers['x-8bg-part-number']))
+    return { status: 403, body: JSON.stringify({ error: 'resume test credential expired' }) }
+  }
+  const neverSettles = new Promise(() => {})
+  let timeout
+  const outcome = await Promise.race([
+    uploadRomMultipart(failureFile, failureKey, undefined, undefined, undefined, false,
+      (start) => start === 0 ? neverSettles : Promise.resolve('12'.repeat(16)))
+      .then(() => null, (error) => error),
+    new Promise((resolve) => { timeout = setTimeout(() => resolve('timed out waiting for upload failure'), 1500) }),
+  ])
+  clearTimeout(timeout)
+  assert.deepEqual(failedParts, [2], '缺片应在旧片核验等待期间发出')
+  assert.ok(outcome instanceof Error, `上传失败应及时返回错误，收到 ${String(outcome)}`)
+  assert.match(outcome.message, /resume test credential expired/)
+}
+console.log('✅ 缺片失败会中止旧片摘要等待，管理员不必等完整性任务结束')
 
 const changedV2Key = 'roms/ps2/changed-resume-v2.iso'
 const oldV2File = new File([new Uint8Array(PART_SIZE + 1)], 'changed-resume-v2.iso', { lastModified: 3212 })

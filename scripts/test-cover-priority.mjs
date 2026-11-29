@@ -19,12 +19,14 @@ assert.match(cover, /sizes=\{srcSet \? coverSizes : undefined\}/,
 assert.match(cover, /sizes=\{srcSet && !sourceMedia \? coverSizes : undefined\}/,
   '响应式主图与 picture source 使用同一组尺寸策略')
 assert.equal((cover.match(/decoding=\{priority \? 'sync' : 'async'\}/g) ?? []).length, 2,
-  '首屏优先图与视频海报同步解码，其它封面异步解码')
+  '只有首屏优先封面与视频海报同步解码，其余仍异步解码')
 assert.match(cover, /deferMedia\?: boolean/)
 assert.match(cover, /const mediaDeferred = deferMedia && !mediaVisible/)
 assert.match(cover, /videoSrc && !mediaDeferred/)
 assert.match(cover, /coverSrc && !coverFailed && !mediaDeferred/)
 assert.match(cover, /!mediaDeferred && priority && videoSrc && coverSrc/)
+assert.match(cover, /!mediaDeferred && priority && !videoSrc && coverSrc && !sourceMedia/)
+assert.match(cover, /preload\(imgSrc, \{[\s\S]*imageSrcSet: srcSet, imageSizes: coverSizes/)
 assert.match(cover, /posterSrcSet = videoSrc && coverSrc/)
 assert.match(cover, /const activePosterSrcSet = posterSrc === poster \? posterSrcSet : ''/)
 assert.match(cover, /srcSet=\{activePosterSrcSet \|\| undefined\}/)
@@ -46,13 +48,13 @@ assert.match(collectionPage, /coverSizes=\{GAME_CARD_IMAGE_SIZES\}/)
 assert.match(collectionsPage, /eager=\{i < 4\} priority=\{i === 0\}/)
 assert.match(
   read('src/components/home/sections.tsx'),
-  /GameCard key=\{g\.slug\} game=\{g\} priority=\{i === 0\} eager=\{i < 3\} deferCover=\{i >= 3\}/,
-  '精选栏只把首张设为高优先级，主动加载首三张并延后其余封面',
+  /GameCard key=\{g\.slug\} game=\{g\} priority=\{i === 0\} eager=\{i === 0\} deferCover=\{i !== 0\} videoMode="visible"/,
+  '首张 LCP 封面优先加载，其余封面延迟到接近视口，视频等可见后播放',
 )
 assert.match(
   read('src/components/home/sections.tsx'),
-  /GameCardWide key=\{g\.slug\} game=\{g\} isNew=\{i < 3\} priority=\{i === 0\} deferCover=\{i !== 0\}/,
-  '首页宽卡片只提升首张可见封面的优先级，并延后其余媒体',
+  /GameCardWide key=\{g\.slug\} game=\{g\} isNew=\{i < 3\} deferCover \/>/,
+  '首页最新栏目低于首屏，所有横卡封面都等接近视口再挂载',
 )
 assert.match(collectionCard, /priority=\{priority && i === 0\}/)
 assert.match(collectionCard, /eager=\{\(eager && !incoming\) \|\| swapped\}/)

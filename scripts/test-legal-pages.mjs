@@ -202,13 +202,30 @@ check('/terms 和 /privacy 已经不是「即将上线」占位页', () => {
   assert.ok(!read('src/pages/ComingSoonPage.tsx').includes("'/terms'"), 'ComingSoonPage 里还留着 /terms 的条目')
 })
 
-check('⚠️ 两个页面是静态 import —— lazy 会把 SSR 打挂', () => {
-  // AppRoutes.tsx 顶部那段注释：renderToString 是同步的，碰上没解析完的 lazy 直接抛。
-  // 前台页面一律静态 import。
+check('法律正文不进入普通语言包，法律路由按需加载且 SSR 仍同步有正文', () => {
   const routes = read('src/AppRoutes.tsx')
+  const serverPages = read('src/routes/Pages.tsx')
+  const clientPages = read('src/routes/Pages.client.tsx')
+  const serverEntry = read('src/entry-server.tsx')
+  const clientEntry = read('src/entry-client.tsx')
+  const termsPage = read('src/pages/TermsPage.tsx')
+  const privacyPage = read('src/pages/PrivacyPage.tsx')
   for (const name of ['TermsPage', 'PrivacyPage']) {
-    assert.match(routes, new RegExp(`^import \\{ ${name} \\} from '@/pages/${name}'$`, 'm'), `${name} 不是静态 import`)
-    assert.ok(!new RegExp(`lazyNamed[^\\n]*${name}`).test(routes), `${name} 用了 lazyNamed`)
+    assert.ok(serverPages.includes(`export { ${name} } from '@/pages/${name}'`), `${name} 服务端没有静态导出`)
+    assert.ok(clientPages.includes(`export const ${name} = lazyNamed`), `${name} 客户端没有按需加载`)
+    assert.ok(clientPages.includes('loadLegalPages(getLang())'), `${name} 没有和法律正文一起预载`)
+    assert.ok(routes.includes(`${name},`), `${name} 没有从 Pages 入口注册`)
+    assert.ok(!new RegExp(`^import \\{ ${name} \\} from '@/pages/${name}'$`, 'm').test(routes), `${name} 仍从 AppRoutes 静态引入`)
+  }
+  assert.match(serverEntry, /if \(renderPath === '\/terms' \|\| renderPath === '\/privacy'\) await loadLegalPages\(lang\)/, '服务端直达法律页没有在 SSR 前预载正文')
+  assert.match(clientEntry, /if \(routePath === '\/terms' \|\| routePath === '\/privacy'\) startupLoads\.push\(loadLegalPages\(lang\)\)/, '客户端直达法律页没有在水合前预载正文')
+  assert.match(termsPage, /useLegalPageCopy\('terms'\)/)
+  assert.match(privacyPage, /useLegalPageCopy\('privacy'\)/)
+
+  for (const file of ['en', 'es', 'fr', 'it', 'de', 'ja', 'zh-Hans', 'zh-Hant']) {
+    const locale = read(`src/locales/${file}.ts`)
+    assert.ok(!locale.includes("from './legal/") && !locale.includes('from "./legal/'), `${file} 普通语言包仍静态引入法律文案`)
+    assert.ok(!locale.split(/\r?\n/).some((line) => /^\s*(termsPage|privacyPage):/.test(line)), `${file} 普通语言包仍包含法律正文键`)
   }
 })
 
@@ -375,11 +392,18 @@ const FACTS = [
     id: 'route-reports',
     where: 'no-account',
     doc: 'privacy',
-    what: '大陆访客回报优选下载线路的成败次数：只在内存按 IP 摘要区分访客、不存 IP、保留 30 分钟',
-    probe: ['server/src/route-report.js', 'REPORT_WINDOW_MS = 30 * 60 * 1000'],
+    what: '大陆访客回报下载线路的成败次数和合格传输的汇总字节/耗时：只在内存按 IP 摘要区分访客、不存 IP、保留 30 分钟',
+    probes: [
+      ['server/src/route-report.js', "DEFAULT_REPORT_HOSTS = ['rom.8bitgo.com', 'download.8bitgo.com', 'cn-assets.8bitgo.com']"],
+      ['server/src/route-report.js', 'REPORT_WINDOW_MS = 30 * 60 * 1000'],
+      ['src/services/romRouteReport.ts', '...(c.samples ? { b: c.bytes, ms: c.elapsedMs, n: c.samples } : {})'],
+    ],
     say: {
-      zh: ['下载线路回报|下載線路回報', '不保存 IP', '30 分钟|30 分鐘'],
-      en: ['Download route reports', 'does not store the IP address', '30 minutes'],
+      zh: [
+        '下载线路回报|下載線路回報', 'cn-assets.8bitgo.com', '正文总字节数|正文總位元組數',
+        '不参与 DNS 切换|不參與 DNS 切換', '不保存 IP', '30 分钟|30 分鐘',
+      ],
+      en: ['Download route reports', 'cn-assets.8bitgo.com', 'response-body bytes', 'does not take part in DNS changes', 'does not store the IP address', '30 minutes'],
     },
   },
   {
@@ -559,8 +583,7 @@ check('披露表本身没有重复 id', () => {
 for (const f of FACTS) {
   check(`${f.id} —— ${f.what}`, () => {
     // 1. 代码里这件事还成立吗
-    if (f.probe) {
-      const [file, needle] = f.probe
+    for (const [file, needle] of f.probes ?? (f.probe ? [f.probe] : [])) {
       assert.ok(
         read(file).includes(needle),
         `探针失效：${file} 里找不到「${needle}」。代码可能已经改了 —— ` +

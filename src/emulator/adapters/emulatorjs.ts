@@ -48,7 +48,7 @@ import { guardPreConnectDisconnect, installIoHook, withSignalTimeout } from '../
 import { ICE_SERVERS, NETPLAY_URL, fetchIceConfig, gameIdFor, netplayUrlForFrame, socketIoScriptUrl, uploadState } from '@/services/netplay'
 import { guardInputChannel } from '../netplayGuard'
 import { normalizeHostSync } from '../netplaySyncGuard'
-import { createNetplayStateUploadQueue } from '../netplayStateUpload'
+import { createNetplayStateUploadQueue, netplayStateFingerprint } from '../netplayStateUpload'
 import { fetchRomIntegrityManifest, romBlobIntegrityManifest, romBlobIntegrityTag, romIntegrityKey, romIntegrityManifestForUrl, romIntegrityManifestTag, verifyRomBlob, verifyRomResponse } from '@/services/romIntegrity'
 import { extractZipEntryFromBlob, type ZipFileEntry } from '@/lib/unzip'
 import { prepareArcadeArchive } from '@/lib/arcadeArchive'
@@ -76,7 +76,7 @@ import { chdCompressors, psxCoreForPreparedName, psxCoreForTransfer, PSX_CHD_AUD
 import { canStreamPsxChd, preparePsxRangeDisc, preparePsxRangePlaylist, type PsxRangeMedia, type PsxRangeFs } from '../psxRangeDisc'
 import { isPsxM3uUrl } from '../psxM3u'
 import { MAME_CHD_MAX_BYTES, mameChdCacheKey } from '../mameChdWarm'
-import { emulatorJsCoreDataKey, warmEmulatorJsStart } from '../ejsStartWarm'
+import { emulatorJsCoreDataKey, emulatorJsCoreRoute, warmEmulatorJsStart } from '../ejsStartWarm'
 import { usesBuiltInGbaHleBios } from '../gbaFallback'
 import { writeFsInjections, type FsInjection } from '../fsInjection'
 import { arcadeCoreForRomData, isFbneoCore, supportsFbneoRomData } from '../arcadeCore'
@@ -1374,7 +1374,7 @@ function fetchMameDiskBytes(
       try {
         const bytes = await verify(cached)
         onBeat()
-        emit({ phase: 'rom', loaded: cached.size, total: cached.size, ratio: 1, cached: true })
+        emit({ phase: 'rom', loaded: cached.size, total: cached.size, ratio: 1, cached: true, romCacheHit: true })
         return bytes
       } catch {
         // 内容寻址的缓存理论上不会串版本；真损坏时删掉再回源，不能把旧损坏条目永久钉住。
@@ -1799,7 +1799,7 @@ function installNetTap(
       const phase = phaseOf(url)
       const coreDataKey = emulatorJsCoreDataKey(url)
       if (coreDataKey && ctx.live()) {
-        try { ctx.onCoreLoadEvent?.('start', coreDataKey) } catch { /* 观测回调不能中断核心下载 */ }
+        try { ctx.onCoreLoadEvent?.('start', coreDataKey, emulatorJsCoreRoute(url, win.location.origin)) } catch { /* 观测回调不能中断核心下载 */ }
       }
       if (phase === 'rom' && ctx.live()) ctx.onRomLoadStart?.()
       let res = await origFetch.call(win, input as RequestInfo, init)
@@ -2292,6 +2292,7 @@ export function isNativeBlobReadMessage(message: string): boolean {
 
 /** 8BG 解包：正常走 Blob；Blob 存储坏了（这次探出或本页早已探出）就整份留在内存。 */
 async function unpackRomPackForEngine(stored: Blob, onProgress: MountOptions['onProgress']): Promise<{ name: string; blob: Blob }> {
+  onProgress?.({ phase: 'rom', ratio: 1, detail: 'rom-pack-unpack-start' })
   const toMemory = async (consumeInput = false) => {
     const { header } = await inspectRomPackBlob(stored)
     if (header.originalSize > MEMORY_ROM_MAX_BYTES) throw new RomBlobStorageError()
@@ -2299,18 +2300,23 @@ async function unpackRomPackForEngine(stored: Blob, onProgress: MountOptions['on
   }
   // 输入本身就是内存替身（内存下载）：结果也只能在内存；调用方不再用这份密文（不缓存、失败整包重下），
   // 解一块放一块，峰值不再是「整份密文 + 整份明文」
-  if (memoryRomOf(stored)) return toMemory(true)
-  if (romBlobBrokenNow()) {
+  let unpacked: Awaited<ReturnType<typeof unpackRomPackBlob>>
+  if (memoryRomOf(stored)) {
+    unpacked = await toMemory(true)
+  } else if (romBlobBrokenNow()) {
     diagLog('adapter', 'info', '这个浏览器的 Blob 存储近期读不出解开的 ROM（或 AI 临时修补要求），本局直接解包到内存')
-    return toMemory()
+    unpacked = await toMemory()
+  } else {
+    try {
+      unpacked = await unpackRomPackBlob(stored, romPackUnpackProgress(onProgress))
+    } catch (error) {
+      if (!(error instanceof RomBlobStorageError)) throw error
+      markRomBlobStorageBroken('解包')
+      unpacked = await toMemory()
+    }
   }
-  try {
-    return await unpackRomPackBlob(stored, romPackUnpackProgress(onProgress))
-  } catch (error) {
-    if (!(error instanceof RomBlobStorageError)) throw error
-    markRomBlobStorageBroken('解包')
-    return toMemory()
-  }
+  onProgress?.({ phase: 'rom', ratio: 1, detail: 'rom-pack-unpack-complete' })
+  return unpacked
 }
 
 /**
@@ -2434,6 +2440,7 @@ export async function prepareRemoteArcadeRom(
       try {
         const decoded = await decodedArcade(cached)
         const prepared = await prepareArcadeArchiveForEngine(decoded.blob, decoded.name)
+        onProgress?.({ phase: 'rom', loaded: cached.size, total: cached.size, ratio: 1, cached: true, romCacheHit: true })
         // 两个标签页并发下载时，慢的那个可能在完整缓存写好后又留下几片；命中完整包时顺手收尾。
         void downloadResumeStore.clear(cacheKey).catch(() => {})
         return arcadeBlobFrom(prepared.blob, decoded.name, prepared.entries)
@@ -2631,7 +2638,7 @@ export async function prepareRemoteDiscRom(
         }
         const prepared = await prepare(cached)
         // 先验证，再报 100%。旧缓存损坏时若先报满格，后续整包重下的进度只能卡在 100%。
-        onProgress?.({ phase: 'rom', loaded: cached.size, total: cached.size, ratio: 1, cached: true })
+        onProgress?.({ phase: 'rom', loaded: cached.size, total: cached.size, ratio: 1, cached: true, romCacheHit: true })
         // 两个标签页同时下载时，后完成的那页可能在完整缓存写入后又留下几片；命中完整 ROM 时顺手收尾。
         if (options.resumeAcrossRefresh) void downloadResumeStore.clear(cacheKey).catch(() => {})
         return prepared
@@ -3962,30 +3969,19 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
    * 房主定期把存档托管到信令服务器（只上传，不广播给访客）。
    *
    * 两处优化：
-   * 1. **内容没变就不传**。以前每 25 秒无条件全量上传一份，暂停、看菜单、挂机时
+   * 1. **内容没变就不传**。以前每 10 秒无条件全量上传一份，暂停、看菜单、挂机时
    *    传的都是同一份数据。N64 / PS1 的存档能到几 MB，这些流量全部占用房主的上行 ——
    *    而房主的上行同时还扛着推给所有访客的画面，一挤画面就卡。
-   *    这里算一个便宜的指纹（长度 + 采样异或），一样就跳过。
+   *    对完整状态算双路指纹，一样就跳过；不因采样点之间的变化漏掉新进度。
    * 2. **页面要关的时候补传一次**。原来只靠定时器，最坏情况下新房主拿到的是
-   *    25 秒前的进度；关页面前补一次，接手的人基本能无缝接上。
+   *    10 秒前的进度；关页面前补一次，接手的人基本能无缝接上。
    */
   const startStateUpload = (win: Window & Record<string, unknown>, roomId: string) => {
     if (stateTimer || destroyed) return
-    const uploadQueue = createNetplayStateUploadQueue((state, keepalive) => {
+    const uploadQueue = createNetplayStateUploadQueue((state, keepalive, revision) => {
       const token = stateToken
-      return token ? uploadState(roomId, token, state, { keepalive }) : Promise.resolve(false)
+      return token ? uploadState(roomId, token, state, { keepalive, revision }) : Promise.resolve(false)
     })
-
-    /** 便宜的指纹：全量哈希几 MB 太贵，采样 512 个点就足够区分「变了没有」 */
-    const fingerprint = (buf: Uint8Array): string => {
-      let h = 0x811c9dc5
-      const step = Math.max(1, Math.floor(buf.length / 512))
-      for (let i = 0; i < buf.length; i += step) {
-        h ^= buf[i]
-        h = Math.imul(h, 0x01000193)
-      }
-      return `${buf.length}:${h >>> 0}`
-    }
 
     const push = (force = false) => {
       if (destroyed && !force) return
@@ -4026,7 +4022,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
         return
       }
       if (!state?.length) return
-      const fp = fingerprint(state)
+      const fp = netplayStateFingerprint(state)
       // 关页面前的那一次要带 keepalive，否则请求跟着页面一起被撕掉（见 uploadState）
       uploadQueue.submit(fp, state, force)
     }

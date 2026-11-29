@@ -1,5 +1,7 @@
 import express from 'express'
 import { createHash, randomBytes } from 'node:crypto'
+import { isStaleNetplayStateRevision, parseNetplayStateRevision } from './netplay-state-revision.js'
+import { gunzip } from 'node:zlib'
 import { Server } from 'socket.io'
 import { watchPresence, clientIpFrom, UNKNOWN_PRESENCE } from './presence.js'
 import { admitSse, sseWrite, SSE_HEARTBEAT_FRAME, SSE_HEARTBEAT_MS } from './sseGuard.js'
@@ -83,6 +85,13 @@ const CLAIM_WINDOW_MS = envNumber('NETPLAY_CLAIM_WINDOW_MS', 60_000, { max: 10 *
 const MAX_ROOMS_PER_IP = envNumberOrZero('NETPLAY_MAX_ROOMS_PER_IP', 4, { max: 5_000 })
 /** 单份存档上限。NES 约 100KB，N64 / PS1 可能到几 MB */
 const MAX_STATE_BYTES = 12 * 1024 * 1024
+/** gzip 存档也限制展开尺寸，几 KB 的请求不能让接管方分配数 GB 内存。 */
+const gunzipState = (body) => new Promise((resolve, reject) => {
+  gunzip(body, { maxOutputLength: MAX_STATE_BYTES }, (error, result) => {
+    if (error) reject(error)
+    else resolve(result)
+  })
+})
 /** 同时存在的房间上限。信令是公开接口，不设上限的话开房就能把内存刷爆 */
 const MAX_ROOMS = envNumber('NETPLAY_MAX_ROOMS', 500, { max: 5_000 })
 /** 单个连接每秒最多广播几条 data-message（聊天 / 暂停之类），防刷屏 */
@@ -677,7 +686,7 @@ export function attachNetplay(
   httpServer,
   app,
   origins = ['*'],
-  { resolveGamePolicy = resolveGameRoomPolicy, findUser = queryOne } = {},
+  { resolveGamePolicy = resolveGameRoomPolicy, findUser = queryOne, inflateState = gunzipState } = {},
 ) {
   const io = new Server(httpServer, {
     // EmulatorJS 客户端用默认的 /socket.io 路径连接，并把 URL 里的 /netplay 当命名空间
@@ -808,6 +817,8 @@ export function attachNetplay(
         users: new Map(),
         state: null,
         stateAt: 0,
+        stateWriterDigest: '',
+        stateRevision: 0,
         awaitingHost: false,
         nextHostUserId: null,
         graceTimer: null,
@@ -1140,14 +1151,35 @@ export function attachNetplay(
   app.post(
     '/api/netplay/rooms/:roomId/state',
     express.raw({ type: () => true, limit: MAX_STATE_BYTES }),
-    (req, res) => {
+    async (req, res) => {
       const room = getRoom(req.params.roomId)
       if (!room) return res.status(404).json({ error: 'room not found' })
+      const token = str(req.get('x-netplay-token'), 64)
       // 只认房间令牌。以前没带令牌时退回 userid —— 而 userid 随 users-updated 广播给
       // 屋里每个人，等于任何访客都能覆盖房主的存档。前端早就拿得到令牌了，不再放行
-      const me = memberByToken(room, str(req.get('x-netplay-token'), 64))
+      const me = memberByToken(room, token)
       if (!me || me.userid !== room.ownerUserId) return res.status(403).json({ error: 'not the host' })
+      const incomingRevision = parseNetplayStateRevision(req.get('x-netplay-state-revision'))
+      if (!incomingRevision.valid) return res.status(400).json({ error: 'invalid state revision' })
+      const writerDigest = tokenDigest(token)
+      const staleRevision = () => isStaleNetplayStateRevision(room, writerDigest, incomingRevision)
+      if (staleRevision()) return res.status(409).json({ error: 'stale state revision' })
       if (!Buffer.isBuffer(req.body) || req.body.length === 0) return res.status(400).json({ error: 'empty state' })
+      if (req.body[0] === 0x1f && req.body[1] === 0x8b) {
+        try {
+          // 异步 zlib 不占住信令 / 房间迁移的事件循环。
+          const expanded = await inflateState(req.body)
+          if (expanded.length === 0) return res.status(400).json({ error: 'empty state' })
+        } catch (error) {
+          if (error?.code === 'ERR_BUFFER_TOO_LARGE') return res.status(413).json({ error: 'expanded state too large' })
+          return res.status(400).json({ error: 'invalid gzip state' })
+        }
+      }
+      // gzip 校验会 await；期间房间可能已经换主或迁移。必须在写入前重验身份和版本，
+      // 否则旧房主的慢请求可能在新房主保存后晚到并覆盖最新进度。
+      if (getRoom(req.params.roomId) !== room) return res.status(409).json({ error: 'room changed' })
+      if (memberByToken(room, token) !== me || me.userid !== room.ownerUserId) return res.status(403).json({ error: 'not the host' })
+      if (staleRevision()) return res.status(409).json({ error: 'stale state revision' })
       // 预算：见 STATE_BUDGET_BYTES。本房间已有的那份是要被替换掉的，不算在内
       let total = 0
       let sameIp = 0
@@ -1161,6 +1193,8 @@ export function attachNetplay(
       }
       room.state = req.body
       room.stateAt = Date.now()
+      room.stateWriterDigest = writerDigest
+      room.stateRevision = incomingRevision.revision
       res.json({ ok: true, bytes: room.state.length })
     },
   )
@@ -1377,6 +1411,8 @@ export function attachNetplay(
     if (!newRoom.state && oldRoom.state) {
       newRoom.state = oldRoom.state
       newRoom.stateAt = oldRoom.stateAt
+      newRoom.stateWriterDigest = oldRoom.stateWriterDigest || ''
+      newRoom.stateRevision = Number.isSafeInteger(oldRoom.stateRevision) ? oldRoom.stateRevision : 0
     }
     newRoom.createdAt = oldRoom.createdAt
 

@@ -4,8 +4,8 @@ export const GBA_LINK_MAX_CATCH_UP_FRAMES = 2
 /** 通道仍显示 connected、但输入不再抵达时，避免玩家无限期卡在同一帧。 */
 export const GBA_LINK_REMOTE_WAIT_TIMEOUT_MS = 15_000
 
-export function gbaLinkRemoteWaitExpired(startedAt: number | null, now: number, visible: boolean): boolean {
-  return visible && startedAt !== null && Number.isFinite(now) && now - startedAt >= GBA_LINK_REMOTE_WAIT_TIMEOUT_MS
+export function gbaLinkRemoteWaitExpired(startedAt: number | null, now: number, foreground: boolean): boolean {
+  return foreground && startedAt !== null && Number.isFinite(now) && now - startedAt >= GBA_LINK_REMOTE_WAIT_TIMEOUT_MS
 }
 
 export interface GbaLinkFrameClock {

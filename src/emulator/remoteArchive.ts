@@ -28,7 +28,7 @@ export async function loadRemoteArchiveRom(
       try {
         // NDS 等调用方还需验解出的 ROM。坏缓存必须删除并回源，不能每次开局都复活同一份假 ROM。
         await validate?.(cached)
-        onProgress?.({ phase: 'rom', loaded: cached.size, total: cached.size, ratio: 1, cached: true })
+        onProgress?.({ phase: 'rom', loaded: cached.size, total: cached.size, ratio: 1, cached: true, romCacheHit: true })
         return { name: ref.name, blob: cached, bytes: cached.size, fromCache: true }
       } catch (error) {
         if (signal?.aborted) throw error

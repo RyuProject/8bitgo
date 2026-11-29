@@ -12,7 +12,7 @@ import path from 'node:path'
 import { createContext, runInContext } from 'node:vm'
 import { CACHE } from '../server/src/cache.js'
 import { earlyHintLinks, retargetCoverHints } from '../server/src/early-hints.js'
-import { localePreloadTag } from '../server/src/locale-preload.js'
+import { homePagePreloadTag, localePreloadTag } from '../server/src/locale-preload.js'
 import { retargetStaticToCnEdge, retargetStaticToOrigin } from '../shared/cover-cdn-hint.js'
 
 const read = (relative) => readFileSync(new URL(`../${relative}`, import.meta.url), 'utf8')
@@ -35,10 +35,27 @@ check('移动端封面视频不进入首屏下载队列', () => {
   assert.doesNotMatch(src, /preload=\{priority \? 'metadata'/)
 })
 
-check('首屏优先封面同步解码，其它封面异步解码', () => {
+check('首屏优先封面同步解码以缩短 LCP 绘制等待，其余封面异步解码', () => {
   const src = read('src/components/game/GameCover.tsx')
   const priorityDecoders = src.match(/decoding=\{priority \? 'sync' : 'async'\}/g) ?? []
-  assert.equal(priorityDecoders.length, 2, '静态封面和视频 poster 都应只对 LCP 优先图同步解码')
+  assert.equal(priorityDecoders.length, 2, '静态封面和视频 poster 都只对首屏优先图同步解码')
+  assert.match(src, /!mediaDeferred && priority && !videoSrc && coverSrc && !sourceMedia/, '普通优先封面在 SSR 时预载，避免图片发现延迟')
+  assert.match(src, /preload\(imgSrc, \{[\s\S]*imageSrcSet: srcSet, imageSizes: coverSizes/, '图片预载候选与实际 srcset / sizes 一致')
+  assert.equal((src.match(/fetchPriority=\{priority \? 'high' : 'auto'\}/g) ?? []).length, 2,
+    '只有调用方指定的首屏封面提升网络优先级')
+})
+
+check('首页首屏后的重型栏目跳过离屏绘制并预留高度', () => {
+  const sections = read('src/components/home/sections.tsx')
+  const css = read('src/index.css')
+  for (const section of ['platforms', 'card-row', 'popular', 'collections', 'genres', 'faq']) {
+    assert.match(sections, new RegExp(`home-deferred-section--${section}`), `首页缺少 ${section} 栏目的离屏标记`)
+  }
+  assert.match(css, /@supports \(content-visibility: auto\) and \(contain-intrinsic-block-size: auto 1px\)/, '离屏渲染需要能力检测')
+  assert.equal((css.match(/^\s+content-visibility: auto;$/gm) ?? []).length, 2, '只在手机端断点启用离屏渲染')
+  assert.equal((css.match(/^\s+contain-intrinsic-block-size: auto \d+px;$/gm) ?? []).length, 12, '两组手机断点的每种栏目都必须预留高度')
+  const picked = sections.slice(sections.indexOf('export function PickedSection'), sections.indexOf('/* ---------------- 最多人玩'))
+  assert.doesNotMatch(picked, /home-deferred-section/, '精选首卡是移动端 LCP，必须保持立即绘制')
 })
 
 check('游戏库和专题只把首张 LCP 封面提升到高优先级，首页延后加载下方栏目封面', () => {
@@ -55,16 +72,16 @@ check('游戏库和专题只把首张 LCP 封面提升到高优先级，首页�
   assert.match(card, /<GameCover[^>]+priority=\{priority\}/, '普通游戏卡没有把优先级传给封面')
   assert.match(card, /sizes=\{coverSizes \?\? \(priority \|\| eager \? GAME_CARD_IMAGE_SIZES : undefined\)\}/, '首屏方卡应按实际卡宽选择封面档，不能默认按 100vw 下载')
   assert.match(card, /deferMedia=\{deferCover\}/, '普通游戏卡没有把延迟挂载策略传给封面')
-  assert.match(wideCard, /<GameCover[^>]+priority=\{priority\}/, '首页宽卡没有把优先级传给封面')
+  assert.doesNotMatch(wideCard, /priority=\{priority\}/, '首页下方宽卡不争抢首屏图片优先级')
   assert.match(wideCard, /deferMedia=\{deferCover\}/, '首页宽卡没有把延迟挂载策略传给封面')
   assert.match(games, /priority=\{i === 0\}/, '游戏库没有只提升首张封面')
   assert.match(collections, /priority=\{i === 0\}/, '平台、类型与 ROM 语言专题没有只提升首张封面')
-  assert.match(home, /<GameCard key=\{g\.slug\} game=\{g\} priority=\{i === 0\} eager=\{i < 3\} deferCover=\{i >= 3\}/, '首页精选栏前三张立即加载以保持首屏完整，但只有实际 LCP 封面占用高优先级')
+  assert.match(home, /<GameCard key=\{g\.slug\} game=\{g\} priority=\{i === 0\} eager=\{i === 0\} deferCover=\{i !== 0\}/, '首页只立即加载首张 LCP 封面，其余封面接近视口后再挂载')
   assert.match(homeBanner, /sourceMedia=\{HERO_STACK_QUERY\}/, '桌面 Hero 封面没有按桌面断点选源，移动端会下载隐藏图片')
   assert.match(cover, /<source\s+media=\{sourceMedia\}\s+srcSet=\{srcSet \|\| imgSrc\}/, '响应式 Hero 图片源没有绑定桌面媒体条件')
   assert.match(cover, /src=\{sourceMedia \? undefined : imgSrc\}/, '媒体条件不匹配时 img 仍提供了移动端回退源')
-  assert.match(home, /priority=\{i === 0\} eager=\{i < 3\} deferCover=\{i >= 3\}/, '精选区前三张立即加载避免空白，只有第一张 LCP 图使用高优先级，其余封面靠近视口后再挂载')
-  assert.match(home, /<GameCardWide key=\{g\.slug\} game=\{g\} isNew=\{i < 3\} priority=\{i === 0\} deferCover=\{i !== 0\}/, '首页最新栏只将 PSI 实测的手机 LCP 首图提升优先级，其余封面延后挂载')
+  assert.match(home, /priority=\{i === 0\} eager=\{i === 0\} deferCover=\{i !== 0\}/, '精选区只让第一张 LCP 图立即下载，其余封面交给视口观察器')
+  assert.match(home, /<GameCardWide key=\{g\.slug\} game=\{g\} isNew=\{i < 3\} deferCover \/>/, '首页最新栏位于首屏下方，所有封面都等接近视口再挂载')
   assert.match(wideCard, /sizes="\(min-width: 640px\) 288px, 256px"/, '首页宽卡必须按真实展示宽度挑选封面档位')
   assert.match(home, /rank=\{i \+ 1\}\s+deferCover/, '首页榜单封面没有延后挂载')
   assert.match(home, /<GameCardWide[^>]+deferCover/, '首页最新游戏封面具有延后挂载入口')
@@ -116,7 +133,7 @@ check('首页语言包不携带长篇法律正文，SSR 与直达水合只在法
   const client = read('src/entry-client.tsx')
   assert.match(legal, /import\('\.\/en'\)/, '法律正文没有保持独立动态块')
   assert.match(server, /renderPath === ['"]\/terms['"] \|\| renderPath === ['"]\/privacy['"][\s\S]*await loadLegalPages\(lang\)/, 'SSR 法律页没有先加载正文，可能输出空壳')
-  assert.match(client, /pagePath === ['"]\/terms['"] \|\| pagePath === ['"]\/privacy['"][\s\S]*await loadLegalPages\(lang\)/, '直达法律页没有先加载正文，可能与 SSR 水合不一致')
+  assert.match(client, /routePath === ['"]\/terms['"] \|\| routePath === ['"]\/privacy['"][\s\S]*loadLegalPages\(lang\)/, '直达法律页没有先加载正文，可能与 SSR 水合不一致')
   assert.match(read('src/services/legalPageCopy.ts'), /loadLegalPages\(lang\)[\s\S]*setCopy\(pages\[page\]\)/, '站内跳到法律页时没有按需加载正文')
 })
 
@@ -128,6 +145,7 @@ check('首页各个区块的“查看全部”链接有不同的可访问名称'
 check('桌面端封面视频等页面加载完、空闲后才自动拉流，弱网不自动拉', () => {
   const src = read('src/components/game/GameCover.tsx')
   // 2026-11-20 首页：两段预览 3.5MB 水合后就下载，和 32 张封面抢带宽，最后一张封面 11.9 秒才到
+  assert.match(src, /function canHoverPreview\(\): boolean \{\s*return typeof matchMedia === 'function' && matchMedia\('\(hover: hover\) and \(pointer: fine\)'\)\.matches/)
   assert.match(src, /window\.addEventListener\('load', idle, \{ once: true \}\)/)
   assert.match(src, /whenIdle\(resolve, \{ timeout: 3000, fallbackMs: 1500 \}\)/)
   assert.match(src, /if \(!previewAutoplayAllowed\(\)\) return/)
@@ -136,7 +154,8 @@ check('桌面端封面视频等页面加载完、空闲后才自动拉流，弱�
   assert.match(src, /else if \(settled\) start\(\)/)
   assert.match(src, /settled = true\s*\n\s*if \(visible\) start\(\)/)
   // 悬停是玩家自己要看的，不受这两条限制
-  assert.match(src, /onMouseEnter=\{\(\) => void ref\.current\?\.play\(\)/)
+  assert.match(src, /if \(mode !== 'hover'\) \{\s*void ref\.current\?\.play\(\)\.catch\(\(\) => \{\}\)/)
+  assert.match(src, /if \(!canHoverPreview\(\)\) return/)
 })
 
 check('侧栏微型封面不在开局时下载和解码宣传视频', () => {
@@ -182,6 +201,7 @@ check('Clarity 授权横幅进入 SSR 首屏，已选择过的访客首次绘制
   const css = read('src/index.css')
   assert.match(component, /const \[open, setOpen\] = useState\(true\)/, '横幅必须和 SSR 首帧一起渲染')
   assert.match(component, /clarity-consent-banner fixed/, '横幅应保持固定定位，不推移页面内容')
+  assert.match(css, /@supports \(bottom: calc\(100dvh - 100svh \+ 0\.75rem\)\)[\s\S]*?\.clarity-consent-banner\s*\{\s*bottom: calc\(100dvh - 100svh \+ 0\.75rem\)/, '动态浏览器工具栏变化不能推动固定授权横幅')
   assert.match(component, /clarity-consent-banner[^\n]+bg-surface p-4/, 'LCP 横幅应使用不透明底色减少首屏合成')
   assert.doesNotMatch(component, /backdrop-blur/, 'LCP 横幅不能在首屏用 backdrop-filter 采样背景')
   assert.match(html, /localStorage\.getItem\('8bit\.clarity\.consent\.v1'\)/, '首绘脚本必须读取原有本地授权键')
@@ -344,7 +364,47 @@ check('SSR 预载当前语言 chunk，失败或旧构建时安全退回现有按
 
   const ssr = read('server/src/ssr.js')
   assert.match(ssr, /localePreloadTag\(templatePage, lang, CLIENT_DIR\)/, 'SSR 按本页语言生成 preload')
-  assert.match(ssr, /localePreload\n\s*\? injectOnce\(templatePage, SSR_HEAD_MARKER/, '预载链接在大陆线路改写前通过固定槽位注入')
+  assert.match(ssr, /headPreloads\n\s*\? injectOnce\(templatePage, SSR_HEAD_MARKER/, '预载链接在大陆线路改写前通过固定槽位注入')
+})
+
+check('SSR 只在普通首页预载首页模块图，避免入口执行后的懒加载等待', () => {
+  const clientDir = mkdtempSync(path.join(tmpdir(), '8bitgo-homepage-preload-'))
+  try {
+    mkdirSync(path.join(clientDir, 'assets'))
+    writeFileSync(path.join(clientDir, 'assets', 'integrity-ABCD1234.json'), JSON.stringify({
+      v: 2,
+      alg: 'sha256',
+      entry: 'index-ABCD1234.js',
+      files: { 'HomePage-QWER5678.js': 'sha256' },
+      imports: { 'HomePage-QWER5678.js': ['GameCard-UIOP1234.js'] },
+    }))
+    const template = '<script type="module" crossorigin src="/assets/index-ABCD1234.js"></script>'
+    const tag = '<link rel="modulepreload" crossorigin data-8bitgo-homepage-preload="true" href="/assets/HomePage-QWER5678.js">'
+    assert.equal(homePagePreloadTag(template, true, clientDir), tag)
+    assert.equal(homePagePreloadTag(template, false, clientDir), '', '其它路由不下载首页代码')
+    assert.match(retargetStaticToCnEdge(tag, 'https://cn.8bitgo.com'), /href="https:\/\/cn\.8bitgo\.com\/_cn\/assets\/HomePage-QWER5678\.js"/)
+    assert.match(retargetStaticToOrigin(tag, 'https://8bitgo.com'), /href="https:\/\/8bitgo\.com\/assets\/HomePage-QWER5678\.js"/)
+
+    writeFileSync(path.join(clientDir, 'assets', 'integrity-MNOP3456.json'), JSON.stringify({
+      v: 2,
+      alg: 'sha256',
+      entry: 'index-MNOP3456.js',
+      files: { 'HomePage-QWER5678.js': 'sha256' },
+      imports: { '../private.js': [] },
+    }))
+    assert.equal(
+      homePagePreloadTag('<script type="module" src="/assets/index-MNOP3456.js"></script>', true, clientDir),
+      '',
+      '清单里没有合法首页模块时不生成坏链接',
+    )
+  } finally {
+    rmSync(clientDir, { recursive: true, force: true })
+  }
+
+  const ssr = read('server/src/ssr.js')
+  assert.match(ssr, /homePagePreloadTag\(templatePage, data\?\.route === 'home' && !tvHost, CLIENT_DIR\)/,
+    '只为真正的首页 SSR 生成预载，不影响 TV 根页')
+  assert.match(ssr, /filter\(Boolean\)\.join\('\\n'\)/, '语言与首页两个预载走统一的 head 注入槽')
 })
 
 check('大陆入口：封面 preconnect / dns-prefetch 换成 EdgeOne 封面域，其余不动', () => {

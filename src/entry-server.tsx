@@ -63,10 +63,11 @@ export async function render({ url, data, tvHost = false, cnSite = false, coverH
   const pathname = url.split('?')[0].split('#')[0]
   const lang = langFromPath(pathname)
 
-  // —— 这条线以上可以有 await，以下不行 ——
+  const renderPath = stripLang(pathname).replace(/\/+$/, '') || '/'
+
+  // —— 所有可能等待网络的语言包都必须在设置模块级状态之前加载 ——
   await loadLocale(lang)
   // 法律正文只在对应页面预热，避免几万字正文随着每个语言包进入普通页面的首屏链。
-  const renderPath = stripLang(pathname)
   if (renderPath === '/terms' || renderPath === '/privacy') await loadLegalPages(lang)
 
   setLangForRender(lang)

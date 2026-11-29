@@ -37,6 +37,8 @@ const MAX_ROOMS = envNumber('JSNES_NETPLAY_MAX_ROOMS', 500, { max: 5000 })
 const MAX_CONNECTIONS = envNumber('JSNES_NETPLAY_MAX_CONNECTIONS', 1000, { max: 10_000 })
 const MAX_PER_IP = envNumber('JSNES_NETPLAY_MAX_PER_IP', 12, { max: 100 })
 const JOIN_TIMEOUT_MS = 15_000
+/** 手机切网 / 标签页挂起留下的半开信令连接必须有界释放房间与 IP 名额。 */
+const HEARTBEAT_INTERVAL_MS = 30_000
 /** 单个连接每秒最多转发几条 signal，防刷 */
 const SIGNALS_PER_SEC = 60
 /** SDP / ICE 只需短时排队；不让掉线或极慢的浏览器把信令内存无限堆高。 */
@@ -97,9 +99,32 @@ export function sendJsnesMessage(ws, obj) {
   }
 }
 
-export function attachJsnesNetplay(httpServer, origins = ['*']) {
+export function attachJsnesNetplay(httpServer, origins = ['*'], { heartbeatMs = HEARTBEAT_INTERVAL_MS } = {}) {
   // maxPayload：ws 默认 100 MiB，信令最大也就几 KB 的 SDP，给 64 KB 足够
   const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 })
+
+  // 客户端应用层心跳在后台冻结时可能停止；服务端主动 ping，既维持边缘 WebSocket 流量，
+  // 也能在两轮内清掉已断网但没有 FIN 的 socket，避免它继续占房间 / 单 IP / 全站连接配额。
+  const intervalMs = Number.isSafeInteger(heartbeatMs) && heartbeatMs > 0
+    ? Math.min(heartbeatMs, 120_000)
+    : HEARTBEAT_INTERVAL_MS
+  const heartbeat = setInterval(() => {
+    for (const peer of wss.clients) {
+      if (peer.readyState !== WebSocket.OPEN) continue
+      if (peer.__8bgJsnesAlive === false) {
+        peer.terminate()
+        continue
+      }
+      peer.__8bgJsnesAlive = false
+      try { peer.ping() } catch { peer.terminate() }
+    }
+  }, intervalMs)
+  heartbeat.unref?.()
+  const clearHeartbeat = () => clearInterval(heartbeat)
+  // noServer 的 WebSocketServer 不会跟着 HTTP server 自动 close；两个关闭入口都要清理，
+  // 免得测试宿主或将来的优雅停机留下仍在轮询空连接集合的定时器。
+  httpServer.once('close', clearHeartbeat)
+  wss.once('close', clearHeartbeat)
 
   /** roomId -> { hostId, players: Map<connId, {seat}>, createdAt } */
   const rooms = new Map()
@@ -140,6 +165,8 @@ export function attachJsnesNetplay(httpServer, origins = ['*']) {
     ws.roomId = null
     ws.sigWindow = 0
     ws.sigCount = 0
+    ws.__8bgJsnesAlive = true
+    ws.on('pong', () => { ws.__8bgJsnesAlive = true })
     conns.set(ws.id, ws)
     const ip = clientIpFrom(req.socket?.remoteAddress, req.headers || {}) || 'unknown'
     perIp.set(ip, (perIp.get(ip) || 0) + 1)

@@ -22,7 +22,7 @@ import { useLang } from '@/services/lang'
 import { useT, fmt } from '@/services/i18n'
 import { getLang } from '@/services/lang'
 import { dosExtrasName, gameDescription, gameSeoLanguagePlan, gameSeoTitle, gameTitle, genreLabel, needsTranslation, platformLabel } from '@/services/i18nData'
-import { DetailStagePlaceholder, EmulatorPlayer, preloadPlayer } from '@/emulator/PlayerChunk'
+import { DetailStagePlaceholder, EmulatorPlayer } from '@/emulator/PlayerChunk'
 import { stageHeightCap } from '@/emulator/screenAspect'
 import { IsolatedPlayCard } from '@/components/game/IsolatedPlayCard'
 import { GameCover } from '@/components/game/GameCover'
@@ -288,18 +288,19 @@ export function GameDetailPage() {
     }
     window.location.reload()
   }, [game?.platform, game?.slug])
-  /*
-    只给真的会内嵌播放器的游戏预热 chunk。年龄门必须等 game 到了才挂，
-    所以此时预热仍和 access 接口并行；pthread 模拟器 / 隔离页 / 不存在的游戏用不上这 240 KB，
-    原先无条件预热会在玩家还没点击“开始游戏”时白白下载。
-  */
-  useEffect(() => {
-    if (game && !usesIsolatedLaunchCard && !externalLaunchUrl) preloadPlayer()
-  }, [game?.slug, usesIsolatedLaunchCard, externalLaunchUrl])
   const seoTitle = game ? gameTitle(game, lang) : ''
   const seoPlatform = game ? platformMap[game.platform] : undefined
-  const seoPlatformName = seoPlatform ? platformLabel(t, seoPlatform.id, seoPlatform.name) : ''
-  const seoDocumentTitle = game ? gameSeoTitle(seoTitle, seoPlatform?.shortName ?? '', lang) : ''
+  // `dos` 是运行时分类，也承载 Windows 客体；详情 SEO 信号要显示实际客体版本，不能把 Win95 游戏写成 DOS。
+  const dosGuestPlatformName = game?.platform === 'dos'
+    ? game.dosWindowsVersion === '9x'
+      ? 'Windows 95/98'
+      : game.dosWindowsVersion === '3x'
+        ? 'Windows 3.x'
+        : ''
+    : ''
+  const seoPlatformName = dosGuestPlatformName || (seoPlatform ? platformLabel(t, seoPlatform.id, seoPlatform.name) : '')
+  const seoPlatformVersion = dosGuestPlatformName || (seoPlatform?.shortName ?? '')
+  const seoDocumentTitle = game ? gameSeoTitle(seoTitle, seoPlatformVersion, lang) : ''
   // CS1.6 的联机房间由嵌入页自己的浏览器服务器提供，不走站点通用的 4 人 P2P 字段。
   // 生产数据因此仍是 multiplayer=false / players=1；详情页若照抄会把眼前可用的 16 人房宣传成单机。
   const hasEmbeddedCs16Rooms = game?.slug === 'counter-strike-16'

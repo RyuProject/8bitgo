@@ -13,6 +13,7 @@ import { initClarity } from '@/services/clarity'
 import { installRouteReport } from '@/services/romRouteReport'
 import { consumeOriginAssetsParam } from '@/services/moduleLinkRecovery'
 import { startPageRecoveryWatch } from '@/services/pageRecovery'
+import { preloadInitialPage } from '@/routes/Pages.client'
 
 // 页面翻译会挪动文本节点，React 删插时崩溃；必须在首次渲染前装上（见 translatorDomGuard.ts）
 installTranslatorDomGuard()
@@ -35,6 +36,10 @@ const ssr = Boolean(document.getElementById('root')?.hasChildNodes())
 const lang = langFromPath(window.location.pathname)
 setLangForRender(lang)
 syncHtmlLang()
+const routePath = stripLang(window.location.pathname).replace(/\/+$/, '') || '/'
+// 先启动当前页面代码请求；不等它完成才开始水合，让 React 先接管已到手的 SSR 外壳。
+const routePreload = preloadInitialPage(routePath)
+if (routePreload) void routePreload.catch(() => undefined)
 
 const root = document.getElementById('root')!
 
@@ -49,10 +54,9 @@ const root = document.getElementById('root')!
  * SSR 同样会预载当前语言；网络预载失败时 loader 会在此处尝试兜底语言。
  */
 async function start() {
-  await loadLocale(lang)
-  // 直达法律页必须先拿到和 SSR 同一份正文再 hydrate；其它页面完全不下载它。
-  const pagePath = stripLang(window.location.pathname)
-  if (pagePath === '/terms' || pagePath === '/privacy') await loadLegalPages(lang)
+  const startupLoads: Promise<unknown>[] = [loadLocale(lang)]
+  if (routePath === '/terms' || routePath === '/privacy') startupLoads.push(loadLegalPages(lang))
+  await Promise.all(startupLoads)
 
   const tree = (
     <StrictMode>

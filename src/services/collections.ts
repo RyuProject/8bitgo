@@ -9,8 +9,8 @@ import type { Collection, CollectionDetail, CollectionPage, Game } from '@/types
 import type { Paged } from './pageData'
 
 /** 公开列表，按「最近有动静」排 */
-export function listCollections(page = 1, pageSize = 24): Promise<CollectionPage> {
-  return api.get<CollectionPage>(`/api/collections?page=${page}&pageSize=${pageSize}`)
+export function listCollections(page = 1, pageSize = 24, signal?: AbortSignal): Promise<CollectionPage> {
+  return api.get<CollectionPage>(`/api/collections?page=${page}&pageSize=${pageSize}`, false, signal)
 }
 
 /**
@@ -25,13 +25,34 @@ export function listGameCollections(gameSlug: string, pageSize = 6, signal?: Abo
   )
 }
 
-export function getCollection(id: number | string): Promise<CollectionDetail> {
-  return api.get<CollectionDetail>(`/api/collections/${encodeURIComponent(String(id))}`)
+export interface CollectionAccess {
+  mine: boolean
+  canReview: boolean
 }
 
-/** 我的合集。「加入合集」那个下拉也用它，所以不分页 */
-export function myCollections(): Promise<{ items: Collection[] }> {
-  return api.get<{ items: Collection[] }>('/api/collections/mine')
+export interface CollectionOption {
+  id: number
+  title: string
+  gameCount: number
+}
+
+export function getCollection(id: number | string, signal?: AbortSignal): Promise<CollectionDetail> {
+  return api.get<CollectionDetail>(`/api/collections/${encodeURIComponent(String(id))}`, false, signal)
+}
+
+/** SSR 有公开正文时只补权限，避免重复下载详情游戏列表。 */
+export function getCollectionAccess(id: number | string, signal?: AbortSignal): Promise<CollectionAccess> {
+  return api.get<CollectionAccess>(`/api/collections/${encodeURIComponent(String(id))}/access`, false, signal)
+}
+
+/** 我的合集完整卡片数据，个人中心使用。 */
+export function myCollections(signal?: AbortSignal): Promise<{ items: Collection[] }> {
+  return api.get<{ items: Collection[] }>('/api/collections/mine', false, signal)
+}
+
+/** 「加入合集」菜单只展示标题和数量，不下载每个合集的封面池。 */
+export function myCollectionOptions(signal?: AbortSignal): Promise<{ items: CollectionOption[] }> {
+  return api.get<{ items: CollectionOption[] }>('/api/collections/mine?summary=1', false, signal)
 }
 
 export function createCollection(input: { title: string; kind?: string; description?: string }): Promise<Collection> {
@@ -56,9 +77,9 @@ export const PICKER_PAGE_SIZE = 12
  * 「添加游戏」弹窗的搜索：走公开的 /api/games?q=，拿到的是完整的 Game（能直接喂 GameCover / 加进合集）。
  * 不用 /api/games/suggest —— 那个是给顶栏联想做的瘦身版，字段不够画卡片。
  */
-export function searchGamesForCollection(q: string, page = 1): Promise<Paged<Game>> {
+export function searchGamesForCollection(q: string, page = 1, signal?: AbortSignal): Promise<Paged<Game>> {
   const sp = new URLSearchParams({ q: q.trim(), page: String(page), pageSize: String(PICKER_PAGE_SIZE) })
-  return api.get<Paged<Game>>(`/api/games?${sp.toString()}`)
+  return api.get<Paged<Game>>(`/api/games?${sp.toString()}`, false, signal)
 }
 
 /**

@@ -123,8 +123,8 @@ test('带版本戳的封面 304 也保留一年浏览器缓存策略', async () 
   })
   assert.equal(response.statusCode, 304)
   assert.equal(response.getHeader('cache-control'), 'public, max-age=31536000, immutable, s-maxage=86400, stale-while-revalidate=86400')
+  assert.equal(response.getHeader('cloudflare-cdn-cache-control'), 'max-age=86400, stale-while-revalidate=86400')
 })
-
 test('DNS 在预检后重绑定到内网时，建连阶段仍拒绝请求', async () => {
   let resolutions = 0
   const proxy = createGameMediaProxy({

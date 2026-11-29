@@ -50,11 +50,13 @@ async function unpackIfNeeded(
 ): Promise<{ name?: string; data: ArrayBuffer }> {
   assertUnpackedSize(data, limits.maxUnpackedBytes)
   if (!isRomPackBytes(data)) return { data }
+  onProgress?.({ phase: 'rom', ratio: 1, detail: 'rom-pack-unpack-start' })
   const unpacked = await unpackRomPack(data, () => {
     // 密文下载已经结束；继续报活动但不重复推进下载字节，解包内部已节流到每 200ms 最多一次。
     onProgress?.({ phase: 'rom', ratio: 1, detail: 'rom-pack' })
   }, signal)
   assertSizeLimit(unpacked.data.byteLength, limits.maxUnpackedBytes, '游戏文件')
+  onProgress?.({ phase: 'rom', ratio: 1, detail: 'rom-pack-unpack-complete' })
   return unpacked
 }
 
@@ -158,6 +160,9 @@ export async function loadGameBytes(
     const unpacked = await unpackIfNeeded(data, limits, onProgress, signal)
     assertNotHtml(unpacked.data)
     limits.validate?.(unpacked.data)
+    if (isRomPackBytes(data)) {
+      onProgress?.({ phase: 'rom', loaded: data.byteLength, total: data.byteLength, ratio: 1 })
+    }
     if (unpacked.name) return { name: unpacked.name, data: unpacked.data }
     return { name: game.name, data }
   }
@@ -183,6 +188,10 @@ export async function loadGameBytes(
   // 先查缓存；有随字节保存的已验证清单时不必再发完整性旁路请求。
   // 缓存未命中时下载器会与 ROM 并行启动清单请求，旧缓存则在确认没有本地证明后再取。
   let integrityTask: ReturnType<typeof fetchRomIntegrityManifest> | null = null
+  let downloadManifest: Awaited<ReturnType<typeof fetchRomIntegrityManifest>> = null
+  const noteDownloadManifest = (manifest: NonNullable<Awaited<ReturnType<typeof fetchRomIntegrityManifest>>>) => {
+    downloadManifest = manifest
+  }
   const getIntegrityManifest = () => {
     if (!integrityTask) {
       integrityTask = fetchRomIntegrityManifest(game, signal)
@@ -248,14 +257,14 @@ export async function loadGameBytes(
           const unpacked = await unpackIfNeeded(cached, limits, onProgress, signal)
           assertNotHtml(unpacked.data)
           limits.validate?.(unpacked.data)
-          onProgress?.({ phase: 'rom', loaded: cached.byteLength, total: cached.byteLength, ratio: 1, cached: true })
+          onProgress?.({ phase: 'rom', loaded: cached.byteLength, total: cached.byteLength, ratio: 1, cached: true, romCacheHit: true })
           void downloadResumeStore.clear(cacheKey).catch(() => {})
           if (unpacked.name) return { name: unpacked.name, data: unpacked.data, remoteUrl: game, fromCache: true }
         }
         assertSizeLimit(cached.byteLength, limits.maxUnpackedBytes, '游戏文件')
         limits.validate?.(cached)
         // 完整缓存验证通过后才报满格；坏缓存回源时不能让进度从 100% 倒退。
-        onProgress?.({ phase: 'rom', loaded: cached.byteLength, total: cached.byteLength, ratio: 1, cached: true })
+        onProgress?.({ phase: 'rom', loaded: cached.byteLength, total: cached.byteLength, ratio: 1, cached: true, romCacheHit: true })
         void downloadResumeStore.clear(cacheKey).catch(() => {})
         return { name: fileNameFromUrl(game), data: cached, remoteUrl: game, fromCache: true }
       } catch (error) {
@@ -291,6 +300,7 @@ export async function loadGameBytes(
       ? await (await fetchBlobWithProgress(game, {
         phase: 'rom', onProgress: reportDownloadProgress, signal, resumeKey: cacheKey, check, maxBytes: limits.maxBytes,
         onIntegrityRequired: noteIntegrityRequired,
+        onIntegrityManifestVerified: noteDownloadManifest,
         alternateUrls: alternateRomUrls(game),
         ...(smallRomMemoryLimit ? { inMemoryUpTo: smallRomMemoryLimit } : {}),
       })).arrayBuffer()
@@ -306,10 +316,16 @@ export async function loadGameBytes(
   assertNotHtml(data)
   // 必校验响应在下载器返回前已逐块验完；普通旧对象则只等 150ms 看可选清单是否已就绪，
   // 若就绪就验证一次再随缓存保存，避免后续热启动重复请求 sidecar；迟到清单不背书本次字节。
+  const downloadManifestForRom = downloadManifest
+    ? romIntegrityManifestForUrl(game, downloadManifest, data.byteLength)
+    : null
   const verifiedIntegrityManifest = integrityRequired
-    ? await getIntegrityManifest()
-    : cacheKey ? await optionalManifestWithin(getIntegrityManifest(), signal) : null
-  if (!integrityRequired && verifiedIntegrityManifest) {
+    ? downloadManifestForRom ?? await getIntegrityManifest()
+    : cacheKey
+      ? downloadManifestForRom ?? await optionalManifestWithin(getIntegrityManifest(), signal)
+      : null
+  // fetchBlobWithProgress 已按这份清单逐块验过原始 Blob；复验复制出的 ArrayBuffer 会重复扫完 ROM。
+  if (!integrityRequired && verifiedIntegrityManifest && !downloadManifestForRom) {
     await verifyRomBytes(game, data, verifiedIntegrityManifest, signal)
   }
   // fetchWithProgress / fetchBlobWithProgress 已在所有标记响应返回前校验；这里不再重复扫大 ROM。
@@ -317,6 +333,7 @@ export async function loadGameBytes(
     const unpacked = await unpackIfNeeded(data, limits, onProgress, signal)
     assertNotHtml(unpacked.data)
     limits.validate?.(unpacked.data)
+    onProgress?.({ phase: 'rom', loaded: data.byteLength, total: data.byteLength, ratio: 1 })
     // 解密、解压、摘要都通过后才缓存密文；截断包不能因为一次失败被永久钉在浏览器里。
     if (cacheKey) void romCachePut(cacheKey, data, integrityRequired, verifiedIntegrityManifest).catch(() => {})
     return { name: unpacked.name!, data: unpacked.data, remoteUrl: game }

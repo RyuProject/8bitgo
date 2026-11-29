@@ -16,13 +16,24 @@ export function MyCollections() {
   const [editing, setEditing] = useState<Collection | null>(null)
   const [busy, setBusy] = useState(false)
 
-  const load = useCallback(() => {
-    myCollections()
-      .then((r) => setItems(r.items))
-      .catch((e: unknown) => setError(e instanceof Error ? e.message : String(e)))
+  const load = useCallback((signal?: AbortSignal) => {
+    myCollections(signal)
+      .then((r) => {
+        if (!signal?.aborted) {
+          setItems(r.items)
+          setError(null)
+        }
+      })
+      .catch((e: unknown) => {
+        if (!signal?.aborted) setError(e instanceof Error ? e.message : String(e))
+      })
   }, [])
 
-  useEffect(load, [load])
+  useEffect(() => {
+    const controller = new AbortController()
+    load(controller.signal)
+    return () => controller.abort()
+  }, [load])
 
   const remove = async (c: Collection) => {
     if (!window.confirm(t.collections.deleteConfirm)) return
@@ -30,6 +41,8 @@ export function MyCollections() {
     try {
       await deleteCollection(c.id)
       load()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
     } finally {
       setBusy(false)
     }
@@ -44,7 +57,12 @@ export function MyCollections() {
         </Button>
       </div>
 
-      {error && <p className="text-sm text-live">{error}</p>}
+      {error && (
+        <div className="flex flex-wrap items-center justify-between gap-3 text-sm" role="alert">
+          <p className="text-live">{error}</p>
+          <Button variant="secondary" size="sm" onClick={() => load()}>{t.common.retry}</Button>
+        </div>
+      )}
 
       {items === null ? (
         <div className="adaptive-entity-grid">

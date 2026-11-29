@@ -18,7 +18,7 @@ async function localFetch(fn,action) {
 }
 const proxyEnv={VCSKY_UPSTREAM:'https://trusted.test/vcsky/',VCBR_UPSTREAM:'https://br.trusted.test/vcsky/',BASE_PATH:'/embed/vc',UPSTREAM_CACHE_TTL:'86400'}
 async function make(worker,e,key='a') {
-  return (await worker.fetch(req('/'+key+'?uploads','POST',{}, {},true),e)).json()
+  return (await worker.fetch(req('/'+key+'?uploads','POST',{size:3}, {},true),e)).json()
 }
 async function upload(worker,e,s) {
   return (await worker.fetch(req('/'+s.key+'?uploadId='+s.uploadId+'&partNumber=1','PUT','abc',{'Content-Length':'3'},true),e)).json()
@@ -84,12 +84,12 @@ await compare('P13_transient_part_failure',async worker=>{
 })
 await compare('P14_transient_complete_failure',async worker=>{
   const e=environment();const s=await make(worker,e);const p=await upload(worker,e,s);e.ROMS.fail.complete=Error('temporary')
-  const r=await worker.fetch(req('/a?uploadId='+s.uploadId,'POST',{parts:[p],marker:s.marker},{},true),e)
+  const r=await worker.fetch(req('/a?uploadId='+s.uploadId,'POST',{parts:[p],marker:s.marker,size:3},{},true),e)
   const j=await r.json();return {status:r.status,fatal:j.fatal,retryable:j.retryable||false}
 })
 await compare('P15_wrong_marker_cleanup',async worker=>{
   const e=environment();const a=await make(worker,e,'a'),b=await make(worker,e,'b');const p=await upload(worker,e,a)
-  const r=await worker.fetch(req('/a?uploadId='+a.uploadId,'POST',{parts:[p],marker:b.marker},{},true),e)
+  const r=await worker.fetch(req('/a?uploadId='+a.uploadId,'POST',{parts:[p],marker:b.marker,size:3},{},true),e)
   return {status:r.status,unrelatedMarkerRemains:e.ROMS.objects.has(b.marker),ownMarkerRemains:e.ROMS.objects.has(a.marker)}
 })
 await compare('P16_cleanup_after_first_page',async worker=>{

@@ -48,6 +48,9 @@ const MAX_SOCKETS_TOTAL = 256
 const MAX_FRAME = 64 * 1024
 const MAX_BUFFERED = 512 * 1024
 const MAX_BYTES_PER_SECOND = 1024 * 1024
+// 单局可同时开多条 TCP / UDP 中继；只按 WebSocket 限速会让多条连接叠加放大总流量。
+// WFC 是控制与小型游戏包，4 MiB/s 的双向预算留有余量，同时限制拆流造成的资源放大。
+const MAX_SESSION_BYTES_PER_SECOND = 4 * 1024 * 1024
 const MAX_ALLOWED_DNS_IPS = 128
 
 /**
@@ -57,6 +60,22 @@ const MAX_ALLOWED_DNS_IPS = 128
 export function ndsWfcFrameFits(ws, data, maxBuffered = MAX_BUFFERED) {
   return Number.isFinite(ws?.bufferedAmount) && Number.isFinite(data?.length) &&
     ws.bufferedAmount + data.length <= maxBuffered
+}
+
+/** 多条中继共用平滑令牌桶，避免固定秒窗口在边界瞬间允许双倍流量。 */
+export function ndsWfcByteBudgetAllows(bucket, byteLength, now = Date.now(), maxBytes = MAX_SESSION_BYTES_PER_SECOND) {
+  if (!bucket || !Number.isSafeInteger(byteLength) || byteLength < 0 ||
+      !Number.isFinite(now) || !Number.isSafeInteger(maxBytes) || maxBytes <= 0 ||
+      !Number.isFinite(bucket.updatedAt) || !Number.isFinite(bucket.tokens) ||
+      bucket.tokens < 0 || bucket.tokens > maxBytes) return false
+  const elapsedMs = Math.max(0, now - bucket.updatedAt)
+  const available = Math.min(maxBytes, bucket.tokens + elapsedMs * maxBytes / 1000)
+  // 系统时钟偶尔回拨时只冻结补充，不把旧时间戳往回写出额外令牌。
+  bucket.updatedAt = Math.max(now, bucket.updatedAt)
+  bucket.tokens = available
+  if (byteLength > available) return false
+  bucket.tokens = available - byteLength
+  return true
 }
 
 function publicIpv4(host) {
@@ -365,6 +384,29 @@ export function wfcDnsStaticIp(value = process.env.NDS_WFC_DNS_STATIC_IP) {
   return ip && publicIpv4(ip) ? ip : null
 }
 
+/** 把 DNS 授权按域名用途拆开，并让 NATNEG 信任始终是有界 DNS 白名单的子集。 */
+export function rememberSessionDns(session, name, ips, now = Date.now()) {
+  const expiresAt = now + DNS_IP_MS
+  for (const ip of ips) {
+    if (!session.allowedIps.has(ip) && session.allowedIps.size >= MAX_ALLOWED_DNS_IPS) {
+      const oldestIp = session.allowedIps.keys().next().value
+      session.allowedIps.delete(oldestIp)
+      // NATNEG 授权是 DNS 白名单的子集；被 LRU 淘汰后不能继续保留过期的撮合信任。
+      session.allowedNatnegIps.delete(oldestIp)
+    }
+    // Map 同时作为有界 LRU：最近实际用过的目标不应被大量旧 DNS 答案挤掉。
+    session.allowedIps.delete(ip)
+    session.allowedIps.set(ip, expiresAt)
+    if (NATNEG_DNS_NAMES.has(name)) {
+      if (!session.allowedNatnegIps.has(ip) && session.allowedNatnegIps.size >= MAX_ALLOWED_DNS_IPS) {
+        session.allowedNatnegIps.delete(session.allowedNatnegIps.keys().next().value)
+      }
+      session.allowedNatnegIps.delete(ip)
+      session.allowedNatnegIps.set(ip, expiresAt)
+    }
+  }
+}
+
 export function createNdsWfcService({
   enabled = process.env.NDS_WFC_ENABLED === '1',
   udpSocketFactory = () => dgram.createSocket('udp4'),
@@ -372,7 +414,12 @@ export function createNdsWfcService({
   dnsResolver = resolveDns4Tcp,
   dnsUpstream = wfcDnsUpstream(),
   dnsStaticIp = wfcDnsStaticIp(),
+  maxSessionBytesPerSecond = MAX_SESSION_BYTES_PER_SECOND,
 } = {}) {
+  // 回归可缩小预算验证多 socket 汇总；外部配置不得把生产上限调高或意外关闭中继。
+  const sessionByteLimit = Number.isSafeInteger(maxSessionBytesPerSecond) && maxSessionBytesPerSecond > 0
+    ? Math.min(maxSessionBytesPerSecond, MAX_SESSION_BYTES_PER_SECOND)
+    : MAX_SESSION_BYTES_PER_SECOND
   const upstreamDns = wfcDnsUpstream(dnsUpstream ?? '')
   const staticDnsIp = wfcDnsStaticIp(dnsStaticIp ?? '')
   /** DS 面向的 DNS 地址 → 实际去问的上游 */
@@ -448,20 +495,6 @@ export function createNdsWfcService({
     }
   }
 
-  /** 把 DNS 授权按域名用途拆开：普通 WFC 主机可连接，只有 NATNEG 名字的答案能发起撮合授权。 */
-  function rememberSessionDns(session, name, ips, now = Date.now()) {
-    const expiresAt = now + DNS_IP_MS
-    for (const ip of ips) {
-      if (!session.allowedIps.has(ip) && session.allowedIps.size >= MAX_ALLOWED_DNS_IPS) {
-        session.allowedIps.delete(session.allowedIps.keys().next().value)
-      }
-      // Map 同时作为有界 LRU：最近实际用过的目标不应被大量旧 DNS 答案挤掉。
-      session.allowedIps.delete(ip)
-      session.allowedIps.set(ip, expiresAt)
-      if (NATNEG_DNS_NAMES.has(name)) session.allowedNatnegIps.set(ip, expiresAt)
-    }
-  }
-
   /**
    * 交给浏览器的预解析表：只含 Kaeru 节点、仍在 stale 窗口内的名字。
    *
@@ -518,7 +551,13 @@ export function createNdsWfcService({
     }
     prewarmDns()
     const token = randomBytes(24).toString('base64url')
-    const session = { ip, clientId, expiresAt: Date.now() + SESSION_MS, sockets: 0, allowedIps: new Map(), allowedNatnegIps: new Map(), allowedPeers: new Map(), dnsCache: new Map(), udpGroups: new Map() }
+    const sessionStartedAt = Date.now()
+    const session = {
+      ip, clientId, expiresAt: sessionStartedAt + SESSION_MS, sockets: 0,
+      allowedIps: new Map(), allowedNatnegIps: new Map(), allowedPeers: new Map(), dnsCache: new Map(), udpGroups: new Map(),
+      clientByteBudget: { updatedAt: sessionStartedAt, tokens: sessionByteLimit },
+      serverByteBudget: { updatedAt: sessionStartedAt, tokens: sessionByteLimit },
+    }
     sessions.set(token, session)
     res.json({ token, path: PATH, expiresIn: SESSION_MS / 1000, dns: dnsSnapshot(session) })
   })
@@ -575,9 +614,21 @@ export function createNdsWfcService({
       }
       if (ws.readyState === WebSocket.OPEN) ws.close()
     }
+    const admitDownstream = (data) => {
+      if (ws.readyState !== WebSocket.OPEN) return false
+      if (!ndsWfcByteBudgetAllows(session.serverByteBudget, data.length, Date.now(), sessionByteLimit)) {
+        trace('session downstream byte budget exceeded')
+        close()
+        return false
+      }
+      if (!ndsWfcFrameFits(ws, data)) {
+        close()
+        return false
+      }
+      return true
+    }
     const send = (data) => {
-      if (ws.readyState !== WebSocket.OPEN) return
-      if (!ndsWfcFrameFits(ws, data)) return close()
+      if (!admitDownstream(data)) return
       try { ws.send(data, { binary: true }) } catch { close() }
     }
     const admit = (message) => {
@@ -586,6 +637,11 @@ export function createNdsWfcService({
       if (second !== nowSecond) { second = nowSecond; bytes = 0 }
       bytes += message.length
       if (message.length > MAX_FRAME || bytes > MAX_BYTES_PER_SECOND) { close(); return false }
+      if (!ndsWfcByteBudgetAllows(session.clientByteBudget, message.length, now, sessionByteLimit)) {
+        trace('session upstream byte budget exceeded')
+        close()
+        return false
+      }
       // 真正在玩的局可以超过两小时；只有客体数据才续期，WS Pong 本身不算活跃游戏。
       if (session.expiresAt < now + SESSION_MS / 2) session.expiresAt = now + SESSION_MS
       // 本地 DNS 表会让客体整局复用旧答案；活跃连接续期时同步续上该目标的会话授权，避免长局中途突然 403。
@@ -648,8 +704,8 @@ export function createNdsWfcService({
       })
       upstream.on('data', (data) => {
         trace('tcp recv', host, port, data.length, gpPort ? gpTraceSummary(data) ?? '' : '')
-        if (ws.readyState !== WebSocket.OPEN) return
-        if (!ndsWfcFrameFits(ws, data)) return close()
+        // TCP 回包不能绕开 UDP 共用的会话级下行预算；否则开多条 NAS / GP 连接仍能叠加流量。
+        if (!admitDownstream(data)) return
         pendingUpstreamFrames++
         try {
           ws.send(data, { binary: true }, (error) => {

@@ -67,7 +67,7 @@ function fileNameFromUrl(url: string): string {
 async function decodeDosBundle(
   stored: Blob,
   fallbackName: string,
-  onChunk?: () => void,
+  onChunk?: (detail?: LoadProgress['detail']) => void,
   signal?: AbortSignal,
   maxDecodedBytes = DEFAULT_DOS_BUNDLE_BLOB_BYTES,
   maxUnpackedBytes = DEFAULT_DOS_BUNDLE_UNPACKED_BYTES,
@@ -77,9 +77,11 @@ async function decodeDosBundle(
   let blob = stored
   let name = fallbackName
   if (isRomPackBytes(magic)) {
-    const unpacked = await unpackRomPackBlob(stored, onChunk, signal, maxDecodedBytes)
+    onChunk?.('rom-pack-unpack-start')
+    const unpacked = await unpackRomPackBlob(stored, () => onChunk?.('rom-pack'), signal, maxDecodedBytes)
     blob = unpacked.blob
     name = unpacked.name
+    onChunk?.('rom-pack-unpack-complete')
   }
 
   if (signal) throwIfAborted(signal)
@@ -115,10 +117,9 @@ export async function prepareRemoteDosBundle(
 
   const decode = async (stored: Blob) => {
     throwIfAborted(signal)
-    // 下载到 100% 后还有 63 个 8MB 块要验签/解密/解压；把真相写在遮罩上，别让 99% 像死机。
-    const report = () => onProgress?.({ phase: 'starting', detail: 'rom-pack' })
-    report()
-    // 每解完一块再报一次：500MB 的包有 63 块，低配机上会超过启动看门狗的 120 秒
+    // 每解完一块再报一次：500MB 的包有 63 块，低配机上会超过启动看门狗的 120 秒。
+    // 只有识别到 8BG 后才报告解包阶段，避免把普通 DOS ZIP 也误记成解包或 ROM 已完成。
+    const report = (detail: LoadProgress['detail'] = 'rom-pack') => onProgress?.({ phase: 'rom', ratio: 1, detail })
     return decodeDosBundle(stored, fallbackName, report, signal, maxBundleBytes, maxUnpackedBytes)
   }
 
@@ -141,7 +142,7 @@ export async function prepareRemoteDosBundle(
         }
         const decoded = await decode(cached)
         throwIfAborted(signal)
-        onProgress?.({ phase: 'rom', loaded: cached.size, total: cached.size, ratio: 1, cached: true })
+        onProgress?.({ phase: 'rom', loaded: cached.size, total: cached.size, ratio: 1, cached: true, romCacheHit: true })
         // 两个标签页并发下载时可能在完整缓存写好后又落了几片，命中时顺手收尾。
         void downloadResumeStore.clear(cacheKey).catch(() => {})
         return { ...decoded, fromCache: true }
@@ -193,6 +194,8 @@ export async function prepareRemoteDosBundle(
   }
 
   throwIfAborted(signal)
+  // 只有 DOS 包解码与 ZIP 结构验证都成功后才标记 ROM 准备完成；下载到 100% 不代表可交给引擎。
+  onProgress?.({ phase: 'rom', loaded: stored.size, total: stored.size, ratio: 1 })
   // 保留 8BG 密文而不是明文：既避免扩大磁盘占用，也不把后台加密在浏览器缓存层绕开。
   // 不 await，写几百 MB 的 IndexedDB 不应该挡住 DOSBox 开机。
   if (cacheKey) void romCachePutBlob(cacheKey, stored, romBlobIntegrityTag(stored)).catch(() => {})

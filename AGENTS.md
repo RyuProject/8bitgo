@@ -1,7 +1,7 @@
 # 8BitGo — 给接手的 AI 助手 / 开发者
 
 > Codex 会自动读取仓库根目录的 `AGENTS.md`，所以工程约定和「踩过的坑」都写在这儿。
-> 最后更新：2026-11-28。**「当前进度」一节有时效性，其余部分是长期有效的约定。**
+> 最后更新：2026-11-29。**「当前进度」一节有时效性，其余部分是长期有效的约定。**
 
 ---
 
@@ -14,7 +14,7 @@
 | 前端 | Vite + React 19 + TypeScript，带 SSR（`vite.config.server.ts` → `dist/server`） |
 | 后端 | `server/`，Express + MySQL，和前端**同源**（一个进程同时提供 `/api` 和静态资源） |
 | 存储 | Cloudflare R2 + Worker（`worker/`），普通公开读取走 `assets.8bitgo.com`，站内明文 ROM 优选 `rom.8bitgo.com`，开放平台授权下载走 `download.8bitgo.com` |
-| 部署 | SSH：`ssh root@38.76.186.225`；发布执行 `cd /var/www/8bitgo && ./deploy/redeploy.sh`，前面挂 Cloudflare（部署形态见 §2.30） |
+| 部署 | SSH：`ssh root@38.76.186.225`；发布执行 `cd /var/www/8bitgo && BRANCH=main ./deploy/redeploy.sh`，前面挂 Cloudflare（部署形态见 §2.30） |
 | 模拟器 | EmulatorJS（主机/掌机/街机）、Ruffle（Flash）、js-dos、jsnes、webretro、FreeJ2ME、Play!（PS2） |
 | 登录 | 邮箱验证码（**Resend** 发信）/ 密码 / Google，JWT 30 天，见 §2.13–2.14 |
 
@@ -972,14 +972,18 @@ DNS 和可用性检查的 UDP socket 一直开着，所以每秒有上千个 ICM
 GP 登录还可能被拒（61020 的候选原因之一）。适配器在 callMain 前按 MAC 从 localStorage 恢复，
 运行中每 5 秒、退出时各抄回一次（`loadNdsWfcSettings` / `saveNdsWfcSettings`）。
 
-中继三条硬规则（2026-10-21 复查后修正）：
+中继硬规则（2026-10-21 复查后修正，2026-11-28 补会话级带宽上限）：
 - 白名单外的 DNS 查询回 `REFUSED`，**不能关 WebSocket**。客体那边的 UDP socket 还活着，关掉之后同一
   socket 后续的 NAS / GameSpy 查询全部无声丢失，表现为 20100。待处理过多、上游未就绪时同理只丢包。
 - 每会话 socket 上限 48：DNS 每次查询一个 socket（slirp 10 秒才回收），且 SOCKFS 没有 shutdown，
   客体发完 FIN 的 HTTPS 连接要等服务器关；24 条在重试时会被顶满成 429。
+- 每条 WebSocket 的 1 MiB/s 仍须叠加每会话、上下行各 4 MiB/s 的总预算；否则把流量拆到多条 socket
+  就能放大单连接限额。TCP 回包和 UDP 回包都必须先经过同一个会话下行预算；只在 UDP 发送器限速会漏掉 NAS / GP TCP。
+  预算用平滑令牌桶，避免整秒切换时瞬间放行双倍流量；`test-nds-wfc-rate-limit.mjs` 与多 socket TCP/UDP 集成回归共同守边界。
 - NATNEG 对端只按可信撮合服务器（本局 DNS 授权过的 IP）发来的 CONNECT 包授权**精确 IP:端口**，
   10 分钟有效（`natnegConnectPeer`）；CONNECT 的端口取自 QR2 心跳看到的公网端口，所以 QR2 / NATNEG /
   对战必须共用同一个中继 UDP 源端口（已按 socketId 分组）。
+- `allowedNatnegIps` 必须是 `allowedIps` 的有界子集：DNS 目标 LRU 淘汰 IP 时同步撤掉 NATNEG 信任；否则长会话遇到轮换 DNS 答案会积累过期地址，还能让旧撮合节点继续签发对端地址。回归覆盖 129 个轮换地址下两张表都保持 128 项。
 ⚠️ **线上 20100 / 52100 的真实时序问题（2026-10-22 生产实测）。** DS 的解析器约每 2 秒换一个新 UDP
 socket 重查，TCP connect 也只等约 2 秒；而浏览器每个 SOCKFS socket 都是一条新 WSS，经 Cloudflare 握手
 1.5～3 秒、约四分之一直接失败，生产机到 Kaeru 的 UDP DNS 又从不回（只能走 TCP，3～9 秒）。结果是 DNS
@@ -1821,10 +1825,13 @@ cd .. && npm run test:flash-online-save
 
 自测：`cd server && npm run test:netplay:all`。这一项不改数据库结构，不需要迁移。
 
+**房主离页存档必须越过在途上传，并拒绝乱序旧快照。** 定时上传尚未完成时，`pagehide` 的最终快照不能排在它后面等回包；普通请求会随页面卸载取消。最终快照要同步启动 `keepalive` 请求。它可能和普通 POST 并行，所以每次上传带递增 `x-netplay-state-revision`，服务端按房主令牌摘要校验，只接受更高版本，并在 gzip 异步校验后重查房间、房主身份和版本，防止旧请求晚到覆盖新档。迁移复制版本元数据；新房主令牌开启独立序号空间。旧客户端未带版本时仅在当前令牌尚未写过版本化存档前兼容。回归：`npm run test:netplay-request-lifecycle`、`cd server && npm run test:netplay-state-revision && npm run test:netplay:hardening`。
+
 **联机 / 直播资源上限必须安全解析（2026-11-28）。** 房间数、每 IP 配额、存档内存预算和开播限流不能直接用
 `Number(process.env.X || 默认值)`：拼错环境变量会得到 `NaN`，而 `数量 >= NaN` 永远为 false，等于静默移除防护。
 普通数值用 `server/src/resource-limits.js` 的 `envNumber`；明确允许 `0` 关闭的配额用 `envNumberOrZero`，只有字面值 `0`
 才能关闭，负数 / 非数字回到安全默认。改这些参数时保留测试里有意使用的 `0`，并确认坏配置不会把限制变成无限。
+ICE / TURN 凭证接口是匿名可调用且可能产生按量费用的入口：四项 IP / 全站限流必须用 `envNumberOrZero` 并保留合理硬上限；这里的显式 `0` 表示拒绝该类凭证请求。TURN 凭证 TTL 和上游请求超时用有界 `envNumber`，无效配置回默认值。
 
 **联机人数默认自动推断（2026-11-13）。** `games.netplay_mode` 记意图：`auto`（默认）/ `on` / `off`；
 `players` / `multiplayer` 两列是**生效值**，每次写游戏后由 `server/src/netplay-auto.js` 的
@@ -1869,6 +1876,10 @@ auto 下街机按 ROM 短名（或 RomData 的 `DrvName`）查 `shared/arcade-pl
   的 `buttons: 4`），可详情页 / 开局前按键图只有 slug，以前一律画六键（铁拳页写「按键 5 = Q、按键 6 = E」，
   按了没反应）。`effectiveArcadeButtons` 现在按 slug 认铁拳 / 灵魂之刃 / 灵魂能力（`NAMCO_FOUR_BUTTON_SLUG`），
   后台显式配置仍优先。回归：`npm run test:arcade-performance`。
+
+### 2.22.2 jsnes 信令连接必须由服务端探测半开状态
+
+jsnes 的页面应用层 ping 会随标签页冻结而停止，不能用它判断手机切网后的 WebSocket 是否仍活着。`server/src/jsnes-netplay.js` 每 30 秒发 WebSocket 协议 ping；下一轮仍未收到 pong 就终止连接，让统一的 close 清理释放房间、每 IP 配额和全站连接名额。协议 ping 也给代理连接提供双向活动，避免空闲信令通道先被边缘超时关闭。HTTP server 或 WebSocketServer 关闭时都要清理定时器。回归：`cd server && npm run test:jsnes-netplay`。
 
 ### 2.23 成人游戏直播的年龄门必须守在服务端
 
@@ -2141,6 +2152,7 @@ DOSBox-X 配置，都显式写 `[ipx] ipx=true`；DOSBox / DOSBox-X 默认关闭
 离开房间 / 退出游戏后释放。逐游戏高级配置可显式写 `[ipx] ipx=false`；自带 `.jsdos/dosbox.conf` 的预制包继续保留包内配置，
 避免为改一个小配置而复制大型 ROM 包。`server/src/ipx.js` 还必须限制发往每个接收端的 `bufferedAmount`：连接数和单帧大小有限，
 并不代表 `ws.send()` 的 TCP 待写队列有界；慢客户端超过 512 KiB 时只关闭该接收端，不能让广播把服务进程内存拖成无界增长。
+30 秒 WebSocket ping 与下一轮 pong 检查也要保留：手机睡眠 / 切网留下的半开连接须在约 60 秒内释放，避免占满每 IP 与全站名额。
 
 **所有 WebSocket 广播都要按“现有待发送字节 + 下一帧字节”检查背压**：仅检查 `bufferedAmount` 会让最后一帧越过上限；超限时只关闭或丢弃慢接收端的消息，不能阻塞其它玩家。Socket.IO 房间广播也要在清洗协议字段后限制单条 JSON 大小，避免一个 128 KiB 扩展字段被放大到整间房；正常按键同步和聊天必须有针对性回归。
 
@@ -2943,8 +2955,8 @@ Worker 路由 `rom.8bitgo.com/*`），目前站内代码还没有引用它。两
 连每个 IP 以我们的 Host 取 64KB 探针并核对 ETag；连续 3 次不健康才从 BestCF 列表 + 内置保底里换一个健康的，
 健康时不因源站测速而换（源站在香港，代表不了大陆）。别手改这两条记录的目标后忘了它会被换掉；
 要固定某个目标就停掉 timer。回归：`npm run test:cname-optimizer`。
-**2026-11-22 起体检也看大陆玩家的真实回报**：浏览器线路记分板对这两个域名的成败经 `romRouteReport.ts` 每分钟（或离页）
-sendBeacon 到 `POST /api/route-health`，`server/src/route-report.js` 只收大陆访客、按 IP 的 HMAC 一人一票、只在内存留 30 分钟；
+**2026-11-22 起体检也看大陆玩家的真实回报**：浏览器线路记分板对这两个域名的成败，以及大陆镜像 `cn-assets.8bitgo.com` 的对照数据，经 `romRouteReport.ts` 每分钟（或离页）
+sendBeacon 到 `POST /api/route-health`；`cn-assets` 不参与 DNS 决策。上报按域名聚合成败次数和达到阈值的正文总字节 / 总耗时，不含 ROM 地址、游戏名或账号。`server/src/route-report.js` 只收大陆访客、按 IP 的 HMAC 一人一票、只在内存留 30 分钟；
 优选任务从本机读 `GET /api/internal/route-health`（带任何反代头一律 404）。≥5 个访客且 ≥60% 只失败就判不健康（源站看不到的
 「香港通、大陆不通」），玩家都连得上则不因源站连通性抖动换线；因回报换掉的目标 6 小时不选回来。隐私政策「下载线路回报」一节写明了，
 改上报内容要同步三种语言（`test:legal` 的 `route-reports`）。回归：`cd server && npm run test:route-report && cd .. && npm run test:rom-route-health`。
@@ -3497,7 +3509,7 @@ ROM 存储和其它站级入口全部是管理员权限。后台列表统一带 
 
 - **本机 SSH 登录生产机**：使用 `ssh root@38.76.186.225`（22 端口）。省略 `root@` 会套用本机用户名，
   生产机不会接受该账号的密钥。2026-11-28 复核 root 登录成功，远端主机名为 `ecskbvbd`；不要把私钥、密码或 token 写进仓库。
-- **人工发布入口**：登录后执行 `cd /var/www/8bitgo && ./deploy/redeploy.sh`。该脚本负责备份、拉取当前分支、构建、健康检查和失败回滚；
+- **人工发布入口**：登录后执行 `cd /var/www/8bitgo && BRANCH=main ./deploy/redeploy.sh`。该脚本负责备份、拉取指定分支、构建、健康检查和失败回滚；生产常规发布显式使用 `BRANCH=main`，避免其他发布会话把服务器切到临时分支后误发布临时分支。确需发布其他分支时，再明确设置相应 `BRANCH`。
   不要用简化的 `git pull && npm install && npm run build && systemctl restart 8bitgo` 替代它。
 
 - **进程守护是 systemd `8bitgo.service`，不是 pm2**（§1 那行 pm2 是历史遗留，已改）。
@@ -3515,6 +3527,7 @@ ROM 存储和其它站级入口全部是管理员权限。后台列表统一带 
   `/api/netplay/events` 两个精确路径设成 Bypass，并排在 Cache Everything **之后**（冲突设置最后
   一条匹配规则生效）；`audit-migration.mjs` 会把
   `cf-cache-status: HIT/MISS/EXPIRED/...` 判为部署失败。
+- `sseWrite()` 必须按 `writableLength + 下一帧 UTF-8 字节数` 检查积压，不能只在写前看旧队列；房间列表可能是一个大事件，慢客户端会在首帧就越过内存上限。回归：`cd server && npm run test:sse-guard`。
 - **来源闸门在 nginx，不在 ufw（2026-10-27 起）**：大陆入口 cn.8bitgo.com 走 EdgeOne，而 EdgeOne
   不再公布回源 IP 段，ufw 只好对 80/443 全开。`/etc/nginx/conf.d/edge-gate.conf`（模板
   `deploy/nginx/edge-gate.conf`）只放行 Cloudflare IP 段、带正确 `X-8bitgo-Edge` 回源密钥的 EdgeOne
@@ -4162,7 +4175,7 @@ EdgeOne 只能用境外（香港）节点。主站、ROM、Pages 子域都不受
     `cn-edge.js` 的窄白名单按路径模式覆盖，但仍只允许 `Play.wasm`。Dolphin 仍未接入：它的 iframe 消息校验要求同源，
     核心 JS / Worker 又按相对路径互相加载；不能只加白名单或把 iframe 整体改到 EdgeOne。
   - 回归：`cd server && npm run test:cn-edge`。
-- **ROM 线路：所有平台开局前选一次 assets / cn-assets**（2026-11-07，`romRoute.ts` 的 `chooseRomHost`）：
+- **ROM 线路：所有平台开局前按同一对象的首选域 / cn-assets 选一次**（2026-11-07，`romRoute.ts` 的 `chooseRomHost`）：
   两边取同一个 64KB 固定探针 `roms/_route-probe/v1.bin?v=1`（R2 上的随机字节，两边边缘都长缓存），
   不再拿 ROM 自己的前 128KB 测——冷门 ROM 在 EdgeOne 上第一次必然 MISS，测到的是回源，会系统性偏向主域。
   大陆访客（`coverCdnHint() === 'cn'`）**不跑小探针、默认走镜像**，其他人默认主域、镜像要快 15% 才赢；两边都测不出或
@@ -4171,8 +4184,9 @@ EdgeOne 只能用境外（香港）节点。主站、ROM、Pages 子域都不受
   往大陆的吞吐，和下面运行时线路是同一个坑。首段 256KiB 低于 3Mbps 时会测另一域同 ROM 的 64KiB；
   只有备用实测速率至少快 15%（ROM ≥512KiB，且非 2G / 省流量），或下载重试用尽时，`alternateUrl` 才整局换域。
   诊断包记录所选线路、首段吞吐、备用线路速度和切换原因。
-  仅 ROM ≥512KiB 且非 2G / 省流量时比较线路；实际下载证明的线路短时覆盖探针结论 5 分钟，其余探针结论仍按域名对存 30 分钟
-  （内存 + localStorage `8bitgo.rom-host.v1`）。
+  明文 ROM 以 `rom.8bitgo.com` 为首选域，`.8bg` 以 `download.8bitgo.com` 为首选域；两者各自与 `cn-assets` 选路，不能拿一组域名的测速结论替代另一组。
+  仅 ROM ≥512KiB 且非 2G / 省流量时比较线路；实际下载证明的线路短时覆盖对应域名对的探针结论 5 分钟，其余探针结论仍按域名对存 30 分钟
+  （内存按 LRU、localStorage `8bitgo.rom-host.v1` 各最多 32 对；兼容旧版单对格式）。镜像成功可同时更新明文与密文的镜像结论。
   探针上限 8 秒（详情页刚打开时要和封面 / 脚本抢连接，实测 2.5 秒会两边一起超时），但开局只在 HEAD 之后
   再等 `ROM_HOST_WAIT_MS`（1.5 秒），没结论先用默认，测速在后台跑完并缓存给下一局。
   ROM 本体仍走 8MB 对齐 Range（带 romv 的都是），实测 EdgeOne 免费版按片缓存 98MB 的大包，不会因整包大被拒。
@@ -4181,6 +4195,7 @@ EdgeOne 只能用境外（香港）节点。主站、ROM、Pages 子域都不受
   `platformBios.ts` 的地址和播放器收到的 `dosSystemUrl` 经 `routeRomAssetUrl` 换到已测线路（没测完时大陆默认镜像）。
   - ⚠️ 凡是拿 URL 当身份的地方都要先 `canonicalRomUrl()` 换回主域写法：`romCacheKey`（ROM / 系统盘的 IndexedDB 缓存，
     否则换一次线路整份重下）、`sockdriveVersionedSaveKey`（否则存档键变了）。
+  - ROM 缓存库 `8bitgo-roms` 遇到 `blocked` / 打开超时要快速降级成网络未命中；打开请求可能随后才 `success`，迟到连接必须关闭，失败结果不能永久缓存，下次读取允许重试。正常连接还要在 `versionchange` 时关闭并清空模块级连接缓存，避免跨标签页升级被老页卡住。`npm run test:romcache` 守住这些行为。
   - ⚠️ Sockdrive 存档包里**写着盘的 URL**（js-dos `traverseSockdriveChanges`：`[u32 LE 长度][URL][u32 LE 长度][扇区差异]` 重复），
     开机只认完全相同的地址。读档时 `retargetSockdriveChanges` 把同一块盘的另一种写法改成当前地址；漏了就是换线路后存档静默消失。
   - Sockdrive 每块盘在每个浏览器里**钉死一条线路**（`pinnedSockdriveUrl`，localStorage `8bitgo.sockdrive-host.v1`，30 天）：
@@ -4221,6 +4236,7 @@ EmulatorJS 引擎日志与加载阶段文字（`diagLog`）、下载器的重试
 - **回填必须带故障发生时间**（2026-11-21）：第一次回填没传，1150 条旧现场的 `created_at` 全写成了回填那一刻，后台「最近出现」挤在同一分钟，
   聚集报警 / AI 分诊的时间窗和 30 天清理也跟着错。`recordStartupDiagnostics(..., { occurredAt })` 在真插入后把 `created_at` 改成漏斗事件时间
   （只接受过去 30 天内）；回填脚本传 `row.createdAt`。已有错位数据用 `game_startup_events` 按 (visit_id, attempt_id, event) 对回。
+- **ROM 阶段耗时不能当作纯网络耗时**：`rom_load_start` 到 `rom_load_complete` 包含缓存、完整性验证、准备与 8BG 解包。8BG 的开始 / 成功完成另记 `rom_unpack_start` / `rom_unpack_complete`，失败或离页没有完成事件时不得进入解包均值；解包细分只从 `LoadProgress.detail` 的专用标记映射，分块进度不得提前结束 ROM 阶段。街机 ROM 与 CHD 合并进度也必须把 `rom-pack*` 帧当作活跃状态，不推进字节计数。前后端事件白名单、聚合 SQL、后台字段和批量请求白名单必须同步更新；`npm run test:startup-metrics` 与 `npm run test:mame-arcade-media` 守住阶段配对和进度语义。
 - **2026-11-21 逐组复查的结论与修补**（详见提交说明）：
   - 120 秒看门狗只**上报**超时、不拆局（《经典食人花》在超时后 35 秒出画面）。慢但仍在推进的阶段必须报 `onStartupActivity`：js-dos 被压住的系统盘 / ROM 进度、
     Windows 客体建盘与开机（`startAdapterOwnedTimeout`，前台每 15 秒心跳，真卡死仍按适配器自己的阶段超时报错）、Ruffle 核心预热的字节进度、PPSSPP mount 期间。

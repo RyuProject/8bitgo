@@ -322,14 +322,52 @@ export const downloadResumeStore: DownloadResumeStore = {
     const db = await openDb()
     if (!db) return null
 
-    let session: SessionRecord | null = null
+    let loaded: { session: SessionRecord | null; records: PartRecord[] | null } | null = null
     try {
-      session = await requestResult(
-        db.transaction(STORE_SESSIONS, 'readonly').objectStore(STORE_SESSIONS).get(key),
-      )
+      /*
+       * 会话与分片原先分两次开只读事务，ROM 首个 Range 必须等这两次顺序往返结束。
+       * 在会话请求的成功回调里接着排分片请求，可共用一个事务，同时保持“没有有效会话就不扫分片索引”。
+       */
+      loaded = await new Promise((resolve) => {
+        let transaction: IDBTransaction
+        try {
+          transaction = db.transaction([STORE_SESSIONS, STORE_PARTS], 'readonly')
+        } catch {
+          resolve(null)
+          return
+        }
+        const sessionRequest = transaction.objectStore(STORE_SESSIONS).get(key)
+        sessionRequest.onsuccess = () => {
+          const session = (sessionRequest.result ?? null) as SessionRecord | null
+          if (!session) {
+            resolve({ session: null, records: null })
+            return
+          }
+          if (
+            session.chunkBytes !== chunkBytes
+            || !Number.isSafeInteger(session.total)
+            || session.total <= 0
+            || Date.now() - session.updatedAt > MAX_AGE_MS
+          ) {
+            resolve({ session, records: null })
+            return
+          }
+          const recordsRequest = transaction.objectStore(STORE_PARTS).index(PART_KEY).getAll(key)
+          recordsRequest.onsuccess = () => resolve({
+            session,
+            records: (recordsRequest.result ?? []) as PartRecord[],
+          })
+          recordsRequest.onerror = () => resolve(null)
+        }
+        sessionRequest.onerror = () => resolve(null)
+        transaction.onabort = () => resolve(null)
+        transaction.onerror = () => resolve(null)
+      })
     } catch {
       return null
     }
+    if (!loaded) return null
+    const { session } = loaded
     if (!session) return null
     if (
       session.chunkBytes !== chunkBytes
@@ -341,14 +379,7 @@ export const downloadResumeStore: DownloadResumeStore = {
       return null
     }
 
-    let records: PartRecord[] | null = null
-    try {
-      records = await requestResult(
-        db.transaction(STORE_PARTS, 'readonly').objectStore(STORE_PARTS).index(PART_KEY).getAll(key),
-      )
-    } catch {
-      return null
-    }
+    const records = loaded.records
     if (!records?.length) {
       await clearStored(db, key)
       return null

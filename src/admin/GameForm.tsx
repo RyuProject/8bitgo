@@ -71,6 +71,7 @@ import { biosSetUrlSync, platformBiosUrlSync, fetchPlatformBios, loadedPlatformB
 import { biosNameOfUrl } from '@/emulator/biosPlan'
 import { uploadSwfBundle, type BundleUploadProgress } from './swfUpload'
 import { compressCoverToWebp } from '@/lib/imageResize'
+import { optimizeCardVideo } from '@/lib/videoTranscode'
 import { canReuseRomObjectKey, confirmUpload, confirmConvertedUpload, confirmDiscImage, cleanupSuperseded, deleteRomObjects, human, isDeletableKey } from './uploadGuards'
 import { psxIsoValidationProblem } from './psxIso'
 import { pspIsoValidationProblem } from './pspIso'
@@ -2125,7 +2126,7 @@ export function GameForm({
       <MediaField
         kind="videos"
         label="卡片视频"
-        hint="4:3 横版最佳；有视频时卡片悬停自动播放（静音循环），优先级高于封面图。建议同时设封面图作为封面帧"
+        hint="上传时会在本机优化：通常压到长边≤640px / 24fps并去掉音轨；更小的转码版优先上传，避免增大时保留 MP4/WebM 原片。卡片悬停后才加载预览，建议同时设静态封面"
         value={form.video ?? ''}
         slug={slugify(form.slug || form.title)}
         onChange={(v) => set('video', v)}
@@ -5552,6 +5553,7 @@ function MediaField({
 }) {
   const inputRef = useRef<HTMLInputElement>(null)
   const [progress, setProgress] = useState<number | null>(null)
+  const [phase, setPhase] = useState<'transcode' | 'upload' | null>(null)
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
   const cfg = getRomConfig()
   const canUpload = allowStorage && Boolean(cfg.api && cfg.token)
@@ -5566,17 +5568,29 @@ function MediaField({
     return key.replace(/\.(png|jpe?g|gif|webp|bmp|avif)$/i, '') + ext
   }
 
+  function withVideoExt(key: string, ext: string): string {
+    return key.replace(/\.(mp4|m4v|mov|webm|mkv|avi|ogv|ogg)$/i, '') + ext
+  }
+
   const onFile = async (file: File | undefined) => {
     if (!file) return
     setMsg(null)
     try {
       const oldKey = value.trim()
       const isCover = kind === 'covers'
-      // 封面图先压成 300×300（按短边居中裁切，不拉伸）再传，见 imageResize.ts；视频原样走 R2。
+      let optimizedVideo: Awaited<ReturnType<typeof optimizeCardVideo>> | null = null
+      // 封面先压成 300×300；卡片视频在本机转成长边不超过 640px / 24fps 的无声低码率版本再上传。
       const compressed = isCover
         ? await trackUploadActivity('本机压缩封面图片', () => compressCoverToWebp(file))
         : null
-      const targetFile: Blob = compressed ? compressed.blob : file
+      if (!isCover) {
+        setPhase('transcode')
+        setProgress(0)
+        optimizedVideo = await trackUploadActivity('本机优化卡片视频', () =>
+          optimizeCardVideo(file, setProgress),
+        )
+      }
+      const targetFile: Blob = compressed?.blob ?? optimizedVideo?.blob ?? file
       /**
        * 同 RomField：复用已绑定的 key，避免 covers/slug.jpg 与 covers/slug.png 并存。
        *
@@ -5586,28 +5600,42 @@ function MediaField({
        */
       const baseKey =
         oldKey && !/^https?:/i.test(oldKey) ? oldKey : defaultMediaKey(kind, slug, file.name)
-      const key = compressed ? withImageExt(baseKey, compressed.ext) : baseKey
+      const key = compressed
+        ? withImageExt(baseKey, compressed.ext)
+        : optimizedVideo
+          ? withVideoExt(baseKey, optimizedVideo.extension)
+          : baseKey
       if (!(await confirmUpload(key, targetFile))) return
+      setPhase('upload')
       setProgress(0)
       await trackUploadActivity(`${isCover ? '封面' : '视频'}上传与绑定：${file.name}`, async () => {
         const result = await uploadRom(targetFile, key, setProgress)
         // R2 只存 300px 主图；96/160/240/480 响应档在公开图片域按需生成，避免额外对象占空间。
         onChange(result.key)
         const removed = await cleanupSuperseded(oldKey, result.key, allBoundKeys)
-        const note = !compressed
-          ? ''
-          : compressed.fellBackToJpeg
+        const note = compressed
+          ? compressed.fellBackToJpeg
             ? '（已压成 300×300，但这个浏览器不支持 WebP 编码，存的是 JPEG）'
             : `（已从 ${compressed.sourceWidth}×${compressed.sourceHeight} 压成 300×300 WebP）`
+          : optimizedVideo
+            ? optimizedVideo.transcoded
+              ? `（已转码为 ${optimizedVideo.width}×${optimizedVideo.height} / 24fps：${human(optimizedVideo.originalSize)} → ${human(optimizedVideo.outputSize)}，无声预览）`
+              : optimizedVideo.keptOriginalBecause === 'already-suitable'
+                ? `（尺寸与码率已适合卡片，保留原文件：${human(optimizedVideo.outputSize)}）`
+                : optimizedVideo.keptOriginalBecause === 'transcode-invalid'
+                  ? `（浏览器转码校验未通过，保留可播放原视频：${human(optimizedVideo.outputSize)}）`
+                  : `（转码版未减小体积，保留原文件：${human(optimizedVideo.outputSize)}）`
+            : ''
         setMsg({
           ok: true,
-          text: `已上传：${result.key}（${human(result.size)}）${note}${removed ? `；旧文件 ${removed} 已删除` : ''}`,
+          text: `已上传：${result.key}（${human(result.size)}）${note}${optimizedVideo && !optimizedVideo.cacheable ? '；文件超过 32 MiB，不进入视频边缘缓存，弱网下建议缩短预览' : ''}${removed ? `；旧文件 ${removed} 已删除` : ''}`,
         })
       })
     } catch (err) {
       setMsg({ ok: false, text: err instanceof Error ? err.message : '上传失败' })
     } finally {
       setProgress(null)
+      setPhase(null)
       if (inputRef.current) inputRef.current.value = ''
     }
   }
@@ -5642,7 +5670,7 @@ function MediaField({
           onClick={() => inputRef.current?.click()}
           title={canUpload ? '选择文件并上传到 R2' : '需要先配置 Worker'}
         >
-          {progress === null ? '☁️ 上传' : `上传中 ${progress}%`}
+          {progress === null ? '☁️ 上传' : `${phase === 'transcode' ? '转码中' : '上传中'} ${progress}%`}
         </button>
         {value && progress === null && (
           <button

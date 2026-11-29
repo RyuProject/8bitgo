@@ -402,7 +402,11 @@ function objectHeaders(object, servedKey, cors, policy, guessType, disposition =
     headers.set('X-8BitGo-Integrity-Required', 'sha256-v1')
   }
   // policy 为空时保留对象自己的 Cache-Control（html5 主机名复刻 R2 自定义域就靠这个）。
-  if (policy) headers.set('Cache-Control', policy)
+  if (policy) {
+    headers.set('Cache-Control', policy)
+    const cloudflarePolicy = cloudflareCacheControl(policy)
+    if (cloudflarePolicy) headers.set('Cloudflare-CDN-Cache-Control', cloudflarePolicy)
+  }
   headers.set('X-Content-Type-Options', 'nosniff')
   // 这些对象本来就是公开读取且 CORS=*；显式允许跨源嵌入后，启用 COEP 的 PSP 详情页
   // 仍能显示 image.8bitgo.com 的封面/视频，而不会被 require-corp 当场拦掉。
@@ -414,6 +418,22 @@ function objectHeaders(object, servedKey, cors, policy, guessType, disposition =
     headers.set('Content-Disposition', `inline; filename="${filename}"; filename*=UTF-8''${filename}`)
   }
   return headers
+}
+
+/**
+ * Cloudflare 把 Cache-Control 里的 s-maxage 解释成 proxy-revalidate；它会压过同头里的 SWR。
+ * 专用头只给 CF 调边缘 TTL，浏览器和大陆 EdgeOne 仍读取原始 Cache-Control。
+ */
+function cloudflareCacheControl(policy) {
+  const directives = String(policy || '').split(',').map((part) => part.trim().toLowerCase())
+  if (!directives.includes('public') || directives.some((part) => /^(?:private|no-store|no-cache|must-revalidate|proxy-revalidate)(?:=|$)/.test(part))) {
+    return null
+  }
+  const sharedAge = directives.find((part) => /^s-maxage=\d+$/.test(part))
+  if (!sharedAge) return null
+  const edgePolicy = `max-age=${sharedAge.slice('s-maxage='.length)}`
+  const stale = directives.find((part) => /^stale-while-revalidate=\d+$/.test(part))
+  return stale ? `${edgePolicy}, ${stale}` : edgePolicy
 }
 
 /**
@@ -770,14 +790,11 @@ const PART_NUMBER_HEADER = 'X-8BG-Part-Number'
 /*
  * 缓存策略分两档，判据是**请求 URL 有没有版本戳** —— 这两类素材在本站的行为完全不同：
  *
- *   带 `?romv=<etag>` / `?v=<…>`：内容寻址。站点拼播放地址时会把对象 ETag 拼进去
- *     （src/services/roms.ts 的 probeRomUrl → src/emulator/romCache.ts 的 romCacheKey），
- *     覆盖 R2 上同一个 key 之后 etag 变、URL 跟着变 —— 所以长缓存是**安全**的。
+ *   带 `?romv=<etag>` / `?v=<…>`：版本化地址。ROM 用对象 ETag；游戏封面目前用游戏行的更新时间生成版本，
+ *     换封面后 URL 跟着变，所以长缓存不会让页面继续请求旧图；代价是只改标题等资料也会产生新缓存键。
  *
- *   不带版本戳：可变 key。封面 / 视频 / logo 走的就是这条路（romUrlForKey 只拼
- *     `covers/xxx.webp`），而且后台替换封面时**故意复用同一个 key**（GameForm 里
- *     baseKey 的注释）。这种 URL 给长 max-age 的后果是「管理员换了封面，
- *     玩家半个月看到的还是旧图」，所以只能短缓存 + 重验证。
+ *   不带版本戳：可变 key。尚未带更新时间的封面、视频和 logo 走的就是这条路。
+ *     这种 URL 给长 max-age 的后果是「管理员换了素材，玩家仍看到旧图」，所以只能短缓存 + 重验证。
  *
  * 为什么不是 max-age=0：首页一屏十几张封面（有的还是自动播的视频），每次导航都重验证
  * 会把这些小图拖成一串串行往返，正好抵消掉封面预加载那套优化。300s/600s 这个窗口
@@ -899,9 +916,9 @@ function cacheValue(env, name, fallback) {
  * `romv` / `v` 是对象 ETag 或内容哈希，内容变了 URL 必然变化，所以可以安全长缓存。
  * CORS 不是 `*` 时也先跳过，避免把某个被允许 Origin 的反射响应给另一个 Origin。
  *
- * 唯一例外是 `covers/` 下的图片。它们没有版本戳，但响应本来就声明了
- * `s-maxage=600`，文件头注释也承诺「换封面 10 分钟内生效」；Cache API 按这条 s-maxage
- * 过期，不会比承诺活得更久。不放进来的代价是线上每张封面每次都回 APAC 的 R2
+ * `covers/` 下的图片也进 Worker Cache API：带 `?v=` 的由 cachePolicy 给 30 天边缘 TTL，
+ * 没版本戳的旧地址按 s-maxage=600 过期。页面切到新封面时会请求新版本 URL；旧客户端仍最多
+ * 读到 10 分钟旧图。不放进来的代价是线上每张封面每次都回 APAC 的 R2
  * （2026-10-25 单日 1.4 万次，image.8bitgo.com 全部 `CF-Cache-Status: none`），
  * 中国大陆访客还要先绕到 LAX，再跨一次太平洋。视频虽然也在可变 key 上，但它走 Range，
  * 本来就进不了这条整份 200 的缓存路径。
@@ -938,7 +955,8 @@ function responseMatchesRomv(response, url) {
   const etag = String(response.headers.get('ETag') || '').replace(/^W\//, '').replaceAll('"', '').trim()
   return Boolean(romvVersion(url)) && etag === romv
 }
-const PREVIEW_VIDEO_PATH = /^\/videos\/[^/]+\.(?:mp4|webm)$/i
+// 管理端允许把素材放进子目录；所有封面视频都必须走同一套 Range 流与缓存预算。
+const PREVIEW_VIDEO_PATH = /^\/videos\/.+\.(?:mp4|webm)$/i
 const PREVIEW_VIDEO_CACHE_MAX_BYTES = 32 * 1024 * 1024
 const previewVideoFills = new Set()
 export function edgeCacheEligible(request, url, cors) {
@@ -1055,7 +1073,8 @@ function previewVideoRangeKey(request, url, cors) {
 function cacheablePreviewVideo(response) {
   if (response.status !== 200 || !response.body || response.headers.get('Content-Encoding') || response.headers.has('Content-Range')) return false
   const length = Number(response.headers.get('Content-Length'))
-  return Number.isSafeInteger(length) && length > 0 && length <= PREVIEW_VIDEO_CACHE_MAX_BYTES
+  const etag = response.headers.get('ETag')
+  return Number.isSafeInteger(length) && length > 0 && length <= PREVIEW_VIDEO_CACHE_MAX_BYTES && /^"[^"\r\n]+"$/.test(etag || '')
 }
 
 /**
@@ -1065,8 +1084,13 @@ function cacheablePreviewVideo(response) {
  * Worker 内存，首页一屏几个预览视频同时播放就可能撞上 128MB 的隔离内存上限，
  * 把同一隔离里的其它请求一起带崩。现在边读边丢弃前缀、只转发需要的那段，内存只占一个块。
  */
-async function slicedPreviewVideo(hit, rangeHeader) {
-  if (!cacheablePreviewVideo(hit)) { await hit.body?.cancel().catch(() => {}); return null }
+async function slicedPreviewVideo(hit, rangeHeader, rangeRecovery) {
+  if (!cacheablePreviewVideo(hit)) {
+    // Cache API 命中可能是 tee 的一支；await cancel 会等另一支（缓存副本）结束，令请求永久挂住。
+    // 缺少强 ETag 时无法安全续取短读区间，直接回 R2，避免把不同代视频拼在一起。
+    hit.body?.cancel().catch(() => {})
+    return null
+  }
   const size = Number(hit.headers.get('Content-Length'))
   const range = parseRange(rangeHeader, size)
   const headers = new Headers(hit.headers)
@@ -1081,26 +1105,45 @@ async function slicedPreviewVideo(hit, rangeHeader) {
   const end = range.offset + range.length - 1
   headers.set('Content-Range', `bytes ${range.offset}-${end}/${size}`)
   headers.set('Content-Length', String(range.length))
-  return edgeCacheHeader(new Response(knownLength(sliceStream(hit.body, range.offset, range.length), range.length), r2BodyResponseInit(headers, 206)), 'HIT')
+  return edgeCacheHeader(new Response(knownLength(sliceStream(hit.body, range.offset, range.length, rangeRecovery), range.length), r2BodyResponseInit(headers, 206)), 'HIT')
 }
 
-/** 从流里跳过 offset 字节、只放出 length 字节，其余直接取消读取 */
-export function sliceStream(body, offset, length) {
-  const reader = body.getReader()
+/** 从流里跳过 offset 字节、只放出 length 字节；边缘副本短读时续读同一 ETag 的 R2 区间。 */
+export function sliceStream(body, offset, length, rangeRecovery) {
+  let reader = body.getReader()
   let skipped = 0
   let sent = 0
+  let readingRecoveredRange = false
+  let recoveryUsed = false
   const finish = (controller) => {
     controller.close()
     reader.cancel().catch(() => {})
+  }
+  const recover = async () => {
+    if (recoveryUsed || typeof rangeRecovery !== 'function') throw new Error('cached preview video range is incomplete')
+    recoveryUsed = true
+    await reader.cancel().catch(() => {})
+    const remainder = await rangeRecovery(offset + sent, length - sent)
+    reader = remainder.getReader()
+    readingRecoveredRange = true
   }
   return new ReadableStream({
     async pull(controller) {
       while (true) {
         if (sent >= length) return finish(controller)
-        const { done, value } = await reader.read()
-        if (done) return controller.error(new Error('cached preview video is shorter than declared'))
+        let part
+        try { part = await reader.read() }
+        catch (error) {
+          if (!recoveryUsed && rangeRecovery) { await recover(); continue }
+          return controller.error(error)
+        }
+        const { done, value } = part
+        if (done) {
+          if (!recoveryUsed && rangeRecovery) { await recover(); continue }
+          return controller.error(new Error('cached preview video is shorter than declared'))
+        }
         let chunk = value
-        if (skipped < offset) {
+        if (!readingRecoveredRange && skipped < offset) {
           const need = offset - skipped
           if (chunk.byteLength <= need) { skipped += chunk.byteLength; continue }
           chunk = chunk.subarray(need)
@@ -1126,13 +1169,19 @@ function knownLength(stream, length) {
 }
 
 /** 后台把整份预览视频写进边缘缓存；同一隔离环境里同一地址只填一次 */
-function fillPreviewVideo(edgeCache, key, env, cors, context) {
+function fillPreviewVideo(edgeCache, key, env, cors, context, expectedSize, expectedEtag) {
+  // Range 响应已经告诉我们对象总长；大视频直接走流式 R2 Range，不能为判断缓存资格再拉整份文件。
+  if (!Number.isSafeInteger(expectedSize) || expectedSize <= 0 || expectedSize > PREVIEW_VIDEO_CACHE_MAX_BYTES) return
   if (previewVideoFills.has(key.url)) return
   previewVideoFills.add(key.url)
   context.waitUntil((async () => {
     try {
-      const full = await handle(key, env, new URL(key.url), cors)
-      if (cacheablePreviewVideo(full)) await edgeCache.put(key, full)
+      // If-Match 把 Range 响应和整段回填锁到同一对象版本；并发替换时在读正文前返回 412。
+      const fillRequest = new Request(key.url, { method: 'GET', ...(expectedEtag ? { headers: { 'If-Match': expectedEtag } } : {}) })
+      const full = await handle(fillRequest, env, new URL(key.url), cors)
+      const sameObject = Number(full.headers.get('Content-Length')) === expectedSize &&
+        (!expectedEtag || full.headers.get('ETag') === expectedEtag)
+      if (cacheablePreviewVideo(full) && sameObject) await edgeCache.put(key, full)
       else await full.body?.cancel().catch(() => {})
     } catch (error) {
       console.warn('[video-cache] fill failed', error instanceof Error ? error.message : String(error))
@@ -1195,6 +1244,9 @@ const MIME = {
 }
 function guessType(key) { return MIME[key.split('.').pop()?.toLowerCase()] || 'application/octet-stream' }
 function maxUploadBytes(env) { return positiveInt(env.MAX_UPLOAD_MB, 512, 5 * 1024 * 1024) * 1024 * 1024 }
+// 分片上传有独立总量上限：单次 PUT 的限制不能误伤断点续传的大型游戏包。
+// 8 MiB × R2 的 10,000 片上限是当前前端可实际上传的最大文件尺寸。
+function maxMultipartUploadBytes(env) { return positiveInt(env.MAX_MULTIPART_UPLOAD_MB, 80 * 1024, 5 * 1024 * 1024) * 1024 * 1024 }
 function isCoverKey(key) { return key.startsWith('covers/') }
 function bucketForWrite(env, key) { return isCoverKey(key) && env.COVERS ? env.COVERS : env.ROMS }
 function allBuckets(env) {
@@ -1459,6 +1511,26 @@ function integrityManifestHeader(request) {
     throw new HttpError(400, '上传的 ROM 完整性清单无法解析', 'invalid_integrity_manifest')
   }
 }
+
+/** 缓存正文中途断开后只续取缺失尾段，且以缓存 ETag 锁定版本，防止拼接新旧视频。 */
+async function recoverPreviewVideoRange(url, env, cors, etag, total, offset, length) {
+  if (!etag || !Number.isSafeInteger(offset) || !Number.isSafeInteger(length) || length <= 0) {
+    throw new Error('cached preview video cannot be safely resumed')
+  }
+  const end = offset + length - 1
+  const headers = new Headers({ Range: `bytes=${offset}-${end}`, 'If-Match': etag })
+  const response = await handle(new Request(url.toString(), { method: 'GET', headers }), env, url, cors)
+  const contentRange = response.headers.get('Content-Range') || ''
+  const expectedRange = `bytes ${offset}-${end}/${total}`
+  const valid = response.status === 206 && contentRange === expectedRange &&
+    response.headers.get('Content-Length') === String(length) && response.headers.get('ETag') === etag &&
+    !response.headers.has('Content-Encoding') && Boolean(response.body)
+  if (!valid) {
+    await response.body?.cancel().catch(() => {})
+    throw new Error('R2 preview video range did not match cached object')
+  }
+  return response.body
+}
 /**
  * 光盘核心里有同步 XHR，调用页来不及再用 WebCrypto 验证后才交给核心。
  * 因此 R2 Worker 在放行带完整性标记的 Range 前先核对 2 MiB SHA-256 块；对非对齐请求只额外
@@ -1594,6 +1666,8 @@ async function verifyIntegrityFullResponse(request, env, response, cors) {
   }
   const headers = new Headers(response.headers)
   headers.set('X-8BG-Integrity-Verified', 'sha256-v1')
+  // Cloudflare 会对 TransformStream 响应移除 Content-Length；把已绑定 ETag / 清单的源长度显式传给 J2ME 服务端。
+  headers.set('X-8BG-Verified-Content-Length', String(size))
   if (!required) headers.set('X-8BitGo-Integrity-Required', 'sha256-v1')
   let total = 0
   let blockIndex = 0
@@ -1709,9 +1783,14 @@ async function createMultipart(request, env, key, cors) {
   const contentEncoding = safeContentEncoding(meta.contentEncoding)
   const requestId = meta.requestId === undefined ? '' : String(meta.requestId)
   if (contentType.length > 256 || /[\r\n]/.test(contentType)) throw new HttpError(400, '无效 contentType')
-  if (meta.size !== undefined && (!Number.isSafeInteger(Number(meta.size)) || Number(meta.size) < 0)) throw new HttpError(400, '无效 size')
+  if (!Number.isSafeInteger(meta.size) || meta.size <= 0) throw new HttpError(400, 'size 必须是正整数')
+  const size = meta.size
+  if (size > maxMultipartUploadBytes(env)) throw new HttpError(413, '文件超过当前 Worker 的分片上传大小上限', 'upload_too_large')
+  const partSize = meta.partSize === undefined ? 0 : meta.partSize
+  if (partSize !== 0 && (!Number.isSafeInteger(partSize) || partSize < 5 * 1024 * 1024 || partSize > MAX_PART_BYTES || Math.ceil(size / partSize) > 10000)) {
+    throw new HttpError(400, '无效 partSize 或分片数超过 R2 上限', 'invalid_part_size')
+  }
   if (requestId && !/^[a-z0-9_-]{16,128}$/i.test(requestId)) throw new HttpError(400, '无效 requestId')
-  const size = Number(meta.size) || 0
   const name = typeof meta.name === 'string' ? meta.name.slice(0, 200) : ''
   // 全量强校验打开后，旧后台客户端也必须在创建会话时进入带摘要协议；否则它会先写出
   // 一个没有完整性标记的分片会话，直到玩家读取时才发现这份对象永远无法通过门禁。
@@ -1731,7 +1810,8 @@ async function createMultipart(request, env, key, cors) {
       if (record.key !== key || record.requestId !== requestId || record.requestSignature !== requestSignature || !record.uploadId) {
         throw new HttpError(409, '分片创建幂等标记与请求不匹配，请到 ROM 存储检查残留会话', 'multipart_idempotency_conflict')
       }
-      return json({ ok: true, key, uploadId: record.uploadId, marker, requestSignature, maxPartBytes: MAX_PART_BYTES, partNumberInHeader: true, reused: true }, cors)
+      return json({ ok: true, key, uploadId: record.uploadId, marker, requestSignature, maxPartBytes: MAX_PART_BYTES,
+        partNumberInHeader: true, partSizeEnforced: Number(record.partSize) > 0, reused: true }, cors)
     }
   }
   let upload
@@ -1753,6 +1833,7 @@ async function createMultipart(request, env, key, cors) {
     // Preserve the original list-with-metadata interface without per-marker GETs.
     const record = { key, uploadId: upload.uploadId,
       ...(requestId ? { requestId, requestSignature } : {}), size,
+      ...(partSize ? { partSize } : {}),
       name, integrityRequired: integrityRequired ? 'true' : 'false', at: new Date().toISOString() }
     // Local 7,000-byte metadata guard leaves headroom below the documented
     // 8,192-byte object metadata budget. Count UTF-8 bytes, not JS characters.
@@ -1778,7 +1859,8 @@ async function createMultipart(request, env, key, cors) {
       const winnerRecord = winner?.customMetadata || {}
       if (winner && winnerRecord.key === key && winnerRecord.requestId === requestId &&
           winnerRecord.requestSignature === requestSignature && winnerRecord.uploadId) {
-        return json({ ok: true, key, uploadId: winnerRecord.uploadId, marker, requestSignature, maxPartBytes: MAX_PART_BYTES, partNumberInHeader: true, reused: true }, cors)
+        return json({ ok: true, key, uploadId: winnerRecord.uploadId, marker, requestSignature, maxPartBytes: MAX_PART_BYTES,
+          partNumberInHeader: true, partSizeEnforced: Number(winnerRecord.partSize) > 0, reused: true }, cors)
       }
       if (winner) return json({ ok: false, error: '分片创建幂等标记与请求不匹配，请到 ROM 存储检查残留会话', code: 'multipart_idempotency_conflict' }, cors, 409)
       return json({ ok: false, error: '并发创建会话的恢复标记暂时不可读；多余会话已中止，请用同一请求 ID 重试', code: 'multipart_marker_race_lost', retryable: true }, cors, 503)
@@ -1801,17 +1883,45 @@ async function createMultipart(request, env, key, cors) {
     if (error instanceof HttpError) throw error
     return json({ error: '标记写入失败，已中止新建的分片会话', code: 'multipart_marker_write_failed', retryable: true }, cors, 503)
   }
-  return json({ ok: true, key, uploadId: upload.uploadId, marker, ...(requestId ? { requestSignature } : {}), maxPartBytes: MAX_PART_BYTES, partNumberInHeader: true }, cors)
+  return json({ ok: true, key, uploadId: upload.uploadId, marker, ...(requestId ? { requestSignature } : {}),
+    maxPartBytes: MAX_PART_BYTES, partNumberInHeader: true, partSizeEnforced: partSize > 0 }, cors)
 }
-async function uploadPart(request, env, key, uploadId, partNumber, cors) {
+async function uploadPart(request, env, key, uploadId, partNumber, markerKey, cors) {
   if (!Number.isInteger(partNumber) || partNumber < 1 || partNumber > 10000) throw new HttpError(400, 'partNumber 必须是 1..10000 的整数')
-  if (declaredLength(request, MAX_PART_BYTES) === 0 || !request.body) throw new HttpError(400, 'empty part')
+  if (!request.body) throw new HttpError(400, 'empty part')
   try {
+    let partLimit = MAX_PART_BYTES
+    let expectedLength = null
+    if (markerKey) {
+      if (!markerKeyValid(markerKey)) throw new HttpError(400, '无效分片标记')
+      const marker = await bucketForWrite(env, key).head(markerKey)
+      const metadata = marker?.customMetadata || {}
+      if (metadata.key !== key || metadata.uploadId !== uploadId) throw new HttpError(409, '分片标记与上传会话不匹配', 'multipart_marker_mismatch')
+      const partSize = Number(metadata.partSize) || 0
+      if (partSize > 0) {
+        const size = Number(metadata.size)
+        if (!Number.isSafeInteger(size) || size <= 0 || size > maxMultipartUploadBytes(env) || partSize > MAX_PART_BYTES) {
+          throw new HttpError(409, '分片标记中的文件大小无效', 'multipart_marker_mismatch')
+        }
+        const partCount = Math.ceil(size / partSize)
+        if (partNumber > partCount) throw new HttpError(400, 'partNumber 超出文件分片数')
+        expectedLength = Math.min(partSize, size - (partNumber - 1) * partSize)
+        partLimit = expectedLength
+      }
+    }
+    const declared = declaredLength(request, partLimit)
+    if (declared === 0) throw new HttpError(400, 'empty part')
+    if (expectedLength !== null && declared !== null && declared !== expectedLength) {
+      throw new HttpError(400, '分片长度与创建会话时声明的计划不符', 'multipart_part_size_mismatch')
+    }
     const upload = bucketForWrite(env, key).resumeMultipartUpload(key, uploadId)
-    const part = await writeBody(request, MAX_PART_BYTES, async body => {
+    const part = await writeBody(request, partLimit, async body => {
       if (body.byteLength === 0) throw new HttpError(400, 'empty part')
+      if (expectedLength !== null && body.byteLength !== expectedLength) {
+        throw new HttpError(400, '分片长度与创建会话时声明的计划不符', 'multipart_part_size_mismatch')
+      }
       return upload.uploadPart(partNumber, body)
-    })
+    }, partLimit)
     // 分片响应也回报当前 Worker 的协议能力：若请求头因一次普通断线而临时退回查询参数，
     // 客户端可据此继续用稳定 URL 上传剩余分片；真正回滚到旧 Worker 时则保持旧协议。
     return json({ ok: true, partNumber: part.partNumber, etag: part.etag, partNumberInHeader: true }, cors)
@@ -1823,18 +1933,30 @@ async function completeMultipart(request, env, key, uploadId, cors) {
   if (!Array.isArray(parts) || !parts.length || parts.length > 10000) throw new HttpError(400, 'body 需要 1..10000 个 parts')
   const requestId = body.requestId === undefined ? '' : String(body.requestId)
   const requestSignature = typeof body.requestSignature === 'string' ? body.requestSignature : ''
-  const expectedSize = Number(body.size)
+  const expectedSize = body.size
   const bucket = bucketForWrite(env, key)
   const markerKey = typeof body.marker === 'string' && markerKeyValid(body.marker) ? body.marker : ''
   const strictIntegrityRequired = env.REQUIRE_ALL_ROM_INTEGRITY === 'true' && integrityKeyValid(key)
-  const marker = markerKey && (strictIntegrityRequired || body.integrityRequired === true || body.integrityManifest)
-    ? await bucket.head(markerKey).catch(() => null)
-    : null
+  if (!Number.isSafeInteger(expectedSize) || expectedSize <= 0 || expectedSize > maxMultipartUploadBytes(env)) {
+    throw new HttpError(expectedSize > maxMultipartUploadBytes(env) ? 413 : 400,
+      expectedSize > maxMultipartUploadBytes(env) ? '文件超过当前 Worker 的分片上传大小上限' : '分片完成请求缺少有效 size',
+      expectedSize > maxMultipartUploadBytes(env) ? 'upload_too_large' : 'invalid_multipart_size')
+  }
+  let marker = null
+  if (markerKey) {
+    try { marker = await bucket.head(markerKey) }
+    catch (error) { return storageFailure(error, cors, '读取分片标记') }
+    const storedSize = Number(marker?.customMetadata?.size) || 0
+    if (marker && (marker.customMetadata?.key !== key || marker.customMetadata?.uploadId !== uploadId ||
+        (storedSize > 0 && storedSize !== expectedSize))) {
+      throw new HttpError(409, '分片标记与完成请求不匹配', 'multipart_marker_mismatch')
+    }
+  }
   const markerMetadata = marker?.customMetadata || {}
   const integrityRequired = strictIntegrityRequired || body.integrityRequired === true ||
     (markerMetadata.key === key && markerMetadata.uploadId === uploadId && markerMetadata.integrityRequired === 'true')
   const integrityManifest = body.integrityManifest || null
-  if (requestId && (!/^[a-z0-9_-]{16,128}$/i.test(requestId) || !Number.isSafeInteger(expectedSize) || expectedSize < 0 ||
+  if (requestId && (!/^[a-z0-9_-]{16,128}$/i.test(requestId) ||
       (requestSignature && !/^[a-f0-9]{64}$/i.test(requestSignature)))) {
     throw new HttpError(400, '分片完成请求的幂等 ID 或大小无效')
   }
@@ -1858,8 +1980,17 @@ async function completeMultipart(request, env, key, uploadId, cors) {
   if (normalized.some((p, i) => p.partNumber !== i + 1 || !p.etag || p.etag.length > 256 || /[\x00-\x1f\x7f]/.test(p.etag))) {
     throw new HttpError(400, 'parts 必须含连续 partNumber 和有效 etag')
   }
+  const plannedPartSize = Number(markerMetadata.partSize) || 0
+  if (plannedPartSize > 0 && normalized.length !== Math.ceil(expectedSize / plannedPartSize)) {
+    throw new HttpError(400, '完成分片数与创建会话时的计划不符', 'multipart_part_count_mismatch')
+  }
   try {
     const object = await bucket.resumeMultipartUpload(key, uploadId).complete(normalized)
+    if (object.size !== expectedSize || object.size > maxMultipartUploadBytes(env)) {
+      // R2 在 complete 前没有 listParts；按会话账本先校验计划，合并后再核对总字节数，避免错误对象被确认成功。
+      return json({ error: '合并后的文件大小与创建会话时声明不符；对象未被确认，请核查目标 key',
+        code: 'multipart_size_mismatch', expectedSize, actualSize: object.size }, cors, 409)
+    }
     const integrityPublished = integrityRequired && Boolean(integrityManifest)
     if (integrityPublished) {
       if (object.size !== expectedSize || object.customMetadata?.['8bitgo-integrity-required'] !== 'sha256-v1') {
@@ -1877,7 +2008,7 @@ async function completeMultipart(request, env, key, uploadId, cors) {
       try {
         let object
         try { object = await bucket.head(key) } catch { /* 保留原始 complete 错误 */ }
-        if (object?.size === expectedSize && object.customMetadata?.['8bitgo-request-id'] === requestId &&
+        if (object?.size === expectedSize && object.size <= maxMultipartUploadBytes(env) && object.customMetadata?.['8bitgo-request-id'] === requestId &&
             requestSignature && object.customMetadata?.['8bitgo-request-signature'] === requestSignature) {
           const integrityPublished = integrityRequired && Boolean(integrityManifest)
           if (integrityPublished) {
@@ -2097,7 +2228,7 @@ async function handle(request, env, url, cors) {
   // missing uploadId could otherwise overwrite a final object with one part, or delete it.
   if (startsUpload && (request.method !== 'POST' || hasUploadId || hasPart || hasPartHeader || hasMarker)) throw new HttpError(400, 'uploads 仅可用于创建分片会话')
   if ((hasPart || hasPartHeader) && (!hasUploadId || request.method !== 'PUT')) throw new HttpError(400, 'partNumber 需要 PUT 与有效 uploadId')
-  if (hasMarker && (!hasUploadId || request.method !== 'DELETE')) throw new HttpError(400, 'marker 需要 DELETE 与有效 uploadId')
+  if (hasMarker && (!hasUploadId || !['PUT', 'DELETE'].includes(request.method))) throw new HttpError(400, 'marker 需要 PUT/DELETE 与有效 uploadId')
   if (hasUploadId && !['POST', 'PUT', 'DELETE'].includes(request.method)) throw new HttpError(400, 'uploadId 不适用于此请求方法')
   if (request.method === 'POST') {
     if (url.searchParams.has('uploads')) return createMultipart(request, env, key, cors)
@@ -2115,7 +2246,8 @@ async function handle(request, env, url, cors) {
     if (queryPartNumber !== null && headerPartNumber !== null && queryPartNumber !== headerPartNumber) {
       throw new HttpError(400, '查询参数与请求头中的 partNumber 不一致')
     }
-    return uploadPart(request, env, key, uploadId, headerPartNumber ?? queryPartNumber, cors)
+    return uploadPart(request, env, key, uploadId, headerPartNumber ?? queryPartNumber,
+      url.searchParams.get('marker') || '', cors)
   }
   if (request.method === 'DELETE' && uploadId) return abortMultipart(env, key, uploadId, url.searchParams.get('marker'), cors)
   if (request.method === 'PUT') {
@@ -2194,12 +2326,12 @@ export default {
     if (videoCache) {
       try {
         const hit = await videoCache.match(videoRangeKey)
-        const sliced = hit && await slicedPreviewVideo(hit, request.headers.get('Range'))
+        const sliced = hit && await slicedPreviewVideo(hit, request.headers.get('Range'), (offset, length) =>
+          recoverPreviewVideoRange(url, env, cors, hit.headers.get('ETag'), Number(hit.headers.get('Content-Length')), offset, length))
         if (sliced) return ['GET', 'HEAD', 'PUT'].includes(request.method) ? responseTiming(sliced, startedAt) : sliced
       } catch (error) {
         console.warn('[video-cache] edge match failed', error instanceof Error ? error.message : String(error))
       }
-      fillPreviewVideo(videoCache, videoRangeKey, env, cors, context)
     }
     const rangePlan = romRangeCachePlan(request, url, cors)
     let edgeCache = (edgeCacheEligible(request, url, cors) || rangePlan) && context?.waitUntil
@@ -2247,6 +2379,11 @@ export default {
     catch (error) { response = storageFailure(error, cors) }
     try { response = await verifyIntegrityRangeResponse(request, env, response) }
     catch (error) { response = storageFailure(error, cors) }
+    if (videoCache && videoRangeKey && response.status === 206) {
+      const contentRange = /^bytes \d+-\d+\/(\d+)$/.exec(response.headers.get('Content-Range') || '')
+      const total = contentRange ? Number(contentRange[1]) : 0
+      fillPreviewVideo(videoCache, videoRangeKey, env, cors, context, total, response.headers.get('ETag') || '')
+    }
     const rangeContent = rangePlan && verifiedRangeHeaders(response, rangePlan)
     if (edgeCache && rangePlan && rangeContent) {
       context.waitUntil(

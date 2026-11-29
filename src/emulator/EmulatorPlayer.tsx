@@ -34,7 +34,6 @@ import { observeFrameDocs } from './frameDocs'
 import { installScrollGuard } from './scrollGuard'
 import { shouldCaptureMouse } from './mouseCapture'
 import { biosSetUrlSync, platformBiosUrlSync } from '@/services/platformBios'
-import { EmulatorTools } from './EmulatorTools'
 import { downloadBlob } from './recorder'
 import { PadDiagram } from './PadDiagram'
 import { isMahjongPanelGame } from './mahjongPanel'
@@ -70,9 +69,8 @@ import {
   rememberNdsPerformanceCore,
 } from './ndsAdaptivePerformance'
 import { psxChdSaveSlug, psxCoreForTransfer } from './psxChd'
-import { prewarmMameChdMediaOnHover, prewarmRuntime } from './prewarm'
 import { observeEjsCoreLoadEvent, observeEjsCoreWarmEvent } from './ejsStartWarm'
-import { defaultDos71SystemUrl, prewarmSystemCache } from './systemSource'
+import { defaultDos71SystemUrl } from './systemImageDefaults'
 import { canRestartInPlace } from './sessionRestart'
 import {
   canTryManualCoreRecovery,
@@ -95,8 +93,6 @@ import { isStreamingDiscPlatform } from '../../shared/streaming-disc-platforms.j
 import { loadMountOf } from './runtimes'
 import { cx } from '@/lib/format'
 import { Button, buttonClasses } from '@/components/ui/Button'
-import { JsnesNetplayPanel } from './JsnesNetplayPanel'
-import { GbaLinkNetplayPanel } from './GbaLinkNetplayPanel'
 import { useShell } from '@/components/layout/ShellContext'
 import { useT, fmt } from '@/services/i18n'
 import { platformLabel } from '@/services/i18nData'
@@ -119,7 +115,6 @@ import { recordRecent } from '@/services/auth'
 import { openAuthModal } from '@/services/authModal'
 import { onMatchRequest } from '@/services/matchRequest'
 import { onIpxHostRequest } from '@/services/ipxRequest'
-import { IpxPanel } from './IpxPanel'
 import {
   claimRoom,
   downloadState,
@@ -181,6 +176,43 @@ const LazyMahjongPad = lazy(() => importWithRetry(loadMahjongPad, mahjongPadChun
     throw error
   })
   .then(({ MahjongPad }) => ({ default: MahjongPad })))
+
+/** 游戏启动后才用到的工具栏及联机面板独立成块，避免详情页首屏先下载整套交互代码。 */
+const loadEmulatorTools = () => import('./EmulatorTools')
+const emulatorToolsChunk = lazyChunkFile(loadEmulatorTools)
+const LazyEmulatorTools = lazy(() => importWithRetry(loadEmulatorTools, emulatorToolsChunk, import.meta.url)
+  .catch((error: unknown) => {
+    tagLazyFailure(error, emulatorToolsChunk, 'EmulatorTools')
+    throw error
+  })
+  .then(({ EmulatorTools }) => ({ default: EmulatorTools })))
+
+const loadJsnesNetplayPanel = () => import('./JsnesNetplayPanel')
+const jsnesNetplayPanelChunk = lazyChunkFile(loadJsnesNetplayPanel)
+const LazyJsnesNetplayPanel = lazy(() => importWithRetry(loadJsnesNetplayPanel, jsnesNetplayPanelChunk, import.meta.url)
+  .catch((error: unknown) => {
+    tagLazyFailure(error, jsnesNetplayPanelChunk, 'JsnesNetplayPanel')
+    throw error
+  })
+  .then(({ JsnesNetplayPanel }) => ({ default: JsnesNetplayPanel })))
+
+const loadGbaLinkNetplayPanel = () => import('./GbaLinkNetplayPanel')
+const gbaLinkNetplayPanelChunk = lazyChunkFile(loadGbaLinkNetplayPanel)
+const LazyGbaLinkNetplayPanel = lazy(() => importWithRetry(loadGbaLinkNetplayPanel, gbaLinkNetplayPanelChunk, import.meta.url)
+  .catch((error: unknown) => {
+    tagLazyFailure(error, gbaLinkNetplayPanelChunk, 'GbaLinkNetplayPanel')
+    throw error
+  })
+  .then(({ GbaLinkNetplayPanel }) => ({ default: GbaLinkNetplayPanel })))
+
+const loadIpxPanel = () => import('./IpxPanel')
+const ipxPanelChunk = lazyChunkFile(loadIpxPanel)
+const LazyIpxPanel = lazy(() => importWithRetry(loadIpxPanel, ipxPanelChunk, import.meta.url)
+  .catch((error: unknown) => {
+    tagLazyFailure(error, ipxPanelChunk, 'IpxPanel')
+    throw error
+  })
+  .then(({ IpxPanel }) => ({ default: IpxPanel })))
 
 /**
  * 大到值得在加载界面上专门说一句「本局需下载 XXX」的门槛。
@@ -361,6 +393,8 @@ interface Props {
    * 要玩家自己选本地 ROM 的那一路它什么都不做（也不会把「自动开过了」这个标记消耗掉）。
    */
   autoStart?: boolean
+  /** 轻量详情页启动壳收到下载点击后，播放器 chunk 到货即执行 ROM 下载。 */
+  initialAction?: 'download'
   /** 调试模式（玩本地 ROM 页开启）：在界面上展示解密/识别/启动各阶段的成败与模拟器日志。 */
   debug?: boolean
   /** 邀请链接带进来的 P2P 房间 id（详情页 ?p2p=） */
@@ -708,6 +742,7 @@ export function EmulatorPlayer({
   onLocalFileSelected,
   retryRequest,
   autoStart,
+  initialAction,
   debug = false,
 }: Props) {
   const navigate = useNavigate()
@@ -766,7 +801,7 @@ export function EmulatorPlayer({
   const { immersive, setImmersive, toggleImmersive, available: shellAvailable } = useShell()
 
   /** 明文只在浏览器生成，继续让云端 ROM 对象保持 8BG 加密，不新增公开明文接口。 */
-  const downloadCurrentRom = async () => {
+  const downloadCurrentRom = useCallback(async () => {
     if (!romUrl || romDownloadBusyRef.current) return
     romDownloadBusyRef.current = true
     setRomDownloadBusy(true)
@@ -788,7 +823,14 @@ export function EmulatorPlayer({
       romDownloadBusyRef.current = false
       setRomDownloadBusy(false)
     }
-  }
+  }, [gameName, romUrl])
+
+  const initialActionHandledRef = useRef(false)
+  useEffect(() => {
+    if (initialAction !== 'download' || initialActionHandledRef.current || !romUrl) return
+    initialActionHandledRef.current = true
+    void downloadCurrentRom()
+  }, [downloadCurrentRom, initialAction, romUrl])
 
   /* ---------------- 联机 ---------------- */
   // 联机需要云端 ROM：房主和访客都得能拿到同一个 ROM
@@ -1236,6 +1278,14 @@ export function EmulatorPlayer({
       // 预载失败不阻断游戏启动；实际显示手柄时懒加载器会再请求一次。
     })
   }, [touchDevice, caps])
+
+  useEffect(() => {
+    // 工具栏首屏不需要；等玩家开始游戏后与 ROM / 核心并行预热，避免工具栏晚于首帧出现。
+    if (status !== 'loading') return
+    void loadEmulatorTools().catch(() => {
+      // 预热失败不阻断开局；首次渲染仍会通过懒加载重试并报告具体 chunk。
+    })
+  }, [status])
   /**
    * 窄屏（手机竖屏那一档）。布局要用它决定虚拟手柄摆哪儿，所以必须**订阅**而不是只算一次 ——
    * 玩家横过屏幕、或者在平板上分屏，这个值会变，手柄得跟着从「画面下面一条」换成「浮层」。
@@ -2179,6 +2229,9 @@ export function EmulatorPlayer({
     let romLoadStarted = false
     let romLoadCompleted = false
     let romLoadStreaming = false
+    let romCacheHitReported = false
+    let romUnpackStarted = false
+    let romUnpackCompleted = false
     const isStreamingDosSession = session.runtime.id === 'jsdos' && Boolean(dosSockdriveUrlRef.current)
     let fallbackTrail = [...(session.fallbacks ?? [])]
     let fallbackStartedReported = false
@@ -2187,7 +2240,8 @@ export function EmulatorPlayer({
     let fallbackInteractionReported = false
     let fallbackOutcomeReported = false
     const batchedStartupPhases = new Set<StartupEventName>([
-      'rom_load_start', 'rom_load_complete', 'core_warm_start', 'core_warm_first_byte', 'core_warm_complete', 'core_cache_hit',
+      'rom_load_start', 'rom_load_complete', 'rom_cache_hit', 'rom_unpack_start', 'rom_unpack_complete',
+      'core_warm_start', 'core_warm_first_byte', 'core_warm_complete', 'core_cache_hit',
       'core_load_start', 'core_load_first_byte', 'core_load_complete', 'runtime_ready',
       'fallback_first_frame', 'fallback_playable',
     ])
@@ -2630,6 +2684,18 @@ export function EmulatorPlayer({
       onProgress: (next) => {
         if (!isCurrent()) return
         noteStartupActivity()
+        if (next.phase === 'rom' && next.romCacheHit && !romCacheHitReported) {
+          romCacheHitReported = true
+          reportStartup('rom_cache_hit')
+        }
+        if (next.detail === 'rom-pack-unpack-start' && !romUnpackStarted) {
+          romUnpackStarted = true
+          reportStartup('rom_unpack_start')
+        } else if (next.detail === 'rom-pack-unpack-complete' && !romUnpackCompleted) {
+          romUnpackCompleted = true
+          reportStartup('rom_unpack_complete')
+        }
+        const isRomPackProgress = next.detail?.startsWith('rom-pack') ?? false
         // Sockdrive 不整包下载 ROM；适配器在系统镜像和热点都就绪后发的 rom=100% 只是启动占位，不能倒写成“刚开始下载”。
         if (next.phase === 'rom' && !isStreamingDosSession) {
           markRomLoadStarted()
@@ -2637,11 +2703,11 @@ export function EmulatorPlayer({
           const hasByteCompletion = Number.isFinite(next.total) && Number(next.total) > 0 &&
             Number.isFinite(next.loaded) && Number(next.loaded) >= Number(next.total)
           const hasRatioCompletion = Number.isFinite(next.ratio) && Number(next.ratio) >= 1
-          if (!romLoadStreaming && !next.streaming && next.detail !== 'rom-pack' && !romLoadCompleted && (hasByteCompletion || hasRatioCompletion)) {
+          if (!romLoadStreaming && !next.streaming && !isRomPackProgress && !romLoadCompleted && (hasByteCompletion || hasRatioCompletion)) {
             romLoadCompleted = true
             reportStartup('rom_load_complete')
           }
-        } else if (next.phase === 'starting' && romLoadStarted && !romLoadStreaming && !romLoadCompleted) {
+        } else if (next.phase === 'starting' && !isRomPackProgress && romLoadStarted && !romLoadStreaming && !romLoadCompleted) {
           // 8BG ROM 进入逐块解包时 ratio 已是 1；等引擎确认资源齐全后才结束 ROM 阶段。
           romLoadCompleted = true
           reportStartup('rom_load_complete')
@@ -2674,7 +2740,7 @@ export function EmulatorPlayer({
         coreWarmObservationRef.current = result.observation
         if (result.metric) reportStartup(result.metric, coreKey)
       },
-      onCoreLoadEvent: (event, coreKey) => {
+      onCoreLoadEvent: (event, coreKey, route) => {
         if (!isCurrent() || mountCancelled) return
         const result = observeEjsCoreLoadEvent(
           coreLoadObservationRef.current,
@@ -2683,7 +2749,11 @@ export function EmulatorPlayer({
           event,
         )
         coreLoadObservationRef.current = result.observation
-        if (result.metric) reportStartup(result.metric, coreKey)
+        if (result.metric) {
+          // 只在开始事件附带低基数线路类别；不把核心 URL、主机名或路径写入遥测。
+          const detail = result.metric === 'core_load_start' && route ? `${coreKey}|${route}` : coreKey
+          reportStartup(result.metric, detail)
+        }
       },
       onReady: () => {
         if (!isCurrent() || ready) return
@@ -4953,15 +5023,22 @@ export function EmulatorPlayer({
     const warmCore = pageRuntime?.id === 'emulatorjs' && romUrl
       ? psxCoreForTransfer(platform.id, selectedCore, romUrl)
       : selectedCore
-    prewarmRuntime(pageRuntime?.id, warmCore, aggressive)
-    if (aggressive && platform.id === 'arcade' && pageRuntime?.id === 'emulatorjs') {
-      // 只在已经走到“开始游戏”这个明确意图点才碰媒体盘；列表浏览、触屏 focus 和成人门之前
-      // 都不会提前下载。URL 来自已绑定的内容寻址对象，热区片可由正式开局安全续传。
-      prewarmMameChdMediaOnHover((arcadeMameDisksRef.current ?? [])
-        .map((disk) => ({ ...disk, url: romUrlForKey(disk.key) }))
-        .filter((disk) => Boolean(disk.url)))
+    // 预热只改善“已经靠近开局”的体验；把缓存与各引擎预热代码留到这个意图点，避免详情页空闲时下载。
+    void import('./prewarm').then(({ prewarmMameChdMediaOnHover, prewarmRuntime }) => {
+      prewarmRuntime(pageRuntime?.id, warmCore, aggressive)
+      if (aggressive && platform.id === 'arcade' && pageRuntime?.id === 'emulatorjs') {
+        // 只在已经走到“开始游戏”这个明确意图点才碰媒体盘；列表浏览、触屏 focus 和成人门之前
+        // 都不会提前下载。URL 来自已绑定的内容寻址对象，热区片可由正式开局安全续传。
+        prewarmMameChdMediaOnHover((arcadeMameDisksRef.current ?? [])
+          .map((disk) => ({ ...disk, url: romUrlForKey(disk.key) }))
+          .filter((disk) => Boolean(disk.url)))
+      }
+    }).catch(() => {})
+    if (pageRuntime?.id === 'jsdos' && effectiveDosSystemUrl) {
+      void import('./systemSource')
+        .then(({ prewarmSystemCache }) => prewarmSystemCache(effectiveDosSystemUrl))
+        .catch(() => {})
     }
-    if (pageRuntime?.id === 'jsdos' && effectiveDosSystemUrl) prewarmSystemCache(effectiveDosSystemUrl)
     if (pageRuntime?.id === 'jsdos' && dosSockdriveUrl) {
       // 不要为了 DOS 的悬停预热静态引入整份适配器；选中 js-dos 时适配器已并行预取。
       void import('./adapters/jsdos')
@@ -5312,12 +5389,55 @@ export function EmulatorPlayer({
                 2. 广告用 horizontal，理由见下面那一格。
               */}
               <div className="absolute inset-0 flex flex-col items-center overflow-x-hidden overflow-y-auto overscroll-contain px-6 py-3 text-center">
-              {/* ROM 探测结束会补上就绪提示和下载入口；固定实测所需的最小高度，避免 m-auto 把整组控件向上推。 */}
+                {/* ROM 探测结束会补上就绪提示和下载入口；固定实测所需的最小高度，避免 m-auto 把整组控件向上推。 */}
               <div className={cx('m-auto flex w-full flex-col items-center gap-4', pagePresentation && 'min-h-48')}>
               {!engineReady ? (
-                <Button size="lg" disabled>
-                  {t.player.loadingEngine}
-                </Button>
+                <>
+                  {pagePresentation && status === 'idle' && !joining && (stagePoster || displayTitle) && (
+                    <div className="flex max-w-full flex-col items-center gap-3 lg:mb-2 lg:gap-4">
+                      {stagePoster && (
+                        <div
+                          aria-hidden
+                          className="size-[72px] overflow-hidden rounded-[7px] drop-shadow-[0_4px_3.35px_rgba(0,0,0,0.1)] max-sm:hidden lg:size-[111px]"
+                        >
+                          {stagePoster}
+                        </div>
+                      )}
+                      {displayTitle && (
+                        <p className="max-w-full truncate text-xl font-extrabold leading-tight tracking-[-0.35px] text-[#f2f4f8] lg:text-[30px] lg:leading-9">
+                          {displayTitle}
+                        </p>
+                      )}
+                    </div>
+                  )}
+                  {pagePresentation && !online && status === 'idle' && (
+                    <div className="flex min-h-[30px] items-center justify-center">
+                      <p aria-hidden className="invisible inline-flex items-center gap-2 rounded-full border border-emerald-200/25 bg-emerald-950/55 px-3 py-1.5 text-xs font-semibold text-emerald-50 shadow-sm backdrop-blur">
+                        <span aria-hidden className="size-2 rounded-full bg-brand shadow-[0_0_10px_var(--color-brand)]" />
+                        {t.player.readyToPlay}
+                      </p>
+                    </div>
+                  )}
+                  <span className={cx('inline-flex flex-wrap items-center justify-center', pagePresentation ? 'gap-4' : 'gap-2')}>
+                    <Button size="lg" disabled>
+                      {t.player.loadingEngine}
+                    </Button>
+                    {pagePresentation && (onShare || (!online && (romUrl || romChecking))) && (
+                      <span className="inline-flex items-stretch" aria-hidden>
+                        {onShare && (
+                          <span className={cx(PAGE_ICON_BUTTON, !online && romUrl ? '-mr-px rounded-l-2xl' : 'rounded-2xl', 'invisible pointer-events-none')}>
+                            <img src={shareIcon} alt="" width={23} height={22} draggable={false} className="block h-[22px] w-[23px] shrink-0" />
+                          </span>
+                        )}
+                        {!online && (romUrl || romChecking) && (
+                          <span className={cx(PAGE_ICON_BUTTON, onShare ? 'rounded-r-2xl' : 'rounded-2xl', 'invisible pointer-events-none')}>
+                            <img src={downloadIcon} alt="" width={20} height={20} draggable={false} className="block h-5 w-5 shrink-0" />
+                          </span>
+                        )}
+                      </span>
+                    )}
+                  </span>
+                </>
               ) : supported ? (
                 <>
                   {/*
@@ -5422,7 +5542,7 @@ export function EmulatorPlayer({
                             title={t.game.share}
                             className={cx(PAGE_ICON_BUTTON, !online && romUrl ? '-mr-px rounded-l-2xl' : 'rounded-2xl')}
                           >
-                            <img src={shareIcon} alt="" width={23} height={22} draggable={false} />
+                            <img src={shareIcon} alt="" width={23} height={22} draggable={false} className="block h-[22px] w-[23px] shrink-0" />
                           </button>
                         )}
                         {!online && romUrl ? (
@@ -5441,7 +5561,7 @@ export function EmulatorPlayer({
                               width={20}
                               height={20}
                               draggable={false}
-                              className={romDownloadBusy ? 'animate-pulse' : undefined}
+                              className={cx('block h-5 w-5 shrink-0', romDownloadBusy && 'animate-pulse')}
                             />
                           </button>
                         ) : !online && romChecking ? (
@@ -5449,7 +5569,7 @@ export function EmulatorPlayer({
                             aria-hidden
                             className={cx(PAGE_ICON_BUTTON, 'invisible pointer-events-none', onShare ? 'rounded-r-2xl' : 'rounded-2xl')}
                           >
-                            <img src={downloadIcon} alt="" width={20} height={20} draggable={false} />
+                            <img src={downloadIcon} alt="" width={20} height={20} draggable={false} className="block h-5 w-5 shrink-0" />
                           </span>
                         ) : null}
                       </span>
@@ -6032,27 +6152,29 @@ export function EmulatorPlayer({
         </div>
 
         {status === 'running' && (
-          <EmulatorTools
-            handle={handle}
-            caps={caps}
-            gameName={gameName}
-            gameSlug={saveSlug}
-            catalogSlug={session?.platform === 'nes' && typeof session.game === 'string' ? gameSlugRef.current : undefined}
-            runtimeId={session?.runtime.id ?? activeRuntime?.id}
-            nesRamTrace={Boolean(
-              typeof window !== 'undefined' &&
-              new URLSearchParams(window.location.search).get('nesRamTrace') === '1' &&
-              session?.platform === 'nes' &&
-              session.runtime.id === 'emulatorjs'
-            )}
-            dosSaveHint={dosSaveHint}
-            screenLayout={screenLayout}
-            saveRequest={saveRequest}
-            // 快捷键要能在游戏开着时按 —— 得从这一块里找到模拟器的 iframe。见 hotkeyBridge.ts
-            stageRef={hostRef}
-            // DOS 读档 = 原地重开这一局（见 restartSession）
-            onRestart={restartSession}
-          />
+          <Suspense fallback={null}>
+            <LazyEmulatorTools
+              handle={handle}
+              caps={caps}
+              gameName={gameName}
+              gameSlug={saveSlug}
+              catalogSlug={session?.platform === 'nes' && typeof session.game === 'string' ? gameSlugRef.current : undefined}
+              runtimeId={session?.runtime.id ?? activeRuntime?.id}
+              nesRamTrace={Boolean(
+                typeof window !== 'undefined' &&
+                new URLSearchParams(window.location.search).get('nesRamTrace') === '1' &&
+                session?.platform === 'nes' &&
+                session.runtime.id === 'emulatorjs'
+              )}
+              dosSaveHint={dosSaveHint}
+              screenLayout={screenLayout}
+              saveRequest={saveRequest}
+              // 快捷键要能在游戏开着时按 —— 得从这一块里找到模拟器的 iframe。见 hotkeyBridge.ts
+              stageRef={hostRef}
+              // DOS 读档 = 原地重开这一局（见 restartSession）
+              onRestart={restartSession}
+            />
+          </Suspense>
         )}
 
         {/*
@@ -6386,69 +6508,75 @@ export function EmulatorPlayer({
       />
     )}
     {jsnesNetplayOpen && handle?.openJsnesNetplay && (
-      <JsnesNetplayPanel
-        handle={handle}
-        gameSlug={gameSlug}
-        gameName={gameName}
-        initialRoomId={jsnesInviteCode}
-        autoHost={jsnesNetplayAutoHost}
-        onClose={() => {
-          setJsnesNetplayOpen(false)
-          setJsnesNetplayAutoHost(false)
-        }}
-      />
+      <Suspense fallback={null}>
+        <LazyJsnesNetplayPanel
+          handle={handle}
+          gameSlug={gameSlug}
+          gameName={gameName}
+          initialRoomId={jsnesInviteCode}
+          autoHost={jsnesNetplayAutoHost}
+          onClose={() => {
+            setJsnesNetplayOpen(false)
+            setJsnesNetplayAutoHost(false)
+          }}
+        />
+      </Suspense>
     )}
     {gbaLinkNetplayOpen && (
-      <GbaLinkNetplayPanel
-        handle={handle}
-        gameSlug={gameSlug}
-        gameName={gameName}
-        initialRoomId={gbaLinkInviteCode || gbaLinkPendingRoomId}
-        autoHost={gbaLinkNetplayAutoHost}
-        playerStatus={status}
-        onSwitchRuntime={(mode, roomId, bufferFrames) => {
-          const linkRuntime = resolveRuntime({ platform: 'gba', gbaLinkNetplay: true })
-          if (!linkRuntime || !session || session.platform !== 'gba') {
-            setError('当前游戏无法切换到 GBA 电缆联机核心')
+      <Suspense fallback={null}>
+        <LazyGbaLinkNetplayPanel
+          handle={handle}
+          gameSlug={gameSlug}
+          gameName={gameName}
+          initialRoomId={gbaLinkInviteCode || gbaLinkPendingRoomId}
+          autoHost={gbaLinkNetplayAutoHost}
+          playerStatus={status}
+          onSwitchRuntime={(mode, roomId, bufferFrames) => {
+            const linkRuntime = resolveRuntime({ platform: 'gba', gbaLinkNetplay: true })
+            if (!linkRuntime || !session || session.platform !== 'gba') {
+              setError('当前游戏无法切换到 GBA 电缆联机核心')
+              setGbaLinkNetplayOpen(false)
+              return
+            }
+            setGbaLinkPendingRoomId(mode === 'join' ? roomId : '')
+            setGbaLinkNetplayAutoHost(mode === 'host')
+            begin(session.game, session.platform, linkRuntime)
+            // 面板仍挂在当前播放器上，自己的网络延迟状态会随运行时替换保留。
+            void bufferFrames
+          }}
+          onClose={() => {
             setGbaLinkNetplayOpen(false)
-            return
-          }
-          setGbaLinkPendingRoomId(mode === 'join' ? roomId : '')
-          setGbaLinkNetplayAutoHost(mode === 'host')
-          begin(session.game, session.platform, linkRuntime)
-          // 面板仍挂在当前播放器上，自己的网络延迟状态会随运行时替换保留。
-          void bufferFrames
-        }}
-        onClose={() => {
-          setGbaLinkNetplayOpen(false)
-          setGbaLinkNetplayAutoHost(false)
-          setGbaLinkPendingRoomId('')
-          if (gbaLinkInviteCode) {
-            const url = new URL(window.location.href)
-            url.searchParams.delete('gbap2p')
-            window.history.replaceState(window.history.state, '', url)
-          }
-        }}
-      />
+            setGbaLinkNetplayAutoHost(false)
+            setGbaLinkPendingRoomId('')
+            if (gbaLinkInviteCode) {
+              const url = new URL(window.location.href)
+              url.searchParams.delete('gbap2p')
+              window.history.replaceState(window.history.state, '', url)
+            }
+          }}
+        />
+      </Suspense>
     )}
     {ipxPanelOpen && handle?.openIpxHost && handle.joinIpx && (
-      <IpxPanel
-        handle={handle}
-        gameSlug={gameSlug}
-        initialAddress={ignoreIpxInvite ? '' : ipxInviteCode}
-        autoHost={ipxAutoHost}
-        onClose={() => {
-          setIpxPanelOpen(false)
-          setIpxAutoHost(false)
-          setIgnoreIpxInvite(true)
-          // 退出后移除自动加入参数；否则刷新或再次打开面板会悄悄重新连回原房间。
-          if (ipxInviteCode) {
-            const url = new URL(window.location.href)
-            url.searchParams.delete('ipx')
-            window.history.replaceState(window.history.state, '', url)
-          }
-        }}
-      />
+      <Suspense fallback={null}>
+        <LazyIpxPanel
+          handle={handle}
+          gameSlug={gameSlug}
+          initialAddress={ignoreIpxInvite ? '' : ipxInviteCode}
+          autoHost={ipxAutoHost}
+          onClose={() => {
+            setIpxPanelOpen(false)
+            setIpxAutoHost(false)
+            setIgnoreIpxInvite(true)
+            // 退出后移除自动加入参数；否则刷新或再次打开面板会悄悄重新连回原房间。
+            if (ipxInviteCode) {
+              const url = new URL(window.location.href)
+              url.searchParams.delete('ipx')
+              window.history.replaceState(window.history.state, '', url)
+            }
+          }}
+        />
+      </Suspense>
     )}
     {/*
       观众端右栏的直播面板。portal 进详情页给的那个节点 —— 只搬 DOM 位置、不动组件树，

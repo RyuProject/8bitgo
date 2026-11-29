@@ -23,7 +23,7 @@ import { isStreamingDiscPlatform } from '../../shared/streaming-disc-platforms.j
 import { html5EntryProblem, isHtml5EntryUrl, normalizeHtml5Entry } from '@/emulator/html5Entry'
 import { builtinWebGameFor } from '../../shared/builtin-web-games.js'
 import { chooseFasterRomRoute, chooseRomHost, ROM_ROUTE_RACE_MIN_BYTES, type RomHost } from './romRoute'
-import { alternateRomUrls, downloadRomUrl } from './romHosts'
+import { alternateRomUrls, createRomHostRouteResolver, downloadRomUrl, mirrorRomUrl as mirrorKnownRomUrl, primaryRomUrl } from './romHosts'
 import { rankRomRoutes, recordRomRouteFailure, recordRomRouteSuccess, romRouteOrigin } from './romRouteHealth'
 import { diagLog } from './startupDiagnostics'
 import { importWithRetry, lazyChunkFile } from './moduleLinkRecovery'
@@ -142,8 +142,7 @@ export function getRomMirrorBase(): string {
 export const ROM_HOST_WAIT_MS = 1500
 
 export function romMirrorUrl(url: string, base = getRomBase(), mirror = getRomMirrorBase()): string {
-  if (!url || !base || !mirror || base === mirror || !url.startsWith(`${base}/`)) return ''
-  return `${mirror}${url.slice(base.length)}`
+  return mirrorKnownRomUrl(url, base, mirror)
 }
 
 /**
@@ -1741,46 +1740,53 @@ export function useRomUrl(game: Game | undefined, prefer?: RomSlotLang | null): 
       镜像在真实下载中失败时 failover 会把这一局拉回主域（mirrorFailed）。
     */
     /*
-      只有候选里真有「主域上、能换到镜像」的地址才测速。明文 ROM 走独立下载域（romUrlForKey），
-      romMirrorUrl 对它返回空串；以前照测不误，每款游戏 / 每次重试都白发两次 64KB 探针再扔掉结论。
+      明文 ROM 与 8BG 密文的首选域不同：明文用独立下载域，密文留在基础域。
+      先把候选 URL 归一到该类型的首选域，再按「首选域 + EdgeOne」缓存测速结果；这样大陆访客的明文 ROM
+      也能命中 EdgeOne，而非因为 URL 不在 VITE_ROM_BASE_URL 下就跳过线路选择。
       测速带 routeController 的 signal：切游戏 / 切语言 / 卸载时真停下，被取消的一轮不写缓存。
     */
-    let hostChoice: Promise<RomHost> | null = null
-    const startHostChoice = (): Promise<RomHost> | null => {
-      if (!hostChoice && !mirrorFailed.current && getRomMirrorBase()) {
-        hostChoice = chooseRomHost(getRomBase(), getRomMirrorBase(), {
-          prefer: coverCdnHint() === 'cn' ? 'mirror' : 'primary',
-          signal: routeController.signal,
-        })
-      }
-      return hostChoice
+    const resolveHostRoute = createRomHostRouteResolver((primaryOrigin, mirrorOrigin) => chooseRomHost(primaryOrigin, mirrorOrigin, {
+      prefer: coverCdnHint() === 'cn' ? 'mirror' : 'primary',
+      signal: routeController.signal,
+    }))
+    const routeForCandidate = (url: string, key: string) => {
+      // 明文 ROM 已明确走下载优选域；8BG 密文保留基础域，避免误改历史密文下载路径。
+      const primary = primaryRomUrl(url, !isRomPackUrl(key), getRomBase(), getRomMirrorBase())
+      const mirror = romMirrorUrl(primary)
+      return { primary, mirror }
+    }
+    const startHostChoice = (url: string, key: string) => {
+      if (mirrorFailed.current || !getRomMirrorBase()) return null
+      const { primary, mirror } = routeForCandidate(url, key)
+      return resolveHostRoute(primary, mirror)
     }
     if (!mirrorFailed.current && getRomMirrorBase()) {
-      const mirrorable = [
-        ...playbackRomCandidatesForSelection(game, lang, prefer).map((candidate) => candidate.key),
-        ...conventionalKeys(game),
-      ].some((key) => Boolean(romMirrorUrl(romUrlForKey(key))))
-      // 和 HEAD 探测同时开始，HEAD 回来时通常已经有结论
-      if (mirrorable) startHostChoice()
+      const candidates = [
+        ...playbackRomCandidatesForSelection(game, lang, prefer),
+        ...conventionalKeys(game).map((key) => ({ key })),
+      ]
+      // 和 HEAD 探测同时预热各自的域名对；通常只有明文与密文两组。
+      for (const candidate of candidates) {
+        const url = romUrlForKey(candidate.key)
+        if (url) startHostChoice(url, candidate.key)
+      }
     }
-    const preferFasterHost = async (url: string): Promise<string> => {
+    const preferFasterHost = async (url: string, key: string): Promise<string> => {
       if (mirrorFailed.current) return url
-      const mirror = romMirrorUrl(url)
-      if (!mirror) return url
-      const choice = startHostChoice()
-      if (!choice) return url
+      const route = startHostChoice(url, key)
+      if (!route) return url
       // 测速只多等一小会儿；没测完就先用默认那边（带缓存的结论下一局直接用）
       const fallback: RomHost = coverCdnHint() === 'cn' ? 'mirror' : 'primary'
       let waitTimer = 0
       const host = await Promise.race([
-        choice,
+        route.choice,
         new Promise<RomHost>((resolve) => { waitTimer = window.setTimeout(() => resolve(fallback), ROM_HOST_WAIT_MS) }),
       ])
       // 测速先回来时等待计时器还挂着；清掉，免得每次开局都留一个空转的定时器
       window.clearTimeout(waitTimer)
       // 记进启动诊断：慢启动时一眼看出 ROM 走的是哪条线路（2026-11-14 大陆《仙剑》报告里看不出）
-      diagLog('download', 'info', `ROM 线路：${host === 'mirror' ? '加速镜像' : '主域'} ${new URL(host === 'mirror' ? mirror : url).origin}`)
-      return host === 'mirror' ? mirror : url
+      diagLog('download', 'info', `ROM 线路：${host === 'mirror' ? '加速镜像' : '主域'} ${new URL(host === 'mirror' ? route.mirror : route.primary).origin}`)
+      return host === 'mirror' ? route.mirror : route.primary
     }
 
     ;(async () => {
@@ -1878,7 +1884,7 @@ export function useRomUrl(game: Game | undefined, prefer?: RomSlotLang | null): 
               console.warn(`[8bitgo/rom] ${game.slug} 的 ${candidate.lang ?? '通用'} 主地址不可用，已切换到同语言备用地址：${candidate.key}`)
             }
             probeController.abort()
-            const playUrl = await preferFasterHost(selectedOutcome.url)
+            const playUrl = await preferFasterHost(selectedOutcome.url, selectedCandidate.key)
             if (!cancelled) setState({
               status: 'found',
               url: playUrl,
@@ -1964,7 +1970,7 @@ export function useRomUrl(game: Game | undefined, prefer?: RomSlotLang | null): 
         const found = results.find((result) => Boolean(result.outcome.url))
         if (found) {
           probeController.abort()
-          const playUrl = await preferFasterHost(found.outcome.url)
+          const playUrl = await preferFasterHost(found.outcome.url, found.key)
           if (!cancelled) setState({ status: 'found', url: playUrl, key: found.key, size: found.outcome.size })
           return
         }
@@ -2169,6 +2175,8 @@ export interface UploadStage {
   concurrency?: number
   /** 上传任务期间真实同时占用上传闸门的分片峰值；区别于策略上限。 */
   peakConcurrency?: number
+  /** 当前是否有分片请求体正在上行；续传校验与上行重叠时用于保持阶段计时准确。 */
+  uploading?: boolean
   /** 首个真实分片测得的上行 Mbps；不额外发送测速文件。 */
   measuredMbps?: number
   /** 已测分片平均估算的 Worker/R2 额外等待；只用于区分上行与存储等待。 */
@@ -2227,9 +2235,10 @@ function classifyRomUploadError(error: unknown): RomUploadErrorClass {
   const message = error instanceof Error ? error.message : String(error)
   if (/已取消|cancel/i.test(message)) return 'cancelled'
   if (/SHA-256|完整性|ETag|清单|校验失败/i.test(message)) return 'integrity'
-  if (/Worker|R2|HTTP 5\d\d|502|503|504|合并分片/i.test(message)) return 'storage'
+  // 配置和断网提示也会提到 Worker；先识别它们，避免宽泛的 Worker 词匹配污染存储故障分组。
+  if (/配置|权限|ADMIN_TOKEN|尚未配置|浏览器不能|地址是不是|该地址不是|Worker 地址|不是有效 JSON/i.test(message)) return 'configuration'
   if (/网络|fetch|timeout|超时|连接/i.test(message)) return 'network'
-  if (/配置|权限|ADMIN_TOKEN|尚未配置|浏览器不能/i.test(message)) return 'configuration'
+  if (/Worker|R2|HTTP 5\d\d|502|503|504|合并分片/i.test(message)) return 'storage'
   return 'other'
 }
 
@@ -2259,8 +2268,8 @@ function createRomUploadMetric(fileSize: number, key: string) {
       if (typeof stage.measuredMbps === 'number') measuredMbps = stage.measuredMbps
       if (typeof stage.serverWaitMs === 'number') serverWaitMs = stage.serverWaitMs
       if (typeof stage.hashWaitMs === 'number') hashWaitMs = stage.hashWaitMs
-      // 续传分片本地核验不是本次上行的起点，单独留在准备阶段里计时。
-      if (stage.checkingTotal) return
+      // 纯本地续传核验属于准备阶段；若此刻也有缺片上行，则保留真实传输时间。
+      if (stage.checkingTotal && stage.uploading !== true) return
     }
     firstProgressAt ??= now
     if (stage) {

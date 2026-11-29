@@ -108,7 +108,11 @@ function objectHeaders(object, servedKey, cors, policy, guessType, disposition =
     headers.set('X-8BitGo-Integrity-Required', 'sha256-v1')
   }
   // policy 为空时保留对象自己的 Cache-Control（html5 主机名复刻 R2 自定义域就靠这个）。
-  if (policy) headers.set('Cache-Control', policy)
+  if (policy) {
+    headers.set('Cache-Control', policy)
+    const cloudflarePolicy = cloudflareCacheControl(policy)
+    if (cloudflarePolicy) headers.set('Cloudflare-CDN-Cache-Control', cloudflarePolicy)
+  }
   headers.set('X-Content-Type-Options', 'nosniff')
   // 这些对象本来就是公开读取且 CORS=*；显式允许跨源嵌入后，启用 COEP 的 PSP 详情页
   // 仍能显示 image.8bitgo.com 的封面/视频，而不会被 require-corp 当场拦掉。
@@ -120,6 +124,22 @@ function objectHeaders(object, servedKey, cors, policy, guessType, disposition =
     headers.set('Content-Disposition', `inline; filename="${filename}"; filename*=UTF-8''${filename}`)
   }
   return headers
+}
+
+/**
+ * Cloudflare 把 Cache-Control 里的 s-maxage 解释成 proxy-revalidate；它会压过同头里的 SWR。
+ * 专用头只给 CF 调边缘 TTL，浏览器和大陆 EdgeOne 仍读取原始 Cache-Control。
+ */
+function cloudflareCacheControl(policy) {
+  const directives = String(policy || '').split(',').map((part) => part.trim().toLowerCase())
+  if (!directives.includes('public') || directives.some((part) => /^(?:private|no-store|no-cache|must-revalidate|proxy-revalidate)(?:=|$)/.test(part))) {
+    return null
+  }
+  const sharedAge = directives.find((part) => /^s-maxage=\d+$/.test(part))
+  if (!sharedAge) return null
+  const edgePolicy = `max-age=${sharedAge.slice('s-maxage='.length)}`
+  const stale = directives.find((part) => /^stale-while-revalidate=\d+$/.test(part))
+  return stale ? `${edgePolicy}, ${stale}` : edgePolicy
 }
 
 /**

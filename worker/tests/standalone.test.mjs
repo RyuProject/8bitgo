@@ -19,9 +19,9 @@ test('single-file bundle matches modular ROM responses and bytes',async()=>{
   }
 })
 test('standalone bundle completes the multipart round trip',async()=>{
-  const e=environment();const s=await(await standalone.fetch(req('/a?uploads','POST',{}, {},true),e)).json()
+  const e=environment();const s=await(await standalone.fetch(req('/a?uploads','POST',{size:4}, {},true),e)).json()
   const p=await(await standalone.fetch(req('/a?uploadId='+s.uploadId+'&partNumber=1','PUT','data',{'Content-Length':'4'},true),e)).json()
-  const r=await standalone.fetch(req('/a?uploadId='+s.uploadId,'POST',{parts:[p],marker:s.marker},{},true),e)
+  const r=await standalone.fetch(req('/a?uploadId='+s.uploadId,'POST',{parts:[p],marker:s.marker,size:4},{},true),e)
   assert.equal(r.status,200);assert.equal((await r.json()).markerRemoved,true);assert.equal(await(await standalone.fetch(req('/a'),e)).text(),'data')
 })
 test('standalone bundle supports the one-upload Sockdrive staging copy',async()=>{
@@ -34,4 +34,18 @@ test('standalone bundle supports the one-upload Sockdrive staging copy',async()=
 })
 test('standalone embed blocks absolute upstream input',async()=>{
   assert.equal((await embed.fetch(req('/vcsky/https://untrusted.test/a'),{VCSKY_UPSTREAM:'https://trusted.test/vcsky/'})).status,400)
+})
+test('standalone embed keeps reVCDOS root assets under BASE_PATH',async()=>{
+  const env={BASE_PATH:'/embed/vc',VCSKY_UPSTREAM:'https://trusted.test/vcsky/',VCBR_UPSTREAM:'https://br.trusted.test/vcsky/',ASSETS:{fetch:async request=>{
+    const path=new URL(request.url).pathname
+    if(path==='/')return new Response('<head></head><video src="/intro.mp4"></video><style>.wasted{background-image:url(https://cdn.dos.zone/vcsky/wasted.png)}</style>',{headers:{'Content-Type':'text/html'}})
+    if(path==='/game.js')return new Response('const a="/vcsky/";const b="/vcbr/"',{headers:{'Content-Type':'application/javascript'}})
+    return new Response('missing',{status:404})
+  }}}
+  const page=await(await embed.fetch(req('/embed/vc/'),env)).text()
+  const script=await(await embed.fetch(req('/embed/vc/game.js'),env)).text()
+  assert(page.includes('src="/embed/vc/intro.mp4"'))
+  assert(page.includes('url(/embed/vc/vcsky/wasted.png)'))
+  assert(script.includes('"/embed/vc/vcsky/"'))
+  assert(script.includes('"/embed/vc/vcbr/"'))
 })

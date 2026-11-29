@@ -22,6 +22,7 @@ const {
   validObjectKey,
   writeAllAt,
 } = await import('../src/psp-conversion.js')
+const { assertOptionalResponseLength, parseResponseContentLength } = await import('../src/bounded-response.js')
 const { isTransientConversionPollError, waitForConversionJob } = await import('../../src/services/conversionPoll.js')
 
 const env = { PSP_CONVERT_MAX_ISO_MB: '2560' }
@@ -62,6 +63,9 @@ assert.deepEqual(hashRomIntegrityBlocks(chdIntegrityFixture), [
   createHash('sha256').update(chdIntegrityFixture.subarray(ROM_INTEGRITY_BLOCK_BYTES * 2)).digest('hex'),
 ], 'CHD manifest hashes must match Worker block boundaries, including the final partial block')
 assert.throws(() => hashRomIntegrityBlocks(new Uint8Array()), /不能为空/)
+assert.equal(parseResponseContentLength(new Response('123')), null, '流式响应可以没有传输长度头')
+assert.equal(assertOptionalResponseLength(new Response('123'), 3, 'ISO 长度不符'), null)
+assert.throws(() => assertOptionalResponseLength(new Response('123', { headers: { 'Content-Length': '2' } }), 3, 'ISO 长度不符'), /ISO 长度不符/)
 
 const written = Buffer.alloc(7)
 let writeCalls = 0
@@ -252,6 +256,8 @@ assert.match(frontendService, /isoKey\.replace\(\/\\\.\[\^\.\/\]\+\$\/, '\.chd'\
 assert.match(conversionSource, /Range: `bytes=\$\{received\}-`/, 'R2 下载失败后必须从本地断点续传')
 assert.match(conversionSource, /Readable\.fromWeb\(response\.body\)/, '下载必须使用带背压的流式磁盘管线')
 assert.match(conversionSource, /复用上次已完整校验的 CHD/, '发布失败后不能重新下载和压缩')
+assert.match(conversionSource, /size: outputSize, partSize: PART_BYTES/, 'CHD 会话创建时向 Worker 声明总字节数和固定分片计划')
+assert.match(conversionSource, /session\.partSizeEnforced === true \? `&marker=/, '新 Worker 按会话 marker 校验每个 CHD 分片，旧 Worker 仍可滚动兼容')
 assert.match(conversionSource, /integrityRequired: true/, 'CHD multipart 会话必须在严格模式启用完整性标记')
 assert.match(conversionSource, /integrityManifest,/, 'CHD complete 必须原子提交按 2 MiB 计算的清单')
 assert.match(conversionSource, /verifyRomIntegrityManifest\(config, job\.target_key, final\.etag, outputSize, integrityManifest\)/,

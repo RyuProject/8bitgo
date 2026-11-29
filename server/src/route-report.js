@@ -1,10 +1,10 @@
 /**
- * 优选线路的真实用户回报：大陆玩家浏览器连 rom.8bitgo.com / download.8bitgo.com 成功了几次、失败了几次。
+ * 优选线路的真实用户回报：大陆玩家浏览器连 rom / download 优选域和 cn-assets 镜像的成功、失败与吞吐。
  *
  * 为什么要它：deploy/cname-optimizer 每 5 分钟从源站（香港）体检优选 CNAME 的目标。它能发现「解析到非 CF IP、
  * 对我们的 Host 回 403、整个域名死了」，却看不到「从香港连得上、大陆连不上」—— 后者才是这条线路存在的理由。
- * 浏览器的线路记分板（src/services/romRouteHealth.ts）本来就在记每次下载的成败，这里把大陆访客的那份汇总起来，
- * 给优选任务一个真实的大陆视角（GET /api/internal/route-health，只允许本机、不经反代读取）。
+ * 浏览器的线路记分板（src/services/romRouteHealth.ts）本来就在记每次下载的成败，这里把大陆访客的那份汇总起来：
+ * rom / download 会供优选任务判断 CNAME，cn-assets 只用来比较大陆镜像的真实体验（GET /api/internal/route-health，只允许本机、不经反代读取）。
  *
  * 防伪造：
  * - 上报不用登录，所以只按「不同访客」算，不按次数：每个访客在窗口里只算一票（全失败 / 有成功）；
@@ -20,7 +20,7 @@ import { clientIp } from './playcount.js'
 import { resolveCountry } from './presence.js'
 import { takeAnonymous } from './rateLimit.js'
 
-export const DEFAULT_REPORT_HOSTS = ['rom.8bitgo.com', 'download.8bitgo.com']
+export const DEFAULT_REPORT_HOSTS = ['rom.8bitgo.com', 'download.8bitgo.com', 'cn-assets.8bitgo.com']
 /** 汇总窗口：优选任务每 5 分钟读一次，看最近半小时足够分辨「一直坏」和「偶尔抖一下」 */
 export const REPORT_WINDOW_MS = 30 * 60 * 1000
 /** 单次上报里每个域名最多算这么多次，超出按上限截断（只影响次数统计，访客票数本来就是一人一票） */

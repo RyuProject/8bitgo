@@ -223,6 +223,7 @@ function Tile({ game, eager, priority, deferCover, still }: { game: CoverGame; e
         showTitle={false}
         showBadge={false}
         still={still}
+        videoMode="hover"
         priority={priority && !incoming}
         eager={(eager && !incoming) || swapped}
         sizes={COLLECTION_TILE_IMAGE_SIZES}

@@ -166,6 +166,8 @@ test('versioned URL gets the long-lived policy, unversioned does not', async () 
   assert.equal(plain.headers.get('Cache-Control'),'public, max-age=300, s-maxage=600, must-revalidate')
   const versionedCover=await worker.fetch(req('/covers/g.webp?v=cover-version-1'),covers)
   assert.equal(versionedCover.headers.get('Cache-Control'),'public, max-age=86400, s-maxage=2592000, stale-while-revalidate=86400')
+  assert.equal(versionedCover.headers.get('Cloudflare-CDN-Cache-Control'),'max-age=2592000, stale-while-revalidate=86400')
+  assert.equal(plain.headers.get('Cloudflare-CDN-Cache-Control'),null,'unversioned media must revalidate before reuse')
 })
 test('versioned public GET is stored in edge cache without blocking the response path', async () => {
   const previous = globalThis.caches
@@ -835,31 +837,162 @@ test('preview video Range requests fill the edge cache once and are then sliced 
   } }
   const context = { waitUntil(promise) { waits.push(promise) } }
   try {
-    const e = environment(); e.ROMS.seed('videos/kof.mp4', '0123456789')
-    const first = await worker.fetch(req('/videos/kof.mp4', 'GET', undefined, { Range: 'bytes=0-3' }), e, context)
+    const e = environment(); e.ROMS.seed('videos/arcade/kof.mp4', '0123456789')
+    const first = await worker.fetch(req('/videos/arcade/kof.mp4', 'GET', undefined, { Range: 'bytes=0-3' }), e, context)
     assert.equal(first.status, 206)
     assert.equal(await first.text(), '0123')
     await Promise.all(waits)
     assert.equal(store.size, 1)
     const gets = count(e.ROMS, 'get')
 
-    const second = await worker.fetch(req('/videos/kof.mp4', 'GET', undefined, { Range: 'bytes=4-' }), e, context)
+    const second = await worker.fetch(req('/videos/arcade/kof.mp4', 'GET', undefined, { Range: 'bytes=4-' }), e, context)
     assert.equal(second.status, 206)
     assert.equal(second.headers.get('X-8BitGo-Edge-Cache'), 'HIT')
     assert.equal(second.headers.get('Content-Range'), 'bytes 4-9/10')
     assert.equal(second.headers.get('Content-Length'), '6')
     assert.equal(await second.text(), '456789')
 
-    const tail = await worker.fetch(req('/videos/kof.mp4', 'GET', undefined, { Range: 'bytes=-2' }), e, context)
+    const tail = await worker.fetch(req('/videos/arcade/kof.mp4', 'GET', undefined, { Range: 'bytes=-2' }), e, context)
     assert.equal(await tail.text(), '89')
-    const beyond = await worker.fetch(req('/videos/kof.mp4', 'GET', undefined, { Range: 'bytes=20-' }), e, context)
+    const beyond = await worker.fetch(req('/videos/arcade/kof.mp4', 'GET', undefined, { Range: 'bytes=20-' }), e, context)
     assert.equal(beyond.status, 416)
     assert.equal(beyond.headers.get('Content-Range'), 'bytes */10')
 
-    const full = await worker.fetch(req('/videos/kof.mp4'), e, context)
+    const full = await worker.fetch(req('/videos/arcade/kof.mp4'), e, context)
     assert.equal(full.headers.get('X-8BitGo-Edge-Cache'), 'HIT')
     assert.equal(await full.text(), '0123456789')
     assert.equal(count(e.ROMS, 'get'), gets)
+  } finally {
+    if (previous === undefined) delete globalThis.caches
+    else globalThis.caches = previous
+  }
+})
+test('truncated preview cache resumes the missing range from the same R2 ETag', async () => {
+  const previous = globalThis.caches
+  const store = new Map()
+  const waits = []
+  globalThis.caches = { default: {
+    async match(request) { return store.get(request.url)?.clone() },
+    async put(request, response) { store.set(request.url, new Response(await response.arrayBuffer(), { status: response.status, headers: response.headers })) },
+  } }
+  const context = { waitUntil(promise) { waits.push(promise) } }
+  try {
+    const e = environment()
+    const source = e.ROMS.seed('videos/truncated-cache.mp4', '0123456789')
+    const first = await worker.fetch(req('/videos/truncated-cache.mp4', 'GET', undefined, { Range: 'bytes=0-3' }), e, context)
+    assert.equal(await first.text(), '0123')
+    await Promise.all(waits)
+    const cacheKey = [...store.keys()][0]
+    store.set(cacheKey, new Response('0123456', {
+      status: 200,
+      headers: { 'Content-Length': '10', 'Content-Type': 'video/mp4', ETag: source.httpEtag },
+    }))
+
+    const resumed = await worker.fetch(req('/videos/truncated-cache.mp4', 'GET', undefined, { Range: 'bytes=4-' }), e, context)
+    assert.equal(resumed.status, 206)
+    assert.equal(resumed.headers.get('X-8BitGo-Edge-Cache'), 'HIT')
+    assert.equal(resumed.headers.get('Content-Range'), 'bytes 4-9/10')
+    assert.equal(await resumed.text(), '456789')
+
+    e.ROMS.seed('videos/truncated-cache.mp4', 'abcdefghij')
+    const staleResume = await worker.fetch(req('/videos/truncated-cache.mp4', 'GET', undefined, { Range: 'bytes=4-' }), e, context)
+    await assert.rejects(staleResume.text(), /R2 preview video range did not match cached object/)
+  } finally {
+    if (previous === undefined) delete globalThis.caches
+    else globalThis.caches = previous
+  }
+})
+test('preview cache without a strong ETag is bypassed instead of serving an unrepairable truncated range', async () => {
+  const previous = globalThis.caches
+  const store = new Map()
+  const waits = []
+  globalThis.caches = { default: {
+    async match(request) { return store.get(request.url)?.clone() },
+    async put(request, response) { store.set(request.url, new Response(await response.arrayBuffer(), { status: response.status, headers: response.headers })) },
+  } }
+  const context = { waitUntil(promise) { waits.push(promise) } }
+  try {
+    const e = environment()
+    const source = e.ROMS.seed('videos/no-etag-cache.mp4', '0123456789')
+    const first = await worker.fetch(req('/videos/no-etag-cache.mp4', 'GET', undefined, { Range: 'bytes=0-3' }), e, context)
+    assert.equal(await first.text(), '0123')
+    await Promise.all(waits)
+    const cacheKey = [...store.keys()][0]
+    store.set(cacheKey, new Response('0123456', {
+      status: 200,
+      headers: { 'Content-Length': '10', 'Content-Type': 'video/mp4' },
+    }))
+
+    const repaired = await worker.fetch(req('/videos/no-etag-cache.mp4', 'GET', undefined, { Range: 'bytes=4-' }), e, context)
+    assert.equal(repaired.status, 206)
+    assert.notEqual(repaired.headers.get('X-8BitGo-Edge-Cache'), 'HIT')
+    assert.equal(repaired.headers.get('Content-Range'), 'bytes 4-9/10')
+    assert.equal(await repaired.text(), '456789')
+
+    store.set(cacheKey, new Response('0123456', {
+      status: 200,
+      headers: { 'Content-Length': '10', 'Content-Type': 'video/mp4', ETag: `W/${source.httpEtag}` },
+    }))
+    const weakEtag = await worker.fetch(req('/videos/no-etag-cache.mp4', 'GET', undefined, { Range: 'bytes=4-' }), e, context)
+    assert.equal(weakEtag.status, 206)
+    assert.notEqual(weakEtag.headers.get('X-8BitGo-Edge-Cache'), 'HIT')
+    assert.equal(await weakEtag.text(), '456789')
+  } finally {
+    if (previous === undefined) delete globalThis.caches
+    else globalThis.caches = previous
+  }
+})
+test('oversized preview video Range requests stay streaming and never start a doomed full-object cache fill', async () => {
+  const previous = globalThis.caches
+  const store = new Map()
+  const waits = []
+  globalThis.caches = { default: {
+    async match(request) { return store.get(request.url)?.clone() },
+    async put(request, response) { store.set(request.url, response) },
+  } }
+  const context = { waitUntil(promise) { waits.push(promise) } }
+  try {
+    const e = environment()
+    e.ROMS.seed('videos/long.mp4', new Uint8Array(32 * 1024 * 1024 + 1))
+    const first = await worker.fetch(req('/videos/long.mp4', 'GET', undefined, { Range: 'bytes=0-3' }), e, context)
+    assert.equal(first.status, 206)
+    assert.equal(first.headers.get('Content-Range'), `bytes 0-3/${32 * 1024 * 1024 + 1}`)
+    assert.equal((await first.arrayBuffer()).byteLength, 4)
+    assert.equal(count(e.ROMS, 'get'), 1, 'only the requested range should be read from R2')
+    assert.equal(waits.length, 0, 'oversized objects should not schedule a full download')
+    assert.equal(store.size, 0)
+  } finally {
+    if (previous === undefined) delete globalThis.caches
+    else globalThis.caches = previous
+  }
+})
+test('preview video cache fill is ETag-pinned and skips a replacement before reading its body', async () => {
+  const previous = globalThis.caches
+  const store = new Map()
+  const waits = []
+  globalThis.caches = { default: {
+    async match(request) { return store.get(request.url)?.clone() },
+    async put(request, response) { store.set(request.url, response) },
+  } }
+  const context = { waitUntil(promise) { waits.push(promise) } }
+  try {
+    const e = environment()
+    e.ROMS.seed('videos/replaced.mp4', '0123456789')
+    const originalHead = e.ROMS.head.bind(e.ROMS)
+    let headCalls = 0
+    e.ROMS.head = async (key) => {
+      headCalls++
+      if (headCalls === 2) e.ROMS.seed(key, new Uint8Array(32 * 1024 * 1024 + 1))
+      return originalHead(key)
+    }
+
+    const first = await worker.fetch(req('/videos/replaced.mp4', 'GET', undefined, { Range: 'bytes=0-3' }), e, context)
+    assert.equal(first.status, 206)
+    assert.equal(await first.text(), '0123')
+    await Promise.all(waits)
+    assert.equal(headCalls, 2, 'the second metadata check belongs to the guarded cache fill')
+    assert.equal(count(e.ROMS, 'get'), 1, 'If-Match must reject the replacement before a full-object GET')
+    assert.equal(store.size, 0)
   } finally {
     if (previous === undefined) delete globalThis.caches
     else globalThis.caches = previous

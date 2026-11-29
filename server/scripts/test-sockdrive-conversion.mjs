@@ -12,6 +12,11 @@ const {
   publishedSockdrivePlansMatch,
   validateSockdriveConversionRequest,
 } = await import('../src/sockdrive-conversion.js')
+const { assertOptionalResponseLength, parseResponseContentLength } = await import('../src/bounded-response.js')
+
+assert.equal(parseResponseContentLength(new Response('zip')), null, 'Sockdrive 源文件流可由实际字节计数校验')
+assert.equal(assertOptionalResponseLength(new Response('zip'), 3, 'ZIP 长度不符'), null)
+assert.throws(() => assertOptionalResponseLength(new Response('zip', { headers: { 'Content-Length': '2' } }), 3, 'ZIP 长度不符'), /ZIP 长度不符/)
 
 const validPublishedPlan = validatePublishedSockdrivePlan({
   size: 3,
