@@ -41,8 +41,8 @@ interface Props {
  * 大盘列表（/games、平台页、类型页）共用这一个数，免得各写一份。
  */
 export const ABOVE_FOLD_CARDS = 8
-/** 游戏列表卡片在桌面最大约 254px；240px 档能覆盖常见 1x/2x 屏，避免按视口宽度误选 480px。 */
-export const GAME_CARD_IMAGE_SIZES = '240px'
+/** 607px 以下页面容器仍是两列，卡宽为 50vw−24px；桌面最大约 254px，避免手机也按 240px 误选大图。 */
+export const GAME_CARD_IMAGE_SIZES = '(max-width: 607px) calc(50vw - 24px), 240px'
 
 /**
  * 游戏卡片（封面 + 标题 + 元信息）。
@@ -98,6 +98,7 @@ export const GameCard = memo(function GameCard({ game, className, coverRatio = '
           showTitle={false}
           eager={eager}
           priority={priority}
+          quality={60}
           deferMedia={deferCover}
           videoMode={videoMode}
           videoPreviewActive={previewActive ? true : undefined}

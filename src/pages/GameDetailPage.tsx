@@ -1036,7 +1036,7 @@ function GameDescription({
   }, [description, expanded])
 
   return (
-    <div>
+    <div className={cx(!expanded && 'relative')}>
       {/*
        * 这里只做 CSS 视觉裁切，不截短字符串、也不条件渲染正文。
        * 因此 SSR HTML、meta description 和结构化数据里始终保留完整简介，搜索引擎可以正常抓取。
@@ -1049,16 +1049,28 @@ function GameDescription({
       >
         {description}
       </p>
+      {/* 折叠态按钮叠在截断末行上、不参与文档流，避免测量完成后推开下方内容。 */}
       {canToggle && (
-        <button
-          type="button"
-          className="mt-2 rounded-sm text-sm font-semibold text-brand-hover underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/60 focus-visible:ring-offset-2 focus-visible:ring-offset-bg"
-          aria-expanded={expanded}
-          aria-controls={descriptionId}
-          onClick={() => setExpanded((value) => !value)}
-        >
-          {expanded ? showLess : showMore}
-        </button>
+        <div className={cx(!expanded && 'absolute bottom-0 right-0')}>
+          {!expanded && (
+            <span
+              aria-hidden
+              className="pointer-events-none absolute inset-y-0 right-full w-6 bg-gradient-to-l from-white to-transparent"
+            />
+          )}
+          <button
+            type="button"
+            className={cx(
+              'rounded-sm text-sm font-semibold text-brand-hover underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/60 focus-visible:ring-offset-2 focus-visible:ring-offset-bg',
+              expanded ? 'mt-2' : 'relative bg-white pl-1',
+            )}
+            aria-expanded={expanded}
+            aria-controls={descriptionId}
+            onClick={() => setExpanded((value) => !value)}
+          >
+            {expanded ? showLess : showMore}
+          </button>
+        </div>
       )}
     </div>
   )
