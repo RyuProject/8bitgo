@@ -58,7 +58,7 @@ check('首页首屏后的重型栏目跳过离屏绘制并预留高度', () => {
   assert.doesNotMatch(picked, /home-deferred-section/, '精选首卡是移动端 LCP，必须保持立即绘制')
 })
 
-check('游戏库和专题只把首张 LCP 封面提升到高优先级，首页延后加载下方栏目封面', () => {
+check('游戏库提升实测 LCP 候选封面，专题仍只提升首图，首页延后加载下方栏目封面', () => {
   const card = read('src/components/game/GameCard.tsx')
   const wideCard = read('src/components/game/GameCardWide.tsx')
   const games = read('src/pages/GamesPage.tsx')
@@ -74,7 +74,7 @@ check('游戏库和专题只把首张 LCP 封面提升到高优先级，首页�
   assert.match(card, /deferMedia=\{deferCover\}/, '普通游戏卡没有把延迟挂载策略传给封面')
   assert.doesNotMatch(wideCard, /priority=\{priority\}/, '首页下方宽卡不争抢首屏图片优先级')
   assert.match(wideCard, /deferMedia=\{deferCover\}/, '首页宽卡没有把延迟挂载策略传给封面')
-  assert.match(games, /priority=\{i === 0\}/, '游戏库没有只提升首张封面')
+  assert.match(games, /priority=\{i < 3\}/, '游戏库没有提升 PageSpeed 实测为 LCP 的首屏第 3 张封面')
   assert.match(collections, /priority=\{i === 0\}/, '平台、类型与 ROM 语言专题没有只提升首张封面')
   assert.match(home, /<GameCard key=\{g\.slug\} game=\{g\} priority=\{i === 0\} eager=\{i === 0\} deferCover=\{i !== 0\}/, '首页只立即加载首张 LCP 封面，其余封面接近视口后再挂载')
   assert.match(homeBanner, /sourceMedia=\{HERO_STACK_QUERY\}/, '桌面 Hero 封面没有按桌面断点选源，移动端会下载隐藏图片')
