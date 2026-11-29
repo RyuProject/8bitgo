@@ -294,7 +294,9 @@
           if (/lighthouse|pagespeed|page speed|ptst|gtmetrix/i.test(ua)) return
 
           var target = path + location.search + location.hash
-          if (CODES.indexOf(seg) < 0) {
+          // 只在裸首页应用浏览器语言偏好；未加前缀的内容页就是默认语言 URL，
+          // 直接打开详情页时不要先加载一页再由客户端跳到另一条 URL。
+          if (CODES.indexOf(seg) < 0 && path === '/') {
             var pick = null
 
             // 用户显式选过的语言最优先

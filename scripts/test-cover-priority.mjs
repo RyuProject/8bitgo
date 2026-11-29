@@ -9,6 +9,7 @@ const collectionCard = read('src/components/game/CollectionCard.tsx')
 const collectionsPage = read('src/pages/CollectionsPage.tsx')
 const gamesPage = read('src/pages/GamesPage.tsx')
 const collectionPage = read('src/pages/CollectionPage.tsx')
+const sidebar = read('src/components/layout/Sidebar.tsx')
 
 assert.match(cover, /const coverSizes = sizes \|\| \(thumb \? '96px' : ''\)/,
   '封面缩略图要使用 96px 目标尺寸，已知卡片尺寸由调用方优先指定')
@@ -58,5 +59,7 @@ assert.match(
 assert.match(collectionCard, /priority=\{priority && i === 0\}/)
 assert.match(collectionCard, /eager=\{\(eager && !incoming\) \|\| swapped\}/)
 assert.match(collectionCard, /sizes="120px"/)
+assert.match(sidebar, /GameCover game=\{g\} ratio="landscape"[^\n]*sizes="56px" quality=\{60\} still/,
+  '侧栏最近游玩封面必须按 56px 展示宽度选图，并使用列表卡质量档')
 
 console.log('✅ 游戏列表和合集封面按真实展示尺寸加载，详情页相关推荐仅在进入视口后请求媒体')

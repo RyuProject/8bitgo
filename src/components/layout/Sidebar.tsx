@@ -357,7 +357,11 @@ function PlayedBox({ collapsed }: { collapsed: boolean }) {
                   56×42 的最近游玩缩略图没有播放视频的价值。尤其当前游戏会出现在这里，
                   若继续预加载同一份 MP4，就会在 28MB 街机 ROM 开局时制造无关竞争。
                 */}
-                <GameCover game={g} ratio="landscape" showTitle={false} showBadge={false} iconSize="sm" still />
+                {/*
+                  这个位置固定是 56px 宽；不传尺寸提示时浏览器会按 100vw 选 160px 档，
+                  对侧栏小图多下不少字节。60 档在这里与普通列表卡一致，足够清晰。
+                */}
+                <GameCover game={g} ratio="landscape" showTitle={false} showBadge={false} iconSize="sm" sizes="56px" quality={60} still />
               </span>
               <span className="min-w-0 flex-1">
                 <span className="block truncate text-xs font-semibold">{gameTitle(g, lang)}</span>

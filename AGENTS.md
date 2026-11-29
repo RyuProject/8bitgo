@@ -215,6 +215,12 @@ loader.js 的 `import()` 失败，NES / SFC / GBA / 街机 / PS1 …… 所有 E
 
 **规约**：SSR 头部内容必须通过模板专用标记注入，禁止按 `</head>` 搜索或替换；同步内联脚本源码不得含 `</head`。`npm run test:cover-cdn` 检查这两条以及标记唯一性、插入槽位顺序，并必须挂在 `prebuild` 上，保证部署改写 `dist/` 之前就失败关闭。`check-edge-route-inline.mjs` 的 postbuild 校验也必须保留，确保产物中的内联脚本与源文件一致，且唯一 SSR 槽位位于完整路由脚本之后、真实 `</head>` 之前。
 
+### 2.7.4 详情页直达地址不能再做客户端语言跳转（2026-11-29 PageSpeed）
+
+**经过**：PageSpeed 请求未加语言前缀的游戏详情页，浏览器语言脚本又把它跳到 `/en/...`，额外耗时约 361ms。之前只按 UA 里的 `Lighthouse` / `PageSpeed` 字样跳过测速；本次 PSI 桌面 UA 是普通 Chrome 标识，因此漏过。
+
+**规约**：裸首页 `/` 可以按用户保存的语言或浏览器偏好跳转；未加前缀的内容页本身就是默认语言 URL，必须原地渲染，语言偏好只在用户主动切换或访问裸首页时生效。`npm run test:lang` 必须挂在 `prebuild`，覆盖不同浏览器语言直达 `/games/:slug` 不发生页面跳转，防止部署回归。
+
 ### 2.8 街机靠**压缩包文件名**认游戏
 
 叫 `kof97.zip` 才会跑 kof97 驱动，叫别的就 `Romset is unknown`，和内容对不对无关。

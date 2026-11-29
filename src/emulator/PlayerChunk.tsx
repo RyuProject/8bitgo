@@ -21,9 +21,9 @@ const LazyPlayer = lazyNamed(loadPlayer, 'EmulatorPlayer')
 
 let preloaded = false
 /**
- * 玩家把鼠标移到启动控件或键盘聚焦时，提前拉播放器 chunk（只下载、不挂载）。
+ * 玩家按下启动控件或键盘聚焦时，提前拉播放器 chunk（只下载、不挂载）；单纯悬停不下载。
  *
- * 启动壳出现前年龄门已放行；这里把玩家明确靠近操作区的意图和 chunk 下载并行，
+ * 启动壳出现前年龄门已放行；这里把玩家明确开始操作的意图和 chunk 下载并行，
  * 点击时直接复用同一个 ESM 模块 promise。仅浏览页面时不再提前取几十 KB 的播放器代码。
  * 失败不用管：真正挂载时 lazy() 会再试一次，那时才由它报错。
  */
@@ -244,7 +244,7 @@ function PagePlayerLauncher({
       </div>
       <span
         className="inline-flex flex-wrap items-center justify-center gap-4"
-        onPointerEnter={preloadPlayer}
+        onPointerDown={preloadPlayer}
         onFocusCapture={preloadPlayer}
       >
         <Button size="lg" disabled={Boolean(props.romChecking)} onClick={onStart}>
