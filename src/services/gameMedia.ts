@@ -154,9 +154,9 @@ export function gameVideoFallbackUrl(game: { slug: string; video?: string }, cur
 }
 
 const DEFAULT_COVER_SLOT_WIDTH = 240
-// 中间密度档让 240px 卡片在约 1.6x 屏幕上请求 384px，不必跨档下 480px 大图。
+// 保留 320px 覆盖 256–288px 卡片；合并 384px 中间档，减少一档独立变换且不让常见横卡退到 480px。
 const COVER_WIDTH_SCALES = [1, 1.6, 2] as const
-const COVER_WIDTH_BUCKETS = [96, 160, 240, 320, 384, 480] as const
+const COVER_WIDTH_BUCKETS = [96, 160, 240, 320, 480] as const
 const MAX_COVER_WIDTH = COVER_WIDTH_BUCKETS[COVER_WIDTH_BUCKETS.length - 1]
 type CoverImageWidth = number
 type CoverImageQuality = 45 | 60 | 75
@@ -198,7 +198,7 @@ function transformedCoverUrl(
   // AVIF 源图在 Cloudflare Image Resizing 上返回 415，直接沿用已压缩源图，不发必失败的变换请求。
   if (!base || !/^https:\/\//i.test(base) || !src.startsWith(prefix) || /\.avif(?:[?#]|$)/i.test(src)) return ''
   const path = src.slice(base.length + 1)
-  const boundedWidth = Math.min(MAX_COVER_WIDTH, Math.max(1, Math.ceil(width)))
+  const boundedWidth = coverWidthBucket(Math.max(1, Math.ceil(width)))
   return `${base}/cdn-cgi/image/width=${boundedWidth},quality=${quality},format=${format},fit=scale-down/${path}`
 }
 
