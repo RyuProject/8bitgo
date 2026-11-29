@@ -154,9 +154,10 @@ export function gameVideoFallbackUrl(game: { slug: string; video?: string }, cur
 }
 
 const DEFAULT_COVER_SLOT_WIDTH = 240
-// 中间密度档让 240px 卡片在约 1.6x 屏幕上请求 384px，不必跨档下 480px 大图。
+const MIN_LAYOUT_VIEWPORT_WIDTH = 320
+// 保留 320px 覆盖 256–288px 卡片；合并 384px 中间档，减少一档独立变换且不让常见横卡退到 480px。
 const COVER_WIDTH_SCALES = [1, 1.6, 2] as const
-const COVER_WIDTH_BUCKETS = [96, 160, 240, 320, 384, 480] as const
+const COVER_WIDTH_BUCKETS = [96, 160, 240, 320, 480] as const
 const MAX_COVER_WIDTH = COVER_WIDTH_BUCKETS[COVER_WIDTH_BUCKETS.length - 1]
 type CoverImageWidth = number
 type CoverImageQuality = 45 | 60 | 75
@@ -166,18 +167,44 @@ function coverWidthBucket(width: number): number {
   return COVER_WIDTH_BUCKETS.find((bucket) => bucket >= width) ?? MAX_COVER_WIDTH
 }
 
+function coverSlotRangeForSizePart(part: string): [number, number] | null {
+  const fixed = part.match(/(?:^|\s)(\d+(?:\.\d+)?)px\s*$/)
+  if (fixed) {
+    const width = Number(fixed[1])
+    return Number.isFinite(width) && width > 0 ? [width, width] : null
+  }
+
+  // 只解析带 max-width 的线性 vw ± px：它有明确上界，且能覆盖当前两列卡片布局；
+  // 任意 CSS 表达式不做猜测，避免生成错误档位后把缓存额度花在用不到的尺寸上。
+  const calc = part.match(/calc\(\s*(\d+(?:\.\d+)?)vw\s*([+-])\s*(\d+(?:\.\d+)?)px\s*\)\s*$/i)
+  const maxViewport = part.match(/\(\s*max-width:\s*(\d+(?:\.\d+)?)px\s*\)/i)
+  if (!calc || !maxViewport) return null
+
+  const limit = Number(maxViewport[1])
+  const viewportStart = Math.min(MIN_LAYOUT_VIEWPORT_WIDTH, limit)
+  const percent = Number(calc[1]) / 100
+  const offset = Number(calc[3]) * (calc[2] === '+' ? 1 : -1)
+  const at = (viewport: number) => Math.max(1, percent * viewport + offset)
+  return [at(viewportStart), at(limit)]
+}
+
 function coverWidthsForSizes(sizes = ''): number[] {
-  // sizes 的逗号项可能带断点；只读每项末尾实际槽位，避免把 min-width 当成展示宽度。
-  const slotWidths = sizes
+  const slotRanges = sizes
     .split(',')
-    .map((part) => {
-      if (/\bcalc\s*\(/i.test(part)) return 0
-      const match = part.match(/(?:^|\s)(\d+(?:\.\d+)?)px\s*$/)
-      return match ? Number(match[1]) : 0
-    })
-    .filter((width) => Number.isFinite(width) && width > 0)
-  const slotWidth = slotWidths.length ? Math.max(...slotWidths) : DEFAULT_COVER_SLOT_WIDTH
-  const widths = COVER_WIDTH_SCALES.map((scale) => coverWidthBucket(Math.max(1, Math.ceil(slotWidth * scale))))
+    .map(coverSlotRangeForSizePart)
+    .filter((range): range is [number, number] => range !== null)
+  const slotMin = slotRanges.length ? Math.min(...slotRanges.map(([min]) => min)) : DEFAULT_COVER_SLOT_WIDTH
+  const slotMax = slotRanges.length ? Math.max(...slotRanges.map(([, max]) => max)) : DEFAULT_COVER_SLOT_WIDTH
+
+  // 固定槽宽继续使用三档 DPR；响应式布局保留每个断点的 1x、calc 范围端点和最大 2x，
+  // 最多四个共享档位。这样手机与桌面分支都能选到贴近槽宽的图，而不会让一处 media query
+  // 把另一处的图片也抬到更大的宽度。
+  const widths = slotMax - slotMin > 1
+    ? [
+        ...slotRanges.flatMap(([min, max]) => [min, max]),
+        slotMax * 2,
+      ].map((width) => coverWidthBucket(Math.max(1, Math.ceil(width))))
+    : COVER_WIDTH_SCALES.map((scale) => coverWidthBucket(Math.max(1, Math.ceil(slotMax * scale))))
   return [...new Set(widths)].sort((a, b) => a - b)
 }
 
@@ -198,7 +225,7 @@ function transformedCoverUrl(
   // AVIF 源图在 Cloudflare Image Resizing 上返回 415，直接沿用已压缩源图，不发必失败的变换请求。
   if (!base || !/^https:\/\//i.test(base) || !src.startsWith(prefix) || /\.avif(?:[?#]|$)/i.test(src)) return ''
   const path = src.slice(base.length + 1)
-  const boundedWidth = Math.min(MAX_COVER_WIDTH, Math.max(1, Math.ceil(width)))
+  const boundedWidth = coverWidthBucket(Math.max(1, Math.ceil(width)))
   return `${base}/cdn-cgi/image/width=${boundedWidth},quality=${quality},format=${format},fit=scale-down/${path}`
 }
 

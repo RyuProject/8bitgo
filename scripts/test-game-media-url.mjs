@@ -27,10 +27,26 @@ assert.equal(mediaAssetUrl('covers/kof.webp'), '', '未配置对象存储时不�
 
 // 封面 srcset 只改写本站封面域下的 covers/ 原图；其余一律空串，让 <img> 保持原样。
 const base = 'https://image.8bitgo.com'
+const sharedCoverWidths = new Set([96, 160, 240, 320, 480])
+const bucketCover = base + '/covers/bucket.webp'
+for (let width = 1; width <= 960; width++) {
+  const url = coverImageUrl(bucketCover, width, base, 'auto')
+  const match = url.match(/width=(\d+),/)
+  assert.ok(match && sharedCoverWidths.has(Number(match[1])), '直接尺寸调用只能生成共享宽度档')
+}
+for (let width = 1; width <= 480; width++) {
+  const srcSet = coverSrcSet(bucketCover, base, 'auto', String(width) + 'px')
+  const candidates = [...srcSet.matchAll(/width=(\d+),[^\s]+ (\d+)w/g)]
+  const requestedWidths = candidates.map((match) => Number(match[1]))
+  const descriptors = candidates.map((match) => Number(match[2]))
+  assert.ok(candidates.length > 0 && candidates.length <= 4, '每个卡片尺寸只保留有限候选')
+  assert.deepEqual(requestedWidths, descriptors, 'srcset 描述符必须与变换 URL 的宽度一致')
+  assert.deepEqual([...requestedWidths].sort((a, b) => a - b), requestedWidths, '候选宽度必须递增且无重复')
+  assert.ok(requestedWidths.every((value) => sharedCoverWidths.has(value)), '不同卡片尺寸必须归并到共享档')
+}
 assert.equal(
   coverSrcSet(`${base}/covers/kof%2097.webp`, base),
   `${base}/cdn-cgi/image/width=240,quality=75,format=auto,fit=scale-down/covers/kof%2097.webp 240w, ` +
-    `${base}/cdn-cgi/image/width=384,quality=75,format=auto,fit=scale-down/covers/kof%2097.webp 384w, ` +
     `${base}/cdn-cgi/image/width=480,quality=75,format=auto,fit=scale-down/covers/kof%2097.webp 480w`,
 )
 assert.equal(coverSrcSet(`${base}/covers/kof.webp`, ''), '')
@@ -42,7 +58,6 @@ assert.equal(
 assert.equal(
   coverSrcSet(`${base}/covers/kof.webp`, base, 'auto', '240px', 60),
   `${base}/cdn-cgi/image/width=240,quality=60,format=auto,fit=scale-down/covers/kof.webp 240w, ` +
-    `${base}/cdn-cgi/image/width=384,quality=60,format=auto,fit=scale-down/covers/kof.webp 384w, ` +
     `${base}/cdn-cgi/image/width=480,quality=60,format=auto,fit=scale-down/covers/kof.webp 480w`,
   'srcset 中所有分辨率候选应统一使用首屏压缩质量',
 )
@@ -54,10 +69,23 @@ assert.equal(
 )
 assert.equal(
   coverSrcSet(`${base}/covers/kof.webp`, base, 'auto', '(min-width: 1280px) 211px, (min-width: 1024px) 158px, 141px'),
-  `${base}/cdn-cgi/image/width=240,quality=75,format=auto,fit=scale-down/covers/kof.webp 240w, ` +
-    `${base}/cdn-cgi/image/width=384,quality=75,format=auto,fit=scale-down/covers/kof.webp 384w, ` +
+  `${base}/cdn-cgi/image/width=160,quality=75,format=auto,fit=scale-down/covers/kof.webp 160w, ` +
+    `${base}/cdn-cgi/image/width=240,quality=75,format=auto,fit=scale-down/covers/kof.webp 240w, ` +
     `${base}/cdn-cgi/image/width=480,quality=75,format=auto,fit=scale-down/covers/kof.webp 480w`,
-  '媒体断点值不能混入图宽，卡片实际宽度决定生成的响应档位',
+  '媒体断点值不能混入图宽；要把所有实际槽宽分支纳入响应档位',
+)
+assert.equal(
+  coverSrcSet(`${base}/covers/kof.webp`, base, 'auto', '(max-width: 607px) calc(50vw - 24px), 240px'),
+  `${base}/cdn-cgi/image/width=160,quality=75,format=auto,fit=scale-down/covers/kof.webp 160w, ` +
+    `${base}/cdn-cgi/image/width=240,quality=75,format=auto,fit=scale-down/covers/kof.webp 240w, ` +
+    `${base}/cdn-cgi/image/width=320,quality=75,format=auto,fit=scale-down/covers/kof.webp 320w, ` +
+    `${base}/cdn-cgi/image/width=480,quality=75,format=auto,fit=scale-down/covers/kof.webp 480w`,
+  '必须解析手机 calc 和桌面 px 分支，让浏览器按实际 sizes 选择最贴近的共享档',
+)
+assert.equal(
+  coverPosterWidth('(max-width: 607px) calc(50vw - 24px), 240px'),
+  480,
+  '响应式 poster 的最大槽宽应覆盖 2x 屏幕，同时受共享变换上限约束',
 )
 assert.equal(coverPosterWidth('111px'), 240, '视频 poster 应按实际卡片尺寸生成并吸附到不低于目标的共享 2x 宽度')
 assert.equal(
@@ -82,6 +110,11 @@ assert.equal(
   `${base}/cdn-cgi/image/width=480,quality=75,format=auto,fit=scale-down/covers/kof.webp`,
   '历史调用方请求超大尺寸时也必须限制封面最大变换宽度',
 )
+assert.equal(
+  coverImageUrl(base + '/covers/kof.webp', 384, base, 'auto'),
+  base + '/cdn-cgi/image/width=480,quality=75,format=auto,fit=scale-down/covers/kof.webp',
+  '直接尺寸调用也必须归并到共享档位，不能重新引入已合并的384px变换',
+)
 const avif = `${base}/covers/the-king-of-fighters-2000.avif`
 assert.equal(coverSrcSet(avif, base), '', 'Cloudflare 不接受 AVIF 源图变换（HTTP 415），不发出必失败的 srcset')
 assert.equal(coverImageUrl(avif, 480, base, 'auto'), avif, 'AVIF video poster 直接复用已压缩源图')
@@ -96,7 +129,6 @@ const cnBase = 'https://image-cn.8bitgo.com'
 assert.equal(
   coverSrcSet(`${cnBase}/covers/kof.webp`, cnBase, 'webp'),
   `${cnBase}/cdn-cgi/image/width=240,quality=75,format=webp,fit=scale-down/covers/kof.webp 240w, ` +
-    `${cnBase}/cdn-cgi/image/width=384,quality=75,format=webp,fit=scale-down/covers/kof.webp 384w, ` +
     `${cnBase}/cdn-cgi/image/width=480,quality=75,format=webp,fit=scale-down/covers/kof.webp 480w`,
 )
 
