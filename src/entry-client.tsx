@@ -4,7 +4,7 @@ import './index.css'
 import { installTranslatorDomGuard } from '@/services/translatorDomGuard'
 import App from './App'
 import { apiEnabled } from '@/services/api'
-import { hydrateAuth } from '@/services/auth'
+import { hydrateAuth } from '@/services/authSession'
 import { setLangForRender, syncHtmlLang } from '@/services/lang'
 import { langFromPath, langPrefix, stripLang } from '@/config/languages'
 import { loadLocale } from '@/locales'
@@ -20,9 +20,8 @@ installTranslatorDomGuard()
 
 // 大陆加速入口取不下来 chunk 后，兜底页带 __assets=origin 改用主站资源重新载入；路由读地址之前去掉参数
 consumeOriginAssetsParam()
-// 大陆玩家连优选 ROM 线路的成败回报给优选任务（只发计数，见 romRouteReport.ts）
+// ROM 服务和首页可能同时使用线路评分；提前安装观察器可共用该模块，避免进入游戏时多一次加载。
 installRouteReport()
-
 // 上一份文档崩溃后自动刷新过：等这一页把同一个 chunk 加载上再补报「已恢复」，又崩了就并进那份报告（pageRecovery.ts）
 startPageRecoveryWatch()
 

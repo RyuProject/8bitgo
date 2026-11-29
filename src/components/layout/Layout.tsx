@@ -1,7 +1,7 @@
 import { Suspense, useEffect, useState } from 'react'
 import { Outlet, useLocation, useNavigationType } from 'react-router-dom'
 import { cx } from '@/lib/format'
-import { useCurrentUser } from '@/services/auth'
+import { useCurrentUser } from '@/services/authSession'
 import { onImPanelLoadRequest } from '@/services/im'
 import { ShellProvider, useShell } from './ShellContext'
 import { Sidebar } from './Sidebar'

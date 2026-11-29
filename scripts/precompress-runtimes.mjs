@@ -51,7 +51,7 @@ const SCAN_DIRS = ['assets', 'ruffle', 'jsdos', 'dolphin', 'play', 'ppsspp', 'em
 const MIN_SAVING = 0.05
 const MIN_APP_ASSET_BYTES = 1024
 const APP_ASSET_PATTERN = /^assets\/[^/]+-[A-Za-z0-9_-]{8,}\.(?:css|js)$/
-const CRITICAL_APP_ASSET_PATTERN = /^assets\/(?:index|react-vendor)-[A-Za-z0-9_-]{8,}\.js$/
+const CRITICAL_APP_ASSET_PATTERN = /^assets\/(?:index-[A-Za-z0-9_-]{8,}\.(?:css|js)|react-vendor-[A-Za-z0-9_-]{8,}\.js)$/
 const APP_ASSET_BROTLI_QUALITY = 6
 const CRITICAL_APP_ASSET_BROTLI_QUALITY = 11
 const RUNTIME_BROTLI_QUALITY = 11
@@ -61,7 +61,7 @@ const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex')
 const encodedByHashAndQuality = new Map()
 
 export function brotliQualityFor(rel) {
-  // 首屏入口只有 index 和 React vendor 两块：它们每次访问都会下载，高档压缩实测合计省下约 11KB。
+  // 首屏入口 JS 和唯一的全站样式表每次访问都会下载；提高压缩档位能直接减轻首屏传输。
   // 其余按需分块数量多，仍用 q6，避免把每次发版的压缩时间花在访客首屏不会取的文件上。
   if (CRITICAL_APP_ASSET_PATTERN.test(rel)) return CRITICAL_APP_ASSET_BROTLI_QUALITY
   // 2026-11-28 用真实播放器分块测量：252KB JS 的 q11 约 1.2–2 秒、69.5KB；q6 约 11–31 毫秒、76KB。

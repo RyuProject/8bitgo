@@ -6,7 +6,7 @@ import { fmt, useT } from '@/services/i18n'
 import { fetchCommentReplies, timeAgo, type CommentReplyNotice } from '@/services/comments'
 import { useLang } from '@/services/lang'
 import { gameTitle, postTitle } from '@/services/i18nData'
-import { useAuthReady, useCurrentUser } from '@/services/auth'
+import { useAuthReady, useCurrentUser } from '@/services/authSession'
 import { avatarForShow } from '../../../shared/avatar.js'
 import { useShell } from '@/components/layout/ShellContext'
 import {

@@ -10,6 +10,7 @@ const tempRoot = mkdtempSync(join(tmpdir(), '8bitgo-precompress-test-'))
 try {
   const appAsset = join(tempRoot, 'assets', 'PlayerChunk-AbCd1234.js')
   const criticalAsset = join(tempRoot, 'assets', 'index-AbCd1234.js')
+  const criticalCss = join(tempRoot, 'assets', 'index-AbCd1234.css')
   const existingAppAsset = join(tempRoot, 'assets', 'OldChunk-AbCd1234.js')
   const runtimeAsset = join(tempRoot, 'ruffle', 'v1.0.0', 'core.wasm')
   const bytes = Buffer.from('function startGame(){return "ready"}\n'.repeat(4096))
@@ -17,6 +18,7 @@ try {
   mkdirSync(join(tempRoot, 'assets'), { recursive: true })
   mkdirSync(join(tempRoot, 'ruffle', 'v1.0.0'), { recursive: true })
   writeFileSync(appAsset, bytes)
+  writeFileSync(criticalCss, bytes)
   const oldCriticalBrotli = brotliCompressSync(bytes, {
     params: {
       [constants.BROTLI_PARAM_QUALITY]: 6,
@@ -52,13 +54,14 @@ try {
 
   assert.equal(brotliQualityFor('assets/PlayerChunk-AbCd1234.js'), 6)
   assert.equal(brotliQualityFor('assets/index-AbCd1234.js'), 11)
+  assert.equal(brotliQualityFor('assets/index-AbCd1234.css'), 11)
   assert.equal(brotliQualityFor('assets/react-vendor-AbCd1234.js'), 11)
   assert.equal(brotliQualityFor('assets/site-AbCd1234.css'), 6)
   assert.equal(brotliQualityFor('ruffle/v1.0.0/core.wasm'), 11)
-  assert.deepEqual(runtimeTargets(tempRoot), [existingAppAsset, appAsset, criticalAsset, runtimeAsset])
+  assert.deepEqual(runtimeTargets(tempRoot), [existingAppAsset, appAsset, criticalCss, criticalAsset, runtimeAsset])
 
   await generate(tempRoot)
-  for (const [path, quality] of [[appAsset, 6], [criticalAsset, 11], [runtimeAsset, 11]]) {
+  for (const [path, quality] of [[appAsset, 6], [criticalCss, 11], [criticalAsset, 11], [runtimeAsset, 11]]) {
     const encoded = readFileSync(`${path}.br`)
     const sidecar = JSON.parse(readFileSync(`${path}.br.json`, 'utf8'))
     assert.equal(sidecar.quality, quality)
@@ -76,7 +79,7 @@ try {
   assert.equal(JSON.parse(readFileSync(`${existingAppAsset}.br.json`, 'utf8')).quality, 11)
   assert.deepEqual(brotliDecompressSync(readFileSync(`${existingAppAsset}.br`)), existingBytes)
 
-  console.log('✔ 首屏入口 JS 使用 Brotli 11，其余应用分块保持 q6，复用高档压缩件且升级旧旁注')
+  console.log('✔ 首屏入口 JS / CSS 使用 Brotli 11，其余应用分块保持 q6，复用高档压缩件且升级旧旁注')
 } finally {
   rmSync(tempRoot, { recursive: true, force: true })
 }

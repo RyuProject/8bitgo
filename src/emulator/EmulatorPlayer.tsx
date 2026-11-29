@@ -33,6 +33,7 @@ import { isTyping } from './hotkeyBridge'
 import { observeFrameDocs } from './frameDocs'
 import { installScrollGuard } from './scrollGuard'
 import { shouldCaptureMouse } from './mouseCapture'
+
 import { biosSetUrlSync, platformBiosUrlSync } from '@/services/platformBios'
 import { downloadBlob } from './recorder'
 import { PadDiagram } from './PadDiagram'
@@ -111,7 +112,6 @@ import { newStartupId, recordStartupEvent, recordStartupEvents, shouldReportFall
 import { diagLog, registerDiagnosticSnapshot } from '@/services/startupDiagnostics'
 import { createStartupProgressTrace } from './startupProgressTrace'
 import { sameLiveControls, sameRuntimeCaps, sameRuntimeGeometry, sameRuntimeScreenLayout } from './playerRuntimeState'
-import { recordRecent } from '@/services/auth'
 import { openAuthModal } from '@/services/authModal'
 import { onMatchRequest } from '@/services/matchRequest'
 import { onIpxHostRequest } from '@/services/ipxRequest'
@@ -2412,7 +2412,13 @@ export function EmulatorPlayer({
       if (gameSlugRef.current && sessionCountsAsPlayed(session)) {
         recordPlay(gameSlugRef.current)
         // 从直播退出后自己开局，仍需补进「曾经玩过」；看直播本身不计数。
-        if (liveInviteRef.current) void recordRecent(gameSlugRef.current)
+        if (liveInviteRef.current) {
+          // 最近游玩写入不是开局前置条件；按需载入账号操作，避免每个模拟器平台都静态依赖整份 auth chunk。
+          const slug = gameSlugRef.current
+          void import('@/services/auth')
+            .then(({ recordRecent }) => recordRecent(slug))
+            .catch(() => {})
+        }
       }
     }
     armStartupWatchdog()

@@ -42,7 +42,7 @@
  */
 import type TencentCloudChatSDK from '@tencentcloud/lite-chat/basic'
 import { api, apiEnabled, ApiError } from './api'
-import { getCurrentUser } from './auth'
+import { getCurrentUser } from './authSession'
 import { getImUnread, imUnreadLabel, onImChange, pushImPreview, registerImOpener, registerImRetry, setImStatus, setImUnread } from './im'
 import { imState, invalidate, isStale, onImStateChange, setState, setStateIf, startOnce } from './imSession'
 

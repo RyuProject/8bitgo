@@ -10,6 +10,7 @@ const routes = read('src/AppRoutes.tsx')
 const serverPages = read('src/routes/Pages.tsx')
 const clientPages = read('src/routes/Pages.client.tsx')
 const layout = read('src/components/layout/Layout.tsx')
+const entry = read('src/entry-client.tsx')
 
 assert.match(routes, /HomePage,\s*GamesPage/, '首页路由仍应从 Pages 入口取得页面组件')
 assert.match(routes, /element=\{onTvHost\(\) \? <TvPage \/> : <HomePage \/>\}/, '根路由没有继续使用 HomePage')
@@ -18,6 +19,23 @@ assert.match(serverPages, /export \{ HomePage \} from '@\/pages\/HomePage'/, 'SS
 assert.match(clientPages, /const loadHomePage = \(\) => import\('@\/pages\/HomePage'\)/, '客户端首页必须使用独立的动态加载器')
 assert.match(clientPages, /export const HomePage = lazyNamed\(loadHomePage, 'HomePage'\)/, '客户端首页必须按路由懒加载')
 assert.match(layout, /<Suspense[\s\S]*?<Outlet\s*\/>[\s\S]*?<\/Suspense>/, 'Layout 必须保留 SSR 首页的 Suspense 水合边界')
+assert.match(entry, /@\/services\/authSession/, '首屏入口应只加载轻量登录态模块')
+assert.doesNotMatch(entry, /@\/services\/auth['"]/, '首屏入口不应加载登录 / 注册操作')
+assert.match(entry, /@\/services\/romRouteReport/, '线路报告应与首页及玩家共享的 ROM 线路评分模块一起初始化')
+
+for (const file of [
+  'src/components/layout/Layout.tsx',
+  'src/components/layout/MobileBottomNav.tsx',
+  'src/components/layout/Sidebar.tsx',
+  'src/components/layout/Topbar.tsx',
+  'src/components/home/HomeBanner.tsx',
+]) {
+  const source = read(file)
+  assert.match(source, /@\/services\/authSession/, `${file} 的当前用户显示应使用轻量会话模块`)
+  assert.doesNotMatch(source, /@\/services\/auth['"]/, `${file} 不应把账号操作带入首屏模块图`)
+}
+
+assert.match(read('src/emulator/EmulatorPlayer.tsx'), /import\(['"]@\/services\/auth['"]\)/, '模拟器写入最近游玩记录时应按需加载账号操作')
 
 for (const file of [
   'src/components/game/GameCover.tsx',
