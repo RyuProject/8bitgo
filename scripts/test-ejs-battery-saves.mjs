@@ -241,7 +241,7 @@ function fakeStore() {
   const m = new Map()
   return { m, getItem: (k) => m.get(k) ?? null, setItem: (k, v) => m.set(k, v) }
 }
-const deps = (over) => ({ enabled: () => true, now: () => 1, timeoutMs: 50, log: () => {}, storage: fakeStore(), ...over })
+const deps = (over) => ({ enabled: () => true, owner: () => 'user-a', now: () => 1, timeoutMs: 50, log: () => {}, storage: fakeStore(), ...over })
 const P = '/data/saves/mGBA/pokemon-firered.srm'
 
 await check('新设备：云端有、本地没有 → 开机前写进 FS，随后没改过就不重复上传', async () => {
@@ -289,6 +289,26 @@ await check('开局没读到云端（断网 / 超时）→ 本局只用本地，
     assert.equal(pushed, 0)
     assert.deepEqual([...fs.readFile('/data/saves/mGBA/g.srm')], [5])
   }
+})
+
+await check('账号在云端读取期间切换后，不把旧账号电池存档写进新账号游戏', async () => {
+  let owner = 'user-a'
+  let resolveFetch
+  let pushed = 0
+  const pendingCloud = new Promise((resolve) => { resolveFetch = resolve })
+  const sync = createBatterySync('g', deps({
+    owner: () => owner,
+    fetch: () => pendingCloud,
+    push: async () => { pushed++; return { where: 'cloud' } },
+  }))
+  const fs = fakeFs({ '/data/saves/mGBA/g.srm': bytes(1) })
+  const applying = sync.apply(fs)
+  owner = 'user-b'
+  resolveFetch({ data: bytes(9), revision: 'a-rev', updatedAt: 1, format: 'battery:mGBA/g.srm' })
+  assert.equal(await applying, 'pull-failed')
+  assert.deepEqual([...fs.readFile('/data/saves/mGBA/g.srm')], [1])
+  assert.equal(await sync.push(fs, '/data/saves/mGBA/g.srm'), 'skipped')
+  assert.equal(pushed, 0, '切号后不能把本局已有数据自动上传到新账号')
 })
 
 await check('两边都改过 → 留本地，云端那份另存 .bak，不丢', async () => {

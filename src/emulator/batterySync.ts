@@ -22,7 +22,7 @@
  * 那时不知道云端有什么，推上去可能盖掉更新的进度。
  */
 import { diagLog } from '@/services/startupDiagnostics'
-import { MAX_SAVE_BYTES, cloudSavesEnabled, fetchCloudSaveStrict, getSaveTarget, pushSave } from '@/services/saves'
+import { MAX_SAVE_BYTES, cloudSaveOwnerId, cloudSavesEnabled, fetchCloudSaveStrict, getSaveTarget, pushSave } from '@/services/saves'
 
 /** 云端 emulatorjs 存档里留给电池存档的那一格（即时存档用 0） */
 export const BATTERY_SAVE_SLOT = 9
@@ -94,6 +94,8 @@ function safeStorage(): KeyValueStore | null {
 
 export interface BatterySyncDeps {
   enabled: () => boolean
+  /** 绑定开局时的真实账号，避免切号期间把旧账号 SRAM 应用或上传到新账号。 */
+  owner: () => string | null
   fetch: typeof fetchCloudSaveStrict
   push: typeof pushSave
   storage: KeyValueStore | null
@@ -105,6 +107,7 @@ export interface BatterySyncDeps {
 const defaultDeps = (): BatterySyncDeps => ({
   // 明确选了「只存本地」的玩家不上云；没选过、选了云端的已登录玩家都同步
   enabled: () => cloudSavesEnabled() && getSaveTarget() !== 'local',
+  owner: cloudSaveOwnerId,
   fetch: fetchCloudSaveStrict,
   push: pushSave,
   storage: safeStorage(),
@@ -127,6 +130,7 @@ export interface BatterySync {
 
 export function createBatterySync(saveSlug: string, partial: Partial<BatterySyncDeps> = {}): BatterySync {
   const deps = { ...defaultDeps(), ...partial }
+  const ownerAtStart = deps.owner()
   const metaKey = `${META_PREFIX}${saveSlug}`
   const readLast = (): string | undefined => {
     try {
@@ -143,7 +147,7 @@ export function createBatterySync(saveSlug: string, partial: Partial<BatterySync
     }
   }
 
-  const on = deps.enabled()
+  const on = deps.enabled() && ownerAtStart !== null
   /** 只有开局确实读到了云端（含「云端没有」）才允许推送 */
   let ready = false
   let stopped = false
@@ -173,6 +177,10 @@ export function createBatterySync(saveSlug: string, partial: Partial<BatterySync
     async apply(fs) {
       if (!on) return 'off'
       const result = await pulled
+      if (deps.owner() !== ownerAtStart) {
+        deps.log('同步期间账号已切换，本局不应用其他账号的电池存档')
+        return 'pull-failed'
+      }
       if (!result.ok) {
         deps.log('没读到云端的游戏内存档，本局只用本地、不上传')
         return 'pull-failed'
@@ -220,7 +228,7 @@ export function createBatterySync(saveSlug: string, partial: Partial<BatterySync
 
     push(fs, savePath, core) {
       const run = async () => {
-        if (!on || !ready || stopped) return stopped ? 'stopped' : 'skipped'
+        if (!on || !ready || stopped || deps.owner() !== ownerAtStart) return stopped ? 'stopped' : 'skipped'
         if (!deps.enabled()) return 'skipped'
         const rel = batteryRelOf(savePath)
         if (!rel || !savePath) return 'skipped'
@@ -237,6 +245,7 @@ export function createBatterySync(saveSlug: string, partial: Partial<BatterySync
         // automatic：开局读到的 revision 丢了（比如中途换了账号）时，服务端版本不能直接拿来当基线覆盖，
         // 由 saves.ts 按冲突停下；pushSave 收到 target='cloud' 时也会把这份待同步档记到当前账号名下。
         const r = await deps.push('emulatorjs', saveSlug, data, BATTERY_SAVE_SLOT, 'cloud', { format: `${FORMAT_PREFIX}${rel}`, core }, { automatic: true })
+        if (deps.owner() !== ownerAtStart) return 'skipped'
         if (r.where === 'cloud') {
           lastHash = hash
           writeLast(hash)

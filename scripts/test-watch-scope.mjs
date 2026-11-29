@@ -106,9 +106,10 @@ check('看完直播自己又开一局时，把「曾经玩过」补记上', () =
     少了这一句，这种人玩完之后侧边栏里找不到这款游戏，只能重新搜。
   */
   const i = player.indexOf('recordPlay(gameSlugRef.current)')
-  const seg = player.slice(i, i + 300)
+  const seg = player.slice(i, i + 700)
   assert.match(seg, /liveInviteRef\.current/)
-  assert.match(seg, /recordRecent\(gameSlugRef\.current\)/)
+  // 账号模块刻意延后加载，避免每个模拟器平台都静态依赖整份 auth chunk。
+  assert.match(seg, /(?:recordRecent\(gameSlugRef\.current\)|import\(['"]@\/services\/auth['"]\)[\s\S]*?recordRecent\(slug\))/)
 })
 
 check('liveInviteRef 每次渲染都跟着刷新（不能闭包捕获成挂载那一刻的值）', () => {

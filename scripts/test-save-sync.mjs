@@ -117,6 +117,7 @@ const responseHeaders = (values = {}) => ({
 /** 可编排的假云端：plan 按 PUT 顺序消费，能让某一次慢、某一次失败 */
 const cloud = {
   puts: [], plan: [], deletes: [], deletePlan: [], stored: null, revision: null,
+  metaPlan: [], metaRequests: [], onMetaStart: null,
   listStatus: 200, listRows: [],
 }
 globalThis.fetch = async (url, init = {}) => {
@@ -176,6 +177,11 @@ globalThis.fetch = async (url, init = {}) => {
     return { ok: true, status: step.status ?? 200, headers: responseHeaders(), json: async () => ({ ok: true }) }
   }
   if (String(url).includes('/meta?')) {
+    const step = cloud.metaPlan.shift() ?? {}
+    cloud.metaRequests.push({ authorization: init.headers?.Authorization })
+    cloud.onMetaStart?.()
+    if (step.wait) await step.wait
+    else if (step.delay) await later(step.delay)
     if (cloud.stored === null) return { ok: true, status: 204, headers: responseHeaders(), json: async () => ({}) }
     return {
       ok: true,
@@ -228,6 +234,9 @@ const reset = () => {
   cloud.revision = null
   cloud.listStatus = 200
   cloud.listRows = []
+  cloud.metaPlan = []
+  cloud.metaRequests = []
+  cloud.onMetaStart = null
 }
 const bytes = (tag, len = 8) => {
   const b = new Uint8Array(len)
@@ -498,6 +507,43 @@ console.log('\n── ⭐⭐ 换账号后不能把前一个人的待同步档传
   cloud.plan = [{ delay: 0, ok: true }]
   const rightAccount = await retryPendingSaves()
   ok(rightAccount.synced === 1 && await storedTag() === 0x31, '切回原账号后可以继续补传')
+}
+
+console.log('\n── ⭐⭐ 云端 revision 缓存按账号隔离，不依赖页面切号监听是否已安装 ──')
+{
+  reset()
+  setSaveTarget('cloud')
+  store.set('8bitgo.token', tokenFor('user-a'))
+  await pushSave('html5', 'revision-owner-isolation', bytes(0x18), 0, 'cloud')
+  const before = cloud.metaRequests.length
+  store.set('8bitgo.token', tokenFor('user-b'))
+  await pushSave('html5', 'revision-owner-isolation', bytes(0x19), 0, 'cloud')
+  ok(cloud.metaRequests.length === before + 1, '没有切号事件监听时，新账号仍重新读取自己的 revision 基线')
+}
+
+console.log('\n── ⭐⭐ 云存档请求飞行中切号不能把旧账号内容写进新账号 ──')
+{
+  reset()
+  setSaveTarget('cloud')
+  store.set('8bitgo.token', tokenFor('user-a'))
+  let releaseMeta
+  let markMetaStarted
+  const metaWait = new Promise((resolve) => { releaseMeta = resolve })
+  const metaStarted = new Promise((resolve) => { markMetaStarted = resolve })
+  cloud.metaPlan = [{ wait: metaWait }]
+  cloud.onMetaStart = markMetaStarted
+
+  const inFlight = pushSave('jsdos', 'account-switch-in-flight', bytes(0x39), 0, 'cloud')
+  await metaStarted
+  ok(cloud.metaRequests[0]?.authorization === `Bearer ${tokenFor('user-a')}`, '基线查询使用发起操作时的账号令牌')
+  store.set('8bitgo.token', tokenFor('user-b'))
+  releaseMeta()
+  const result = await inFlight
+  const held = await idbGet('jsdos:account-switch-in-flight:0')
+  ok(result.where === 'local' && cloud.puts.length === 0, '收到旧账号基线后立即停止，不向新账号发送 PUT')
+  ok(held?.cloudOwner === 'user-a' && held.dirty === true, '原账号进度仍留在原账号待同步队列')
+  const blocked = await retryPendingSaves()
+  ok(blocked.blocked === 1 && cloud.puts.length === 0, '新账号的补传任务也不会接管这份旧账号进度')
 }
 
 console.log('\n── ⭐⭐ 不知道基线的自动写入不能拿服务端当前版本直接覆盖 ──')

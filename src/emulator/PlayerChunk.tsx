@@ -213,9 +213,8 @@ function canDeferPagePlayer(props: PlayerProps): boolean {
   if ((props.maxPlayers ?? 1) > 1 || props.platform.id === 'psp') return false
   // 可选 DOS 资料片要在开局前勾选；轻量壳不呈现该选项时必须保留完整播放器入口。
   if (props.dosExtras?.some((extra) => extra.optional)) return false
-  if (props.romUnavailable || props.romUnreachable) return false
-  // 仅在云端 ROM 正在探测或已确认可用时先画启动壳；没有可玩的 URL 就保留原有本地选 ROM 流程。
-  return Boolean(props.romUrl || props.romChecking)
+  // 在线版本缺失或读不到时也先画轻量壳；只有玩家点「选择 ROM」才加载完整播放器与本地文件流程。
+  return true
 }
 
 function PagePlayerLauncher({
@@ -231,6 +230,7 @@ function PagePlayerLauncher({
 }) {
   const t = useT()
   const romReady = Boolean(props.romUrl) && !props.romChecking && !props.romUnavailable
+  const romUnavailable = !props.romUrl && !props.romChecking && (props.romUnavailable || props.romUnreachable)
 
   return (
     <DetailStageFrame
@@ -259,8 +259,8 @@ function PagePlayerLauncher({
         onPointerDown={preloadPlayer}
         onFocusCapture={preloadPlayer}
       >
-        <Button size="lg" disabled={Boolean(props.romChecking)} onClick={onStart}>
-          <span aria-hidden>▶</span>{' '}{props.romChecking ? t.player.checkingCloud : t.player.start}
+        <Button size="lg" disabled={Boolean(props.romChecking)} onClick={props.romUrl ? onStart : onOpenPlayer}>
+          <span aria-hidden>{props.romUrl ? '▶' : '📂'}</span>{' '}{props.romChecking ? t.player.checkingCloud : props.romUrl ? t.player.start : t.player.pickRom}
         </Button>
         {(props.onShare || props.romUrl || props.romChecking) && (
           <span className="inline-flex items-stretch">
@@ -297,6 +297,19 @@ function PagePlayerLauncher({
         <Button size="sm" variant="secondary" onClick={onOpenPlayer}>
           {t.player.pickRom}
         </Button>
+      )}
+      {romUnavailable && (
+        <p role="status" className="max-w-md text-xs leading-relaxed text-white/70">
+          {props.romUnreachable ? t.player.romUnreachable : t.player.noCurrentLanguageVersion}
+          {props.onRetryRom && (
+            <>
+              {' '}
+              <button type="button" onClick={props.onRetryRom} className="underline underline-offset-2 hover:text-white">
+                {t.player.retryRom}
+              </button>
+            </>
+          )}
+        </p>
       )}
       {props.romLangs && props.romLangs.length > 1 && props.onRomLangChange && (
         <label className="relative" title={t.player.romLangTitle}>
