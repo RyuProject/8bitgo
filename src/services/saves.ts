@@ -174,6 +174,16 @@ function currentCloudOwner(): string | null {
   }
 }
 
+/** 给模拟器自动存档链使用：避免账号在一局运行中切换后串用另一账号的云端基线。 */
+export function cloudSaveOwnerId(): string | null {
+  return currentCloudOwner()
+}
+
+/** 异步请求跨过账号切换时必须停下，不能用新账号令牌续写旧账号发起的存档操作。 */
+function assertCloudOwner(owner: string | null | undefined): asserts owner is string {
+  if (!owner || currentCloudOwner() !== owner) throw new Error('cloud account changed during save request')
+}
+
 /**
  * 交给受管理 HTML5 游戏页的账号标签：只用来在游戏页那一侧给「上次同步的指纹」分账号，
  * 不是凭证。账号 id 做一次 FNV 摘要再给出去，游戏页拿不到原始 uid，更拿不到令牌。
@@ -199,6 +209,7 @@ function localVisibleToCurrentAccount(entry: Awaited<ReturnType<typeof idbGet>>)
 const NO_CLOUD_REVISION = 'none'
 const LEGACY_CLOUD_REVISION = 'legacy'
 const cloudRevisions = new Map<string, string>()
+const revisionKey = (key: string, owner: string): string => `${owner}\u0000${key}`
 
 function headerOf(res: Response, name: string): string {
   try {
@@ -208,9 +219,9 @@ function headerOf(res: Response, name: string): string {
   }
 }
 
-function rememberCloudRevision(key: string, revision: string | null | undefined): string {
+function rememberCloudRevision(key: string, revision: string | null | undefined, owner: string): string {
   const next = revision?.trim() || LEGACY_CLOUD_REVISION
-  cloudRevisions.set(key, next)
+  cloudRevisions.set(revisionKey(key, owner), next)
   return next
 }
 
@@ -226,28 +237,35 @@ async function ensureCloudRevision(
   runtime: SaveRuntime,
   gameSlug: string,
   slot: number,
+  owner: string,
   hint?: string,
 ): Promise<{ revision: string; adopted: boolean }> {
-  const known = cloudRevisions.get(key) || hint
+  assertCloudOwner(owner)
+  const cacheKey = revisionKey(key, owner)
+  const known = cloudRevisions.get(cacheKey) || hint
   if (known) {
-    cloudRevisions.set(key, known)
+    cloudRevisions.set(cacheKey, known)
     return { revision: known, adopted: false }
   }
   const result = await withCloudRequestTimeout(CLOUD_META_TIMEOUT_MS, async (signal) => {
+    assertCloudOwner(owner)
     const res = await fetch(cloudUrl(runtime, gameSlug, slot, '/meta'), {
       headers: authHeaders(),
       cache: 'no-store',
       signal,
     })
+    assertCloudOwner(owner)
     if (res.status === 204 || res.status === 404) return { revision: NO_CLOUD_REVISION, adopted: false }
     if (!res.ok) throw new Error(`HTTP ${res.status}`)
     const meta = await res.json().catch(() => ({})) as { revision?: string }
+    assertCloudOwner(owner)
     // 只是观察到的云端版本，不代表这台浏览器同步过它；不能写进 cloudRevisions。
     const revision = meta.revision?.trim() || headerOf(res, 'x-save-revision') || LEGACY_CLOUD_REVISION
     return { revision, adopted: true }
   })
+  assertCloudOwner(owner)
   if (!result.adopted) {
-    cloudRevisions.set(key, NO_CLOUD_REVISION)
+    cloudRevisions.set(cacheKey, NO_CLOUD_REVISION)
     return result
   }
   // 只是观察到的云端版本，不代表这台浏览器同步过它；不写进 cloudRevisions，
@@ -258,11 +276,14 @@ async function ensureCloudRevision(
 async function decodeCloudResponse(
   res: Response,
   coordinate: SaveArchiveCoordinate,
+  owner: string,
 ): Promise<{ data: Uint8Array; archive: Uint8Array; updatedAt: number; revision: string; format?: string }> {
   const archive = new Uint8Array(await res.arrayBuffer())
+  assertCloudOwner(owner)
   const decoded = await decodeSaveArchive(archive, coordinate)
+  assertCloudOwner(owner)
   const key = localKey(coordinate.runtime as SaveRuntime, coordinate.gameSlug, coordinate.slot)
-  const revision = rememberCloudRevision(key, headerOf(res, 'x-save-revision'))
+  const revision = rememberCloudRevision(key, headerOf(res, 'x-save-revision'), owner)
   const stamp = Number(headerOf(res, 'x-save-updated-at') || 0)
   return { data: decoded.payload, archive, updatedAt: stamp || Date.now(), revision, format: decoded.header?.format }
 }
@@ -282,21 +303,26 @@ export async function fetchCloudSaveStrict(
   timeoutMs = CLOUD_READ_TIMEOUT_MS,
 ): Promise<{ data: Uint8Array; revision: string; updatedAt: number; format?: string } | null> {
   if (!cloudSavesEnabled()) throw new Error('not signed in')
+  const owner = currentCloudOwner()
+  assertCloudOwner(owner)
   return withCloudRequestTimeout(timeoutMs, async (deadlineSignal) => {
+    assertCloudOwner(owner)
     const res = await fetch(cloudUrl(runtime, gameSlug, slot), {
       headers: authHeaders(),
       cache: 'no-store',
       signal: deadlineSignal,
     })
+    assertCloudOwner(owner)
     const key = localKey(runtime, gameSlug, slot)
     if (res.status === 404 || res.status === 204) {
-      cloudRevisions.set(key, NO_CLOUD_REVISION)
+      cloudRevisions.set(revisionKey(key, owner), NO_CLOUD_REVISION)
       return null
     }
     if (!res.ok) throw new Error(`HTTP ${res.status}`)
-    const got = await decodeCloudResponse(res, { runtime, gameSlug, slot })
+    const got = await decodeCloudResponse(res, { runtime, gameSlug, slot }, owner)
+    assertCloudOwner(owner)
     if (!got.data.length) {
-      cloudRevisions.set(key, NO_CLOUD_REVISION)
+      cloudRevisions.set(revisionKey(key, owner), NO_CLOUD_REVISION)
       return null
     }
     return { data: got.data, revision: got.revision, updatedAt: got.updatedAt, format: got.format }
@@ -434,14 +460,19 @@ export async function fetchCloudSave(
   slot = 0,
 ): Promise<{ data: Uint8Array; archive: Uint8Array; updatedAt: number; revision: string } | null> {
   if (!cloudSavesEnabled()) return null
+  const owner = currentCloudOwner()
+  assertCloudOwner(owner)
   return withCloudRequestTimeout(CLOUD_READ_TIMEOUT_MS, async (signal) => {
+    assertCloudOwner(owner)
     const res = await fetch(cloudUrl(runtime, gameSlug, slot), {
       headers: authHeaders(),
       cache: 'no-store',
       signal,
     })
+    assertCloudOwner(owner)
     if (!res.ok) return null
-    const got = await decodeCloudResponse(res, { runtime, gameSlug, slot })
+    const got = await decodeCloudResponse(res, { runtime, gameSlug, slot }, owner)
+    assertCloudOwner(owner)
     return got.data.length ? got : null
   })
 }
@@ -576,6 +607,7 @@ export async function retryPendingSaves(): Promise<PendingSaveSyncResult> {
           entry.updatedAt,
           revision,
           entry.saveMetadata,
+          owner,
           entry.cloudRevision,
           true,
         )
@@ -665,13 +697,15 @@ async function uploadCloudEntry(
   stamp: number,
   revision: string,
   metadata: SaveArchiveDetails | undefined,
+  owner: string,
   parentHint?: string,
   automatic = false,
 ): Promise<PushedSave> {
   const runtime = coordinate.runtime as SaveRuntime
   let parent: string | undefined
   try {
-    const base = await ensureCloudRevision(key, runtime, coordinate.gameSlug, coordinate.slot, parentHint)
+    assertCloudOwner(owner)
+    const base = await ensureCloudRevision(key, runtime, coordinate.gameSlug, coordinate.slot, owner, parentHint)
     parent = base.revision
     if (base.adopted && automatic) {
       // 不知道这台浏览器上次同步的是哪一版，而云端已经有存档：可能是另一台设备的新进度。
@@ -686,6 +720,7 @@ async function uploadCloudEntry(
       }
     }
     const archive = await encodeSaveArchive(data, coordinate, metadata, stamp)
+    assertCloudOwner(owner)
     if (archive.length > MAX_SAVE_BYTES) {
       await idbMark(key, true, stamp, revision, { cloudRevision: parent, syncBlocked: 'too-large' })
       return { ok: true, where: 'local', error: 'too-large', cloudFailed: true, blocked: 'too-large' }
@@ -693,6 +728,7 @@ async function uploadCloudEntry(
 
     const parentRevision = base.revision
     const { res, response } = await withCloudRequestTimeout(CLOUD_WRITE_TIMEOUT_MS, async (signal) => {
+      assertCloudOwner(owner)
       const res = await fetch(cloudUrl(runtime, coordinate.gameSlug, coordinate.slot), {
         method: 'PUT',
         headers: {
@@ -710,12 +746,15 @@ async function uploadCloudEntry(
         revision?: string
         currentRevision?: string
       }
+      assertCloudOwner(owner)
       return { res, response }
     })
+    assertCloudOwner(owner)
     if (res.ok) {
       const cloudRevision = rememberCloudRevision(
         key,
         response.revision || headerOf(res, 'x-save-revision') || revision,
+        owner,
       )
       // 只清「我自己推上去的那一份」的标记，别人的不动。
       await idbMark(key, false, stamp, revision, { cloudRevision, syncBlocked: undefined })
@@ -723,7 +762,7 @@ async function uploadCloudEntry(
     }
 
     if (res.status === 409 && response.code === 'save_conflict') {
-      const current = rememberCloudRevision(key, response.currentRevision || parent)
+      const current = rememberCloudRevision(key, response.currentRevision || parent, owner)
       await idbMark(key, true, stamp, revision, { cloudRevision: current, syncBlocked: 'conflict' })
       return { ok: true, where: 'local', error: response.error || 'conflict', cloudFailed: true, blocked: 'conflict' }
     }
@@ -743,6 +782,15 @@ async function uploadCloudEntry(
       blocked,
     }
   } catch {
+    if (currentCloudOwner() !== owner) {
+      // 本地副本已经带着发起时的 cloudOwner 落盘；切号后不调度新账号补传这份旧账号数据。
+      return {
+        ok: true,
+        where: 'local',
+        error: '账号已切换；存档保留在原账号的本机待同步队列中',
+        cloudFailed: true,
+      }
+    }
     // 已经拿到基线（手动写入时玩家认可的那一版）就落进本地记录，
     // 否则重载后补传不知道基线，只能按冲突停下。
     if (parent && !automatic) {
@@ -791,7 +839,8 @@ async function pushOne(
   automatic = false,
 ): Promise<PushedSave> {
   // 选了云端但此刻没登录（退出 / 令牌过期）就只能落本地，界面会照实说
-  const toCloud = target === 'cloud' && cloudSavesEnabled()
+  const owner = currentCloudOwner()
+  const toCloud = target === 'cloud' && cloudSavesEnabled() && Boolean(owner)
   /**
    * 「待同步」只给**真打算上云**的那一份。
    * 游客、以及明确选了「只存本地」的玩家都不算 —— 他们没打算往云端存，
@@ -815,8 +864,8 @@ async function pushOne(
   const stamp = Date.now()
   const revision = newSaveRevision()
   const previous = await idbGet(key)
-  const cloudOwner = wantedCloud ? currentCloudOwner() ?? undefined : undefined
-  const cloudRevision = cloudRevisions.get(key) || (
+  const cloudOwner = wantedCloud ? owner ?? undefined : undefined
+  const cloudRevision = (owner ? cloudRevisions.get(revisionKey(key, owner)) : undefined) || (
     previous && previous.cloudOwner === cloudOwner ? previous.cloudRevision : undefined
   )
   const localOk = await idbPut(key, data, stamp, toCloud || wantedCloud, revision, {
@@ -852,6 +901,7 @@ async function pushOne(
     stamp,
     revision,
     metadata,
+    owner!,
     cloudRevision,
     automatic,
   )
@@ -876,7 +926,7 @@ export async function recordAutoSaveConflict(
   return serializePush(key, async () => {
     const previous = await idbGet(key)
     return idbPut(key, data, Date.now(), true, newSaveRevision(), {
-      cloudRevision: cloudRevisions.get(key) || (previous?.cloudOwner === owner ? previous.cloudRevision : undefined),
+      cloudRevision: cloudRevisions.get(revisionKey(key, owner)) || (previous?.cloudOwner === owner ? previous.cloudRevision : undefined),
       cloudOwner: owner,
       syncBlocked: 'conflict',
       saveMetadata: metadataForStorage(metadata),
@@ -887,6 +937,7 @@ export async function recordAutoSaveConflict(
 /** 删存档：两边都删。游戏里「清空存档」用这个 —— 玩家的意思是这份进度不要了 */
 export async function deleteSave(runtime: SaveRuntime, gameSlug: string, slot = 0): Promise<void> {
   const key = localKey(runtime, gameSlug, slot)
+  const owner = currentCloudOwner()
   // 先删云端：若另一台设备刚更新，服务端会拒绝这个过期删除；这时保留本地副本，
   // 不能让玩家以为“已清空”却在下一次同步时把远端进度重新拉回来。
   const removeCloudCopy = cloudSavesEnabled()
@@ -896,7 +947,7 @@ export async function deleteSave(runtime: SaveRuntime, gameSlug: string, slot = 
       ? '云端存档已删除，但本机副本没有删除成功；请刷新后检查本地存档'
       : '本机存档没有删除成功；请刷新后重试')
   }
-  cloudRevisions.delete(key)
+  if (owner) cloudRevisions.delete(revisionKey(key, owner))
 }
 
 /**
@@ -913,8 +964,10 @@ export async function deleteCloudSave(
   expectedRevision?: string,
 ): Promise<void> {
   if (!cloudSavesEnabled()) throw new Error('请先登录后再删除云端存档')
+  const owner = currentCloudOwner()
+  assertCloudOwner(owner)
   const key = localKey(runtime, gameSlug, slot)
-  const knownRevision = expectedRevision || cloudRevisions.get(key)
+  const knownRevision = expectedRevision || cloudRevisions.get(revisionKey(key, owner))
   const headers = authHeaders()
   // 老存档 / 没打开过列表的会话没有 revision，保留旧客户端的无条件删除兼容；
   // 正常管理页与已读取过的游戏都会带这一头，避免过期页面删除另一台设备的新进度。
@@ -922,14 +975,17 @@ export async function deleteCloudSave(
     headers['x-save-delete-revision'] = knownRevision
   }
   await withCloudRequestTimeout(CLOUD_WRITE_TIMEOUT_MS, async (signal) => {
+    assertCloudOwner(owner)
     const res = await fetch(cloudUrl(runtime, gameSlug, slot), { method: 'DELETE', headers, signal })
+    assertCloudOwner(owner)
     // 删除是幂等操作：另一台设备已经删掉同一格时，当前目的也已达成。
     if (res.status !== 404 && !res.ok) {
       const body = await res.json().catch(() => ({})) as { error?: string }
       throw new Error(body.error || `HTTP ${res.status}`)
     }
   })
-  cloudRevisions.set(key, NO_CLOUD_REVISION)
+  assertCloudOwner(owner)
+  cloudRevisions.set(revisionKey(key, owner), NO_CLOUD_REVISION)
 }
 
 /**
@@ -956,19 +1012,25 @@ export async function saveInfo(
 
   if (cloudSavesEnabled()) {
     try {
+      const owner = currentCloudOwner()
+      assertCloudOwner(owner)
       const cloud = await withCloudRequestTimeout(CLOUD_META_TIMEOUT_MS, async (signal) => {
+        assertCloudOwner(owner)
         const res = await fetch(cloudUrl(runtime, gameSlug, slot, '/meta'), {
           headers: authHeaders(),
           cache: 'no-store',
           signal,
         })
+        assertCloudOwner(owner)
         // 204 = 云端明确说「这一格没有存档」；它不是错误，也没有响应体可解析。
         if (res.status === 204 || !res.ok) return null
         const j = (await res.json()) as { size: number; updatedAt: number; revision?: string }
+        assertCloudOwner(owner)
         return { meta: j, revision: j.revision || headerOf(res, 'x-save-revision') }
       })
+      assertCloudOwner(owner)
       if (cloud) {
-        rememberCloudRevision(localKey(runtime, gameSlug, slot), cloud.revision)
+        rememberCloudRevision(localKey(runtime, gameSlug, slot), cloud.revision, owner)
         return { where: 'cloud', updatedAt: cloud.meta.updatedAt, size: cloud.meta.size }
       }
     } catch {
@@ -984,14 +1046,19 @@ export async function saveInfo(
 /** 我的云存档清单（个人页要用；没登录时返回空） */
 export async function listCloudSaves(): Promise<SaveMeta[]> {
   if (!cloudSavesEnabled()) return []
+  const owner = currentCloudOwner()
+  assertCloudOwner(owner)
   return withCloudRequestTimeout(CLOUD_LIST_TIMEOUT_MS, async (signal) => {
+    assertCloudOwner(owner)
     const res = await fetch(`${apiBase()}/api/saves`, {
       headers: authHeaders(),
       cache: 'no-store',
       signal,
     })
+    assertCloudOwner(owner)
     if (!res.ok) throw new Error(`HTTP ${res.status}`)
     const rows = await res.json() as Array<Omit<SaveMeta, 'where'>>
+    assertCloudOwner(owner)
     if (!Array.isArray(rows)) throw new Error('云存档清单格式不正确')
     return rows.map((r) => ({ ...r, where: 'cloud' as const }))
   })
