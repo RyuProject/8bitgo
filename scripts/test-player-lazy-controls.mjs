@@ -18,4 +18,8 @@ assert.match(playerChunk, /'relative w-full flex-none overflow-hidden bg-black s
 assert.match(playerChunk, /h-\[57px\].*sm:h-\[49px\]/, '占位必须按触屏 / 桌面工具栏的真实高度预留版位，避免挂载时推移详情内容')
 assert.match(source, /pagePresentation && 'h-48 sm:h-auto sm:min-h-48'/, '手机启动控件固定外框高度，避免内容增加时因 auto margin 重新居中造成 CLS')
 
+assert.doesNotMatch(playerChunk, /if \(props\.romUnavailable \|\| props\.romUnreachable\) return false/, '在线 ROM 不可用时仍应保留轻量壳，避免首屏提前下载播放器')
+assert.match(playerChunk, /props\.romUrl \? onStart : onOpenPlayer/, '没有在线 ROM 时，主按钮应在用户主动点击后再打开完整播放器')
+assert.match(playerChunk, /const romUnavailable = !props\.romUrl && !props\.romChecking && \(props\.romUnavailable \|\| props\.romUnreachable\)/, '轻量壳仍要区分在线 ROM 不可用状态')
+
 console.log('✅ 触屏手柄已从播放器主模块拆出，并只为确实需要的触屏会话预载')
