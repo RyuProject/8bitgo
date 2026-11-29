@@ -111,6 +111,8 @@ assert.equal(coverQualityForSizes('288px'), 75, '大于 240px 的宽卡片保留
 assert.equal(coverQualityForSizes('auto, 240px'), 60, '自动适配卡片按具体回退槽宽选择压缩质量')
 assert.equal(coverQualityForSizes('auto, 100vw'), 75, '无法解析的宽度保守保留 q75')
 assert.equal(coverQualityForSizes('288px', false, 60), 60, '调用方设置的卡片画质只作为上限，不会被大卡自动档覆盖')
+assert.equal(coverQualityForSizes('120px', false, 45), 45, '游戏列表显式指定 q45 上限时小尺寸不会被自动档抬高')
+assert.equal(coverQualityForSizes('288px', false, 45), 45, '游戏列表显式指定 q45 上限时大尺寸也不会被自动档抬高')
 assert.equal(coverQualityForSizes('120px', false, 75), 60, '小卡仍按实际尺寸自动选择 q60')
 assert.equal(coverQualityForSizes('120px', true), 45, 'LCP 优先图沿用 PSI 验证过的 q45')
 assert.equal(coverQualityForSizes('288px', true, 60), 45, '首屏优先级覆盖卡片画质上限，保持 q45')

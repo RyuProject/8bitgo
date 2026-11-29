@@ -98,7 +98,7 @@ export const GameCard = memo(function GameCard({ game, className, coverRatio = '
           showTitle={false}
           eager={eager}
           priority={priority}
-          quality={60}
+          quality={45}
           deferMedia={deferCover}
           videoMode={videoMode}
           videoPreviewActive={previewActive ? true : undefined}

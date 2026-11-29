@@ -458,7 +458,7 @@ export function coverPosterWidth(sizes = ''): number {
 }
 
 /** 根据卡片像素档选压缩率：小档减传输，大档保细节；LCP 优先图单独使用 q45。 */
-export function coverQualityForSizes(sizes = '', priority = false, qualityCap: 60 | 75 = 75): CoverImageQuality {
+export function coverQualityForSizes(sizes = '', priority = false, qualityCap: CoverImageQuality = 75): CoverImageQuality {
   if (priority) return 45
   // 小卡按 CSS 槽宽判断，而不是按 2x 候选宽度：240px 卡片即便高密屏挑到 480w，
   // 典型源图也只有 300px，q60 能减字节且不会丢掉源图里不存在的细节。
@@ -467,7 +467,7 @@ export function coverQualityForSizes(sizes = '', priority = false, qualityCap: 6
     .map((part) => part.match(/(?:^|\s)(\d+(?:\.\d+)?)px\s*$/))
     .map((match) => match ? Number(match[1]) : 0)
     .filter((width) => Number.isFinite(width) && width > 0)
-  // `100vw` / `auto, 100vw` 没有固定槽宽，保守保留较高质量；卡片可传 q60 上限，详情默认 q75。
+  // `100vw` / `auto, 100vw` 没有固定槽宽，保守保留较高质量；调用方的 q45 / q60 上限只会向下收紧。
   const selected: CoverImageQuality = slotWidths.length && Math.max(...slotWidths) <= 240 ? 60 : 75
   return selected > qualityCap ? qualityCap : selected
 }
