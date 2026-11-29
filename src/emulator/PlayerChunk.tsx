@@ -130,9 +130,10 @@ function DetailStageFrame({
           </div>
           {/*
             手机端真实播放器把工具栏排在画面比例框之后；占位若只画画面，播放器挂载时会多出约一行高度，
-            把详情资料向下推并产生 CLS。桌面端这行本来就在 2:1 舞台比例内，所以只在移动端按真实工具栏高度留空。
+            把详情资料向下推并产生 CLS。真实工具栏手机端是 44px 按钮 + 12px 内边距 + 1px 边线，
+            桌面端是 32px 按钮 + 16px 内边距 + 1px 边线；桌面端这行本来就在 2:1 舞台比例内。
           */}
-          <div aria-hidden className="h-[45px] shrink-0 border-t border-line bg-surface sm:h-[49px]" />
+          <div aria-hidden className="h-[57px] shrink-0 border-t border-line bg-surface sm:h-[49px]" />
         </div>
       </div>
       {/* 弹幕栏占位：和 LiveChatBar variant="page" 一样高（py-2 + 40px 输入框 + 底边框） */}

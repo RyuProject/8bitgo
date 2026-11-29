@@ -5406,8 +5406,12 @@ export function EmulatorPlayer({
                 2. 广告用 horizontal，理由见下面那一格。
               */}
               <div className="absolute inset-0 flex flex-col items-center overflow-x-hidden overflow-y-auto overscroll-contain px-6 py-3 text-center">
-                {/* ROM 探测结束会补上就绪提示和下载入口；固定实测所需的最小高度，避免 m-auto 把整组控件向上推。 */}
-              <div className={cx('m-auto flex w-full flex-col items-center gap-4', pagePresentation && 'min-h-48')}>
+                {/*
+                  手机端锁定这一组的外框高度：ROM 探测结束会补上就绪提示和下载入口，内容变高时若只设 min-height，
+                  m-auto 会重新居中并把整组控件往上推（PageSpeed 的 CLS 诊断实际命中这里）。溢出仍由外层舞台滚动容器承接；
+                  桌面端舞台本身有固定比例，保留 min-height 让较多的控制项完整展开。
+                */}
+              <div className={cx('m-auto flex w-full flex-col items-center gap-4', pagePresentation && 'h-48 sm:h-auto sm:min-h-48')}>
               {!engineReady ? (
                 <>
                   {pagePresentation && status === 'idle' && !joining && (stagePoster || displayTitle) && (
