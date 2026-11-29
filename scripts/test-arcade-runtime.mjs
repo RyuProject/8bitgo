@@ -51,6 +51,16 @@ await check('EmulatorJS 在 ROM 请求发出前报告阶段开始', () => {
   assert.ok(fetchAt >= 0 && fetchStart > fetchAt, '引擎 fetch 探针位置缺失')
   assert.match(emulatorjsAdapter.slice(fetchAt, fetchStart), /const phase = phaseOf\(url\)[\s\S]*phase === 'rom' && ctx\.live\(\)[\s\S]*ctx\.onRomLoadStart\?\.\(\)/,
     'ROM 计时必须早于原始 fetch，包含首字节等待')
+  assert.match(emulatorjsAdapter.slice(fetchAt, fetchStart), /reportRomNetworkStage\(url, 'start'\)/,
+    'EmulatorJS 自己下载的远端 ROM 必须计入网络请求开始')
+  const firstByteTap = emulatorjsAdapter.indexOf("reportRomNetworkStage(url, 'first-byte')", fetchStart)
+  const integrityCheck = emulatorjsAdapter.indexOf("if (res.headers.get('X-8BitGo-Integrity-Required') === 'sha256-v1')", fetchStart)
+  assert.ok(firstByteTap > fetchStart && firstByteTap < integrityCheck,
+    'ROM 首字节要在完整性校验读取原始流时计时，不能等校验结束后才误报')
+  assert.match(emulatorjsAdapter, /parsed\.protocol === 'http:' \|\| parsed\.protocol === 'https:'/,
+    '本机 blob: ROM 不得伪装成网络下载')
+  assert.match(emulatorjsAdapter, /if \(phase === 'rom'\) reportRomNetworkStage\(url, 'complete'\)/,
+    'EmulatorJS 必须等引擎读完整个 ROM 响应流后才记网络完成')
 })
 
 await check('自动换核后的失败恢复会收到真实核心身份', () => {

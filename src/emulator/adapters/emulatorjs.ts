@@ -1732,6 +1732,7 @@ function installNetTap(
     live: () => boolean
     onProgress?: (p: LoadProgress) => void
     onRomLoadStart?: MountOptions['onRomLoadStart']
+    onRomNetworkStage?: MountOptions['onRomNetworkStage']
     onCoreLoadEvent?: MountOptions['onCoreLoadEvent']
     /** 有任何网络动静就拍一下，卡死检测靠它判断「引擎还有没有在动」 */
     onBeat: () => void
@@ -1741,6 +1742,32 @@ function installNetTap(
 ) {
   const emit = throttleProgress(ctx.onProgress)
   const URL_KEY = '__8bitgoUrl'
+  let romNetworkStarted = false
+  let romNetworkFirstByteReported = false
+  let romNetworkCompleteReported = false
+  const isHttpRequest = (url: string) => {
+    try {
+      const parsed = new URL(url, win.location.origin)
+      return parsed.protocol === 'http:' || parsed.protocol === 'https:'
+    } catch {
+      return false
+    }
+  }
+  const reportRomNetworkStage = (url: string, stage: 'start' | 'first-byte' | 'complete') => {
+    if (!ctx.live() || emulatorJsDownloadPhase(url, ctx.gameUrl) !== 'rom' || !isHttpRequest(url)) return
+    if (stage === 'start') {
+      if (romNetworkStarted) return
+      romNetworkStarted = true
+    } else if (stage === 'first-byte') {
+      if (romNetworkFirstByteReported) return
+      romNetworkFirstByteReported = true
+    } else {
+      if (romNetworkCompleteReported) return
+      romNetworkCompleteReported = true
+    }
+    try { ctx.onRomNetworkStage?.(stage) }
+    catch { /* 观测回调不能改变 ROM 下载结果 */ }
+  }
   const integrityTasks = new Map<string, ReturnType<typeof fetchRomIntegrityManifest>>()
   const startIntegrityTask = (url: string) => {
     const key = romIntegrityKey(url)
@@ -1802,6 +1829,7 @@ function installNetTap(
         try { ctx.onCoreLoadEvent?.('start', coreDataKey, emulatorJsCoreRoute(url, win.location.origin)) } catch { /* 观测回调不能中断核心下载 */ }
       }
       if (phase === 'rom' && ctx.live()) ctx.onRomLoadStart?.()
+      reportRomNetworkStage(url, 'start')
       let res = await origFetch.call(win, input as RequestInfo, init)
       if (!ctx.live() || !url) return res
       ctx.onBeat()
@@ -1810,6 +1838,20 @@ function installNetTap(
       if (res.status >= 400) {
         if (critical(url)) ctx.onFailed(res.status, url, phaseOf(url))
         return res
+      }
+      // 先在原始响应流上记首字节；必校验响应会先被校验器完整读取，放在后面的进度流里会误记成“首字节”。
+      if (phase === 'rom' && isHttpRequest(url) && res.body) {
+        try {
+          const body = res.body.pipeThrough(new W.TransformStream!<Uint8Array, Uint8Array>({
+            transform(chunk, controller) {
+              if (chunk.byteLength > 0) reportRomNetworkStage(url, 'first-byte')
+              controller.enqueue(chunk)
+            },
+          }))
+          res = new W.Response!(body, { status: res.status, statusText: res.statusText, headers: res.headers })
+        } catch {
+          // 浏览器无法包裹原始流时，原有 ROM 加载继续；这里只少一条观测样本。
+        }
       }
       if (res.headers.get('X-8BitGo-Integrity-Required') === 'sha256-v1') {
         const integrityTask = startIntegrityTask(url)
@@ -1862,6 +1904,7 @@ function installNetTap(
                 if (coreDataKey) {
                   try { ctx.onCoreLoadEvent?.('complete', coreDataKey) } catch { /* 观测回调不能中断核心下载 */ }
                 }
+                if (phase === 'rom') reportRomNetworkStage(url, 'complete')
                 emit({ phase, loaded, total: loaded, ratio: 1 }, true)
               }
             },
@@ -1891,11 +1934,13 @@ function installNetTap(
     const url = String(this[URL_KEY] ?? '')
     const phase = phaseOf(url)
     if (phase === 'rom' && ctx.live()) ctx.onRomLoadStart?.()
+    reportRomNetworkStage(url, 'start')
     let seen = 0
     this.addEventListener('progress', (e: ProgressEvent) => {
       if (!ctx.live()) return
       ctx.onBeat()
       seen = e.loaded
+      if (seen > 0) reportRomNetworkStage(url, 'first-byte')
       /*
        * 响应被 gzip / br 压缩过时，Content-Length 是**压缩后**的大小，而读出来的
        * 是解压后的字节，比例会冲过 100%。与其显示 120%，不如转成不确定态
@@ -1908,6 +1953,7 @@ function installNetTap(
     this.addEventListener('load', () => {
       if (!ctx.live()) return
       ctx.onBeat()
+      if (seen > 0 && this.status >= 200 && this.status < 300) reportRomNetworkStage(url, 'complete')
       // 4xx / 5xx 必须在这里截住 —— 交给 EmulatorJS 的话它会死锁，见上面的说明
       if (this.status >= 400) {
         if (critical(url)) ctx.onFailed(this.status, url, phase)
@@ -6313,6 +6359,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
           live: () => !destroyed && !started,
           onProgress: options.onProgress,
           onRomLoadStart: options.onRomLoadStart,
+          onRomNetworkStage: options.onRomNetworkStage,
           onCoreLoadEvent: options.onCoreLoadEvent,
           onBeat: beat,
           onFailed: (status, url, phase, detail) => failLoad(
