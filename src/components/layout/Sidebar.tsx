@@ -289,6 +289,7 @@ function LaterBox({ collapsed }: { collapsed: boolean }) {
           <li key={g.slug}>
             <Link
               to={`/games/${g.slug}`}
+              state={{ platformId: g.platform, adult: g.adult, runtime: g.runtime }}
               onClick={() => setMobileOpen(false)}
               className="flex h-9 items-center gap-2.5 rounded-lg px-3 text-sm text-muted transition hover:bg-black/5 hover:text-fg"
             >
@@ -348,6 +349,7 @@ function PlayedBox({ collapsed }: { collapsed: boolean }) {
           <li key={g.slug}>
             <Link
               to={`/games/${g.slug}`}
+              state={{ platformId: g.platform, adult: g.adult, runtime: g.runtime }}
               onClick={() => setMobileOpen(false)}
               title={gameTitle(g, lang)}
               className="flex items-center gap-2.5 rounded-lg px-2 py-1.5 transition hover:bg-black/5"

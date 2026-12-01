@@ -302,6 +302,7 @@ function Banner({ className, games }: { className?: string; games?: Game[] }) {
                 <div className={depth === 0 ? 'hero-toss animate-hero-toss' : undefined}>
                   <Link
                     to={`/games/${game.slug}`}
+                    state={{ platformId: game.platform, adult: game.adult, runtime: game.runtime }}
                     aria-label={fmt(t.home.heroPlay, { name: gameTitle(game, lang) })}
                     className="block overflow-hidden rounded-xl border border-black/10 shadow-xl shadow-black/25 outline-offset-4 transition-transform hover:scale-[1.04] focus-visible:outline-2 focus-visible:outline-brand"
                   >

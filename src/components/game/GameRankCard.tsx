@@ -74,6 +74,7 @@ export function GameRankCard({ game, rank, metric, className, deferCover }: Prop
   return (
     <Link
       to={`/games/${game.slug}`}
+      state={{ platformId: game.platform, adult: game.adult, runtime: game.runtime }}
       className={cx(
         'card-hover group flex flex-col rounded-card border border-line bg-surface p-3 hover:border-brand/60',
         className,

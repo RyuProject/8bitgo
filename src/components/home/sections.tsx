@@ -330,7 +330,7 @@ export function GenreGridSection({
             <ul className="space-y-1">
               {games.map((g) => (
                 <li key={g.slug}>
-                  <Link to={`/games/${g.slug}`} className="group flex items-center gap-3 rounded-xl p-1.5 transition hover:bg-black/[0.04]">
+                  <Link to={`/games/${g.slug}`} state={{ platformId: g.platform, adult: g.adult, runtime: g.runtime }} className="group flex items-center gap-3 rounded-xl p-1.5 transition hover:bg-black/[0.04]">
                     {/* 44px 的样例只取主图的 96px 变换响应，不下载 300px 原尺寸 */}
                     <GameCover
                       game={g}
