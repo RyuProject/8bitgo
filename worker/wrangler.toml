@@ -80,3 +80,8 @@ OBJECT_CACHE_CONTROL = "public, max-age=300, s-maxage=600, must-revalidate"
 VERSIONED_CACHE_CONTROL = "public, max-age=86400, s-maxage=2592000, stale-while-revalidate=86400"
 # 路径中带完整 SHA-256 的 CS16 Zstd 分片永不原地覆盖，可以浏览器和边缘都缓存一年。
 IMMUTABLE_CACHE_CONTROL = "public, max-age=31536000, s-maxage=31536000, immutable"
+
+# 收集每次调用的 CPU 时间与请求路径，部署后可按路由定位高 CPU 请求。
+[observability]
+enabled = true
+head_sampling_rate = 1

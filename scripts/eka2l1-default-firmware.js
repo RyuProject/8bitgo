@@ -192,9 +192,11 @@
             }
             if (!response.ok) return null;
             return response.json().then(function (value) {
-                if (!value || typeof value.etag !== 'string' || !Number.isSafeInteger(value.size) ||
-                    !value.manifest || typeof value.manifest !== 'object') return null;
-                return Object.assign({}, value.manifest, { etag: value.etag, size: value.size });
+                var manifest = value && (value.manifest || value);
+                var etag = value && (typeof value.etag === 'string' ? value.etag : manifest && manifest.etag);
+                var size = value && (Number.isSafeInteger(value.size) ? value.size : manifest && manifest.size);
+                if (!manifest || typeof etag !== 'string' || !Number.isSafeInteger(size)) return null;
+                return Object.assign({}, manifest, { etag: etag, size: size });
             }).catch(function () { return null; });
         }).catch(function (error) {
             if (error && error.integrityManifestFailure) throw error;

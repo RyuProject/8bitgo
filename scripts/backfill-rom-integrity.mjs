@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 /**
  * 给旧 R2 ROM / BIOS 对象补齐真实 SHA-256 分块清单。
- * 默认只盘点；只有显式传 --apply 才写 sidecar。摘要由 Worker 从 ETag 锁定的 R2 Range 生成，
- * 不用管理机下载整盘后自证，避免把 CDN / 本地传输里的坏字节误登记成可信基线。
+ * 默认只盘点；只有显式传 --apply 才写 sidecar。Worker 只按 ETag 锁定并转发单个 R2 Range，
+ * SHA-256 在这个有界管理脚本里计算，避免把 ROM 扫描和摘要计算放进每次都会执行的 Worker。
  */
+import { createHash } from 'node:crypto'
 import process from 'node:process'
 
 const args = new Set(process.argv.slice(2).filter((arg) => !arg.includes('=')))
@@ -45,8 +46,8 @@ if (!(limit > 0) || (!Number.isSafeInteger(limit) && limit !== Number.POSITIVE_I
 if (!Number.isSafeInteger(startIndex) || startIndex < 1) fail('--start-index 必须是从 1 开始的正整数')
 if (!Number.isSafeInteger(concurrency) || concurrency < 1 || concurrency > 16) fail('--concurrency 必须是 1..16 的整数')
 if (!Number.isSafeInteger(batchBlocks) || batchBlocks < 1 || batchBlocks > 8) fail('--batch-blocks 必须是 1..8 的整数')
-// 每个 R2 Range 最多 2 MiB；限制并发中的缓冲区总量，避免迁移脚本把 Worker 内存顶满。
-if (apply && concurrency * batchBlocks > 32) fail('--apply 的并发与批次大小超过安全内存预算（最多 32 个分块）')
+// 每个 R2 Range 最多 2 MiB；限制本机并发缓冲区，Worker 每次只转发一个分块。
+if (concurrency * batchBlocks > 32) fail('并发与批次大小超过安全内存预算（最多 32 个 2 MiB 分块）')
 
 const api = new URL(apiValue.endsWith('/') ? apiValue : `${apiValue}/`)
 const authHeaders = { Authorization: `Bearer ${token}` }
@@ -56,15 +57,16 @@ const wait = (ms) => new Promise(resolve => setTimeout(resolve, ms))
 
 async function request(url, init = {}) {
   let lastError
+  const { expectJson = true, ...fetchInit } = init
   for (let attempt = 0; attempt < 5; attempt++) {
     let response
-    const requestSignal = init.signal || timeout()
+    const requestSignal = fetchInit.signal || timeout()
     try {
-      response = await fetch(url, { ...init, signal: requestSignal })
+      response = await fetch(url, { ...fetchInit, signal: requestSignal })
     } catch (error) {
       const maxAttempts = requestSignal.aborted ? 3 : 5
-      if (init.signal?.aborted || attempt + 1 >= maxAttempts) {
-        const method = init.method || 'GET'
+      if (fetchInit.signal?.aborted || attempt + 1 >= maxAttempts) {
+        const method = fetchInit.method || 'GET'
         const target = new URL(url)
         throw new Error(`${method} ${target.origin}${target.pathname} 失败：${error instanceof Error ? error.message : String(error)}`)
       }
@@ -74,7 +76,7 @@ async function request(url, init = {}) {
     }
 
     const method = String(init.method || 'GET').toUpperCase()
-    if (response.ok && method !== 'HEAD' && response.status !== 204) {
+    if (expectJson && response.ok && method !== 'HEAD' && response.status !== 204) {
       // Worker 写入可能已成功，但代理偶尔把空响应 / HTML 错误页伪装成 HTTP 200。
       // 回填的 POST 是条件写入且幂等，重试会核对已有清单，不会覆盖不同摘要。
       const body = await response.clone().json().catch(() => null)
@@ -151,7 +153,7 @@ async function readObjectMetadata(key, listedSize) {
     const size = Number(rawSize)
     if (etag && Number.isSafeInteger(size) && size > 0) return { etag, size }
     // 有些边缘 HEAD 会保留 ETag 却省略 Content-Length；/list 的 size 来自 R2。
-    // 后续 hash-blocks 会用当前 R2 的 ETag + size 双重核对，故可安全补这个缺头。
+    // 后续 read-block 会用当前 R2 的 ETag + size 双重核对，故可安全补这个缺头。
     if (etag && rawSize === null) {
       let fallbackSize = listedSize
       if (!Number.isSafeInteger(fallbackSize) || fallbackSize <= 0) {
@@ -215,13 +217,33 @@ async function backfillOne(item, index, total) {
   let startIndex = 0
   let versionRefreshes = 0
   while (startIndex < totalBlocks) {
-    const response = await request(integrityUrl(key), {
-      method: 'POST',
-      headers: { ...authHeaders, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'hash-blocks', key, etag, size, startIndex, batchBlocks }),
-    })
-    const result = await readJson(response, `为 ${key} 生成摘要`)
-    if (response.status === 412 && result.code === 'integrity_object_changed' && versionRefreshes < 2) {
+    const batchEnd = Math.min(totalBlocks, startIndex + batchBlocks)
+    const results = await Promise.all(Array.from({ length: batchEnd - startIndex }, async (_, offset) => {
+      const blockIndex = startIndex + offset
+      const response = await request(integrityUrl(key), {
+        method: 'POST',
+        headers: { ...authHeaders, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'read-block', key, etag, size, startIndex: blockIndex }),
+        expectJson: false,
+      })
+      if (response.status === 412) {
+        const result = await response.json().catch(() => null)
+        return { changed: result?.code === 'integrity_object_changed' }
+      }
+      const blockOffset = blockIndex * 2 * 1024 * 1024
+      const blockLength = Math.min(2 * 1024 * 1024, size - blockOffset)
+      const expectedRange = `bytes ${blockOffset}-${blockOffset + blockLength - 1}/${size}`
+      if (response.status !== 206 || response.headers.get('ETag') !== etag ||
+          response.headers.get('Content-Range') !== expectedRange ||
+          response.headers.get('Content-Length') !== String(blockLength)) {
+        const detail = await response.clone().text().catch(() => '')
+        throw new Error(`${key} 第 ${blockIndex + 1} 块 R2 Range 版本或长度不符（HTTP ${response.status}，${detail.slice(0, 120)}）`)
+      }
+      const bytes = new Uint8Array(await response.arrayBuffer())
+      if (bytes.byteLength !== blockLength) throw new Error(`${key} 第 ${blockIndex + 1} 块 R2 Range 正文长度不符`)
+      return createHash('sha256').update(bytes).digest('hex')
+    }))
+    if (results.some(result => typeof result === 'object' && result.changed) && versionRefreshes < 2) {
       // 对象可能在回填期间被覆盖。重新从 Worker 的 R2 head 获取 ETag / size，整份摘要从第 0 块重算。
       manifestState = await readManifestState(key)
       if (manifestState.present) return 'present'
@@ -237,15 +259,11 @@ async function backfillOne(item, index, total) {
       versionRefreshes++
       continue
     }
-    if (!response.ok || result.ok !== true || result.etag !== etag || result.size !== size ||
-        result.startIndex !== startIndex || result.blockBytes !== 2 * 1024 * 1024 ||
-        !Array.isArray(result.blocks) || !result.blocks.length || result.nextIndex !== startIndex + result.blocks.length ||
-        result.nextIndex > totalBlocks || result.totalBlocks !== totalBlocks ||
-        result.blocks.some((hash) => typeof hash !== 'string' || !/^[a-f0-9]{64}$/.test(hash))) {
-      throw new Error(`${key} 的 R2 分块摘要响应不完整或版本不一致（HTTP ${response.status}）`)
+    if (results.some(result => typeof result !== 'string' || !/^[a-f0-9]{64}$/.test(result))) {
+      throw new Error(`${key} 的 R2 分块摘要响应不完整或版本不一致`)
     }
-    blocks.push(...result.blocks)
-    startIndex = result.nextIndex
+    blocks.push(...results)
+    startIndex = batchEnd
     console.log(`  ${key}: 已从 R2 核对 ${startIndex}/${totalBlocks} 块`)
   }
 
