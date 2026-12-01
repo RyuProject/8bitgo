@@ -370,6 +370,13 @@ function exactByteRange(value) {
   const length = end - offset + 1
   return Number.isSafeInteger(length) ? { offset, length } : null
 }
+function alignedByteRange(range, size, blockBytes) {
+  if (!range || !Number.isSafeInteger(blockBytes) || blockBytes <= 0) return range
+  const offset = Math.floor(range.offset / blockBytes) * blockBytes
+  const alignedEnd = Math.ceil((range.offset + range.length) / blockBytes) * blockBytes - 1
+  const end = Number.isSafeInteger(size) ? Math.min(size - 1, alignedEnd) : alignedEnd
+  return { offset, length: end - offset + 1 }
+}
 async function locatePinnedRange(env, key, etag, range, thumbFallback = true) {
   const buckets = readBuckets(env, key)
   const base = thumbFallback ? thumbBaseKey(key) : null
@@ -486,7 +493,11 @@ async function serveObject(request, env, key, cors, policy, guessType, expectedV
     if (h.has('If-Match') && !matches(h.get('If-Match'), expectedHttpEtag, false)) {
       return new Response(null, { status: 412, headers: new Headers(cors) })
     }
-    const found = await locatePinnedRange(env, key, expectedVersion, pinnedRange, thumbFallback)
+    if (options.rangeBlockBytes && pinnedRange.length > 8 * 1024 * 1024) {
+      throw new HttpError(413, 'J2ME 校验分块请求超过 8 MiB 上限', 'integrity_range_too_large')
+    }
+    const readRange = alignedByteRange(pinnedRange, null, options.rangeBlockBytes)
+    const found = await locatePinnedRange(env, key, expectedVersion, readRange, thumbFallback)
     if (!found) return json({ error: 'not found' }, cors, 404)
     const { object, servedKey } = found
     const integrity = await checkIntegrity(object)
@@ -501,10 +512,10 @@ async function serveObject(request, env, key, cors, policy, guessType, expectedV
       headers.set('Content-Range', `bytes */${object.size}`)
       return new Response(null, { status: 416, headers })
     }
-    const offset = Number(object.range?.offset ?? pinnedRange.offset)
+    const offset = Number(object.range?.offset ?? readRange.offset)
     // 请求末片时 R2 返回的 range 元数据可能仍是请求长度；响应范围必须以对象实际末尾为界，
     // 否则浏览器会把正确的短片判成 Content-Length 不符，断点续传永远重试最后一片。
-    const length = Math.min(Number(object.range?.length ?? pinnedRange.length), object.size - offset)
+    const length = Math.min(Number(object.range?.length ?? readRange.length), object.size - offset)
     headers.set('Content-Range', `bytes ${offset}-${offset + length - 1}/${object.size}`)
     headers.set('Content-Length', String(length))
     return new Response(object.body, r2BodyResponseInit(headers, 206))
@@ -531,10 +542,16 @@ async function serveObject(request, env, key, cors, policy, guessType, expectedV
       headers.set('Content-Length', String(metadata.size))
       return new Response(null, { headers })
     }
-    const range = ifRangeMatches(h.get('If-Range'), metadata) ? parseRange(h.get('Range'), metadata.size) : null
+    let range = ifRangeMatches(h.get('If-Range'), metadata) ? parseRange(h.get('Range'), metadata.size) : null
     if (range?.unsatisfiable) {
       headers.set('Content-Range', `bytes */${metadata.size}`)
       return new Response(null, { status: 416, headers })
+    }
+    if (range && options.rangeBlockBytes && range.length > 8 * 1024 * 1024) {
+      throw new HttpError(413, 'J2ME 校验分块请求超过 8 MiB 上限', 'integrity_range_too_large')
+    }
+    if (range && Number.isSafeInteger(options.rangeBlockBytes) && options.rangeBlockBytes > 0) {
+      range = alignedByteRange(range, metadata.size, options.rangeBlockBytes)
     }
     const object = await bucket.get(servedKey, {
       onlyIf: { etagMatches: metadata.etag }, ...(range ? { range } : {}),
@@ -760,10 +777,9 @@ const MULTIPART_PREFIX = '_uploads/'
 const INTEGRITY_PREFIX = '_integrity/'
 const INTEGRITY_BLOCK_BYTES = 2 * 1024 * 1024
 const INTEGRITY_MAX_BLOCKS = 2560
-const INTEGRITY_BACKFILL_BATCH_BLOCKS = 8
+const INTEGRITY_BACKFILL_BLOCK_BYTES = INTEGRITY_BLOCK_BYTES
 const INTEGRITY_MANIFEST_MISS_TTL_MS = 30_000
-const INTEGRITY_MANIFEST_CACHE_MAX_BYTES = 1024 * 1024
-const INTEGRITY_MANIFEST_CACHE_MAX_ENTRIES = 64
+const INTEGRITY_MANIFEST_PRESENCE_MAX_ENTRIES = 512
 const MAX_PART_BYTES = 32 * 1024 * 1024
 const MAX_JSON_BYTES = 2 * 1024 * 1024
 const PART_NUMBER_HEADER = 'X-8BG-Part-Number'
@@ -795,12 +811,9 @@ const ROM_DOWNLOAD_RANGE_BYTES = 8 * 1024 * 1024
 const PSP_RANGE_BYTES = 2 * 1024 * 1024
 const RANGE_CACHE_PARAM = '__8bg_edge_range'
 const RANGE_CACHE_HEADER = 'X-8BitGo-Stored-Range'
-// 清单按 ROM ETag 寻址且禁止覆盖；在当前 Worker isolate 内缓存已解析的正清单，
-// 避免每个光盘 Range 都串行向 R2 再读一次 sidecar。按原始 JSON 字节数限额，坏/缺清单不缓存。
-const integrityManifestCache = new Map()
-const integrityManifestLoads = new Map()
-const integrityManifestMisses = new Map()
-let integrityManifestCacheBytes = 0
+// Worker 只缓存清单对象的存在状态，不解析大清单；浏览器或 Node 端读取并验证 JSON 与 ROM 摘要。
+const integrityManifestPresence = new Map()
+const integrityManifestPresenceLoads = new Map()
 
 /*
  * 下载域名（download.8bitgo.com，DNS 不走代理、CNAME 到优选域名）上的明文 ROM 转发。
@@ -986,6 +999,7 @@ export function contentAddressedMediaVersion(pathname) {
 
 function romRangeCachePlan(request, url, cors) {
   if (request.method !== 'GET' || cors['Access-Control-Allow-Origin'] !== '*') return null
+  if (request.headers.get('X-8BG-Integrity-Forward-Aligned') === 'sha256-v1') return null
   /*
    * 过去只缓存街机 .zip.8bg 与 PSP，导致 NDS / DOS 的 8MB 分片、PS1 / PS2 / Dolphin 的 2MB
    * 光盘块每位玩家都重新穿透到 R2。romv 已把 URL 锁到对象 ETag，范围又必须严格对齐，
@@ -1248,61 +1262,43 @@ async function integrityObjectKey(key, etag) {
   const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))
   return `${INTEGRITY_PREFIX}${Array.from(hash, b => b.toString(16).padStart(2, '0')).join('')}.json`
 }
-async function readIntegrityManifest(env, key, etag, size) {
+function cacheIntegrityManifestPresence(key, etag, size, present) {
   const cacheKey = `${key}\n${etag}`
-  const cached = integrityManifestCache.get(cacheKey)
-  if (cached) {
-    integrityManifestCache.delete(cacheKey)
-    integrityManifestCache.set(cacheKey, cached)
-    if (validIntegrityManifest(cached.manifest, key, size) && cached.manifest.etag === etag) return cached.manifest
-    integrityManifestCache.delete(cacheKey)
-    integrityManifestCacheBytes -= cached.bytes
+  integrityManifestPresence.delete(cacheKey)
+  integrityManifestPresence.set(cacheKey, {
+    key, etag, size, present,
+    expiresAt: present ? Infinity : Date.now() + INTEGRITY_MANIFEST_MISS_TTL_MS,
+  })
+  while (integrityManifestPresence.size > INTEGRITY_MANIFEST_PRESENCE_MAX_ENTRIES) {
+    integrityManifestPresence.delete(integrityManifestPresence.keys().next().value)
   }
-  const missUntil = integrityManifestMisses.get(cacheKey)
-  if (missUntil && missUntil > Date.now()) return null
-  if (missUntil) integrityManifestMisses.delete(cacheKey)
-  const pending = integrityManifestLoads.get(cacheKey)
-  if (pending) return pending
-  const loading = loadIntegrityManifestFromR2(env, key, etag, size, cacheKey)
-  integrityManifestLoads.set(cacheKey, loading)
-  try {
-    const manifest = await loading
-    if (!manifest) {
-      // 新旧 ROM 的大多数 Range 都没有清单；短暂负缓存避免每 2 MiB 再多打一趟 R2。
-      // 回填后至多 30 秒切到验签路径，发布接口会立刻清掉当前 isolate 的 miss。
-      if (integrityManifestMisses.size >= 512) integrityManifestMisses.delete(integrityManifestMisses.keys().next().value)
-      integrityManifestMisses.set(cacheKey, Date.now() + INTEGRITY_MANIFEST_MISS_TTL_MS)
-    }
-    return manifest
-  }
-  finally { if (integrityManifestLoads.get(cacheKey) === loading) integrityManifestLoads.delete(cacheKey) }
 }
-async function loadIntegrityManifestFromR2(env, key, etag, size, cacheKey) {
-  const sidecar = await bucketForWrite(env, key).get(await integrityObjectKey(key, etag))
-  if (!sidecar) return null
-  if (sidecar.size > MAX_JSON_BYTES) {
-    await sidecar.body?.cancel().catch(() => {})
-    throw new HttpError(503, '完整性清单超过安全大小上限，请重新生成', 'invalid_integrity_manifest')
+async function hasIntegrityManifest(env, key, etag, size) {
+  const cacheKey = `${key}\n${etag}`
+  const cached = integrityManifestPresence.get(cacheKey)
+  if (cached) {
+    integrityManifestPresence.delete(cacheKey)
+    integrityManifestPresence.set(cacheKey, cached)
+    if (cached.key === key && cached.etag === etag && cached.size === size &&
+        (cached.present || cached.expiresAt > Date.now())) return cached.present
+    integrityManifestPresence.delete(cacheKey)
   }
-  let manifest
-  try { manifest = JSON.parse(await new Response(sidecar.body).text()) }
-  catch { throw new HttpError(503, '完整性清单内容损坏，请重新生成', 'invalid_integrity_manifest') }
-  if (!validIntegrityManifest(manifest, key, size) || manifest.etag !== etag) {
-    throw new HttpError(503, '完整性清单与对象大小或版本不匹配，请重新生成', 'invalid_integrity_manifest')
-  }
-  if (sidecar.size <= INTEGRITY_MANIFEST_CACHE_MAX_BYTES) {
-    while (integrityManifestCache.size >= INTEGRITY_MANIFEST_CACHE_MAX_ENTRIES ||
-      integrityManifestCacheBytes + sidecar.size > INTEGRITY_MANIFEST_CACHE_MAX_BYTES) {
-      const oldest = integrityManifestCache.keys().next().value
-      if (oldest === undefined) break
-      const removed = integrityManifestCache.get(oldest)
-      integrityManifestCache.delete(oldest)
-      integrityManifestCacheBytes -= removed?.bytes || 0
+  const pending = integrityManifestPresenceLoads.get(cacheKey)
+  if (pending) return pending
+  const loading = (async () => {
+    const sidecar = await bucketForWrite(env, key).head(await integrityObjectKey(key, etag))
+    if (sidecar && (!Number.isSafeInteger(sidecar.size) || sidecar.size <= 0 || sidecar.size > MAX_JSON_BYTES)) {
+      throw new HttpError(503, '完整性清单超过安全大小上限，请重新生成', 'invalid_integrity_manifest')
     }
-    integrityManifestCache.set(cacheKey, { manifest, bytes: sidecar.size })
-    integrityManifestCacheBytes += sidecar.size
+    const present = Boolean(sidecar)
+    cacheIntegrityManifestPresence(key, etag, size, present)
+    return present
+  })()
+  integrityManifestPresenceLoads.set(cacheKey, loading)
+  try {
+    return await loading
   }
-  return manifest
+  finally { if (integrityManifestPresenceLoads.get(cacheKey) === loading) integrityManifestPresenceLoads.delete(cacheKey) }
 }
 async function integrityGateFor(env, key, object, cors, forceRequired = false) {
   const required = forceRequired || romIntegrityRequired(env, key, object)
@@ -1311,18 +1307,16 @@ async function integrityGateFor(env, key, object, cors, forceRequired = false) {
     return json({ error: '完整性标记只允许用于 roms/ 下的 ROM / BIOS', code: 'invalid_integrity_key' },
       { ...cors, 'Cache-Control': 'no-store' }, 503, { 'Retry-After': '2' })
   }
-  let manifest
+  let present
   try {
-    // 同一对象在 Worker isolate 内短暂负缓存，避免旧资源每次开局都额外读取 sidecar；
-    // 回填接口会清除当前 isolate 的缓存，其它 isolate 最迟 30 秒后会看到新清单。
-    manifest = await readIntegrityManifest(env, key, object.httpEtag, object.size)
+    // 清单按 ETag 寻址且禁止覆盖；Worker 只看 sidecar 元数据，避免读取并解析 ROM 分块 JSON。
+    present = await hasIntegrityManifest(env, key, object.httpEtag, object.size)
   } catch (error) {
-    // 老对象遇到临时 R2 故障仍走兼容路径；但发布过的坏清单不能被当成“尚未回填”。
     if (!required && error?.code !== 'invalid_integrity_manifest') return false
-    return json({ error: 'ROM / BIOS SHA-256 清单不可用或损坏', code: 'invalid_integrity_manifest' },
+    return json({ error: 'ROM / BIOS SHA-256 清单不可用', code: 'invalid_integrity_manifest' },
       { ...cors, 'Cache-Control': 'no-store' }, 503, { 'Retry-After': '2' })
   }
-  if (manifest) return true
+  if (present) return true
   if (!required) return false
   return json({ error: 'ROM / BIOS 缺少与当前对象版本匹配的 SHA-256 清单', code: 'integrity_manifest_missing' },
     { ...cors, 'Cache-Control': 'no-store' }, 503, { 'Retry-After': '2' })
@@ -1383,31 +1377,40 @@ async function handleIntegrity(request, env, url, cors) {
     if (version && integrityEtagVersion(object.httpEtag) !== version) {
       return json({ error: 'object version changed' }, { ...cors, 'Cache-Control': 'no-store' }, 412)
     }
-    const manifest = await readIntegrityManifest(env, key, object.httpEtag, object.size)
-    if (!manifest) {
+    const sidecarKey = await integrityObjectKey(key, object.httpEtag)
+    const sidecar = await bucket.get(sidecarKey)
+    if (!sidecar) {
       const required = romIntegrityRequired(env, key, object)
       // 管理端回填要用这次 R2 head 的同一份 ETag / size；不能用边缘 HEAD 或早先列表的长度拼版本。
       return json({ error: 'integrity manifest missing', etag: object.httpEtag, size: object.size,
         ...(required ? { code: 'integrity_manifest_missing' } : {}) },
         { ...cors, 'Cache-Control': 'no-store' }, required ? 503 : 404)
     }
+    if (!Number.isSafeInteger(sidecar.size) || sidecar.size <= 0 || sidecar.size > MAX_JSON_BYTES || !sidecar.body) {
+      await sidecar.body?.cancel().catch(() => {})
+      return json({ error: 'integrity manifest exceeds the safe size limit', code: 'invalid_integrity_manifest' },
+        { ...cors, 'Cache-Control': 'no-store' }, 503)
+    }
+    cacheIntegrityManifestPresence(key, object.httpEtag, object.size, true)
     const cacheControl = version
       ? 'public, max-age=300, s-maxage=300, must-revalidate'
       : 'no-store'
-    return json({ etag: object.httpEtag, size: object.size, manifest: { ...manifest, etag: object.httpEtag } },
-      cors, 200, { 'Cache-Control': cacheControl })
+    const headers = new Headers(cors)
+    headers.set('Content-Type', 'application/json; charset=utf-8')
+    headers.set('Content-Length', String(sidecar.size))
+    headers.set('Cache-Control', cacheControl)
+    return new Response(sidecar.body, r2BodyResponseInit(headers))
   }
   if (request.method !== 'POST') return methodNotAllowed(cors, 'GET, POST, OPTIONS')
   const body = await readJson(request, 2 * 1024 * 1024)
   const etag = typeof body.etag === 'string' ? body.etag : ''
-  if (body.action === 'hash-blocks') {
-    const batchBlocks = body.batchBlocks === undefined ? INTEGRITY_BACKFILL_BATCH_BLOCKS : body.batchBlocks
+  if (body.action === 'read-block') {
     if (body.key !== key || !etag || etag.length > 256 || /[\x00-\x1f\x7f]/.test(etag) ||
         !Number.isSafeInteger(body.size) || body.size <= 0 || !Number.isSafeInteger(body.startIndex) || body.startIndex < 0 ||
-        !Number.isSafeInteger(batchBlocks) || batchBlocks < 1 || batchBlocks > INTEGRITY_BACKFILL_BATCH_BLOCKS) {
+        body.startIndex >= Math.ceil(body.size / INTEGRITY_BACKFILL_BLOCK_BYTES)) {
       throw new HttpError(400, 'ROM 完整性回填参数无效', 'invalid_integrity_backfill')
     }
-    const count = Math.ceil(body.size / INTEGRITY_BLOCK_BYTES)
+    const count = Math.ceil(body.size / INTEGRITY_BACKFILL_BLOCK_BYTES)
     if (count <= 0 || count > INTEGRITY_MAX_BLOCKS || body.startIndex >= count) {
       throw new HttpError(400, 'ROM 完整性回填分块超出支持范围', 'invalid_integrity_backfill')
     }
@@ -1416,27 +1419,24 @@ async function handleIntegrity(request, env, url, cors) {
     if (!object || object.httpEtag !== etag || object.size !== body.size) {
       throw new HttpError(412, 'ROM 在完整性回填期间已变化，拒绝生成摘要', 'integrity_object_changed')
     }
-    const endIndex = Math.min(count, body.startIndex + batchBlocks)
-    const blocks = []
-    for (let index = body.startIndex; index < endIndex; index++) {
-      const offset = index * INTEGRITY_BLOCK_BYTES
-      const length = Math.min(INTEGRITY_BLOCK_BYTES, body.size - offset)
-      const part = await bucket.get(key, {
-        range: { offset, length },
-        onlyIf: { etagMatches: integrityEtagVersion(etag) },
-      })
-      if (!part?.body || part.httpEtag !== etag) {
-        await part?.body?.cancel().catch(() => {})
-        throw new HttpError(412, 'ROM 在 SHA-256 回填读取期间已变化', 'integrity_object_changed')
-      }
-      const bytes = new Uint8Array(await new Response(part.body).arrayBuffer())
-      if (bytes.byteLength !== length) throw new HttpError(502, 'ROM 完整性回填读取到短分块', 'integrity_backfill_short_read')
-      const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))
-      blocks.push(Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join(''))
+    const offset = body.startIndex * INTEGRITY_BACKFILL_BLOCK_BYTES
+    const length = Math.min(INTEGRITY_BACKFILL_BLOCK_BYTES, body.size - offset)
+    const part = await bucket.get(key, {
+      range: { offset, length },
+      onlyIf: { etagMatches: integrityEtagVersion(etag) },
+    })
+    if (!part?.body || part.httpEtag !== etag) {
+      await part?.body?.cancel().catch(() => {})
+      throw new HttpError(412, 'ROM 在完整性回填读取期间已变化', 'integrity_object_changed')
     }
-    return json({ ok: true, key, etag, size: body.size, blockBytes: INTEGRITY_BLOCK_BYTES,
-      startIndex: body.startIndex, nextIndex: endIndex, totalBlocks: count, blocks },
-    { ...cors, 'Cache-Control': 'no-store' })
+    const headers = new Headers(cors)
+    headers.set('Accept-Ranges', 'bytes')
+    headers.set('Cache-Control', 'no-store')
+    headers.set('Content-Length', String(length))
+    headers.set('Content-Range', `bytes ${offset}-${offset + length - 1}/${body.size}`)
+    headers.set('Content-Type', 'application/octet-stream')
+    headers.set('ETag', etag)
+    return new Response(part.body, r2BodyResponseInit(headers, 206))
   }
   const manifest = body.manifest
   if (!etag || etag.length > 256 || /[\x00-\x1f\x7f]/.test(etag) || !Number.isSafeInteger(body.size) || body.size <= 0 ||
@@ -1455,7 +1455,6 @@ async function publishIntegrityManifest(env, key, etag, size, manifest) {
     throw new HttpError(400, '完整性清单格式无效', 'invalid_integrity_manifest')
   }
   const sidecarKey = await integrityObjectKey(key, etag)
-  integrityManifestMisses.delete(`${key}\n${etag}`)
   const record = JSON.stringify({ ...manifest, etag })
   const bucket = bucketForWrite(env, key)
   let lastError
@@ -1465,11 +1464,17 @@ async function publishIntegrityManifest(env, key, etag, size, manifest) {
         httpMetadata: { contentType: 'application/json', cacheControl: 'no-store' },
         onlyIf: { etagDoesNotMatch: '*' },
       })
-      if (saved) return true
+      if (saved) {
+        cacheIntegrityManifestPresence(key, etag, size, true)
+        return true
+      }
       const current = await bucket.get(sidecarKey)
       if (!current) throw new Error('conditional ROM integrity manifest write did not produce a readable sidecar')
       const prior = current ? await new Response(current.body).text() : ''
-      if (prior === record) return true
+      if (prior === record) {
+        cacheIntegrityManifestPresence(key, etag, size, true)
+        return true
+      }
       throw new HttpError(409, '同一对象版本已有不同完整性清单，拒绝覆盖', 'integrity_manifest_conflict')
     } catch (error) {
       if (error instanceof HttpError) throw error
@@ -1515,15 +1520,14 @@ async function recoverPreviewVideoRange(url, env, cors, etag, total, offset, len
   return response.body
 }
 /**
- * 光盘核心里有同步 XHR，调用页来不及再用 WebCrypto 验证后才交给核心。
- * 因此 R2 Worker 在放行带完整性标记的 Range 前先核对 2 MiB SHA-256 块；对非对齐请求只额外
- * 读取覆盖它的完整块，最大临时缓冲仍约 10 MiB。Cache API 也只会收到已核验的响应。
+ * ROM / BIOS 字节由客户端或 Node 服务端按清单校验。Worker 只核对 ETag 绑定的清单存在；
+ * J2ME 需要整块时，把 Range 对齐后转发并附上摘要元数据，不在边缘读取或解析 ROM 正文。
  */
 async function verifyIntegrityRangeResponse(request, env, response) {
   if (response.status !== 206) return response
   const required = response.headers.get('X-8BitGo-Integrity-Required') === 'sha256-v1' ||
     request.headers.get('X-8BG-Require-Integrity') === 'sha256-v1'
-  const requested = /^bytes=(\d+)-(\d+)$/.exec(request.headers.get('Range') || '')
+  const forwardAligned = request.headers.get('X-8BG-Integrity-Forward-Aligned') === 'sha256-v1'
   let key
   try { key = decodeURIComponent(new URL(request.url).pathname.replace(/^\/+/, '')) }
   catch {
@@ -1536,88 +1540,60 @@ async function verifyIntegrityRangeResponse(request, env, response) {
     await response.body?.cancel().catch(() => {})
     throw new HttpError(502, '带完整性标记的 Range 不属于 ROM / BIOS key', 'integrity_range_invalid')
   }
-  if (!requested && !required) return response
+  if (!request.headers.has('Range') && !required && !forwardAligned) return response
   const range = /^bytes (\d+)-(\d+)\/(\d+)$/i.exec(response.headers.get('Content-Range') || '')
-  if (!range || !requested || response.headers.get('Content-Encoding')) {
+  if (!range || response.headers.get('Content-Encoding')) {
     await response.body?.cancel().catch(() => {})
     throw new HttpError(502, '带完整性标记的 ROM Range 响应头无效', 'integrity_range_invalid')
   }
-  const [start, end, total, requestStart, requestEnd] = [...range.slice(1), ...requested.slice(1)].map(Number)
-  if (![start, end, total, requestStart, requestEnd].every(Number.isSafeInteger) || start !== requestStart ||
-      requestEnd < requestStart || end !== Math.min(requestEnd, total - 1) || end < start || total <= end ||
-      end - start + 1 > 8 * 1024 * 1024) {
+  const [start, end, total] = range.slice(1).map(Number)
+  const requested = parseRange(request.headers.get('Range'), total)
+  if (![start, end, total].every(Number.isSafeInteger) || !requested || requested.unsatisfiable ||
+      end < start || total <= end || end - start + 1 > 8 * 1024 * 1024 ||
+      requested.offset >= total || requested.offset + requested.length > total) {
     await response.body?.cancel().catch(() => {})
     throw new HttpError(502, 'ROM Range 超出 SHA-256 校验支持范围', 'integrity_range_invalid')
   }
+  const requestStart = requested.offset
+  const requestEnd = requested.offset + requested.length - 1
+  if (!forwardAligned && (start !== requestStart || end !== requestEnd)) {
+    await response.body?.cancel().catch(() => {})
+    throw new HttpError(502, 'ROM Range 响应范围与请求不一致', 'integrity_range_invalid')
+  }
   const etag = response.headers.get('ETag') || ''
-  const bucket = bucketForWrite(env, key)
-  const manifest = await readIntegrityManifest(env, key, etag, total)
-  if (!manifest) {
+  let present
+  try { present = await hasIntegrityManifest(env, key, etag, total) }
+  catch (error) {
+    if (!required) return response
+    await response.body?.cancel().catch(() => {})
+    throw error
+  }
+  if (!present) {
     if (!required) return response
     await response.body?.cancel().catch(() => {})
     throw new HttpError(503, 'ROM Range 缺少当前版本 SHA-256 清单', 'integrity_manifest_missing')
   }
 
-  const original = new Uint8Array(await response.arrayBuffer())
-  if (original.byteLength !== end - start + 1) throw new HttpError(502, 'ROM Range 正文长度不符', 'integrity_range_invalid')
-  const blockBytes = manifest.blockBytes
+  const headers = new Headers(response.headers)
+  headers.set('X-8BitGo-Integrity-Required', 'sha256-v1')
+  if (!forwardAligned) return new Response(response.body, r2BodyResponseInit(headers, 206, response.statusText))
+
+  // J2ME 服务端会从清单接口取得摘要并在 Node 校验；Worker 只确认 R2 已按固定块边界返回。
+  const blockBytes = INTEGRITY_BLOCK_BYTES
   const alignedStart = Math.floor(start / blockBytes) * blockBytes
   const alignedEnd = Math.min(total - 1, Math.ceil((end + 1) / blockBytes) * blockBytes - 1)
-  const alignedLength = alignedEnd - alignedStart + 1
-  let verified
-  if (alignedStart === start && alignedEnd === end) {
-    verified = original
-  } else {
-    const object = await bucket.get(key, {
-      range: { offset: alignedStart, length: alignedLength },
-      onlyIf: { etagMatches: integrityEtagVersion(etag) },
-    })
-    if (!object?.body || object.httpEtag !== etag) {
-      await object?.body?.cancel().catch(() => {})
-      throw new HttpError(412, 'ROM 在分段完整性校验期间发生变化', 'integrity_object_changed')
-    }
-    verified = new Uint8Array(await new Response(object.body).arrayBuffer())
-    if (verified.byteLength !== alignedLength) throw new HttpError(502, 'ROM 完整性校验分段长度不符', 'integrity_range_invalid')
+  if (start !== alignedStart || end !== alignedEnd) {
+    await response.body?.cancel().catch(() => {})
+    throw new HttpError(502, 'J2ME ROM Range 未由 R2 按完整性块对齐读取', 'integrity_range_invalid')
   }
-
-  const matchesManifest = async (candidate) => {
-    for (let blockIndex = Math.floor(alignedStart / blockBytes); blockIndex <= Math.floor(alignedEnd / blockBytes); blockIndex++) {
-      const offset = blockIndex * blockBytes - alignedStart
-      const length = Math.min(blockBytes, total - blockIndex * blockBytes)
-      const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', candidate.subarray(offset, offset + length)))
-      const actual = Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('')
-      if (actual !== manifest.blocks[blockIndex]) return false
-    }
-    return true
-  }
-  if (!await matchesManifest(verified) && alignedStart === start && alignedEnd === end) {
-    // Range 边缘缓存返回坏字节时只重读同一代 R2 对象；从 R2 取到的字节仍不符就失败关闭。
-    const object = await bucket.get(key, {
-      range: { offset: alignedStart, length: alignedLength },
-      onlyIf: { etagMatches: integrityEtagVersion(etag) },
-    })
-    if (!object?.body || object.httpEtag !== etag) {
-      await object?.body?.cancel().catch(() => {})
-      throw new HttpError(412, 'ROM 在分段完整性修复期间发生变化', 'integrity_object_changed')
-    }
-    verified = new Uint8Array(await new Response(object.body).arrayBuffer())
-    if (verified.byteLength !== alignedLength) throw new HttpError(502, 'ROM 修复分段长度不符', 'integrity_range_invalid')
-  }
-  if (!await matchesManifest(verified)) throw new HttpError(502, 'ROM SHA-256 块与已发布清单不符', 'integrity_source_corrupt')
-  const fromAligned = start - alignedStart
-  const correct = verified.subarray(fromAligned, fromAligned + original.byteLength)
-  const headers = new Headers(response.headers)
-  if (!required) headers.set('X-8BitGo-Integrity-Required', 'sha256-v1')
-  if (correct.some((byte, index) => byte !== original[index])) {
-    console.warn('[rom-integrity] range response differed from the ETag-bound R2 blocks; repaired from R2')
-  }
-  return new Response(correct, r2BodyResponseInit(headers, 206, response.statusText))
+  headers.set('X-8BG-Integrity-Requested-Range', `${requestStart}-${requestEnd}`)
+  headers.set('X-8BG-Integrity-Forward-Aligned', 'sha256-v1')
+  return new Response(response.body, r2BodyResponseInit(headers, 206, response.statusText))
 }
 /**
  * J2ME 的 CheerpJ 通过同源代理读取完整 JAR，响应不会经过浏览器的 ROM loader。
- * 专用请求头要求 Worker 在字节离开 R2 前逐个 SHA-256 分块校验；每次只缓存一个清单块，
- * 因而大 JAR 也不会为了验完整文件而整体读入 Worker 内存。代理会缓冲到 EOF 后才交给核心，
- * 所以中途校验失败的流不会成为一份可运行的 JAR。
+ * Worker 只检查当前 ETag 是否有清单并标记响应；Node 服务端缓冲有界 JAR 后再做 SHA-256，
+ * 避免在每次边缘请求里解析并逐块计算完整 ROM。
  */
 async function verifyIntegrityFullResponse(request, env, response, cors) {
   if (request.method !== 'GET' || request.headers.get('X-8BG-Verify-Full') !== 'sha256-v1' ||
@@ -1627,79 +1603,29 @@ async function verifyIntegrityFullResponse(request, env, response, cors) {
   catch { key = '' }
   const etag = response.headers.get('ETag') || ''
   const size = Number(response.headers.get('Content-Length'))
-  const required = response.headers.get('X-8BitGo-Integrity-Required') === 'sha256-v1'
   if (!integrityKeyValid(key) || !etag || !Number.isSafeInteger(size) || size <= 0 || !response.body ||
       response.headers.has('Content-Encoding')) {
     await response.body?.cancel().catch(() => {})
     return json({ error: 'J2ME 完整 JAR 缺少可验证的版本、长度或正文', code: 'integrity_full_invalid' },
       { ...cors, 'Cache-Control': 'no-store' }, 502)
   }
-  let manifest
-  try { manifest = await readIntegrityManifest(env, key, etag, size) }
+  let present
+  try { present = await hasIntegrityManifest(env, key, etag, size) }
   catch (error) {
     await response.body.cancel().catch(() => {})
     console.warn('[rom-integrity] full JAR manifest unavailable', error instanceof Error ? error.message : String(error))
     return json({ error: 'J2ME 完整 JAR SHA-256 清单不可用', code: 'integrity_manifest_unavailable' },
       { ...cors, 'Cache-Control': 'no-store' }, 503, { 'Retry-After': '2' })
   }
-  if (!manifest) {
+  if (!present) {
     await response.body.cancel().catch(() => {})
     return json({ error: 'J2ME 完整 JAR 缺少当前版本 SHA-256 清单', code: 'integrity_manifest_missing' },
       { ...cors, 'Cache-Control': 'no-store' }, 503)
   }
   const headers = new Headers(response.headers)
-  headers.set('X-8BG-Integrity-Verified', 'sha256-v1')
-  // Cloudflare 会对 TransformStream 响应移除 Content-Length；把已绑定 ETag / 清单的源长度显式传给 J2ME 服务端。
-  headers.set('X-8BG-Verified-Content-Length', String(size))
-  if (!required) headers.set('X-8BitGo-Integrity-Required', 'sha256-v1')
-  let total = 0
-  let blockIndex = 0
-  let pending = []
-  let pendingLength = 0
-  const body = response.body.pipeThrough(new TransformStream({
-    async transform(chunk, controller) {
-      if (!(chunk instanceof Uint8Array)) throw new TypeError('J2ME integrity stream returned non-byte chunk')
-      if (total + chunk.byteLength > size) throw new HttpError(502, 'J2ME 完整 JAR 超过声明长度', 'integrity_full_invalid')
-      total += chunk.byteLength
-      let offset = 0
-      while (offset < chunk.byteLength) {
-        const take = Math.min(manifest.blockBytes - pendingLength, chunk.byteLength - offset)
-        pending.push(chunk.subarray(offset, offset + take))
-        pendingLength += take
-        offset += take
-        if (pendingLength !== manifest.blockBytes) continue
-        await verifyFullIntegrityBlock(pending, pendingLength, manifest, blockIndex++)
-        const verified = new Uint8Array(pendingLength)
-        let written = 0
-        for (const part of pending) { verified.set(part, written); written += part.byteLength }
-        controller.enqueue(verified)
-        pending = []
-        pendingLength = 0
-      }
-    },
-    async flush(controller) {
-      if (total !== size) throw new HttpError(502, 'J2ME 完整 JAR 长度与对象版本不符', 'integrity_full_invalid')
-      if (pendingLength) {
-        await verifyFullIntegrityBlock(pending, pendingLength, manifest, blockIndex++)
-        const verified = new Uint8Array(pendingLength)
-        let written = 0
-        for (const part of pending) { verified.set(part, written); written += part.byteLength }
-        controller.enqueue(verified)
-      }
-      if (blockIndex !== manifest.blocks.length) throw new HttpError(502, 'J2ME 完整 JAR SHA-256 分块数量不符', 'integrity_full_invalid')
-    },
-  }))
-  return new Response(body, r2BodyResponseInit(headers, response.status, response.statusText))
-}
-async function verifyFullIntegrityBlock(parts, length, manifest, blockIndex) {
-  const expected = manifest.blocks[blockIndex]
-  if (!expected) throw new HttpError(502, 'J2ME 完整 JAR SHA-256 分块数量超出清单', 'integrity_full_invalid')
-  const block = new Uint8Array(length)
-  let offset = 0
-  for (const part of parts) { block.set(part, offset); offset += part.byteLength }
-  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', block))
-  const actual = Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('')
-  if (actual !== expected) throw new HttpError(502, `J2ME 完整 JAR 第 ${blockIndex + 1} 块 SHA-256 不符`, 'integrity_source_corrupt')
+  headers.set('X-8BitGo-Integrity-Required', 'sha256-v1')
+  headers.set('X-8BG-Manifest-Content-Length', String(size))
+  return new Response(response.body, r2BodyResponseInit(headers, response.status, response.statusText))
 }
 function markerKeyValid(key) {
   return typeof key === 'string' && key.startsWith(MULTIPART_PREFIX) && encoder.encode(key).length <= 1024 &&
@@ -2281,6 +2207,8 @@ async function handle(request, env, url, cors) {
    */
   const objectVersion = request.headers.has('Range') ? (url.searchParams.get('romv') || '') : romvVersion(url)
   return serveObject(request, env, key, cors, cachePolicy(env, url), guessType, objectVersion, {
+    rangeBlockBytes: request.headers.get('X-8BG-Integrity-Forward-Aligned') === 'sha256-v1'
+      ? INTEGRITY_BLOCK_BYTES : 0,
     integrityGate: (object) => integrityGateFor(env, key, object, cors,
       request.headers.get('X-8BG-Require-Integrity') === 'sha256-v1'),
   })
@@ -2343,7 +2271,9 @@ export default {
           const contentRange = verifiedRangeHeaders(hit, rangePlan, true)
           if (contentRange) {
             const restored = restoredRangeResponse(hit, contentRange)
-            const response = await verifyIntegrityRangeResponse(request, env, restored)
+            // 带必校验标记的缓存只由 Worker 在找到 ETag 绑定清单后写入；版本 / 范围 / 长度已在上面核对。
+            const verified = hit.headers.get('X-8BitGo-Integrity-Required') === 'sha256-v1'
+            const response = verified ? restored : await verifyIntegrityRangeResponse(request, env, restored)
             return ['GET', 'HEAD', 'PUT'].includes(request.method) ? responseTiming(response, startedAt) : response
           }
           // 旧缓存或错误对象不能冒充 206；让 R2 重新校验版本并填充正确分片。
