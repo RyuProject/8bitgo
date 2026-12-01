@@ -75,6 +75,8 @@ await check('自动换核后的失败恢复会收到真实核心身份', () => {
 await check('核心遥测只报告 EdgeOne、同源或外部线路类别', () => {
   const origin = 'https://8bitgo.com'
   assert.equal(emulatorJsCoreRoute('/emulatorjs/cores/fbneo-wasm.data?v=abc', origin), 'same-origin')
+  assert.equal(emulatorJsCoreRoute('/emulatorjs/cores/fbneo-wasm.data?v=abc', origin, true), 'edge',
+    '大陆 DNS 直连 EdgeOne 时，本站同源核心也必须归到 EdgeOne')
   assert.equal(emulatorJsCoreRoute('https://cn.8bitgo.com/_cn/emulatorjs/cores/fbneo-wasm.data?v=abc', origin), 'edge')
   assert.equal(emulatorJsCoreRoute('https://cdn.example/cores/fbneo-wasm.data?v=abc', origin), 'remote')
   assert.equal(emulatorJsCoreRoute('http://[', origin), 'unknown')

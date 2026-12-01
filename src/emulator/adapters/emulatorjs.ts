@@ -41,6 +41,7 @@ import {
 import { focusFrame, frameGamepads } from '../frameFocus'
 import { installAudioTap, type AudioTap } from '../audioTap'
 import { getT, fmt } from '@/services/i18n'
+import { onCnSite } from '@/services/cnHost'
 import { alternateRomUrls, reachableRomAssetUrl } from '@/services/romHosts'
 import { classifyRomRoute } from '@/services/romHostConfig'
 import { getLang } from '@/services/lang'
@@ -1822,7 +1823,7 @@ function installNetTap(
       const phase = phaseOf(url)
       const coreDataKey = emulatorJsCoreDataKey(url)
       if (coreDataKey && ctx.live()) {
-        try { ctx.onCoreLoadEvent?.('start', coreDataKey, emulatorJsCoreRoute(url, win.location.origin)) } catch { /* 观测回调不能中断核心下载 */ }
+        try { ctx.onCoreLoadEvent?.('start', coreDataKey, emulatorJsCoreRoute(url, win.location.origin, onCnSite())) } catch { /* 观测回调不能中断核心下载 */ }
       }
       if (phase === 'rom' && ctx.live()) ctx.onRomLoadStart?.()
       reportRomNetworkStage(url, 'start')

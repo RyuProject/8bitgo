@@ -179,15 +179,16 @@ export function emulatorJsCoreDataKey(url: string): string | null {
 export type EjsCoreRoute = 'edge' | 'same-origin' | 'remote' | 'unknown'
 
 /**
- * 核心线路只按实际请求 URL 分类，不保留主机名或路径，方便比较加速入口与同源线路。
- * EdgeOne 运行时专用目录由站点服务端固定为 `/_cn/emulatorjs/`；其它跨域配置归为 remote。
+ * 核心线路只保留匿名线路类别，方便比较不同入口的实际耗时。
+ * EdgeOne 有两种合法地址：跨域访客走 `/_cn/emulatorjs/`，大陆 DNS 直连页面则走本站同源路径；
+ * 后者只能由经过服务端标记的大陆站点上下文识别，不能仅凭请求 URL 推断。
  */
-export function emulatorJsCoreRoute(url: string, baseOrigin?: string): EjsCoreRoute {
+export function emulatorJsCoreRoute(url: string, baseOrigin?: string, onCnEdgeSite = false): EjsCoreRoute {
   try {
     const base = baseOrigin && /^https?:\/\//i.test(baseOrigin) ? baseOrigin : 'https://8bitgo.invalid/'
     const parsed = new URL(url, base)
     if (parsed.pathname.includes('/_cn/emulatorjs/')) return 'edge'
-    if (parsed.origin === new URL(base).origin) return 'same-origin'
+    if (parsed.origin === new URL(base).origin) return onCnEdgeSite ? 'edge' : 'same-origin'
     return 'remote'
   } catch {
     return 'unknown'
