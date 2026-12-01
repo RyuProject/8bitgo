@@ -631,10 +631,17 @@ export async function verifyRomResponse(
   signal?: AbortSignal,
   manifestTask?: Promise<RomIntegrityManifest | null>,
 ): Promise<Response> {
-  const key = romIntegrityKey(rawUrl)
-  if (!key || response.status === 204 || response.status === 304 || response.status >= 400) return response
+  if (response.status === 204 || response.status === 304 || response.status >= 400) return response
   // 旧对象没有完整性标记，不额外等待旁路清单请求，避免它拖慢游戏开局。
-  if (response.headers.get('X-8BitGo-Integrity-Required') !== 'sha256-v1') return response
+  const required = response.headers.get('X-8BitGo-Integrity-Required') === 'sha256-v1'
+  const key = romIntegrityKey(rawUrl)
+  if (!key) {
+    if (!required) return response
+    // 必校验标记只能由本站 ROM Worker 发出；地址无法映射到受信任清单时，不能把字节交给模拟器。
+    void response.body?.cancel().catch(() => {})
+    throw new RomIntegrityError('响应要求校验，但请求地址不属于本站可验证的 ROM / BIOS 路径')
+  }
+  if (!required) return response
   const manifest = await (manifestTask ?? fetchRomIntegrityManifest(rawUrl, signal))
   if (!manifest) {
     if (response.headers.get('X-8BitGo-Integrity-Required') === 'sha256-v1') {

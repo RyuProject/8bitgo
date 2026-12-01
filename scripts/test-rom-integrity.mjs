@@ -491,6 +491,15 @@ try {
   assert.equal(await verifyRomResponse(responseUrl, legacyResponse), legacyResponse)
   assert.equal(optionalManifestRequested, false)
 
+  const untrustedMarkedResponse = new Response(tiny, { headers: {
+    'X-8BitGo-Integrity-Required': 'sha256-v1', ETag: etag,
+  } })
+  await assert.rejects(
+    verifyRomResponse('https://cdn.example.net/redirected-game.rom', untrustedMarkedResponse, undefined, Promise.resolve(tinyManifest)),
+    /请求地址不属于本站可验证的 ROM \/ BIOS 路径/,
+    '必校验响应不能因原始 URL 不属于本站 ROM 路径而被放行',
+  )
+
   // 旧版兼容对象的可选清单若慢于 ROM，不应在传完后再让小游戏多等数秒。
   const optionalWaitKey = 'roms/integrity-test/optional-wait.gba'
   const optionalWaitEtag = '"optional-wait-v1"'

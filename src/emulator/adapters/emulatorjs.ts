@@ -1853,7 +1853,6 @@ function installNetTap(
       }
       if (res.headers.get('X-8BitGo-Integrity-Required') === 'sha256-v1') {
         const integrityTask = startIntegrityTask(url)
-        if (!integrityTask) return res
         try {
           res = await verifyRomResponse(url, res, undefined, integrityTask)
         } catch (error) {
