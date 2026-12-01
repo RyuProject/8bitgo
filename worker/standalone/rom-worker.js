@@ -118,7 +118,7 @@ function corsHeaders(request, env) {
   const origin = request.headers.get('Origin') || ''
   const headers = {
     'Access-Control-Allow-Methods': 'GET, HEAD, POST, PUT, DELETE, OPTIONS',
-    'Access-Control-Allow-Headers': 'Range, Authorization, Content-Type, If-None-Match, If-Range, If-Modified-Since, If-Match, If-Unmodified-Since, X-8BG-Part-Number, X-8BG-Integrity-Required, X-8BG-Integrity-Manifest',
+    'Access-Control-Allow-Headers': 'Range, Authorization, Content-Type, If-None-Match, If-Range, If-Modified-Since, If-Match, If-Unmodified-Since, X-8BG-Part-Number, X-8BG-Part-Ticket, X-8BG-Integrity-Required, X-8BG-Integrity-Manifest',
     // Sockdrive 的 .raw / .metaj 是预压缩对象。浏览器会自动解码正文，但跨域脚本只有看见
     // Content-Encoding 才知道 Content-Length 仍是压缩字节数，不能拿它和解码后上限比较。
     'Access-Control-Expose-Headers': 'Content-Length, Content-Range, Accept-Ranges, Content-Encoding, ETag, Last-Modified, Retry-After, Server-Timing, CF-Cache-Status, X-8BitGo-Edge-Cache, X-8BitGo-Integrity-Required',
@@ -156,6 +156,7 @@ function authorized(request, env) {
  * 过期时间离现在超过 13 小时一律拒（服务端只发 12 小时的），防止密钥泄露期间被签出长寿凭据。
  */
 const UPLOAD_CREDENTIAL_MAX_AHEAD_MS = 13 * 3600 * 1000
+const UPLOAD_PART_TICKET_TTL_SECONDS = 30 * 24 * 3600
 const signingKeys = new Map()
 function base64UrlBytes(value) {
   if (!/^[A-Za-z0-9_-]+$/.test(value)) return null
@@ -170,11 +171,58 @@ function base64UrlBytes(value) {
 async function signingKey(secret) {
   let key = signingKeys.get(secret)
   if (!key) {
-    key = crypto.subtle.importKey('raw', encoder.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['verify'])
+    key = crypto.subtle.importKey('raw', encoder.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify'])
     signingKeys.clear()
     signingKeys.set(secret, key)
   }
   return key
+}
+function uploadPartTicketSecret(env) {
+  const configured = typeof env.ROM_UPLOAD_SIGNING_SECRET === 'string' ? env.ROM_UPLOAD_SIGNING_SECRET.trim() : ''
+  if (configured.length >= 32) return configured
+  const adminToken = typeof env.ADMIN_TOKEN === 'string' ? env.ADMIN_TOKEN : ''
+  return adminToken.length >= 16 ? adminToken : ''
+}
+function base64UrlEncode(bytes) {
+  let raw = ''
+  for (const byte of bytes) raw += String.fromCharCode(byte)
+  return btoa(raw).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '')
+}
+/** 给已鉴权的分片请求签短期校验凭据，省掉每片一次 R2 HEAD；凭据本身不授予上传权限。 */
+async function createUploadPartTicket(env, claims, now = Date.now()) {
+  const secret = uploadPartTicketSecret(env)
+  if (!secret || !claims || typeof claims.key !== 'string' || typeof claims.uploadId !== 'string' ||
+      typeof claims.marker !== 'string' || !Number.isSafeInteger(claims.size) || claims.size <= 0 ||
+      !Number.isSafeInteger(claims.partSize) || claims.partSize <= 0 || claims.partSize > 32 * 1024 * 1024) return ''
+  const exp = Math.floor(now / 1000) + UPLOAD_PART_TICKET_TTL_SECONDS
+  const prefix = `8bgpart1.${exp}.${base64UrlEncode(encoder.encode(JSON.stringify(claims)))}`
+  const signature = new Uint8Array(await crypto.subtle.sign('HMAC', await signingKey(secret), encoder.encode(prefix)))
+  return `${prefix}.${base64UrlEncode(signature)}`
+}
+/** 仅在签名和整组会话字段都匹配时返回计划长度；任何问题都交给原 marker HEAD 路径处理。 */
+async function verifyUploadPartTicket(token, env, expected, partNumber, now = Date.now()) {
+  const secret = uploadPartTicketSecret(env)
+  if (!secret || typeof token !== 'string' || token.length > 4096 || !expected || !Number.isInteger(partNumber)) return null
+  const parts = token.split('.')
+  if (parts.length !== 4 || parts[0] !== '8bgpart1' || !/^\d{9,11}$/.test(parts[1])) return null
+  const expiresAt = Number(parts[1]) * 1000
+  if (!(expiresAt > now) || expiresAt - now > UPLOAD_PART_TICKET_TTL_SECONDS * 1000) return null
+  const signature = base64UrlBytes(parts[3])
+  const payloadBytes = base64UrlBytes(parts[2])
+  if (!signature || signature.length !== 32 || !payloadBytes || payloadBytes.length > 2048) return null
+  let claims
+  try { claims = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(payloadBytes)) }
+  catch { return null }
+  if (!claims || claims.key !== expected.key || claims.uploadId !== expected.uploadId || claims.marker !== expected.marker ||
+      !Number.isSafeInteger(claims.size) || claims.size <= 0 || !Number.isSafeInteger(claims.partSize) ||
+      claims.partSize <= 0 || claims.partSize > 32 * 1024 * 1024) return null
+  const partCount = Math.ceil(claims.size / claims.partSize)
+  if (partNumber < 1 || partNumber > partCount || partCount > 10000) return null
+  try {
+    const valid = await crypto.subtle.verify('HMAC', await signingKey(secret), signature, encoder.encode(parts.slice(0, 3).join('.')))
+    if (!valid) return null
+  } catch { return null }
+  return { size: claims.size, expectedLength: Math.min(claims.partSize, claims.size - (partNumber - 1) * claims.partSize) }
 }
 /** 校验只可写入单个私有提交对象的短期凭据（服务端签发，最长两小时）。 */
 async function userSubmissionCredential(token, env, now = Date.now()) {
@@ -1791,6 +1839,17 @@ async function multipartRequestSignature(contentType, contentEncoding, size, nam
   const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))
   return Array.from(hash, b => b.toString(16).padStart(2, '0')).join('')
 }
+async function partTicketResponse(env, key, uploadId, marker, size, partSize) {
+  if (!Number.isSafeInteger(partSize) || partSize <= 0) return {}
+  try {
+    const partTicket = await createUploadPartTicket(env, { key, uploadId, marker, size, partSize })
+    return partTicket ? { partTicket, partTicketInHeader: true } : {}
+  } catch (error) {
+    // 凭据只优化上传耗时；签名服务暂时不可用时继续用 marker HEAD，不能丢掉已创建的会话。
+    console.warn('[multipart-ticket] issue failed; marker validation remains enabled', error instanceof Error ? error.message : String(error))
+    return {}
+  }
+}
 async function createMultipart(request, env, key, cors, scopedCredential = null) {
   const meta = await readJson(request, 16 * 1024, true)
   const contentType = typeof meta.contentType === 'string' && meta.contentType ? meta.contentType : guessType(key)
@@ -1829,8 +1888,10 @@ async function createMultipart(request, env, key, cors, scopedCredential = null)
         throw new HttpError(409, scopedCredential ? '这个投稿文件已有上传任务；请使用原文件继续或先撤回投稿' : '分片创建幂等标记与请求不匹配，请到 ROM 存储检查残留会话',
           scopedCredential ? 'submission_upload_in_progress' : 'multipart_idempotency_conflict')
       }
+      const partSize = Number(record.partSize) || 0
+      const partTicket = await partTicketResponse(env, key, record.uploadId, marker, Number(record.size), partSize)
       return json({ ok: true, key, uploadId: record.uploadId, marker, requestSignature, maxPartBytes: MAX_PART_BYTES,
-        partNumberInHeader: true, partSizeEnforced: Number(record.partSize) > 0, reused: true }, cors)
+        partNumberInHeader: true, partSizeEnforced: partSize > 0, ...partTicket, reused: true }, cors)
     }
   }
   if (scopedCredential && await bucket.head(key)) throw new HttpError(409, '这个提交文件已经上传完成，不能覆盖', 'submission_file_exists')
@@ -1879,8 +1940,10 @@ async function createMultipart(request, env, key, cors, scopedCredential = null)
       const winnerRecord = winner?.customMetadata || {}
       if (winner && winnerRecord.key === key && winnerRecord.requestId === requestId &&
           winnerRecord.requestSignature === requestSignature && winnerRecord.uploadId) {
+        const partSize = Number(winnerRecord.partSize) || 0
+        const partTicket = await partTicketResponse(env, key, winnerRecord.uploadId, marker, Number(winnerRecord.size), partSize)
         return json({ ok: true, key, uploadId: winnerRecord.uploadId, marker, requestSignature, maxPartBytes: MAX_PART_BYTES,
-          partNumberInHeader: true, partSizeEnforced: Number(winnerRecord.partSize) > 0, reused: true }, cors)
+          partNumberInHeader: true, partSizeEnforced: partSize > 0, ...partTicket, reused: true }, cors)
       }
       if (winner) return json({ ok: false, error: '分片创建幂等标记与请求不匹配，请到 ROM 存储检查残留会话', code: 'multipart_idempotency_conflict' }, cors, 409)
       return json({ ok: false, error: '并发创建会话的恢复标记暂时不可读；多余会话已中止，请用同一请求 ID 重试', code: 'multipart_marker_race_lost', retryable: true }, cors, 503)
@@ -1903,10 +1966,11 @@ async function createMultipart(request, env, key, cors, scopedCredential = null)
     if (error instanceof HttpError) throw error
     return json({ error: '标记写入失败，已中止新建的分片会话', code: 'multipart_marker_write_failed', retryable: true }, cors, 503)
   }
+  const partTicket = await partTicketResponse(env, key, upload.uploadId, marker, size, partSize)
   return json({ ok: true, key, uploadId: upload.uploadId, marker, ...(requestId ? { requestSignature } : {}),
-    maxPartBytes: MAX_PART_BYTES, partNumberInHeader: true, partSizeEnforced: partSize > 0 }, cors)
+    maxPartBytes: MAX_PART_BYTES, partNumberInHeader: true, partSizeEnforced: partSize > 0, ...partTicket }, cors)
 }
-async function uploadPart(request, env, key, uploadId, partNumber, markerKey, cors) {
+async function uploadPart(request, env, key, uploadId, partNumber, markerKey, partTicket, cors) {
   if (!Number.isInteger(partNumber) || partNumber < 1 || partNumber > 10000) throw new HttpError(400, 'partNumber 必须是 1..10000 的整数')
   if (!request.body) throw new HttpError(400, 'empty part')
   try {
@@ -1914,19 +1978,26 @@ async function uploadPart(request, env, key, uploadId, partNumber, markerKey, co
     let expectedLength = null
     if (markerKey) {
       if (!markerKeyValid(markerKey)) throw new HttpError(400, '无效分片标记')
-      const marker = await bucketForWrite(env, key).head(markerKey)
-      const metadata = marker?.customMetadata || {}
-      if (metadata.key !== key || metadata.uploadId !== uploadId) throw new HttpError(409, '分片标记与上传会话不匹配', 'multipart_marker_mismatch')
-      const partSize = Number(metadata.partSize) || 0
-      if (partSize > 0) {
-        const size = Number(metadata.size)
-        if (!Number.isSafeInteger(size) || size <= 0 || size > maxMultipartUploadBytes(env) || partSize > MAX_PART_BYTES) {
-          throw new HttpError(409, '分片标记中的文件大小无效', 'multipart_marker_mismatch')
-        }
-        const partCount = Math.ceil(size / partSize)
-        if (partNumber > partCount) throw new HttpError(400, 'partNumber 超出文件分片数')
-        expectedLength = Math.min(partSize, size - (partNumber - 1) * partSize)
+      const ticket = await verifyUploadPartTicket(partTicket, env, { key, uploadId, marker: markerKey }, partNumber)
+      if (ticket) {
+        if (ticket.size > maxMultipartUploadBytes(env)) throw new HttpError(409, '分片标记中的文件大小无效', 'multipart_marker_mismatch')
+        expectedLength = ticket.expectedLength
         partLimit = expectedLength
+      } else {
+        const marker = await bucketForWrite(env, key).head(markerKey)
+        const metadata = marker?.customMetadata || {}
+        if (metadata.key !== key || metadata.uploadId !== uploadId) throw new HttpError(409, '分片标记与上传会话不匹配', 'multipart_marker_mismatch')
+        const partSize = Number(metadata.partSize) || 0
+        if (partSize > 0) {
+          const size = Number(metadata.size)
+          if (!Number.isSafeInteger(size) || size <= 0 || size > maxMultipartUploadBytes(env) || partSize > MAX_PART_BYTES) {
+            throw new HttpError(409, '分片标记中的文件大小无效', 'multipart_marker_mismatch')
+          }
+          const partCount = Math.ceil(size / partSize)
+          if (partNumber > partCount) throw new HttpError(400, 'partNumber 超出文件分片数')
+          expectedLength = Math.min(partSize, size - (partNumber - 1) * partSize)
+          partLimit = expectedLength
+        }
       }
     }
     const declared = declaredLength(request, partLimit)
@@ -1936,8 +2007,11 @@ async function uploadPart(request, env, key, uploadId, partNumber, markerKey, co
     }
     const upload = bucketForWrite(env, key).resumeMultipartUpload(key, uploadId)
     const part = await writeBody(request, partLimit, async body => {
-      if (body.byteLength === 0) throw new HttpError(400, 'empty part')
-      if (expectedLength !== null && body.byteLength !== expectedLength) {
+      // 带 Content-Length 的生产请求会由 writeBody 包进 FixedLengthStream；此时只能让流
+      // 自己核对帧长度，byteLength 仅适用于无长度头时已受限读取出来的内存缓冲区。
+      const bodyLength = body instanceof ArrayBuffer ? body.byteLength : ArrayBuffer.isView(body) ? body.byteLength : null
+      if (bodyLength === 0) throw new HttpError(400, 'empty part')
+      if (expectedLength !== null && bodyLength !== null && bodyLength !== expectedLength) {
         throw new HttpError(400, '分片长度与创建会话时声明的计划不符', 'multipart_part_size_mismatch')
       }
       return upload.uploadPart(partNumber, body)
@@ -2293,7 +2367,7 @@ async function handle(request, env, url, cors) {
       throw new HttpError(400, '查询参数与请求头中的 partNumber 不一致')
     }
     return uploadPart(request, env, key, uploadId, headerPartNumber ?? queryPartNumber,
-      url.searchParams.get('marker') || '', cors)
+      url.searchParams.get('marker') || '', request.headers.get('X-8BG-Part-Ticket') || '', cors)
   }
   if (request.method === 'DELETE' && uploadId) return abortMultipart(env, key, uploadId, url.searchParams.get('marker'), cors)
   if (request.method === 'DELETE' && scopedCredential) throw new HttpError(403, '用户凭据只能中止未完成的分片上传', 'credential_scope_mismatch')

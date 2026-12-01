@@ -115,7 +115,7 @@ export function corsHeaders(request, env) {
   const origin = request.headers.get('Origin') || ''
   const headers = {
     'Access-Control-Allow-Methods': 'GET, HEAD, POST, PUT, DELETE, OPTIONS',
-    'Access-Control-Allow-Headers': 'Range, Authorization, Content-Type, If-None-Match, If-Range, If-Modified-Since, If-Match, If-Unmodified-Since, X-8BG-Part-Number, X-8BG-Integrity-Required, X-8BG-Integrity-Manifest',
+    'Access-Control-Allow-Headers': 'Range, Authorization, Content-Type, If-None-Match, If-Range, If-Modified-Since, If-Match, If-Unmodified-Since, X-8BG-Part-Number, X-8BG-Part-Ticket, X-8BG-Integrity-Required, X-8BG-Integrity-Manifest',
     // Sockdrive 的 .raw / .metaj 是预压缩对象。浏览器会自动解码正文，但跨域脚本只有看见
     // Content-Encoding 才知道 Content-Length 仍是压缩字节数，不能拿它和解码后上限比较。
     'Access-Control-Expose-Headers': 'Content-Length, Content-Range, Accept-Ranges, Content-Encoding, ETag, Last-Modified, Retry-After, Server-Timing, CF-Cache-Status, X-8BitGo-Edge-Cache, X-8BitGo-Integrity-Required',
@@ -153,6 +153,7 @@ export function authorized(request, env) {
  * 过期时间离现在超过 13 小时一律拒（服务端只发 12 小时的），防止密钥泄露期间被签出长寿凭据。
  */
 const UPLOAD_CREDENTIAL_MAX_AHEAD_MS = 13 * 3600 * 1000
+const UPLOAD_PART_TICKET_TTL_SECONDS = 30 * 24 * 3600
 const signingKeys = new Map()
 function base64UrlBytes(value) {
   if (!/^[A-Za-z0-9_-]+$/.test(value)) return null
@@ -167,11 +168,58 @@ function base64UrlBytes(value) {
 async function signingKey(secret) {
   let key = signingKeys.get(secret)
   if (!key) {
-    key = crypto.subtle.importKey('raw', encoder.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['verify'])
+    key = crypto.subtle.importKey('raw', encoder.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify'])
     signingKeys.clear()
     signingKeys.set(secret, key)
   }
   return key
+}
+function uploadPartTicketSecret(env) {
+  const configured = typeof env.ROM_UPLOAD_SIGNING_SECRET === 'string' ? env.ROM_UPLOAD_SIGNING_SECRET.trim() : ''
+  if (configured.length >= 32) return configured
+  const adminToken = typeof env.ADMIN_TOKEN === 'string' ? env.ADMIN_TOKEN : ''
+  return adminToken.length >= 16 ? adminToken : ''
+}
+function base64UrlEncode(bytes) {
+  let raw = ''
+  for (const byte of bytes) raw += String.fromCharCode(byte)
+  return btoa(raw).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '')
+}
+/** 给已鉴权的分片请求签短期校验凭据，省掉每片一次 R2 HEAD；凭据本身不授予上传权限。 */
+export async function createUploadPartTicket(env, claims, now = Date.now()) {
+  const secret = uploadPartTicketSecret(env)
+  if (!secret || !claims || typeof claims.key !== 'string' || typeof claims.uploadId !== 'string' ||
+      typeof claims.marker !== 'string' || !Number.isSafeInteger(claims.size) || claims.size <= 0 ||
+      !Number.isSafeInteger(claims.partSize) || claims.partSize <= 0 || claims.partSize > 32 * 1024 * 1024) return ''
+  const exp = Math.floor(now / 1000) + UPLOAD_PART_TICKET_TTL_SECONDS
+  const prefix = `8bgpart1.${exp}.${base64UrlEncode(encoder.encode(JSON.stringify(claims)))}`
+  const signature = new Uint8Array(await crypto.subtle.sign('HMAC', await signingKey(secret), encoder.encode(prefix)))
+  return `${prefix}.${base64UrlEncode(signature)}`
+}
+/** 仅在签名和整组会话字段都匹配时返回计划长度；任何问题都交给原 marker HEAD 路径处理。 */
+export async function verifyUploadPartTicket(token, env, expected, partNumber, now = Date.now()) {
+  const secret = uploadPartTicketSecret(env)
+  if (!secret || typeof token !== 'string' || token.length > 4096 || !expected || !Number.isInteger(partNumber)) return null
+  const parts = token.split('.')
+  if (parts.length !== 4 || parts[0] !== '8bgpart1' || !/^\d{9,11}$/.test(parts[1])) return null
+  const expiresAt = Number(parts[1]) * 1000
+  if (!(expiresAt > now) || expiresAt - now > UPLOAD_PART_TICKET_TTL_SECONDS * 1000) return null
+  const signature = base64UrlBytes(parts[3])
+  const payloadBytes = base64UrlBytes(parts[2])
+  if (!signature || signature.length !== 32 || !payloadBytes || payloadBytes.length > 2048) return null
+  let claims
+  try { claims = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(payloadBytes)) }
+  catch { return null }
+  if (!claims || claims.key !== expected.key || claims.uploadId !== expected.uploadId || claims.marker !== expected.marker ||
+      !Number.isSafeInteger(claims.size) || claims.size <= 0 || !Number.isSafeInteger(claims.partSize) ||
+      claims.partSize <= 0 || claims.partSize > 32 * 1024 * 1024) return null
+  const partCount = Math.ceil(claims.size / claims.partSize)
+  if (partNumber < 1 || partNumber > partCount || partCount > 10000) return null
+  try {
+    const valid = await crypto.subtle.verify('HMAC', await signingKey(secret), signature, encoder.encode(parts.slice(0, 3).join('.')))
+    if (!valid) return null
+  } catch { return null }
+  return { size: claims.size, expectedLength: Math.min(claims.partSize, claims.size - (partNumber - 1) * claims.partSize) }
 }
 /** 校验只可写入单个私有提交对象的短期凭据（服务端签发，最长两小时）。 */
 export async function userSubmissionCredential(token, env, now = Date.now()) {
