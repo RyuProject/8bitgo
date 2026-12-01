@@ -68,7 +68,9 @@ test('signed part ticket skips the per-part marker HEAD but preserves plan check
     'Content-Length':'1','X-8BG-Part-Ticket':s.partTicket,
   },true),e)
   assert.equal(valid.status,200);assert.equal(count(e.ROMS,'head'),0,'有效凭据不读取 R2 marker')
-  const badTicket=s.partTicket.replace(/.$/, character => character === 'A' ? 'B' : 'A')
+  const badTicketParts=s.partTicket.split('.')
+  badTicketParts[3]=`${badTicketParts[3][0]==='A'?'B':'A'}${badTicketParts[3].slice(1)}`
+  const badTicket=badTicketParts.join('.')
   const fallback=await worker.fetch(req(url,'PUT','x',{
     'Content-Length':'1','X-8BG-Part-Ticket':badTicket,
   },true),e)
