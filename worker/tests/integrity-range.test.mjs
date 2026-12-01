@@ -35,7 +35,7 @@ test('required PSX range reads return only the requested, ETag-bound verified by
   assert.deepEqual(new Uint8Array(await response.arrayBuffer()), content.subarray(7, 32))
 })
 
-test('J2ME full JAR verification streams only ETag-bound SHA-256 blocks and bypasses edge cache', async () => {
+test('J2ME full JAR requests only require an ETag-bound manifest in Worker and bypass edge cache', async () => {
   const e = environment()
   const jarKey = 'roms/java/integrity-full-jar-test.jar'
   const object = await seedRequired(e, content, jarKey)
@@ -45,12 +45,13 @@ test('J2ME full JAR verification streams only ETag-bound SHA-256 blocks and bypa
 
   const response = await worker.fetch(request, e, { waitUntil() { throw new Error('full JAR verification must not use edge cache') } })
   assert.equal(response.status, 200)
-  assert.equal(response.headers.get('X-8BG-Integrity-Verified'), 'sha256-v1')
-  assert.equal(response.headers.get('X-8BG-Verified-Content-Length'), String(content.byteLength))
+  assert.equal(response.headers.get('X-8BG-Integrity-Verified'), null)
+  assert.equal(response.headers.get('X-8BitGo-Integrity-Required'), 'sha256-v1')
+  assert.equal(response.headers.get('X-8BG-Manifest-Content-Length'), String(content.byteLength))
   assert.deepEqual(new Uint8Array(await response.arrayBuffer()), content)
 })
 
-test('J2ME full JAR verification fails closed when the sidecar is missing or does not match source bytes', async () => {
+test('J2ME full JAR requests fail closed on a missing sidecar and pass bytes to the server verifier', async () => {
   const e = environment()
   const missingKey = 'roms/java/integrity-full-jar-missing.jar'
   const missing = e.ROMS.seed(missingKey, content)
@@ -69,8 +70,10 @@ test('J2ME full JAR verification fails closed when the sidecar is missing or doe
   assert.equal(published.status, 200)
   const response = await worker.fetch(req(`/${corruptKey}?romv=${corrupt.etag}`, 'GET', undefined,
     { 'X-8BG-Verify-Full': 'sha256-v1' }), e)
-  assert.equal(response.status, 200, '校验在流结束时完成，不能先把未经校验的内容交给代理')
-  await assert.rejects(response.arrayBuffer(), /SHA-256 不符/)
+  assert.equal(response.status, 200)
+  assert.equal(response.headers.get('X-8BitGo-Integrity-Required'), 'sha256-v1',
+    'Worker 只确认清单存在；Node J2ME 代理负责核对 ROM 摘要')
+  assert.deepEqual(new Uint8Array(await response.arrayBuffer()), content)
 })
 
 test('J2ME Range reads require an ETag-bound manifest even while global legacy mode is enabled', async () => {
@@ -99,7 +102,7 @@ test('J2ME Range reads require an ETag-bound manifest even while global legacy m
   assert.deepEqual(new Uint8Array(await standalone.arrayBuffer()), content.subarray(3, 21))
 })
 
-test('J2ME full JAR verification handles block boundaries and standalone Worker uses the same guard', async () => {
+test('J2ME full JAR metadata gate handles block boundaries in modular and standalone Workers', async () => {
   const bytes = new Uint8Array(blockBytes + 17)
   for (let i = 0; i < bytes.length; i++) bytes[i] = (i * 29 + 11) & 0xff
   const jarKey = 'roms/java/integrity-full-jar-blocks.jar'
@@ -113,11 +116,12 @@ test('J2ME full JAR verification handles block boundaries and standalone Worker 
   assert.equal(published.status, 200)
   const request = req(`/${jarKey}?romv=${object.etag}`, 'GET', undefined, { 'X-8BG-Verify-Full': 'sha256-v1' })
   const modular = await worker.fetch(request, e)
-  assert.equal(modular.headers.get('X-8BG-Integrity-Verified'), 'sha256-v1')
+  assert.equal(modular.headers.get('X-8BG-Integrity-Verified'), null)
+  assert.equal(modular.headers.get('X-8BitGo-Integrity-Required'), 'sha256-v1')
   assert.deepEqual(new Uint8Array(await modular.arrayBuffer()), bytes)
 
   const standalone = await standaloneWorker.fetch(request, e)
-  assert.equal(standalone.headers.get('X-8BG-Integrity-Verified'), 'sha256-v1')
+  assert.equal(standalone.headers.get('X-8BitGo-Integrity-Required'), 'sha256-v1')
   assert.deepEqual(new Uint8Array(await standalone.arrayBuffer()), bytes)
 })
 
@@ -222,11 +226,12 @@ test('global strict mode also blocks stale edge-cache hits without a manifest', 
   }
 })
 
-test('a validated integrity sidecar is read from R2 once per Worker isolate and object version', async () => {
+test('integrity sidecar presence is read from R2 once per Worker isolate and object version', async () => {
   const e = environment()
   const cacheKey = 'roms/psx/integrity-cache-test.chd'
-  const object = await seedRequired(e, content, cacheKey)
+  const object = e.ROMS.seed(cacheKey, content, { customMetadata: { '8bitgo-integrity-required': 'sha256-v1' } })
   const sidecar = await sidecarKey(cacheKey, object.httpEtag)
+  e.ROMS.seed(sidecar, JSON.stringify({ ...payload(content, cacheKey), etag: object.httpEtag }))
   const responses = await Promise.all([[0, 31], [32, 63], [64, 95]].map(([start, end]) =>
     worker.fetch(req(`/${cacheKey}?romv=${object.etag}`, 'GET', undefined, {
       Range: `bytes=${start}-${end}`,
@@ -236,10 +241,51 @@ test('a validated integrity sidecar is read from R2 once per Worker isolate and 
     assert.equal(response.status, 206)
     assert.deepEqual(new Uint8Array(await response.arrayBuffer()), content.subarray(start, end + 1))
   }
-  assert.equal(e.ROMS.calls.filter(call => call.method === 'get' && call.args.key === sidecar).length, 1)
+  assert.equal(e.ROMS.calls.filter(call => call.method === 'head' && call.args === sidecar).length, 1)
 })
 
-test('required ranges fail closed when the published SHA-256 does not match the source object', async () => {
+test('ROM Range cache misses and hits do not run SHA-256 in the Worker', async () => {
+  const previousCache = globalThis.caches
+  const originalDigest = globalThis.crypto.subtle.digest
+  const stored = new Map()
+  let digestCalls = 0
+  globalThis.crypto.subtle.digest = async (...args) => {
+    const input = args[1] && new Uint8Array(args[1])
+    if (input?.byteLength === content.byteLength && input.every((byte, index) => byte === content[index])) digestCalls++
+    return originalDigest.apply(globalThis.crypto.subtle, args)
+  }
+  globalThis.caches = { default: {
+    async match(request) { return stored.get(request.url)?.clone() || null },
+    async put(request, response) {
+      stored.set(request.url, response.clone())
+      await response.arrayBuffer()
+    },
+  } }
+  try {
+    const e = environment()
+    const object = await seedRequired(e)
+    const path = `/${key}?romv=${object.etag}`
+    const context = { waitUntil(promise) { return promise } }
+    const range = { Range: 'bytes=0-95' }
+    const first = await worker.fetch(req(path, 'GET', undefined, range), e, context)
+    assert.equal(first.status, 206)
+    assert.equal(first.headers.get('X-8BitGo-Integrity-Required'), 'sha256-v1')
+    assert.deepEqual(new Uint8Array(await first.arrayBuffer()), content)
+    assert.equal(digestCalls, 0)
+
+    const second = await worker.fetch(req(path, 'GET', undefined, range), e, context)
+    assert.equal(second.status, 206)
+    assert.equal(second.headers.get('X-8BitGo-Edge-Cache'), 'HIT')
+    assert.deepEqual(new Uint8Array(await second.arrayBuffer()), content)
+    assert.equal(digestCalls, 0, 'ROM 的 SHA-256 校验不进入 Worker 请求')
+  } finally {
+    globalThis.crypto.subtle.digest = originalDigest
+    if (previousCache === undefined) delete globalThis.caches
+    else globalThis.caches = previousCache
+  }
+})
+
+test('required ranges pass through bytes with a verification marker for the browser or server', async () => {
   const e = environment()
   const corruptKey = 'roms/psx/integrity-corrupt-test.chd'
   const object = e.ROMS.seed(corruptKey, content, { customMetadata: { '8bitgo-integrity-required': 'sha256-v1' } })
@@ -252,8 +298,29 @@ test('required ranges fail closed when the published SHA-256 does not match the 
   const response = await worker.fetch(req(`/${corruptKey}?romv=${object.etag}`, 'GET', undefined, {
     Range: 'bytes=0-15',
   }), e)
-  assert.equal(response.status, 502)
-  assert.equal((await response.json()).code, 'integrity_source_corrupt')
+  assert.equal(response.status, 206)
+  assert.equal(response.headers.get('X-8BitGo-Integrity-Required'), 'sha256-v1')
+  assert.deepEqual(new Uint8Array(await response.arrayBuffer()), content.subarray(0, 16))
+})
+
+test('server-directed J2ME ranges forward aligned blocks and defer SHA-256 checks to Node', async () => {
+  const e = environment()
+  const object = await seedRequired(e)
+  const request = req(`/${key}?romv=${object.etag}`, 'GET', undefined, {
+    Range: 'bytes=7-31',
+    'X-8BG-Require-Integrity': 'sha256-v1',
+    'X-8BG-Integrity-Forward-Aligned': 'sha256-v1',
+  })
+  const readsBefore = e.ROMS.calls.filter(call => call.method === 'get' && call.args.key === key).length
+  const response = await worker.fetch(request, e)
+  assert.equal(response.status, 206)
+  assert.equal(response.headers.get('Content-Range'), `bytes 0-95/${content.byteLength}`)
+  assert.equal(response.headers.get('X-8BG-Integrity-Requested-Range'), '7-31')
+  assert.equal(response.headers.get('X-8BG-Integrity-Block-Start'), null)
+  assert.equal(response.headers.get('X-8BG-Integrity-Block-Hashes'), null)
+  assert.deepEqual(new Uint8Array(await response.arrayBuffer()), content)
+  assert.equal(e.ROMS.calls.filter(call => call.method === 'get' && call.args.key === key).length - readsBefore, 1,
+    'Worker 一次 R2 Range 读取即可转发校验块，不额外重读 ROM')
 })
 
 test('integrity retry ranges bypass both ordinary and range edge caches', async () => {

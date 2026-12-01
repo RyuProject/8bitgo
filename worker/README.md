@@ -52,6 +52,8 @@ npm run rom:integrity-backfill -- --prefix=roms/ --require-complete
 
 有缺项时先运行默认只读盘点，再确认资源来源后用 `--apply` 回填；回填会为当前 R2 字节生成摘要，只能保护之后的传输，不能证明历史文件内容原本正确。再次运行 `--require-complete` 显示零缺项后，才把 `worker/wrangler.toml` 中的 `REQUIRE_ALL_ROM_INTEGRITY` 从 `"false"` 改为 `"true"` 并部署。此开关会让 `roms/` 下所有 ROM / BIOS 在摘要缺失或不可用时返回 503；`/ping` 的 `features.requireAllRomIntegrity` 可确认线上开关状态。不要在全量盘点通过前启用，否则未回填的旧游戏会被拒绝。
 
+补齐旧清单时，Worker 只对管理员鉴权、核对 R2 对象的 ETag / 长度并流式返回单个 2 MiB Range；SHA-256 在本机管理脚本计算，不能在 Worker 请求中批量扫描 ROM。运行时 Worker 只缓存 sidecar 是否存在，Range 缓存仍核对 ROM 版本、范围和长度；浏览器或 Node 服务端负责读取清单 JSON 并验证 ROM 字节。
+
 ## HTML5 游戏素材域名
 
 `html5.8bitgo.com` 通过独立的 `WEBGAMES` 绑定只读游戏素材，不进入 ROM 上传、删除或管理接口。

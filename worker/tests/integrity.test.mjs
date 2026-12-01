@@ -26,8 +26,8 @@ test('new ROM objects stay unavailable until an ETag-bound SHA-256 manifest is p
   const manifest = await worker.fetch(req(`${endpoint}&romv=${object.etag}`), env)
   assert.equal(manifest.status, 200)
   const record = await manifest.json()
-  assert.equal(record.manifest.blocks[0], hash(bytes))
-  assert.equal(record.manifest.etag, object.httpEtag)
+  assert.equal(record.blocks[0], hash(bytes))
+  assert.equal(record.etag, object.httpEtag)
   const unversionedManifest = await worker.fetch(req(endpoint), env)
   assert.equal(unversionedManifest.status, 200)
   assert.equal(unversionedManifest.headers.get('Cache-Control'), 'no-store', '可变 key 的摘要不能在对象覆盖后继续命中边缘缓存')
@@ -49,28 +49,28 @@ test('integrity publication requires admin auth, valid ROM keys, exact ETag and 
   assert.equal(env.ROMS.objects.has('_integrity/'), false)
 })
 
-test('legacy ROM integrity hashes are computed from ETag-bound R2 ranges in bounded batches', async () => {
+test('legacy ROM backfill transfers one ETag-bound R2 range per authorized request', async () => {
   const env = environment()
   const backfillKey = 'roms/psx/integrity-backfill-test.chd'
   const data = Uint8Array.from({ length: blockBytes + 13 }, (_, index) => (index * 29) & 0xff)
   const object = env.ROMS.seed(backfillKey, data)
   const body = (startIndex, etag = object.httpEtag) => ({
-    action: 'hash-blocks', key: backfillKey, size: data.byteLength, etag, startIndex, batchBlocks: 1,
+    action: 'read-block', key: backfillKey, size: data.byteLength, etag, startIndex,
   })
   const path = `/integrity?key=${encodeURIComponent(backfillKey)}`
 
   assert.equal((await worker.fetch(req(path, 'POST', body(0), {}, false), env)).status, 401)
   const first = await worker.fetch(req(path, 'POST', body(0), {}, true), env)
-  assert.equal(first.status, 200)
-  const firstResult = await first.json()
-  assert.deepEqual(firstResult.blocks, [hash(data.subarray(0, blockBytes))])
-  assert.equal(firstResult.nextIndex, 1)
+  assert.equal(first.status, 206)
+  assert.equal(first.headers.get('ETag'), object.httpEtag)
+  assert.equal(first.headers.get('Content-Range'), `bytes 0-${blockBytes - 1}/${data.byteLength}`)
+  assert.equal(first.headers.get('Content-Length'), String(blockBytes))
+  assert.deepEqual(new Uint8Array(await first.arrayBuffer()), data.subarray(0, blockBytes))
 
   const last = await worker.fetch(req(path, 'POST', body(1), {}, true), env)
-  assert.equal(last.status, 200)
-  const lastResult = await last.json()
-  assert.deepEqual(lastResult.blocks, [hash(data.subarray(blockBytes))])
-  assert.equal(lastResult.nextIndex, 2)
+  assert.equal(last.status, 206)
+  assert.equal(last.headers.get('Content-Range'), `bytes ${blockBytes}-${data.byteLength - 1}/${data.byteLength}`)
+  assert.deepEqual(new Uint8Array(await last.arrayBuffer()), data.subarray(blockBytes))
   assert.equal(env.ROMS.objects.has('_integrity/'), false, '哈希阶段只读 R2，不提前发布清单')
 
   assert.equal((await worker.fetch(req(path, 'POST', body(0, '"stale"'), {}, true), env)).status, 412)
@@ -100,7 +100,7 @@ test('single PUT publishes its ETag-bound manifest in the same Worker request', 
   const object = await env.ROMS.head(atomicKey)
   const loaded = await worker.fetch(req(`/integrity?key=${encodeURIComponent(atomicKey)}&romv=${object.etag}`), env)
   assert.equal(loaded.status, 200)
-  assert.equal((await loaded.json()).manifest.blocks[0], hash(bytes))
+  assert.equal((await loaded.json()).blocks[0], hash(bytes))
   const sidecar = `_integrity/${hash(new TextEncoder().encode(`${atomicKey}\n${object.httpEtag}`))}.json`
   assert.equal(env.ROMS.objects.has(sidecar), true)
   assert.equal((await worker.fetch(req(`/${sidecar}`), env)).status, 404, '内部 sidecar 不能通过公开对象路由读取')
