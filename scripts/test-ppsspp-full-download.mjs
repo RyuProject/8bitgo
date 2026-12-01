@@ -219,6 +219,50 @@ assert.equal([...discCache.directories.values()].some((dir) => dir.files.has('re
   'Worker 标记必校验却没有清单时，PSP 不能留下可复用的磁盘副本')
 globalThis.fetch = successfulFetch
 
+const legacyCacheUrl = 'https://assets.8bitgo.com/roms/psp/legacy-unverified-cache.chd?romv=rom-v1'
+globalThis.fetch = async (target, init) => {
+  if (new URL(String(target)).pathname === '/integrity') return new Response('', { status: 404 })
+  const match = /^bytes=(\d+)-(\d+)$/.exec(init.headers.Range)
+  const start = Number(match[1])
+  const end = Number(match[2])
+  return new Response(discBytes.subarray(start, end + 1), {
+    status: 206,
+    headers: {
+      'Content-Range': `bytes ${start}-${end}/${size}`,
+      ETag: '"rom-v1"',
+    },
+  })
+}
+await downloadPspDisc(legacyCacheUrl, 'legacy-unverified-cache.chd', size, new AbortController().signal)
+
+let legacyCacheRangeRequests = 0
+globalThis.fetch = async (target, init) => {
+  if (new URL(String(target)).pathname === '/integrity') {
+    return new Response(JSON.stringify({ code: 'integrity_manifest_missing' }), { status: 503 })
+  }
+  legacyCacheRangeRequests++
+  const match = /^bytes=(\d+)-(\d+)$/.exec(init.headers.Range)
+  const start = Number(match[1])
+  const end = Number(match[2])
+  return new Response(discBytes.subarray(start, end + 1), {
+    status: 206,
+    headers: {
+      'Content-Range': `bytes ${start}-${end}/${size}`,
+      ETag: '"rom-v1"',
+      'X-8BitGo-Integrity-Required': 'sha256-v1',
+    },
+  })
+}
+await assert.rejects(
+  downloadPspDisc(legacyCacheUrl, 'legacy-unverified-cache.chd', size, new AbortController().signal),
+  /本站要求校验此 PSP 镜像，但 SHA-256 清单不可用/,
+  '旧版仅按大小标记的 PSP 缓存不能绕过必校验响应',
+)
+assert.ok(legacyCacheRangeRequests > 0, '无 SHA-256 ETag 的旧缓存必须重新询问 Worker，不能直接命中')
+assert.equal([...discCache.directories.values()].some((dir) => dir.files.has('legacy-unverified-cache.chd')), false,
+  '必校验清单不可用时必须清除旧的未校验 PSP 缓存')
+globalThis.fetch = successfulFetch
+
 assert.equal(isRomNetworkFailure(new Error('镜像分片响应无效（HTTP 503）')), true,
   '整包 PSP 读盘遇临时 503 应归为网络故障，播放器才能停止错误内容回退')
 assert.equal(isRomNetworkFailure(new Error('镜像分片响应无效（HTTP 404）')), false,
