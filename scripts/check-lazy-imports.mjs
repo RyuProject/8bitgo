@@ -18,8 +18,12 @@ import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { RESILIENT_PRELOAD_MARKER, PRELOAD_FAILURE_PROP } from './lib/vite-resilient-preload.mjs'
 
-/** 单个懒加载目标在首屏之外最多再拉多少个 chunk（2026-11-19：最多 29 个，emulatorjs 适配器） */
-export const MAX_LAZY_FANOUT = 40
+/**
+ * 单个懒加载目标在首屏之外最多再拉多少个 chunk。
+ * 2026-12-02 SEO 移除对 roms.ts 的静态依赖后，roms 服务回到播放器懒加载图，js-dos 从 40 增至 41；
+ * 保留这项首屏拆分时只放宽一个请求，不能借此扩大其它入口的预算。
+ */
+export const MAX_LAZY_FANOUT = 41
 /** 首屏（入口静态依赖闭包）最多多少字节（2026-11-19：约 644KB，未压缩） */
 export const MAX_ENTRY_CLOSURE_BYTES = 820 * 1024
 
