@@ -1,14 +1,16 @@
 # 8BitGo 国际搜索与 AI 可发现性方案
 
-更新日期：2026-11-29
+更新日期：2026-12-02
 
 目标：让玩家用自己的语言、游戏名、平台、类型和版本信息找到真正能玩的游戏；让搜索引擎与 AI 抓取器能直接读懂页面、语言、可玩版本和实体关系。
 
 ## 先看结论
 
-### 2026-11-29 当前生产复核
+### 2026-12-02 当前生产复核
 
 本节更新生产现状；下方 11-26 的抓取、性能与数据库记录保留为历史快照，不能再当作当前标题覆盖状态。
+
+- **热门榜第 63《帝国时代 III：亚洲王朝》Java 版简介与类型校对（2026-12-02，生产已修正）**：生产条目有 48 次游玩、英文与简中 Java ROM，原类型误标为 `action`，14 个标签存在重复、关键词堆叠和未经核实的画质 / AI / 兼容性宣传。按 Pocket Gamer 2010 年报道核对 Glu Mobile、Campaign / Skirmish 以及中国、日本、印度背景；其 2010 年奖项 finalist 列表也将该游戏明确列为 `[Java]`、Glu Mobile、Strategy/Simulation。中英文简介现说明 J2ME 即时战略定位、两种模式与本站单人浏览器游玩，删除“系列升级版”、各文明完整科技树、性能与全机型兼容等无依据表述；类型改为 `strategy`，标签 14 个收敛为 8 个游戏名、系列、开发商与 J2ME 词。写入前核对更新时间、标题、年份、开发商、人数、原简介、完整标签和两份 ROM 槽；生产源站写后回读一致，标题、年份、开发商、人数和 ROM 绑定保持不变。中文、英文、日文 UI SSR 与公网页面均 HTTP 200；中英 `<title>`、H1、OG title、`VideoGame.name` 与当前 UI 标题一致，meta description 分别为 110 / 154 字符，`strategy` 映射为各语言策略类型，JSON-LD 标注 2010 与单人模式。日文 UI 没有日文 ROM / 正文，显示英文标题并 canonical 到英文页；游戏 sitemap 仅收录简中和英文页。[Pocket Gamer 2010 年报道（Glu Mobile、China/Japan/India、Campaign/Skirmish）](https://www.pocketgamer.com/age-of-empires-iii-the-asian-dynasties/age-of-empires-3-asian-dynasties-turns-onto-blackberry/)、[Pocket Gamer 2010 Java / Strategy-Simulation finalist 列表](https://www.pocketgamer.com/features/the-pocket-gamer-awards-2011-the-finalists/)、[简中详情页](https://8bitgo.com/games/age-of-empires-iii-the-asian-dynasties)、[英文详情页](https://8bitgo.com/en/games/age-of-empires-iii-the-asian-dynasties)。
 
 - **热门榜第 4《恐龙快打》街机分类与简介校对（2026-11-29，生产已修正）**：生产 `cadillacs-and-dinosaurs` 快照有 637 次游玩，仅绑定英文 `roms/arcade/dino.zip.8bg`。原类型为 `fighting` / `platformer` / `rpg`，漏掉更准确的清版动作分类；16 个标签里还混有 MAME 模拟器 / ROM 词和重复检索词。按 MAME CPS-1 驱动核对 Capcom、1993 年与 `dino` 游戏条目，并参考 Capcom 街机手册的版权页及双人 / 三人同时游玩机台设置；简介现聚焦 CPS-1 清版动作、Mark Schultz 的《Xenozoic Tales》、横向卷轴战斗与最多三人游玩，删除未核对的角色数、关卡数和细枝末节。生产类型收敛为 `action`，标签 16 个减为 8 个有意义的游戏名、系列、厂商、平台和玩法词；标题、年份、开发商、ROM 绑定不变。写入前核对两段原简介、条目身份、旧类型、完整标签集与 ROM 槽；生产 API 回读一致。中文、英文、日文 UI SSR 均 HTTP 200：中文 / 英文 H1 与 `VideoGame.name` 使用对应 UI 标题，日文 UI 在无日文 ROM 时回退英文标题并 canonical 到英文页；JSON-LD 已包含新简介。英文游戏 sitemap 收录，简中与日文 sitemap 不收录。[MAME CPS-1 驱动（`dino` 条目、Capcom、1993）](https://github.com/mamedev/mame/blob/master/src/mame/capcom/cps1.cpp)、[Capcom 街机手册扫描（版权与双人 / 三人机台设置）](https://manualzz.com/doc/10244034/capcom-cadillacs-and-dinosaurs-arcade-game-manual)、[Mark Schultz 创作者简介（《Xenozoic Tales》）](https://comicskingdom.com/creator/mark-schultz)、[中文详情页](https://8bitgo.com/games/cadillacs-and-dinosaurs)、[英文详情页](https://8bitgo.com/en/games/cadillacs-and-dinosaurs)。
 
