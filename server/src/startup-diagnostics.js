@@ -23,6 +23,8 @@ import { isCrawlerUa } from './sseGuard.js'
 export const DIAGNOSTIC_EVENTS = new Set(['failed', 'timeout', 'slow_start', 'recovered'])
 export const DIAGNOSTICS_RETENTION_DAYS = 30
 const PAYLOAD_MAX_BYTES = 32_000
+// 引擎会用浏览器语言返回同一种网络失败；共用精确词表，避免 BIOS、J2ME 与普通启动错误各自漏一种写法。
+const NETWORK_FAILURE_RE = /failed to fetch|networkerror|network[\s_-]*error|net::err_|connection reset|connection refused|dns_probe|request failed|error(?: del? emulador)?\s*[:：]?\s*(?:de\s+(?:la\s+)?red|red)|errore di rete|erreur (?:de réseau|réseau)|netzwerkfehler|erro de rede|netwerkfout|lỗi mạng|네트워크 오류|ネットワーク.{0,4}エラー|(?:网络|網絡|網路)(?:请求)?(?:错误|錯誤|失败|失敗)|连接(?:超时|失败)/i
 
 const IPV4_RE = /(?<![\d.])(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?![\d.])/g
 // 完整 8 段，或带 :: 的压缩写法；不会误伤 18:15:39 这种时间
@@ -306,7 +308,7 @@ export function diagnoseStartupFailure({ event, runtime, platform, detail, elaps
   }
   // 旧版 EmulatorJS 曾从外部地址取 GBA BIOS；必须同时看到 BIOS 文件名和真实请求失败，不能把并行的网络告警误认成根因。
   const gbaBiosRequestFailed = runtime === 'emulatorjs' && platform === 'gba' && /gba_bios\.bin/i.test(combined) && (
-    has(/failed to fetch|networkerror|net::err_|connection reset|request failed|failed to load.*bios|bios.*(?:download|fetch).{0,30}(?:failed|error)/) ||
+    NETWORK_FAILURE_RE.test(text) || has(/failed to load.*bios|bios.*(?:download|fetch).{0,30}(?:failed|error)/) ||
     resources.some((row) => /gba_bios\.bin/i.test(String(row?.n ?? '')) && Number(row?.st) >= 400)
   )
   if (gbaBiosRequestFailed) {
@@ -351,6 +353,11 @@ export function diagnoseStartupFailure({ event, runtime, platform, detail, elaps
   if (has(/table index is out of bounds|runtimeerror:.*(?:out of bounds|unreachable)|index out of bounds/)) {
     return withCore(hit('runtime_trap', '模拟器运行时陷阱（ROM / 核心原因待确认）', 'runtime', 'medium', 'error.runtime_trap'))
   }
+  // 完整性校验明确读到 0 字节时，已证明本次响应为空，但不能据此说 ROM 本身损坏；保留下载层结论。
+  if (has(/(?:rom|bios).{0,100}(?:长度不符|响应长度不符|下载长度不符|length mismatch).{0,120}(?:实际|received|got|actual)\s*[:：]?\s*0(?:\s*(?:字节|bytes?))?/i) &&
+      has(/sha-?256|integrity|完整性|校验失败/)) {
+    return hit('rom_integrity', 'ROM / BIOS 响应为 0 字节，完整性校验已拦截', 'rom_download', 'high', 'error.rom_integrity_empty')
+  }
   if (has(/invalid rom|corrupt rom|rom checksum|unknown mapper|unsupported mapper|rom.*(?:truncated|malformed)|rom.*(?:损坏|校验失败|格式错误)/)) {
     return hit('rom_invalid', 'ROM 内容或映射格式异常', 'content', 'high', 'error.rom_format')
   }
@@ -394,7 +401,7 @@ export function diagnoseStartupFailure({ event, runtime, platform, detail, elaps
   const reasonText = [detail, diagnostics?.reason].filter(Boolean).join('\n').toLowerCase()
   const j2meUploadFailed = event === 'failed' && runtime === 'j2me' &&
     /(?:could not upload your java game|no se pudo subir tu juego java|impossibile caricare il tuo gioco java|dein java-spiel konnte nicht hochgeladen werden|impossible d'envoyer ton jeu java|java ゲームのアップロードに失敗|本地 java 游戏上传失败|本機 java 遊戲上傳失敗)/i.test(reasonText) &&
-    /(?:failed to fetch|networkerror|net::err_|connection reset|connection refused|request failed|errore di rete|erreur de réseau|error de red|网络请求失败|连接失败)/i.test(reasonText)
+    NETWORK_FAILURE_RE.test(reasonText)
   if (j2meUploadFailed) {
     return hit('j2me_upload', 'Java 本地游戏上传请求失败', 'network', 'high', 'error.j2me_upload')
   }
@@ -437,7 +444,7 @@ export function diagnoseStartupFailure({ event, runtime, platform, detail, elaps
     return hit('rom_download', 'ROM 下载或读取失败', 'rom_download', 'medium', 'error.rom_download')
   }
   if (diagnostics?.env?.online === false) return hit('offline', '浏览器报告设备离线', 'network', 'medium', 'environment.offline')
-  if (has(/failed to fetch|networkerror|net::err_|connection reset|connection refused|dns_probe|request failed|网络请求失败|连接(?:超时|失败)/)) {
+  if (NETWORK_FAILURE_RE.test(text)) {
     return hit('network_failure', '网络请求失败', 'network', 'medium', 'error.network')
   }
 
@@ -631,6 +638,7 @@ const RECOVERY_TEXT = { unconfirmed: '自动刷新后未确认', failed_again: '
 function diagnosisEvidencePriority(diagnosis) {
   const signal = diagnosis?.signals?.[0] ?? ''
   const exact = {
+    'error.rom_integrity_empty': 115,
     'error.rom_integrity_manifest': 110,
     'error.gba_bios_download': 110,
     'error.ppsspp_stream_timeout': 105,
