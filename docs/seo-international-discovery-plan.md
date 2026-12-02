@@ -10,6 +10,8 @@
 
 ### 2026-12-03 当前生产复核
 
+- **EaglercraftX 1.8 开发者署名补齐（2026-12-03，生产已修正）**：公开热门榜约 76 次游玩的 `minecraft-classic` 实际指向 EaglercraftX 1.8 浏览器客户端，不是 Mojang 的 Minecraft Classic。原项目归档 README 将 EaglercraftX 开发者署名为 `lax1dude`，并把 `ayunami2000` 归为 Replit 服务端封装作者；现仅将生产开发者从“未知”改为 `lax1dude`。写前核对标题、平台、类型、年份、玩家设置、游玩量、简介、标签和唯一英语入口；PATCH 只改开发者。写后 API 回读确认其它字段和 ROM 地址不变，`lax1dude` 开发者筛选能找到该条目。英语与简中详情 SSR 均 HTTP 200；两页 `VideoGame.author` 都显示 `lax1dude`，各自标题、H1、OG title 和 `VideoGame.name` 使用对应 UI 标题。英语 sitemap 收录；简中 sitemap 因没有简中 ROM 不收录。当前来源不足以将版本首发年份可靠绑定到本站所链接的构建，所以年份仍留空。[原项目归档 README（区分客户端开发者与 Replit 封装作者）](https://github.com/ayunami2000/eaglercraftx-replit#eaglercraftx)。生产内容通过管理 API 即时生效，无需代码部署。
+
 本节更新生产现状；下方 11-26 的抓取、性能与数据库记录保留为历史快照，不能再当作当前标题覆盖状态。
 
 - **多语言 SEO 字段全库复核（2026-12-03）**：生产 `seo:coverage --todo --limit 10` 只读报告统计 662 款公开游戏；有精确语言 ROM 的各语言槽均已填人工标题和简介，待办为空：简中 297、繁中 37、英语 558、西语 111、法语 62、意大利语 52、德语 57、日语 146，全部为 100% 字段覆盖。此结果只表示字段存在且非机翻，不代表事实与文案质量已逐条校对；本轮《罪恶都市》审查即发现简介没有交代实际运行端。公开合集仍为 16 个，其中 4 个达到索引门槛、12 个详情页 noindex，且仍从 `/collections` 列表可发现；作者自建合集内容按既定原则不代为改写。
