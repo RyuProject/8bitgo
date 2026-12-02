@@ -747,6 +747,39 @@ assert.deepEqual(uploadMetricRequests.slice(3).map((sample) => sample.error), ['
   '已知 HTTP 限流、请求上限和对象长度校验错误必须进入可行动分类，不能混入 other')
 console.log('✅ 上传遥测区分 HTTP 限流、请求上限与对象长度校验失败')
 
+// 单发 PUT 的进展看门狗是已知可恢复的传输故障，不能在管理页指标里误报为 other。
+{
+  const originalNow = Date.now
+  const originalSetInterval = window.setInterval
+  let now = 100_000
+  let checkStall
+  Date.now = () => now
+  window.setInterval = (fn, ms) => {
+    if (ms === 5_000) checkStall = fn
+    return 12345
+  }
+  xhrNeverCompletes = true
+  try {
+    const metricCountBefore = uploadMetricRequests.length
+    const pending = uploadRom(small, 'roms/nes/stalled.nes')
+    for (let attempt = 0; attempt < 100 && !checkStall; attempt++) await new Promise((resolve) => setTimeout(resolve, 1))
+    assert.equal(typeof checkStall, 'function', 'ROM 单发上传应安装停滞看门狗')
+    now += 45_001
+    checkStall()
+    await assert.rejects(pending, /45 秒没有收到上传进度或服务器确认/)
+    const stalledMetricDeadline = originalNow() + 15_000
+    while (uploadMetricRequests.length < metricCountBefore + 1 && originalNow() < stalledMetricDeadline) {
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    }
+    assert.equal(uploadMetricRequests.at(-1)?.error, 'network', '上传停滞应计入 network，便于区分真实未知错误')
+  } finally {
+    xhrNeverCompletes = false
+    Date.now = originalNow
+    window.setInterval = originalSetInterval
+  }
+}
+console.log('✅ 单发 PUT 停滞会归入网络故障指标，不再误计 other')
+
 // 新 Worker 能力允许把摘要与 PUT 一起提交，避免上传成功后再多等一次完整性绑定请求。
 {
   const originalFetch = globalThis.fetch

@@ -2003,7 +2003,8 @@ function classifyRomUploadError(error: unknown): RomUploadErrorClass {
     if (status === 413 || (status >= 400 && status < 500)) return 'configuration'
     if (status >= 500 && status < 600) return 'storage'
   }
-  if (/网络|fetch|timeout|超时|连接/i.test(message)) return 'network'
+  // 单发 PUT 的无进展看门狗会报告“上传停滞”，避免这类可重试的传输故障落入 other。
+  if (/网络|fetch|timeout|超时|停滞|无进展|连接/i.test(message)) return 'network'
   if (/Worker|R2|HTTP 5\d\d|502|503|504|合并分片/i.test(message)) return 'storage'
   return 'other'
 }
