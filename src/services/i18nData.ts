@@ -144,7 +144,7 @@ export function gameSeoLanguagePlan(
     descriptionI18n?: Record<string, string>
     descriptionLocalized?: Record<string, string>
     rom?: string
-    roms?: Record<string, string>
+    roms?: Partial<Record<string, string>>
     rom_languages?: unknown
     romLanguages?: unknown
   },
