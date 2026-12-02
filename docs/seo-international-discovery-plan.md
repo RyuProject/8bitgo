@@ -533,6 +533,11 @@ Google 不使用 `meta keywords` 作为排名捷径。关键词应体现在准�
 
 要完成线上结果审计，请提供最近 3 个月的 Search Console「效果」与「网页索引」导出、Sitemaps/URL Inspection 的代表性结果，以及 Bing Webmaster 的 IndexNow/Site Explorer 状态；若可用，再补 Cloudflare 最近 7 天 Googlebot/Bingbot/OAI-SearchBot 请求的状态码分布。导出前移除账号、令牌和用户隐私信息。
 
+### 2026-12-03 06:41–06:51 移动端 PSI 对照复测
+
+- [简体中文游戏库报告](https://pagespeed.web.dev/analysis/https-8bitgo-com-zh-Hans-games/7ykqhh1g2av70hpqy6kxa1?form_factor=mobile)：来源级 CrUX 仍为 LCP 3.6 秒、INP 250 毫秒、CLS 0.66、FCP 2.2 秒、TTFB 0.8 秒；单次 Lighthouse 性能 89、FCP 1.1 秒、LCP 3.2 秒、TBT 220 毫秒、CLS 0.027。LCP 分项 10/60/50/570 毫秒，元素仍是高优先级首屏封面；实验室 CLS 全部 0.027 来自「简体中文 297」ROM 语言链接。4 项长任务合计 443 毫秒，最大项是 `/games` 入口脚本 161 毫秒，另有入口任务 89/87 毫秒和 React vendor 106 毫秒。此报告的第三方清单仍传输 ZeoSeven 字体约 1,280 KiB，其中 63.9 KiB CSS 全部未使用；这份线上结果早于本地移除字体的改动。
+- [English games 对照报告](https://pagespeed.web.dev/analysis/https-8bitgo-com-en-games/y5hkx6ymkwx0ctnhbu3y7f?form_factor=mobile)：CrUX 同样退回来源级；单次 Lighthouse 性能 96、FCP 1.1 秒、LCP 2.7 秒、TBT 0、CLS 0。LCP 分项 10/60/40/160 毫秒，没有中文字体请求。这与中文报告的差异提示字体传输及中文路由工作值得复测，但两次 Lighthouse 是各一次、测量间隔十分钟，不能据此断言字体造成全部 410 毫秒 LCP 差值或 220 毫秒 TBT。需要部署无字体版本后用同一设备、同一路由重复测量，再比较现场 CLS。
+
 ## 参考标准
 
 - [Google JavaScript SEO](https://developers.google.com/search/docs/crawling-indexing/javascript/javascript-seo-basics)：内容放在初始 SSR HTML、链接使用可解析的 `<a href>`，降低渲染阶段对抓取的依赖。
