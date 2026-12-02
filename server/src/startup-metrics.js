@@ -106,6 +106,12 @@ function sanitizeRomNetworkDetail(value) {
   return ROM_ROUTE_CLASSES.has(match[2]) ? `rom-size:${match[1]}|route:${match[2]}` : `rom-size:${match[1]}`
 }
 
+/** ROM 本机缓存事件只保留粗略大小档，便于区分大文件的本地读取与校验成本。 */
+function sanitizeRomCacheDetail(value) {
+  const match = /^rom-size:(le8MiB|8to64MiB|gt64MiB|unknown)$/.exec(String(value ?? ''))
+  return match && ROM_SIZE_BUCKETS.has(match[1]) ? `rom-size:${match[1]}` : null
+}
+
 /**
  * 路由和离线测试共用的入口校验。事件名走白名单，防止拼错一个字符串后数据库里静默长出
  * 一条永远不会出现在报表里的“新阶段”。
@@ -128,7 +134,11 @@ export function normalizeStartupEvent(body = {}) {
     runtime,
     platform,
     elapsedMs: finiteMs(body.elapsedMs),
-    detail: event === 'rom_network_complete' ? sanitizeRomNetworkDetail(body.detail) : sanitizeStartupDetail(body.detail),
+    detail: event === 'rom_network_complete'
+      ? sanitizeRomNetworkDetail(body.detail)
+      : event === 'rom_cache_hit'
+        ? sanitizeRomCacheDetail(body.detail)
+        : sanitizeStartupDetail(body.detail),
   }
 }
 
@@ -386,6 +396,23 @@ export function shapeCoreRoute(row = {}) {
     avgCoreLoadMs: row.avg_core_load_ms == null ? null : Math.round(Number(row.avg_core_load_ms)),
     coreLoadFirstByteSamples: numeric(row, 'core_load_first_byte_samples'),
     avgCoreLoadFirstByteMs: row.avg_core_load_first_byte_ms == null ? null : Math.round(Number(row.avg_core_load_first_byte_ms)),
+  }
+}
+
+/** ROM 本机缓存只返回大小档、国家和按启动配对后的耗时，不包含游戏或缓存键。 */
+export function shapeRomCacheSize(row = {}) {
+  const sizeBucket = ['le8MiB', '8to64MiB', 'gt64MiB', 'unknown'].includes(String(row.size_bucket))
+    ? String(row.size_bucket)
+    : 'unknown'
+  const country = /^[A-Z]{2,3}$/.test(String(row.country ?? '')) ? String(row.country) : 'UNKNOWN'
+  const average = (key) => row[key] == null ? null : Math.round(Number(row[key]))
+  return {
+    sizeBucket,
+    country,
+    samples: numeric(row, 'samples'),
+    avgPrepareMs: average('avg_prepare_ms'),
+    prepareP50Ms: average('prepare_p50_ms'),
+    prepareP90Ms: average('prepare_p90_ms'),
   }
 }
 
@@ -947,6 +974,49 @@ const ROM_NETWORK_SIZE_QUERY = `
    ORDER BY network_samples DESC, size_bucket, country
    LIMIT 30`
 
+/** 本机缓存按 ROM 大小与国家聚合；耗时从 ROM 阶段开始到验证、准备完成并交给运行时。 */
+const ROM_CACHE_SIZE_QUERY = `
+  WITH cache_attempts AS (
+    SELECT e.game_id, e.visit_id, e.attempt_id,
+           MAX(e.country) AS country,
+           MAX(CASE WHEN e.event = 'rom_cache_hit' THEN e.detail END) AS cache_detail,
+           MIN(CASE WHEN e.event = 'rom_load_start' THEN e.elapsed_ms END) AS start_ms,
+           MIN(CASE WHEN e.event = 'rom_cache_hit' THEN e.elapsed_ms END) AS hit_ms,
+           MAX(CASE WHEN e.event = 'rom_load_start' THEN e.runtime END) AS start_runtime,
+           MAX(CASE WHEN e.event = 'rom_cache_hit' THEN e.runtime END) AS hit_runtime
+      FROM game_startup_events e
+     WHERE e.created_at >= ? AND e.attempt_id <> ''
+       AND e.event IN ('rom_load_start', 'rom_cache_hit')
+     GROUP BY e.game_id, e.visit_id, e.attempt_id
+  ), cache_samples AS (
+    SELECT country,
+           CASE cache_detail
+             WHEN 'rom-size:le8MiB' THEN 'le8MiB'
+             WHEN 'rom-size:8to64MiB' THEN '8to64MiB'
+             WHEN 'rom-size:gt64MiB' THEN 'gt64MiB'
+             WHEN 'rom-size:unknown' THEN 'unknown'
+           END AS size_bucket,
+           hit_ms - start_ms AS duration_ms
+      FROM cache_attempts
+     WHERE cache_detail IN ('rom-size:le8MiB', 'rom-size:8to64MiB', 'rom-size:gt64MiB', 'rom-size:unknown')
+       AND start_ms IS NOT NULL AND hit_ms >= start_ms
+       AND start_runtime = hit_runtime
+  ), ranked_cache_samples AS (
+    SELECT country, size_bucket, duration_ms,
+           ROW_NUMBER() OVER (PARTITION BY country, size_bucket ORDER BY duration_ms) AS sample_rank,
+           COUNT(*) OVER (PARTITION BY country, size_bucket) AS sample_count
+      FROM cache_samples
+  )
+  SELECT size_bucket, country,
+         COUNT(*) AS samples,
+         AVG(duration_ms) AS avg_prepare_ms,
+         MAX(CASE WHEN sample_rank = CEIL(sample_count * 0.5) THEN duration_ms END) AS prepare_p50_ms,
+         MAX(CASE WHEN sample_rank = CEIL(sample_count * 0.9) THEN duration_ms END) AS prepare_p90_ms
+    FROM ranked_cache_samples
+   GROUP BY size_bucket, country
+   ORDER BY samples DESC, size_bucket, country
+   LIMIT 20`
+
 async function grouped(cutoff, dimension) {
   const definitions = {
     game: {
@@ -977,7 +1047,7 @@ export async function startupStats(rawDays = 7, rawQuery = '') {
   const days = Math.max(1, Math.min(90, Math.round(Number(rawDays) || 7)))
   const cutoff = cutoffFor(days)
   const search = text(rawQuery, 80)
-  const [summaryRows, byGame, byRuntime, byCountry, phaseRows, coreRouteRows, romNetworkSizeRows, fallbackRoutes, recentSlow, recentFailures] = await Promise.all([
+  const [summaryRows, byGame, byRuntime, byCountry, phaseRows, coreRouteRows, romNetworkSizeRows, romCacheSizeRows, fallbackRoutes, recentSlow, recentFailures] = await Promise.all([
     query(`SELECT ${AGGREGATES} FROM game_startup_events e WHERE e.created_at >= ?`, [cutoff]),
     grouped(cutoff, 'game'),
     grouped(cutoff, 'runtime'),
@@ -985,6 +1055,7 @@ export async function startupStats(rawDays = 7, rawQuery = '') {
     query(PHASE_TIMING_QUERY, [cutoff]),
     query(CORE_ROUTE_TIMING_QUERY, [cutoff]),
     query(ROM_NETWORK_SIZE_QUERY, [cutoff]),
+    query(ROM_CACHE_SIZE_QUERY, [cutoff]),
     query(FALLBACK_ROUTE_QUERY, [cutoff]),
     query(
       `SELECT g.slug, COALESCE(NULLIF(g.title_zh, ''), g.title) AS title,
@@ -1029,6 +1100,7 @@ export async function startupStats(rawDays = 7, rawQuery = '') {
     byCountry: withPhaseTiming(byCountry, 'country'),
     coreRoutes: coreRouteRows.map(shapeCoreRoute),
     romNetworkSizes: romNetworkSizeRows.map(shapeRomNetworkSize),
+    romCacheSizes: romCacheSizeRows.map(shapeRomCacheSize),
     fallbackRoutes: fallbackRoutes.map(shapeFallbackRoute),
     recentSlow,
     recentFailures: recentFailures.map((row) => ({

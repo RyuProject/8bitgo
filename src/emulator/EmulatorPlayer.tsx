@@ -2698,7 +2698,7 @@ export function EmulatorPlayer({
         }
         if (next.phase === 'rom' && next.romCacheHit && !romCacheHitReported) {
           romCacheHitReported = true
-          reportStartup('rom_cache_hit')
+          reportStartup('rom_cache_hit', `rom-size:${startupRomSizeBucket(romLargestObservedObjectBytes)}`)
         }
         if (next.detail === 'rom-pack-unpack-start' && !romUnpackStarted) {
           romUnpackStarted = true

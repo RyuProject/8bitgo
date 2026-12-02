@@ -273,6 +273,41 @@ function RomNetworkSizeBreakdown({ rows }: { rows: StartupStats['romNetworkSizes
   )
 }
 
+function RomCacheSizeBreakdown({ rows }: { rows: StartupStats['romCacheSizes'] }) {
+  const sizeLabel = (bucket: StartupStats['romCacheSizes'][number]['sizeBucket']) => ({
+    le8MiB: '≤8 MiB',
+    '8to64MiB': '8–64 MiB',
+    gt64MiB: '>64 MiB',
+    unknown: '未知 / 旧数据',
+  }[bucket])
+  return (
+    <Card title="ROM 本机缓存准备耗时">
+      <p className="mb-3 text-xs text-muted">从 ROM 阶段开始到缓存读取、校验和运行时准备完成；不代表纯磁盘读取速度。少于 20 个样本时不显示分位数。</p>
+      <div className="overflow-x-auto">
+        <table className="w-full min-w-[36rem] text-sm">
+          <thead className="text-left text-xs text-muted">
+            <tr>
+              <th className="pb-2 font-medium">国家</th>
+              <th className="pb-2 font-medium">ROM 对象大小</th>
+              <th className="pb-2 text-right font-medium">读取与准备</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-line">
+            {rows.map((row) => (
+              <tr key={`${row.country}:${row.sizeBucket}`}>
+                <td className="py-2">{row.country}</td>
+                <td className="py-2">{sizeLabel(row.sizeBucket)}</td>
+                <StartupPhaseCell ms={row.avgPrepareMs} samples={row.samples} p50Ms={row.prepareP50Ms} p90Ms={row.prepareP90Ms} />
+              </tr>
+            ))}
+            {!rows.length && <tr><td colSpan={3} className="py-5 text-center text-sm text-muted">新客户端积累本机缓存样本后会显示</td></tr>}
+          </tbody>
+        </table>
+      </div>
+    </Card>
+  )
+}
+
 function StartupPhaseCell({
   ms,
   samples,
@@ -636,6 +671,7 @@ export function AdminOverview() {
       <FallbackRouteBreakdown rows={startup?.fallbackRoutes ?? []} />
       <CoreRouteBreakdown rows={startup?.coreRoutes ?? []} />
       <RomNetworkSizeBreakdown rows={startup?.romNetworkSizes ?? []} />
+      <RomCacheSizeBreakdown rows={startup?.romCacheSizes ?? []} />
 
       <section className="space-y-3">
         <div className="flex flex-wrap items-end justify-between gap-3">

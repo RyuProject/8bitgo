@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import vm from 'node:vm'
-import { isSlowStartup, normalizeStartupEvent, normalizeStartupEventBatch, sanitizeStartupDetail, shapeCoreRoute, shapeFallbackRoute, shapePhaseTiming, shapeRomNetworkSize, STARTUP_SLOW_MS } from '../src/startup-metrics.js'
+import { isSlowStartup, normalizeStartupEvent, normalizeStartupEventBatch, sanitizeStartupDetail, shapeCoreRoute, shapeFallbackRoute, shapePhaseTiming, shapeRomCacheSize, shapeRomNetworkSize, STARTUP_SLOW_MS } from '../src/startup-metrics.js'
 import { playShell } from '../src/routes/play.js'
 
 const base = {
@@ -32,12 +32,21 @@ assert.equal(shapeRomNetworkSize({ size_bucket: 'https://assets.example/rom.zip'
   '未通过白名单的大小档和地区值不得返回后台')
 assert.equal(shapeRomNetworkSize({ route: 'rom.8bitgo.com' }).route, 'unknown',
   '后台输出不能泄露客户端写入的线路主机名')
+assert.deepEqual(shapeRomCacheSize({ size_bucket: 'gt64MiB', country: 'CN', samples: '24', avg_prepare_ms: '1234.5', prepare_p50_ms: '1000.4', prepare_p90_ms: '2000.6' }), {
+  sizeBucket: 'gt64MiB', country: 'CN', samples: 24, avgPrepareMs: 1235, prepareP50Ms: 1000, prepareP90Ms: 2001,
+}, '缓存准备统计只返回粗档、国家与聚合耗时')
+assert.equal(shapeRomCacheSize({ size_bucket: 'https://assets.example/rom.zip', country: 'ip' }).sizeBucket, 'unknown',
+  '缓存大小分组不能泄漏客户端传入的任意内容')
 assert.equal(normalizeStartupEvent({ ...base, event: 'rom_network_complete', detail: 'rom-size:unknown' }).detail,
   'rom-size:unknown', '未知大小只用固定粗档上报，帮助发现未能采集 Content-Length 的客户端')
 assert.equal(normalizeStartupEvent({ ...base, event: 'rom_network_complete', detail: 'rom-size:8to64MiB|route:download' }).detail,
   'rom-size:8to64MiB|route:download', 'ROM 完成事件保留经过白名单验证的匿名线路类别')
 assert.equal(normalizeStartupEvent({ ...base, event: 'rom_network_complete', detail: 'rom-size:8to64MiB|route:rom.8bitgo.com' }).detail,
   null, 'ROM 完成事件拒绝保存域名或任意客户端详情')
+assert.equal(normalizeStartupEvent({ ...base, event: 'rom_cache_hit', detail: 'rom-size:8to64MiB' }).detail,
+  'rom-size:8to64MiB', '缓存命中只接收固定大小档，不能写入精确 ROM 信息')
+assert.equal(normalizeStartupEvent({ ...base, event: 'rom_cache_hit', detail: 'game.zip' }).detail,
+  null, '缓存事件拒绝游戏名、URL 或其它任意详情')
 assert.equal(normalizeStartupEvent({ ...base, event: 'fallback_started', detail: 'core:melondsds>melonds-compat:wasm-crash' }).event,
   'fallback_started', '运行时与核心兜底阶段必须进入漏斗白名单')
 assert.equal(normalizeStartupEvent({ ...base, event: 'fallback_first_frame' }).event, 'fallback_first_frame', '兜底首帧要和真正可玩分开统计')
@@ -381,6 +390,8 @@ assert.match(metricsSource, /e\.detail LIKE '%\|edge'/, '核心线路聚合只�
 assert.match(metricsSource, /coreRoutes: coreRouteRows\.map\(shapeCoreRoute\)/, '后台响应应返回脱敏后的核心线路聚合')
 assert.match(metricsSource, /const ROM_NETWORK_SIZE_QUERY = `/, 'ROM 网络阶段必须支持按粗对象大小分桶的独立聚合')
 assert.match(metricsSource, /romNetworkSizes: romNetworkSizeRows\.map\(shapeRomNetworkSize\)/, '后台响应返回经过档位白名单过滤的 ROM 大小汇总')
+assert.match(metricsSource, /const ROM_CACHE_SIZE_QUERY = `/, 'ROM 本机缓存准备时间应按大小和国家分组')
+assert.match(metricsSource, /romCacheSizes: romCacheSizeRows\.map\(shapeRomCacheSize\)/, '后台响应只返回脱敏的 ROM 缓存大小汇总')
 assert.match(metricsSource, /rom_network_complete'[\s\S]*e\.detail END\) AS network_detail/, '大小桶和线路类别只从 ROM 下载完整事件读取')
 assert.match(metricsSource, /SUBSTRING_INDEX\(network_detail, '\\|', 1\)[\s\S]*'rom-size:unknown'/,
   '无法读取对象长度的新版样本也要进入未知档，区分缺失大小与旧版客户端')
@@ -414,7 +425,9 @@ assert.deepEqual(batchableEvents(startupFunnelSource, 'BATCHABLE_EVENTS'), batch
   '前端与后端的批量事件白名单必须一致，避免离页合批请求被服务端拒绝')
 assert.match(playerSource, /rom-pack-unpack-start[\s\S]*reportStartup\('rom_unpack_start'\)/, '播放器应把解包开始标记映射到启动漏斗')
 assert.match(playerSource, /rom-pack-unpack-complete[\s\S]*reportStartup\('rom_unpack_complete'\)/, '播放器应把成功解包标记映射到启动漏斗')
-assert.match(playerSource, /next\.phase === 'rom' && next\.romCacheHit[\s\S]*reportStartup\('rom_cache_hit'\)/, '播放器只把明确标记的 ROM 本机缓存计为命中')
+assert.match(playerSource, /next\.phase === 'rom' && next\.romCacheHit[\s\S]*reportStartup\('rom_cache_hit'/, '播放器只把明确标记的 ROM 本机缓存计为命中')
+assert.match(playerSource, /reportStartup\('rom_cache_hit', `rom-size:\$\{startupRomSizeBucket\(romLargestObservedObjectBytes\)\}`\)/,
+  'ROM 缓存命中只上报粗粒度大小档')
 assert.match(playerSource, /onRomNetworkStage: \(stage, route\) => \{[\s\S]*reportStartup\('rom_network_start'\)[\s\S]*reportStartup\('rom_network_first_byte'\)[\s\S]*reportStartup\('rom_network_complete', `rom-size:[^`]*\|route:\$\{route \?\? 'unknown'\}`\)/,
   '播放器只接收下载器确认的 ROM 网络阶段，并为完整传输附加匿名线路类别')
 assert.match(playerSource, /romLargestObservedObjectBytes = total/, 'ROM 大小只记录本次启动中观察到的最大进度总长')
