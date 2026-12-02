@@ -491,3 +491,12 @@
 - 后台 ROM 网络耗时表新增 Cloudflare 与 Worker 缓存状态维度，仍按国家、大小档、匿名线路类别一起分组计算 P50/P90。服务端仅接受白名单值，拒绝任意原始响应头文本；隐私说明同步披露固定缓存标签，并明确不保留精确大小、主机名或原始响应头。
 - `test:load-progress`（90 项）覆盖固定标签规范化、Range 分片聚合、失败重试隔离、单次 GET 与 EmulatorJS 请求；`test-startup-metrics` 覆盖服务端白名单、拒绝原始值、SQL 分组及线路解析；街机运行时检查、法律文案 49 项、TypeScript 项目检查、客户端完整构建门禁和服务端构建均通过。
 - 这是补齐诊断维度，不是已测得的加载提速。部署后须等带新标签的真实样本积累，再按地区、大小、线路和缓存状态比较 P50/P90；当前不凭缓存标签推断根因，也不调整默认线路顺序或并发。
+
+## 2026-12-03：修复 EdgeOne 缓存状态不可见
+
+- 复查最近 24 小时的大陆样本时，ROM 网络分组里的 Cloudflare 与 Worker 缓存状态仍全部是 `unknown`。对公开大陆镜像做只读 1 字节 Range 探测，响应实际带 `eo-cache-status: HIT`，但 `Access-Control-Expose-Headers` 没有列出这个头；浏览器脚本因此读不到 EdgeOne 的命中 / 回源状态。原统计只识别 Cloudflare 与本站 Worker，无法解释大陆镜像上的缓存结果。
+- Worker CORS 白名单现在暴露 `EO-Cache-Status`；前端把它单独归一为固定 `hit` / `miss` / `other` / `unknown`，和 Cloudflare、Worker 状态分开。启动事件服务端校验、SQL 分组、P50/P90 排序及后台表格均新增 EdgeOne 维度；旧事件格式仍可读，已存历史样本继续显示未知，不从线路名称推断缓存状态。简体、繁体和英文隐私披露已同步更新。
+- `worker/standalone/rom-worker.js` 已从源码重建。`npm run test:load-progress`（90 项）、`npm run test:startup-metrics`、`worker/tests/rom.test.mjs`（92 项）、`npm run test:legal`（49 项）、`npx tsc -b --pretty false` 及 Worker 产物语法检查通过。
+- 2026-12-03 用临时 APAC 测试桶和独立 Worker 完成 Wrangler dry-run 与远端 CORS 响应检查，确认实际 HTTP 响应的 `Access-Control-Expose-Headers` 包含 `EO-Cache-Status`；测试 Worker 和空测试桶随后已删除。该验收只覆盖 Worker 源站响应，不覆盖 EdgeOne 缓存命中路径。
+- EdgeOne 会缓存源站响应；已有缓存对象可能还带旧的 `Access-Control-Expose-Headers`。发布后需从 `cn-assets` 对真实 HIT 再核对一次；若浏览器仍读不到该头，应在 EdgeOne 节点响应头规则中加入 `EO-Cache-Status`，或刷新旧缓存后复验，不能把源站 Worker 的 staging 检查当成 EdgeOne 全路径验收。
+- 这项改动只修复观测，不改 ROM 下载、线路优选、并发、缓存或完整性策略，也没有提速证据。部署并积累新样本后，再用 EdgeOne HIT / MISS 对照大陆各大小档的传输 P50/P90；上传最近 30 天仍仅有两次小文件失败样本，暂不调整上传阈值或并发。

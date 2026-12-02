@@ -17,13 +17,13 @@ assert.equal(slow.elapsedMs, 60_001)
 assert.equal(isSlowStartup(slow), true)
 assert.equal(isSlowStartup({ ...slow, elapsedMs: STARTUP_SLOW_MS - 1 }), false, '未满 60 秒不应误报慢启动')
 assert.deepEqual(shapeRomNetworkSize({
-  size_bucket: 'gt64MiB', route: 'download', country: 'CN', network_samples: '24', avg_network_ms: '1234.5',
+  size_bucket: 'gt64MiB', route: 'download', cf_cache: 'hit', worker_cache: 'miss', edgeone_cache: 'hit', country: 'CN', network_samples: '24', avg_network_ms: '1234.5',
   network_p50_ms: '1000.4', network_p90_ms: '2000.6', first_byte_samples: '24',
   avg_first_byte_ms: '80.5', first_byte_p50_ms: '70.2', first_byte_p90_ms: '120.6',
   after_first_byte_samples: '24', avg_after_first_byte_ms: '1100.3',
   after_first_byte_p50_ms: '900.2', after_first_byte_p90_ms: '1900.4',
 }), {
-  sizeBucket: 'gt64MiB', route: 'download', cloudflareCache: 'unknown', workerCache: 'unknown', country: 'CN', networkSamples: 24, avgNetworkMs: 1235,
+  sizeBucket: 'gt64MiB', route: 'download', cloudflareCache: 'hit', workerCache: 'miss', edgeOneCache: 'hit', country: 'CN', networkSamples: 24, avgNetworkMs: 1235,
   networkP50Ms: 1000, networkP90Ms: 2001, firstByteSamples: 24, avgFirstByteMs: 81,
   firstByteP50Ms: 70, firstByteP90Ms: 121, afterFirstByteSamples: 24,
   avgAfterFirstByteMs: 1100, afterFirstByteP50Ms: 900, afterFirstByteP90Ms: 1900,
@@ -43,6 +43,10 @@ assert.equal(normalizeStartupEvent({ ...base, event: 'rom_network_complete', det
   'rom-size:8to64MiB|route:download', 'ROM 完成事件保留经过白名单验证的匿名线路类别')
 assert.equal(normalizeStartupEvent({ ...base, event: 'rom_network_complete', detail: 'rom-size:8to64MiB|route:mirror|cf-cache:miss|edge-cache:hit' }).detail,
   'rom-size:8to64MiB|route:mirror|cf-cache:miss|edge-cache:hit', 'ROM 完成事件只允许固定的 CDN / Worker 缓存状态')
+assert.equal(normalizeStartupEvent({ ...base, event: 'rom_network_complete', detail: 'rom-size:8to64MiB|route:mirror|cf-cache:miss|edge-cache:unknown|eo-cache:hit' }).detail,
+  'rom-size:8to64MiB|route:mirror|cf-cache:miss|edge-cache:unknown|eo-cache:hit', 'EdgeOne 缓存状态应作为独立固定枚举保留')
+assert.equal(normalizeStartupEvent({ ...base, event: 'rom_network_complete', detail: 'rom-size:8to64MiB|route:mirror|cf-cache:hit|edge-cache:miss|eo-cache:hit;private=value' }).detail,
+  null, 'EdgeOne 缓存分类拒绝任意原始响应头内容')
 assert.equal(normalizeStartupEvent({ ...base, event: 'rom_network_complete', detail: 'rom-size:8to64MiB|route:mirror|cf-cache:hit;host=private.example|edge-cache:hit' }).detail,
   null, '缓存分类不得保存未经白名单归一化的响应头文本')
 assert.equal(normalizeStartupEvent({ ...base, event: 'rom_network_complete', detail: 'rom-size:8to64MiB|route:rom.8bitgo.com' }).detail,
@@ -399,14 +403,14 @@ assert.match(metricsSource, /romCacheSizes: romCacheSizeRows\.map\(shapeRomCache
 assert.match(metricsSource, /rom_network_complete'[\s\S]*e\.detail END\) AS network_detail/, '大小桶和线路类别只从 ROM 下载完整事件读取')
 assert.match(metricsSource, /SUBSTRING_INDEX\(network_detail, '\\|', 1\)[\s\S]*'rom-size:unknown'/,
   '无法读取对象长度的新版样本也要进入未知档，区分缺失大小与旧版客户端')
-assert.match(metricsSource, /SUBSTRING_INDEX\(network_detail, '\\|route:', -1\)[\s\S]*GROUP BY size_bucket, route, cf_cache, worker_cache, country/,
+assert.match(metricsSource, /SUBSTRING_INDEX\(network_detail, '\\|route:', -1\)[\s\S]*GROUP BY size_bucket, route, cf_cache, worker_cache, edgeone_cache, country/,
   'ROM 网络分位数按匿名线路与缓存状态拆分，旧客户端仍进入 unknown')
 assert.match(metricsSource, /SUBSTRING_INDEX\(SUBSTRING_INDEX\(network_detail, '\\|route:', -1\), '\\|', 1\)/,
   '追加缓存状态后仍只读取线路字段本身，不把后续缓存标签并入线路类别')
-assert.match(metricsSource, /SELECT country, size_bucket, route, cf_cache, worker_cache, stage, duration_ms/,
+assert.match(metricsSource, /SELECT country, size_bucket, route, cf_cache, worker_cache, edgeone_cache, stage, duration_ms/,
   '分位数排序 CTE 必须投影后续聚合需要的缓存维度')
-assert.match(metricsSource, /cf_cache, worker_cache, stage ORDER BY duration_ms/,
-  'ROM 网络分位数必须按 Cloudflare 与 Worker 缓存状态分开排序')
+assert.match(metricsSource, /cf_cache, worker_cache, edgeone_cache, stage ORDER BY duration_ms/,
+  'ROM 网络分位数必须按 Cloudflare、Worker 与 EdgeOne 缓存状态分开排序')
 assert.match(metricsSource, /after_first_byte'[\s\S]*complete_ms - first_byte_ms[\s\S]*first_byte_runtime = complete_runtime/, '大小分组首字节后耗时必须同启动、同运行时配对')
 assert.match(metricsSource, /core_warm_key/, '汇总查询必须读取核心预热的身份标记')
 assert.match(metricsSource, /core_load_key/, '汇总查询必须读取模拟器实际加载的核心身份标记')
@@ -438,8 +442,10 @@ assert.match(playerSource, /rom-pack-unpack-complete[\s\S]*reportStartup\('rom_u
 assert.match(playerSource, /next\.phase === 'rom' && next\.romCacheHit[\s\S]*reportStartup\('rom_cache_hit'/, '播放器只把明确标记的 ROM 本机缓存计为命中')
 assert.match(playerSource, /reportStartup\('rom_cache_hit', `rom-size:\$\{startupRomSizeBucket\(romLargestObservedObjectBytes\)\}`\)/,
   'ROM 缓存命中只上报粗粒度大小档')
-assert.match(playerSource, /onRomNetworkStage: \(stage, route, cache\) => \{[\s\S]*reportStartup\('rom_network_start'\)[\s\S]*reportStartup\('rom_network_first_byte'\)[\s\S]*cf-cache:\$\{cache\?\.cloudflare \?\? 'unknown'\}[\s\S]*edge-cache:\$\{cache\?\.worker \?\? 'unknown'\}/,
+assert.match(playerSource, /onRomNetworkStage: \(stage, route, cache\) => \{[\s\S]*reportStartup\('rom_network_start'\)[\s\S]*reportStartup\('rom_network_first_byte'\)[\s\S]*cf-cache:\$\{cache\?\.cloudflare \?\? 'unknown'\}[\s\S]*edge-cache:\$\{cache\?\.worker \?\? 'unknown'\}[\s\S]*eo-cache:\$\{cache\?\.edgeOne \?\? 'unknown'\}/,
   '播放器只接收下载器确认的 ROM 网络阶段，并为完整传输附加匿名线路和缓存类别')
+assert.match(metricsSource, /AS edgeone_cache[\s\S]*edgeone_cache, 'total' AS stage[\s\S]*edgeone_cache, 'first_byte' AS stage[\s\S]*edgeone_cache, 'after_first_byte' AS stage[\s\S]*PARTITION BY country, size_bucket, route, cf_cache, worker_cache, edgeone_cache, stage/,
+  'EdgeOne 状态必须贯穿完整、首字节、首字节后阶段的分组与分位数计算')
 assert.match(playerSource, /romLargestObservedObjectBytes = total/, 'ROM 大小只记录本次启动中观察到的最大进度总长')
 assert.match(playerSource, /startupRomSizeBucket\(romLargestObservedObjectBytes\)/, 'ROM 网络完成事件只附带粗粒度大小档，不上传精确大小')
 assert.match(loadProgressSource, /opts\.onNetworkStage\?\.\('start'\)/, '真实 HTTP 请求开始时应触发 ROM 网络计时')

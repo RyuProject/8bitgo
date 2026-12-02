@@ -265,11 +265,11 @@ function RomNetworkSizeBreakdown({ rows }: { rows: StartupStats['romNetworkSizes
           </thead>
           <tbody className="divide-y divide-line">
             {rows.map((row) => (
-              <tr key={`${row.country}:${row.sizeBucket}:${row.route}:${row.cloudflareCache}:${row.workerCache}`}>
+              <tr key={`${row.country}:${row.sizeBucket}:${row.route}:${row.cloudflareCache}:${row.workerCache}:${row.edgeOneCache}`}>
                 <td className="py-2">{row.country}</td>
                 <td className="py-2">{sizeLabel(row.sizeBucket)}</td>
                 <td className="py-2">{routeLabel(row.route)}</td>
-                <td className="py-2">CF {cacheLabel(row.cloudflareCache)} · 边缘 {cacheLabel(row.workerCache)}</td>
+                <td className="py-2">CF {cacheLabel(row.cloudflareCache)} · Worker {cacheLabel(row.workerCache)} · EdgeOne {cacheLabel(row.edgeOneCache)}</td>
                 <StartupPhaseCell ms={row.avgNetworkMs} samples={row.networkSamples} p50Ms={row.networkP50Ms} p90Ms={row.networkP90Ms} />
                 <StartupPhaseCell ms={row.avgFirstByteMs} samples={row.firstByteSamples} p50Ms={row.firstByteP50Ms} p90Ms={row.firstByteP90Ms} />
                 <StartupPhaseCell ms={row.avgAfterFirstByteMs} samples={row.afterFirstByteSamples} p50Ms={row.afterFirstByteP50Ms} p90Ms={row.afterFirstByteP90Ms} />

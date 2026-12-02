@@ -42,16 +42,16 @@ const { formatSpeed } = await import(fileURLToPath(new URL('../src/lib/emulator.
 const { romCacheStatusFromHeaders, summarizeRomCacheStatuses } = await import(fileURLToPath(new URL('../src/services/romCacheStatus.ts', import.meta.url)))
 const { createLoadProgressSession } = await import(fileURLToPath(new URL('../src/emulator/loadProgressSession.ts', import.meta.url)))
 
-assert.deepEqual(romCacheStatusFromHeaders(new Headers({ 'CF-Cache-Status': 'HIT', 'X-8BitGo-Edge-Cache': 'MISS' })), {
-  cloudflare: 'hit', worker: 'miss',
+assert.deepEqual(romCacheStatusFromHeaders(new Headers({ 'CF-Cache-Status': 'HIT', 'X-8BitGo-Edge-Cache': 'MISS', 'EO-Cache-Status': 'HIT' })), {
+  cloudflare: 'hit', worker: 'miss', edgeOne: 'hit',
 }, '缓存头只折叠成固定枚举')
 assert.deepEqual(romCacheStatusFromHeaders(new Headers({ 'CF-Cache-Status': 'HIT; host=secret.example' })), {
-  cloudflare: 'other', worker: 'unknown',
+  cloudflare: 'other', worker: 'unknown', edgeOne: 'unknown',
 }, '不保留缓存头附带的任意文本')
 assert.deepEqual(summarizeRomCacheStatuses([
-  { cloudflare: 'hit', worker: 'hit' },
-  { cloudflare: 'unknown', worker: 'miss' },
-]), { cloudflare: 'partial', worker: 'mixed' }, '多分片缓存状态压成混合或部分可见的固定标签')
+  { cloudflare: 'hit', worker: 'hit', edgeOne: 'hit' },
+  { cloudflare: 'unknown', worker: 'miss', edgeOne: 'miss' },
+]), { cloudflare: 'partial', worker: 'mixed', edgeOne: 'mixed' }, '多分片缓存状态压成混合或部分可见的固定标签')
 
 /* ---- 播放器那套的最小复刻（逐字照抄 EmulatorPlayer.tsx 的公式与常量）---- */
 const LOAD_PHASE_DURATION_MS = { engine: 20_000, assets: 45_000, rom: 45_000 }
@@ -600,7 +600,7 @@ console.log('\n── ROM 分片遇到浏览器缓存读取故障后绕过坏缓
         status: 206,
         headers: {
           'Content-Range': 'bytes 0-3/4', 'Content-Length': '4',
-          'CF-Cache-Status': 'MISS', 'X-8BitGo-Edge-Cache': 'HIT',
+          'CF-Cache-Status': 'MISS', 'X-8BitGo-Edge-Cache': 'HIT', 'EO-Cache-Status': 'MISS',
         },
       })
     }
@@ -608,7 +608,7 @@ console.log('\n── ROM 分片遇到浏览器缓存读取故障后绕过坏缓
       status: 206,
       headers: {
         'Content-Range': 'bytes 0-3/4', 'Content-Length': '4',
-        'CF-Cache-Status': 'HIT', 'X-8BitGo-Edge-Cache': 'MISS',
+        'CF-Cache-Status': 'HIT', 'X-8BitGo-Edge-Cache': 'MISS', 'EO-Cache-Status': 'HIT',
       },
     })
   }
@@ -624,6 +624,7 @@ console.log('\n── ROM 分片遇到浏览器缓存读取故障后绕过坏缓
   const complete = networkStages.find(([stage]) => stage === 'complete')
   assert.equal(complete?.[2]?.cloudflare, 'hit')
   assert.equal(complete?.[2]?.worker, 'miss')
+  assert.equal(complete?.[2]?.edgeOne, 'hit')
   ok(Boolean(complete), '⭐ 失败响应头不参与聚合，成功 Range 结束时回传匿名缓存状态')
 }
 
@@ -633,7 +634,7 @@ console.log('\n── 单次 ROM 响应也回传固定缓存状态 ──')
   const originalFetch = globalThis.fetch
   globalThis.fetch = async () => new Response(new Uint8Array([1, 2, 3]), {
     status: 200,
-    headers: { 'CF-Cache-Status': 'MISS', 'X-8BitGo-Edge-Cache': 'HIT' },
+    headers: { 'CF-Cache-Status': 'MISS', 'X-8BitGo-Edge-Cache': 'HIT', 'EO-Cache-Status': 'MISS' },
   })
   try {
     await fetchWithProgress('https://assets.example/roms/test.nes', {
@@ -645,6 +646,7 @@ console.log('\n── 单次 ROM 响应也回传固定缓存状态 ──')
   const complete = networkStages.find(([stage]) => stage === 'complete')
   assert.equal(complete?.[2]?.cloudflare, 'miss')
   assert.equal(complete?.[2]?.worker, 'hit')
+  assert.equal(complete?.[2]?.edgeOne, 'miss')
   ok(Boolean(complete), '⭐ 单次 GET 的缓存标签在下载完成事件里保留')
 }
 

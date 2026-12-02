@@ -101,14 +101,15 @@ const ROM_CACHE_STATUS_CLASSES = new Set(['hit', 'miss', 'other', 'unknown', 'mi
 
 /** ROM 完成事件只存固定大小档、匿名线路和缓存状态，拒绝把 URL / 域名 / 原始响应头带入统计表。 */
 function sanitizeRomNetworkDetail(value) {
-  const match = /^rom-size:(le8MiB|8to64MiB|gt64MiB|unknown)(?:\|route:([^|]{1,32}))?(?:\|cf-cache:([^|]{1,16})\|edge-cache:([^|]{1,16}))?$/.exec(String(value ?? ''))
+  const match = /^rom-size:(le8MiB|8to64MiB|gt64MiB|unknown)(?:\|route:([^|]{1,32}))?(?:\|cf-cache:([^|]{1,16})\|edge-cache:([^|]{1,16})(?:\|eo-cache:([^|]{1,16}))?)?$/.exec(String(value ?? ''))
   if (!match || !ROM_SIZE_BUCKETS.has(match[1])) return null
   if (match[2] && !ROM_ROUTE_CLASSES.has(match[2])) return null
-  if ((match[3] || match[4]) && (!ROM_CACHE_STATUS_CLASSES.has(match[3]) || !ROM_CACHE_STATUS_CLASSES.has(match[4]))) return null
+  if ((match[3] || match[4] || match[5]) && (!ROM_CACHE_STATUS_CLASSES.has(match[3]) || !ROM_CACHE_STATUS_CLASSES.has(match[4]) || (match[5] && !ROM_CACHE_STATUS_CLASSES.has(match[5])))) return null
   let detail = `rom-size:${match[1]}`
   if (match[2]) detail += `|route:${match[2]}`
   if (match[3] && match[4]) {
     detail += `|cf-cache:${match[3]}|edge-cache:${match[4]}`
+    if (match[5]) detail += `|eo-cache:${match[5]}`
   }
   return detail
 }
@@ -435,6 +436,7 @@ export function shapeRomNetworkSize(row = {}) {
     route,
     cloudflareCache: cacheStatus(row.cf_cache),
     workerCache: cacheStatus(row.worker_cache),
+    edgeOneCache: cacheStatus(row.edgeone_cache),
     country,
     networkSamples: numeric(row, 'network_samples'),
     avgNetworkMs: average('avg_network_ms'),
@@ -943,28 +945,34 @@ const ROM_NETWORK_SIZE_QUERY = `
            END AS cf_cache,
            CASE
              WHEN LOCATE('|edge-cache:', network_detail) = 0 THEN 'unknown'
-             WHEN SUBSTRING_INDEX(network_detail, '|edge-cache:', -1) IN ('hit', 'miss', 'other', 'unknown', 'mixed', 'partial')
-               THEN SUBSTRING_INDEX(network_detail, '|edge-cache:', -1)
+             WHEN SUBSTRING_INDEX(SUBSTRING_INDEX(network_detail, '|edge-cache:', -1), '|', 1) IN ('hit', 'miss', 'other', 'unknown', 'mixed', 'partial')
+               THEN SUBSTRING_INDEX(SUBSTRING_INDEX(network_detail, '|edge-cache:', -1), '|', 1)
              ELSE 'unknown'
            END AS worker_cache,
+           CASE
+             WHEN LOCATE('|eo-cache:', network_detail) = 0 THEN 'unknown'
+             WHEN SUBSTRING_INDEX(network_detail, '|eo-cache:', -1) IN ('hit', 'miss', 'other', 'unknown', 'mixed', 'partial')
+               THEN SUBSTRING_INDEX(network_detail, '|eo-cache:', -1)
+             ELSE 'unknown'
+           END AS edgeone_cache,
            start_ms, first_byte_ms, complete_ms,
            start_runtime, first_byte_runtime, complete_runtime
       FROM network_attempts
      WHERE SUBSTRING_INDEX(network_detail, '|', 1) IN ('rom-size:le8MiB', 'rom-size:8to64MiB', 'rom-size:gt64MiB', 'rom-size:unknown')
   ), network_samples AS (
-    SELECT country, size_bucket, route, cf_cache, worker_cache, 'total' AS stage,
+    SELECT country, size_bucket, route, cf_cache, worker_cache, edgeone_cache, 'total' AS stage,
            complete_ms - start_ms AS duration_ms
       FROM bucketed_attempts
      WHERE start_ms IS NOT NULL AND complete_ms >= start_ms
        AND start_runtime = complete_runtime
     UNION ALL
-    SELECT country, size_bucket, route, cf_cache, worker_cache, 'first_byte' AS stage,
+    SELECT country, size_bucket, route, cf_cache, worker_cache, edgeone_cache, 'first_byte' AS stage,
            first_byte_ms - start_ms AS duration_ms
       FROM bucketed_attempts
      WHERE start_ms IS NOT NULL AND first_byte_ms >= start_ms
        AND start_runtime = first_byte_runtime
     UNION ALL
-    SELECT country, size_bucket, route, cf_cache, worker_cache, 'after_first_byte' AS stage,
+    SELECT country, size_bucket, route, cf_cache, worker_cache, edgeone_cache, 'after_first_byte' AS stage,
            complete_ms - first_byte_ms AS duration_ms
       FROM bucketed_attempts
      WHERE start_ms IS NOT NULL AND first_byte_ms >= start_ms
@@ -972,12 +980,12 @@ const ROM_NETWORK_SIZE_QUERY = `
        AND start_runtime = first_byte_runtime
        AND first_byte_runtime = complete_runtime
   ), ranked_network_samples AS (
-    SELECT country, size_bucket, route, cf_cache, worker_cache, stage, duration_ms,
-           ROW_NUMBER() OVER (PARTITION BY country, size_bucket, route, cf_cache, worker_cache, stage ORDER BY duration_ms) AS sample_rank,
-           COUNT(*) OVER (PARTITION BY country, size_bucket, route, cf_cache, worker_cache, stage) AS sample_count
+    SELECT country, size_bucket, route, cf_cache, worker_cache, edgeone_cache, stage, duration_ms,
+           ROW_NUMBER() OVER (PARTITION BY country, size_bucket, route, cf_cache, worker_cache, edgeone_cache, stage ORDER BY duration_ms) AS sample_rank,
+           COUNT(*) OVER (PARTITION BY country, size_bucket, route, cf_cache, worker_cache, edgeone_cache, stage) AS sample_count
       FROM network_samples
   )
-  SELECT size_bucket, route, cf_cache, worker_cache, country,
+  SELECT size_bucket, route, cf_cache, worker_cache, edgeone_cache, country,
          AVG(CASE WHEN stage = 'total' THEN duration_ms END) AS avg_network_ms,
          SUM(stage = 'total') AS network_samples,
          MAX(CASE WHEN stage = 'total' AND sample_rank = CEIL(sample_count * 0.5) THEN duration_ms END) AS network_p50_ms,
@@ -991,7 +999,7 @@ const ROM_NETWORK_SIZE_QUERY = `
          MAX(CASE WHEN stage = 'after_first_byte' AND sample_rank = CEIL(sample_count * 0.5) THEN duration_ms END) AS after_first_byte_p50_ms,
          MAX(CASE WHEN stage = 'after_first_byte' AND sample_rank = CEIL(sample_count * 0.9) THEN duration_ms END) AS after_first_byte_p90_ms
     FROM ranked_network_samples
-   GROUP BY size_bucket, route, cf_cache, worker_cache, country
+   GROUP BY size_bucket, route, cf_cache, worker_cache, edgeone_cache, country
   HAVING SUM(stage = 'total') > 0
    ORDER BY network_samples DESC, size_bucket, country
    LIMIT 30`

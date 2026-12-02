@@ -6,6 +6,7 @@ export type RomCacheLayerStatus = 'hit' | 'miss' | 'other' | 'unknown' | 'mixed'
 export interface RomCacheStatus {
   cloudflare: RomCacheLayerStatus
   worker: RomCacheLayerStatus
+  edgeOne: RomCacheLayerStatus
 }
 
 export interface RomCacheHeaders {
@@ -28,6 +29,7 @@ export function romCacheStatusFromHeaders(headers: RomCacheHeaders): RomCacheSta
   return {
     cloudflare: normalize(headers.get('CF-Cache-Status')),
     worker: normalize(headers.get('X-8BitGo-Edge-Cache')),
+    edgeOne: normalize(headers.get('EO-Cache-Status')),
   }
 }
 
@@ -51,9 +53,15 @@ function summarize(values: Iterable<RomCacheLayerStatus>): RomCacheLayerStatus {
 export function summarizeRomCacheStatuses(statuses: Iterable<RomCacheStatus>): RomCacheStatus {
   const cloudflare: RomCacheLayerStatus[] = []
   const worker: RomCacheLayerStatus[] = []
+  const edgeOne: RomCacheLayerStatus[] = []
   for (const status of statuses) {
     cloudflare.push(status.cloudflare)
     worker.push(status.worker)
+    edgeOne.push(status.edgeOne)
   }
-  return { cloudflare: summarize(cloudflare), worker: summarize(worker) }
+  return {
+    cloudflare: summarize(cloudflare),
+    worker: summarize(worker),
+    edgeOne: summarize(edgeOne),
+  }
 }

@@ -2745,7 +2745,7 @@ export function EmulatorPlayer({
         else if (stage === 'first-byte') reportStartup('rom_network_first_byte')
         else reportStartup(
           'rom_network_complete',
-          `rom-size:${startupRomSizeBucket(romLargestObservedObjectBytes)}|route:${route ?? 'unknown'}|cf-cache:${cache?.cloudflare ?? 'unknown'}|edge-cache:${cache?.worker ?? 'unknown'}`,
+          `rom-size:${startupRomSizeBucket(romLargestObservedObjectBytes)}|route:${route ?? 'unknown'}|cf-cache:${cache?.cloudflare ?? 'unknown'}|edge-cache:${cache?.worker ?? 'unknown'}|eo-cache:${cache?.edgeOne ?? 'unknown'}`,
         )
       },
       // EmulatorJS 的阶段文字变化 / 内部网络活动不会总带来新的字节进度；这些活动仍应刷新外层启动超时。
