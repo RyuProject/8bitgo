@@ -215,51 +215,14 @@ check('Clarity 授权横幅进入 SSR 首屏，已选择过的访客首次绘制
   assert.doesNotMatch(html, /document\.cookie[^\n]*clarity|8bitgo_clarity_consent/, '授权状态不得改存 Cookie')
 })
 
-check('非中文、首页、游戏详情和弱网不请求第三方字体，中文其它页面只在空闲时加载', () => {
+check('字体只从本机或系统字体回退，不请求第三方中文字库', () => {
   const html = read('index.html')
   const css = read('src/index.css')
-  const fontUrl = 'https://fontsapi.zeoseven.com/214/main/result.css'
-  const loader = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)]
-    .map((match) => match[1])
-    .find((script) => script.includes("id = 'zeoseven-fonts'"))
-  assert.ok(loader, 'index.html 没有字体按需加载器')
-  assert.match(loader, /document\.documentElement\.lang[^\n]*\.startsWith\('zh'\)/, '非中文页面仍会下载未使用的字体 CSS')
-  assert.match(loader, /window\.location\.pathname/, '字体策略没有按游戏详情页路径跳过')
-  assert.ok(loader.includes("sitePath === '/"), '首页应跳过会触发全页换字的晚到字体')
-  assert.match(loader, /games\\\/\[\^\/\]\+/, '本地化游戏详情页也必须跳过字体下载')
-  assert.match(loader, /saveData|slow-2g|downlink|rtt/, '弱网 / 流量节省模式没有跳过字体请求')
-  assert.match(loader, /addEventListener\('load', afterLoad/, '字体请求在页面 load 前启动')
-  assert.match(loader, /requestIdleCallback\(loadFonts, \{ timeout: 5000 \}\)/, '没有优先等页面空闲')
-  assert.match(loader, /link\.href = 'https:\/\/fontsapi\.zeoseven\.com/, '空闲回调没有设置字体 CDN')
-  assert.doesNotMatch(html, /<link\b[^>]*fontsapi\.zeoseven\.com[^>]*rel="preload"/, '字体 CSS 仍占用首屏预载队列')
-  assert.equal(loader.includes(fontUrl), true, '字体地址改变时需要同步更新法律说明')
+  assert.doesNotMatch(html, /fontsapi\.zeoseven\.com|zeoseven-fonts/, 'HTML 仍会动态加载第三方中文字库')
   assert.doesNotMatch(css, /@font-face|Geist Pixel|Ark Pixel|\/fonts\/(?:geist|ark)-pixel/, '主 CSS 仍引用已移除的自托管字体')
   const theme = css.match(/@theme \{[\s\S]*?\n\}/)?.[0] ?? ''
-  assert.match(theme, /'Sarasa UI SC'/, '基础字体栈没有使用 ZeoSeven 的 Sarasa UI SC')
+  assert.match(theme, /'Sarasa UI SC'/, '基础字体栈没有保留本机安装的 Sarasa UI SC')
   assert.match(theme, /ui-sans-serif, system-ui/, '基础字体栈没有系统字体兜底')
-
-  const requestedFonts = (lang, pathname, connection = { effectiveType: '4g', downlink: 10, rtt: 50 }) => {
-    const requested = []
-    const document = {
-      documentElement: { lang },
-      readyState: 'complete',
-      getElementById: () => null,
-      createElement: () => ({}),
-      head: { appendChild: (link) => requested.push(link.href) },
-    }
-    const window = {
-      location: { pathname },
-      setTimeout: (fn) => { fn(); return 1 },
-      requestIdleCallback: (fn) => fn(),
-    }
-    runInContext(loader, createContext({ document, window, navigator: { connection } }))
-    return requested
-  }
-  assert.deepEqual(requestedFonts('en', '/en'), [], '英文页仍请求字体')
-  assert.deepEqual(requestedFonts('zh-Hans', '/search'), [fontUrl], '适合网络的中文内容页没有加载字体')
-  assert.deepEqual(requestedFonts('zh-Hans', '/zh-Hans'), [], '本地化首页请求了字体')
-  assert.deepEqual(requestedFonts('zh-Hant', '/zh-Hant/games/contra'), [], '中文游戏详情页请求了字体')
-  assert.deepEqual(requestedFonts('zh-Hans', '/', { effectiveType: '2g', downlink: 0.3, rtt: 800 }), [], '弱网仍请求字体')
 })
 
 check('SSR 在启动时预热模板和渲染入口，部署窗口继续用内存副本', () => {

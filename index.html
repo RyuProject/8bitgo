@@ -430,48 +430,6 @@
     <meta data-ssr-default property="og:image" content="/og-default.png" />
     <meta data-ssr-default name="twitter:card" content="summary_large_image" />
 
-    <!--
-      首页和游戏详情页不下载第三方字体：首页标题会轮换，晚到的字体替换会移动整页；游戏页也不能和 ROM / 核心争弱网连接。
-      只有中文界面会下载字体；其它中文页面等 load 后空闲再加载，省下首屏关键请求槽。
-      Save-Data、2G、低下行或高 RTT 环境完全跳过字体请求，避免为装饰字体增加用户流量。
-    -->
-    <script>
-      ;(function () {
-        try {
-          if (!String(document.documentElement.lang || '').toLowerCase().startsWith('zh')) return
-          var sitePath = (window.location.pathname || '/').replace(/^\/(?:zh-Hans|zh-Hant|en|es|fr|it|de|ja)(?=\/|$)/, '') || '/'
-          if (sitePath === '/' || /^\/(?:games\/[^/]+|play)(?:\/|$)/i.test(sitePath)) return
-          var connection = navigator.connection || navigator.mozConnection || navigator.webkitConnection
-          if (connection) {
-            var effectiveType = String(connection.effectiveType || '').toLowerCase()
-            var downlink = Number(connection.downlink)
-            var rtt = Number(connection.rtt)
-            if (connection.saveData || /^(?:slow-2g|2g)$/.test(effectiveType) ||
-                (downlink > 0 && downlink < 1.5) || (rtt > 0 && rtt >= 350)) return
-          }
-
-          function loadFonts() {
-            if (document.getElementById('zeoseven-fonts')) return
-            var link = document.createElement('link')
-            link.id = 'zeoseven-fonts'
-            link.rel = 'stylesheet'
-            link.href = 'https://fontsapi.zeoseven.com/214/main/result.css'
-            link.crossOrigin = 'anonymous'
-            document.head.appendChild(link)
-          }
-          function scheduleIdle() {
-            if (typeof window.requestIdleCallback === 'function') {
-              window.requestIdleCallback(loadFonts, { timeout: 5000 })
-            } else {
-              window.setTimeout(loadFonts, 1500)
-            }
-          }
-          function afterLoad() { window.setTimeout(scheduleIdle, 500) }
-          if (document.readyState === 'complete') afterLoad()
-          else window.addEventListener('load', afterLoad, { once: true })
-        } catch (e) {}
-      })()
-    </script>
     <!-- SSR 注入本页的 title、meta 和语言预载；固定插入点避免误命中脚本注释里的相同字符串。 -->
     <!-- 8bitgo-ssr-head -->
   </head>

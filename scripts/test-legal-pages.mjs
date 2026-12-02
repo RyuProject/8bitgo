@@ -270,10 +270,7 @@ console.log('\n四、第三方主机的白名单（加了新脚本必须先更�
 const HOSTS = {
   /*
    * 这里**只列 index.html 里还真的存在的外部主机**。
-   *
-   * ZeoSeven FontsAPI 提供站点界面字体，详情在隐私政策的「涉及哪些第三方」一节。
    */
-  'fontsapi.zeoseven.com': { zh: 'ZeoSeven', en: 'ZeoSeven' },
   'lf1-cdn-tos.bytegoofy.com': { zh: '字节跳动', en: 'ByteDance' },
 }
 
@@ -333,14 +330,6 @@ const FACTS = [
     what: '上面那条在单页路由切换时会**再推一次**，不只首屏',
     probe: ['src/services/autoInclude.ts', 'pathname'],
     say: { zh: ['每次切换页面|每次切換頁面'], en: ['every in-site page change'] },
-  },
-  {
-    id: 'zeoseven-fonts',
-    where: 'third-parties',
-    doc: 'privacy',
-    what: 'ZeoSeven FontsAPI 只在网络适合的中文非详情页提供字体，浏览器会向第三方发出字体请求',
-    probe: ['index.html', 'fontsapi.zeoseven.com'],
-    say: { zh: ['ZeoSeven FontsAPI', '只有中文|只有中文介面'], en: ['ZeoSeven FontsAPI', 'Chinese-language pages'] },
   },
   {
     id: 'anon-ip-plaintext',
