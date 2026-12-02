@@ -6,6 +6,8 @@
 
 ## 先看结论
 
+- **《1944（1943 改版）》无效标签清理（2026-12-03，生产已修正）**：生产 `1944-the-loop-master` 绑定简中、日文两份 NES ROM，旧 8 个标签只是 `against`、`backdrop`、`military`、`scrolling`、`set`、`shooter`、`vertically`、`war` 等分词残片。现将标签替换为 9 个完整的英文、简中、日文标题、`1943: The Battle of Midway`、NES 改版和纵向射击词组。写前按标题、简介、游玩量、更新时间、年份、开发者、平台、类型、人数、原标签与两份 ROM 路径逐项保护；PATCH 只改标签，写后 API 回读确认其它字段及 ROM 语言槽不变。公开 API 搜索以 `1943`、`纵向空战射击` 能找到该条目，旧碎片 `against`、`backdrop` 不再命中。简中、日文、英文详情 SSR 均 HTTP 200；标题、H1、OG title 和 `VideoGame.name` 分别使用「1944:征服世界」「1944（『1943』改造版）」和 `1944 (1943 Hack)`，各自 canonical 自指。简中、日文 sitemap 收录；英文页仍可访问，但因没有英语 ROM，不进入英语 sitemap。既有 ROM 审计显示当前文件摘要未匹配 ScreenScraper 所列的目录样本，因此本次标签只沿用本站已核实的《1943》改版说明，不把样本的年份或发行方推广到本站 ROM。[MAME 官方 NES《1943 - The Battle of Midway》目录记录](https://github.com/mamedev/mame/blob/master/hash/nes.xml#L132-L148)、[ScreenScraper NES ROM 目录与版本说明](https://www.screenscraper.fr/romsinfos.php?action=openclosezoneopen&alpha=Z&numpage=0&plateforme=3&zone=helpzone)。内容通过管理 API 即时上线，无需代码部署。
+
 ### 2026-12-03 当前生产复核
 
 本节更新生产现状；下方 11-26 的抓取、性能与数据库记录保留为历史快照，不能再当作当前标题覆盖状态。
