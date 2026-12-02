@@ -371,9 +371,11 @@ interface Props {
   gameSlug?: string
   /** 详情页生成的本次访问 id；本地 ROM 页不传，也就不会被算进线上游戏漏斗。 */
   startupVisitId?: string
-  /** 隔离播放器跨整页导航继承的那次点击；只供第一次 begin 消费，自动重试走 session 自己的值。 */
+  /** 轻量启动壳或隔离页跨导航继承的那次点击；只供第一次 begin 消费，自动重试走 session 自己的值。 */
   initialStartupAttemptId?: string
   initialStartupStartedAt?: number
+  /** 轻量壳已经创建真实点击时间；首次挂载时补记 start_click，后续阶段都从点击计时。 */
+  initialStartupClickPending?: boolean
   /** 该游戏支持的最大玩家数（决定房间容量）。> 1 时默认走联机 */
   maxPlayers?: number
   /**
@@ -684,6 +686,7 @@ export function EmulatorPlayer({
   startupVisitId,
   initialStartupAttemptId,
   initialStartupStartedAt,
+  initialStartupClickPending = false,
   maxPlayers = 2,
   fill = false,
   invite,
@@ -2188,13 +2191,14 @@ export function EmulatorPlayer({
       setNotice((current) => current === previousNdsPerformanceNotice ? null : current)
     }
     setP2pConnectionFailed(false)
-    if (!extra?.startupAttemptId && !inherited && runtime.id !== 'liveview' && startupVisitId) {
+    if (!extra?.startupAttemptId && (!inherited || initialStartupClickPending) && runtime.id !== 'liveview' && startupVisitId) {
       recordStartupEvent(gameSlugRef.current, {
         visitId: startupVisitId,
         attemptId: startupAttemptId,
         event: 'start_click',
         runtime: runtime.id,
         platform: targetPlatform,
+        // 轻量壳在真正点击时已保存 startedAt；模块到货后补记事件仍以真实点击为 0 点。
         elapsedMs: 0,
       })
     }

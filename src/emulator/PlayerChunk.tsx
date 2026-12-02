@@ -1,6 +1,6 @@
 /**
  * 播放器的懒加载壳。详情页只 import 这一个文件；普通单机详情页先画轻量启动界面，
- * 玩家靠近操作区或开始游戏时才取 EmulatorPlayer 本体，适配器再按运行时动态加载。
+ * 玩家聚焦或按下开始按钮时才取 EmulatorPlayer 本体，适配器再按运行时动态加载。
  */
 import { Suspense, useState, type ReactNode } from 'react'
 import { lazyNamed } from '@/routes/lazy'
@@ -40,6 +40,21 @@ function preloadPlayer(): void {
 }
 
 type PlayerProps = ComponentProps<typeof EmulatorPlayerType>
+
+interface StartupIntent {
+  attemptId: string
+  startedAt: number
+}
+
+/** 在轻量启动壳里造 128 bit id，避免等播放器代码下载完后才开始计时。 */
+function newStartupIntentId(): string {
+  const cryptoApi = globalThis.crypto
+  if (typeof cryptoApi?.randomUUID === 'function') return cryptoApi.randomUUID()
+  const bytes = new Uint8Array(16)
+  if (typeof cryptoApi?.getRandomValues === 'function') cryptoApi.getRandomValues(bytes)
+  else for (let i = 0; i < bytes.length; i += 1) bytes[i] = Math.floor(Math.random() * 256)
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')
+}
 
 /**
  * 详情页（新版设计稿）播放器到货之前的占位：和播放器空闲态**同尺寸、同底图**。
@@ -256,10 +271,14 @@ function PagePlayerLauncher({
       </div>
       <span
         className="inline-flex flex-wrap items-center justify-center gap-4"
-        onPointerDown={preloadPlayer}
-        onFocusCapture={preloadPlayer}
       >
-        <Button size="lg" disabled={Boolean(props.romChecking)} onClick={props.romUrl ? onStart : onOpenPlayer}>
+        <Button
+          size="lg"
+          disabled={Boolean(props.romChecking)}
+          onPointerDown={preloadPlayer}
+          onFocus={preloadPlayer}
+          onClick={props.romUrl ? onStart : onOpenPlayer}
+        >
           <span aria-hidden>{props.romUrl ? '▶' : '📂'}</span>{' '}{props.romChecking ? t.player.checkingCloud : props.romUrl ? t.player.start : t.player.pickRom}
         </Button>
         {(props.onShare || props.romUrl || props.romChecking) && (
@@ -337,11 +356,15 @@ function PagePlayerLauncher({
 
 export function EmulatorPlayer(props: PlayerProps) {
   const [deferredAction, setDeferredAction] = useState<LauncherAction | null>(null)
+  const [startupIntent, setStartupIntent] = useState<StartupIntent | null>(null)
   if (canDeferPagePlayer(props) && deferredAction === null) {
     return (
       <PagePlayerLauncher
         props={props}
-        onStart={() => setDeferredAction('start')}
+        onStart={() => {
+          if (props.startupVisitId) setStartupIntent({ attemptId: newStartupIntentId(), startedAt: Date.now() })
+          setDeferredAction('start')
+        }}
         onDownload={() => setDeferredAction('download')}
         onOpenPlayer={() => setDeferredAction('open')}
       />
@@ -365,6 +388,9 @@ export function EmulatorPlayer(props: PlayerProps) {
         {...props}
         autoStart={Boolean(props.autoStart || deferredAction === 'start')}
         initialAction={deferredAction === 'download' ? 'download' : undefined}
+        initialStartupAttemptId={startupIntent?.attemptId ?? props.initialStartupAttemptId}
+        initialStartupStartedAt={startupIntent?.startedAt ?? props.initialStartupStartedAt}
+        initialStartupClickPending={Boolean(startupIntent) || Boolean(props.initialStartupClickPending)}
       />
     </Suspense>
   )
