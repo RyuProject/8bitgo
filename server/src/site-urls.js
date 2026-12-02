@@ -154,9 +154,8 @@ const present = (value) => Boolean(String(value ?? '').trim())
 /**
  * 供 IndexNow / 百度推送复用的游戏正文语言判据；与动态 sitemap 保持一致。
  *
- * 页面正文翻译和 ROM 语言是两件事：canonical / hreflang 仍只由正文决定，不能因为
- * 日文 ROM 存在就把中文正文 canonical 到日文。这里额外收紧的是「主动提交」——
- * 只有正文和默认启动 ROM 都对得上时，才通知搜索引擎这是一份可独立游玩的语言页。
+ * 页面正文翻译和 ROM 语言是两件事：必须两者都匹配，才将该语言作为可独立游玩的页面
+ * 主动提交给搜索引擎；不能因为有日文 ROM 就把中文正文 canonical 到日文。
  */
 export function gameContentLanguages(game) {
   const translated = i18nMap(field(game, 'descriptionI18n', 'description_i18n'))

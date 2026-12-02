@@ -7,6 +7,7 @@
  */
 import type { Translation } from '@/locales'
 import { LANGUAGES, type Lang } from '@/config/languages'
+import { gameHasRomForLanguage } from '../../shared/rom-language-seo.js'
 
 type GenreKey = keyof Translation['genres']
 type PlatformKey = keyof Translation['platforms']
@@ -130,14 +131,23 @@ export function gameDescription(
 }
 
 /**
- * 游戏详情页真正拥有正文的语言，以及当前 URL 应归到哪一份 canonical。
+ * 游戏详情页可独立抓取的语言，以及当前 URL 应归到哪一份 canonical。
  *
  * 页面为了让访客至少能读懂，会把缺少的西语/法语等简介退回英文，繁体退回简体。
- * 这个兜底不能被误报成「已经有八份译文」：否则 hreflang 会主动把五份相同英文正文
- * 交给搜索引擎，canonical 又各指自己，正是 Search Console 判重复页的那种组合。
+ * hreflang 还要求页面默认启动对应语言 ROM；有译文但没有该语言 ROM 时，这只是可读的
+ * 回退页，不应被搜索引擎当成独立可玩的语言版本。
  */
 export function gameSeoLanguagePlan(
-  game: { description?: string; descriptionEn?: string; descriptionI18n?: Record<string, string>; descriptionLocalized?: Record<string, string> },
+  game: {
+    description?: string
+    descriptionEn?: string
+    descriptionI18n?: Record<string, string>
+    descriptionLocalized?: Record<string, string>
+    rom?: string
+    roms?: Record<string, string>
+    rom_languages?: unknown
+    romLanguages?: unknown
+  },
   current: Lang,
 ): { contentLanguages: Lang[]; canonicalLanguage: Lang } {
   const translated = game.descriptionI18n ?? {}
@@ -149,10 +159,19 @@ export function gameSeoLanguagePlan(
       if (code === 'en') return Boolean(String(translated.en || game.descriptionEn || '').trim())
       return Boolean(String(curated[code] || translated[code] || '').trim())
     })
+    // 译文与可启动 ROM 必须同时存在，才声明这是搜索引擎可独立抓取的语言版本。
+    .filter((code) => gameHasRomForLanguage(game, code))
 
   if (contentLanguages.includes(current)) return { contentLanguages, canonicalLanguage: current }
-  // 繁体缺译文时页面显示的是简体；其它语言缺译文时先显示英文，再退回简体。
-  const canonicalLanguage = current !== 'zh-Hant' && contentLanguages.includes('en') ? 'en' : 'zh-Hans'
+  // 页面正文按繁体 → 简体、其它语言 → 英文 → 简体回退；若回退语言没有对应 ROM，
+  // canonical 选剩余真实版本，避免把不可独立启动的语言继续声明为抓取入口。
+  const canonicalLanguage = current === 'zh-Hant' && contentLanguages.includes('zh-Hans')
+    ? 'zh-Hans'
+    : contentLanguages.includes('en')
+      ? 'en'
+      : contentLanguages.includes('zh-Hans')
+        ? 'zh-Hans'
+        : contentLanguages[0] ?? current
   return { contentLanguages, canonicalLanguage }
 }
 
