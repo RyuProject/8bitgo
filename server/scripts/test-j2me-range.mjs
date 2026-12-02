@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { PassThrough } from 'node:stream'
 import { finished } from 'node:stream/promises'
@@ -16,23 +17,41 @@ const fixture = await readFile(new URL('./fixtures/minimal.jar', import.meta.url
 let upstreamHeaders = {
   etag: '"jar-v1"',
   'content-length': String(fixture.length),
-  'x-8bg-integrity-verified': 'sha256-v1',
-  'x-8bg-verified-content-length': String(fixture.length),
+  'x-8bitgo-integrity-required': 'sha256-v1',
 }
 let upstreamRangeVerified = true
+let upstreamAlignedForwarding = true
 let lastUpstreamRequest
+const rangeRequests = []
 globalThis.fetch = async (url, init = {}) => {
+  const target = new URL(String(url))
+  if (target.pathname === '/integrity') {
+    const key = target.searchParams.get('key')
+    const block = createHash('sha256').update(fixture).digest('hex')
+    return Response.json({ v: 1, alg: 'sha256', key, etag: upstreamHeaders.etag, size: fixture.length,
+      blockBytes: 2 * 1024 * 1024, blocks: [block] })
+  }
   lastUpstreamRequest = { url: String(url), headers: init.headers || {} }
   if (init.headers?.range) {
+    rangeRequests.push({ ...lastUpstreamRequest })
     const match = /^bytes=(\d+)-(\d+)$/.exec(init.headers.range)
     assert.ok(match, 'test range request must be a single explicit byte range')
-    const start = Number(match[1])
-    const end = Math.min(Number(match[2]), fixture.length - 1)
+    const requestedStart = Number(match[1])
+    const requestedEnd = Math.min(Number(match[2]), fixture.length - 1)
+    const aligned = upstreamAlignedForwarding && init.headers['X-8BG-Integrity-Forward-Aligned'] === 'sha256-v1'
+    const start = aligned ? 0 : requestedStart
+    const end = aligned ? fixture.length - 1 : requestedEnd
     return new Response(fixture.subarray(start, end + 1), { status: 206, headers: {
       etag: upstreamHeaders.etag,
       'content-range': `bytes ${start}-${end}/${fixture.length}`,
       'content-length': String(end - start + 1),
       ...(upstreamRangeVerified ? { 'x-8bitgo-integrity-required': 'sha256-v1' } : {}),
+      ...(aligned && upstreamRangeVerified ? {
+        'x-8bg-integrity-block-start': '0',
+        'x-8bg-integrity-block-hashes': createHash('sha256').update(fixture).digest('hex'),
+        'x-8bg-integrity-requested-range': `${requestedStart}-${requestedEnd}`,
+        'x-8bg-integrity-forward-aligned': 'sha256-v1',
+      } : {}),
     } })
   }
   if (init.headers?.['if-none-match'] === upstreamHeaders.etag) {
@@ -119,24 +138,25 @@ try {
 
   const remote = await request('remote.jar')
   assert.equal(remote.statusCode, 200)
-  assert.equal(lastUpstreamRequest.headers['X-8BG-Verify-Full'], 'sha256-v1', '整份远端 JAR 必须要求 Worker 先验 SHA-256')
+  assert.equal(lastUpstreamRequest.headers['X-8BG-Verify-Full'], 'sha256-v1', '整份远端 JAR 必须要求 Worker 检查清单')
   assert.equal(lastUpstreamRequest.headers['X-8BG-Require-Integrity'], 'sha256-v1')
+  assert.equal(lastUpstreamRequest.headers['X-8BG-Integrity-Forward-Aligned'], undefined)
   assert.deepEqual(remote.body, fixture)
   const expectedProxyEtag = `"8bg-sha256-v1-${Buffer.from(upstreamHeaders.etag).toString('base64url')}"`
   assert.equal(remote.headers.get('etag'), expectedProxyEtag)
 
   upstreamHeaders = {
     etag: '"jar-no-content-length"',
-    'x-8bg-integrity-verified': 'sha256-v1',
+    'x-8bitgo-integrity-required': 'sha256-v1',
     'x-8bg-verified-content-length': String(fixture.length),
   }
   const verifiedWithoutTransportLength = await request('verified-without-content-length.jar')
-  assert.equal(verifiedWithoutTransportLength.statusCode, 200, '边缘层移除传输长度时使用 Worker 的可信清单长度')
+  assert.equal(verifiedWithoutTransportLength.statusCode, 200, '兼容旧 Worker 的可信长度头')
   assert.deepEqual(verifiedWithoutTransportLength.body, fixture)
 
   upstreamHeaders = {
     etag: '"jar-wrong-verified-length"',
-    'x-8bg-integrity-verified': 'sha256-v1',
+    'x-8bitgo-integrity-required': 'sha256-v1',
     'x-8bg-verified-content-length': String(fixture.length + 1),
   }
   const wrongVerifiedLength = await request('wrong-verified-length.jar')
@@ -145,8 +165,7 @@ try {
   upstreamHeaders = {
     etag: '"jar-v1"',
     'content-length': String(fixture.length),
-    'x-8bg-integrity-verified': 'sha256-v1',
-    'x-8bg-verified-content-length': String(fixture.length),
+    'x-8bitgo-integrity-required': 'sha256-v1',
   }
 
   const legacyCache = await request('remote.jar', { ifNoneMatch: upstreamHeaders.etag })
@@ -162,7 +181,18 @@ try {
   const remoteRange = await request('remote.jar', { range: 'bytes=1-4' })
   assert.equal(remoteRange.statusCode, 206)
   assert.equal(lastUpstreamRequest.headers['X-8BG-Require-Integrity'], 'sha256-v1', 'JAR Range 也必须强制要求当前版本清单')
+  assert.equal(lastUpstreamRequest.headers['X-8BG-Integrity-Forward-Aligned'], 'sha256-v1')
   assert.deepEqual(remoteRange.body, fixture.subarray(1, 5))
+
+  upstreamAlignedForwarding = false
+  rangeRequests.length = 0
+  const oldWorkerRange = await request('remote.jar', { range: 'bytes=1-4' })
+  assert.equal(oldWorkerRange.statusCode, 206, '新 Node 服务端可在 Worker 滚动升级期兼容旧版精确 Range')
+  assert.deepEqual(oldWorkerRange.body, fixture.subarray(1, 5))
+  assert.equal(rangeRequests.length, 2, '旧 Worker 先回精确范围，服务端再取同 ETag 的完整对齐块')
+  assert.equal(rangeRequests[1].headers.range, `bytes=0-${fixture.length - 1}`)
+  assert.equal(rangeRequests[1].headers['if-match'], upstreamHeaders.etag)
+  upstreamAlignedForwarding = true
 
   upstreamRangeVerified = false
   const unverifiedRange = await request('remote.jar', { range: 'bytes=1-4' })
@@ -171,8 +201,8 @@ try {
 
   upstreamHeaders = { etag: '"jar-v1"', 'content-length': String(fixture.length) }
   const unverified = await request('unverified.jar')
-  assert.equal(unverified.statusCode, 502, '缺少 Worker 全量校验结果时不得把 JAR 交给模拟器')
-  assert.match(unverified.body.toString(), /SHA-256/)
+  assert.equal(unverified.statusCode, 502, '缺少 Worker 完整性清单标记时不得把 JAR 交给模拟器')
+  assert.match(unverified.body.toString(), /完整性清单/)
 
   console.log('✅ J2ME 临时与远端 JAR：完整性校验、Range/HEAD、后缀范围与 416 响应通过')
 } finally {

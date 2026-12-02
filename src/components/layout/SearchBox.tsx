@@ -104,7 +104,7 @@ export function SearchBox({ className, full, onSubmitted }: Props) {
   const openGame = (item: SuggestItem) => {
     rememberSearch(value.trim())
     setOpen(false)
-    navigate(`/games/${encodeURIComponent(item.slug)}`)
+    navigate(`/games/${encodeURIComponent(item.slug)}`, { state: { platformId: item.platform } })
     onSubmitted?.()
   }
 

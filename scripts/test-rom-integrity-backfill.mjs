@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { createServer } from 'node:http'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
@@ -12,11 +13,11 @@ const manifests = new Set()
 const manifestReads = new Set()
 let active = 0
 let maximumActive = 0
-let retryableHashResponses = 0
+let retryableRangeResponses = 0
 let retryableHtml503Responses = 0
 let droppedNetworkRequests = 0
 let invalidPublishResponses = 0
-let largestHashBatch = 0
+let largestReadBlock = 0
 let missingLengthHeadResponses = 0
 let missingEtagHeadResponses = 0
 let retriedMissingEtagMetadata = 0
@@ -26,6 +27,16 @@ const retriedKeys = new Set()
 const invalidPublishKeys = new Set()
 const publishedSizes = new Map()
 const publishedEtags = new Map()
+const publishedBlocks = new Map()
+
+function objectSize(index) {
+  return index === 2 || (index === 4 && versionChanged) ? 1536 : 1024
+}
+function objectBytes(index) {
+  const size = objectSize(index)
+  const versionSalt = index === 4 && versionChanged ? 23 : 0
+  return Buffer.from(Array.from({ length: size }, (_, offset) => (offset * 17 + index * 31 + versionSalt) & 0xff))
+}
 
 assert.match(plainMigration, /await publishRomIntegrityManifest\(target\)/,
   'rclone 直写明文 ROM 后必须通过 Worker 发布 SHA-256 清单')
@@ -52,7 +63,7 @@ const server = createServer(async (request, response) => {
     if (url.pathname === '/list') {
       send(response, 200, { objects: objectKeys.map((key, index) => ({
         key,
-        size: index === 2 || (index === 4 && versionChanged) ? 1536 : 1024,
+        size: objectSize(index),
         bucket: 'ROMS',
       })), truncated: false })
       return
@@ -62,7 +73,7 @@ const server = createServer(async (request, response) => {
       manifestReads.add(key)
       const index = objectKeys.indexOf(key)
       const currentEtag = index === 4 && versionChanged ? '"fixture-new-4"' : `"fixture-${index}"`
-      const currentSize = index === 2 || (index === 4 && versionChanged) ? 1536 : 1024
+      const currentSize = objectSize(index)
       if (manifests.has(key)) {
         send(response, 200, { ok: true, etag: publishedEtags.get(key), size: publishedSizes.get(key) })
       } else {
@@ -90,7 +101,7 @@ const server = createServer(async (request, response) => {
       }
       if (index === 3) retriedMissingEtagMetadata++
       const currentEtag = index === 4 && versionChanged ? '"fixture-new-4"' : `"fixture-${index}"`
-      const currentSize = index === 4 && versionChanged ? '1536' : '1024'
+      const currentSize = String(objectSize(index))
       response.writeHead(200, { ETag: currentEtag, 'Content-Length': currentSize })
       response.end()
       return
@@ -99,11 +110,13 @@ const server = createServer(async (request, response) => {
       let text = ''
       for await (const chunk of request) text += chunk
       const body = JSON.parse(text)
-      if (body.action === 'hash-blocks') {
-        largestHashBatch = Math.max(largestHashBatch, body.batchBlocks)
+      if (body.action === 'read-block') {
+        const index = objectKeys.indexOf(body.key)
+        const etag = index === 4 && versionChanged ? '"fixture-new-4"' : `"fixture-${index}"`
+        const data = objectBytes(index)
         if (body.key === objectKeys[0] && !retriedKeys.has(body.key)) {
           retriedKeys.add(body.key)
-          retryableHashResponses++
+          retryableRangeResponses++
           send(response, 502, { error: 'transient fixture failure' })
           return
         }
@@ -113,32 +126,37 @@ const server = createServer(async (request, response) => {
           send(response, 412, { error: 'fixture version changed', code: 'integrity_object_changed' })
           return
         }
-        send(response, 200, {
-          ok: true,
-          key: body.key,
-          etag: body.etag,
-          size: body.size,
-          blockBytes: 2 * 1024 * 1024,
-          startIndex: body.startIndex,
-          nextIndex: body.startIndex + 1,
-          totalBlocks: 1,
-          blocks: ['a'.repeat(64)],
-        })
+        if (body.key === objectKeys[5] && retryableHtml503Responses < 3) {
+          retryableHtml503Responses++
+          response.writeHead(503, { 'Cache-Control': 'no-store', 'Content-Type': 'text/html' })
+          response.end('<html>temporary edge response</html>')
+          return
+        }
+        if (body.key === objectKeys[6] && droppedNetworkRequests < 4) {
+          droppedNetworkRequests++
+          response.destroy()
+          return
+        }
+        largestReadBlock = Math.max(largestReadBlock, data.byteLength)
+        const start = body.startIndex * 2 * 1024 * 1024
+        const end = Math.min(data.byteLength, start + 2 * 1024 * 1024)
+        if (body.etag !== etag || body.size !== data.byteLength || start >= end) {
+          send(response, 412, { error: 'fixture version changed', code: 'integrity_object_changed' })
+          return
+        }
+        const part = data.subarray(start, end)
+        response.writeHead(206, { 'Cache-Control': 'no-store', 'Content-Type': 'application/octet-stream',
+          'Content-Length': String(part.byteLength), 'Content-Range': `bytes ${start}-${end - 1}/${data.byteLength}`, ETag: etag })
+        response.end(part)
         return
       }
-      if (body.key === objectKeys[5] && retryableHtml503Responses < 3) {
-        retryableHtml503Responses++
-        response.writeHead(503, { 'Cache-Control': 'no-store', 'Content-Type': 'text/html' })
-        response.end('<html>temporary edge response</html>')
-        return
-      }
-      if (body.key === objectKeys[6] && droppedNetworkRequests < 4) {
-        droppedNetworkRequests++
-        response.destroy()
+      if (body.action === 'hash-blocks') {
+        send(response, 410, { error: 'SHA-256 work must stay outside the Worker' })
         return
       }
       publishedSizes.set(body.key, body.size)
       publishedEtags.set(body.key, body.etag)
+      publishedBlocks.set(body.key, body.manifest.blocks)
       manifests.add(body.key)
       if (body.key === objectKeys[1] && !invalidPublishKeys.has(body.key)) {
         invalidPublishKeys.add(body.key)
@@ -183,7 +201,7 @@ try {
   assert.equal(applied.code, 0, applied.output)
   assert.match(applied.output, /本次补齐 10/)
   assert.equal(manifests.size, objectKeys.length, '每个对象都应发布绑定清单')
-  assert.equal(retryableHashResponses, 1, '瞬态 HTTP 502 应重试一次后恢复')
+  assert.equal(retryableRangeResponses, 1, '瞬态 HTTP 502 应重试一次后恢复')
   assert.equal(retryableHtml503Responses, 3, 'HTML 503 应用有界退避重试后恢复')
   assert.equal(droppedNetworkRequests, 4, '短暂网络断开应有界退避重试后恢复')
   assert.equal(invalidPublishResponses, 1, 'HTTP 200 非 JSON 的歧义响应应安全重试已提交的幂等清单')
@@ -194,9 +212,16 @@ try {
   assert.equal(versionConflictResponses, 1, '夹具应模拟回填期间对象版本变化')
   assert.equal(publishedSizes.get(objectKeys[4]), 1536, '对象版本变化后应使用新长度重新计算全部摘要')
   assert.equal(publishedEtags.get(objectKeys[4]), '"fixture-new-4"', '旧版本摘要不能混入新版本清单')
-  assert.ok(largestHashBatch <= 4, '实际 R2 分块批次不能超过显式内存预算')
+  assert.ok(largestReadBlock <= 1536, 'Worker 每次只应转发单个有界 Range，不在 Worker 批量读取 ROM')
+  for (const key of objectKeys) {
+    const size = publishedSizes.get(key)
+    const bytes = Buffer.from(Array.from({ length: size }, (_, offset) =>
+      (offset * 17 + objectKeys.indexOf(key) * 31 + (key === objectKeys[4] ? 23 : 0)) & 0xff))
+    assert.deepEqual(publishedBlocks.get(key), [createHash('sha256').update(bytes).digest('hex')],
+      `${key} 的清单摘要必须由管理脚本按实际 Range 字节计算`)
+  }
   assert.ok(maximumActive > 1, '对象处理应能有界并发')
-  assert.ok(maximumActive <= 4, '并发不能超过显式上限')
+  assert.ok(maximumActive <= 16, '对象并发与单对象分块并发不能超过显式内存上限')
 
   manifests.delete(objectKeys[2])
   const singleKeyFallback = await run([`--key=${objectKeys[2]}`, '--apply'])
@@ -225,10 +250,12 @@ try {
   const partialGate = await run(['--prefix=roms/', '--require-complete', '--start-index=2'])
   assert.notEqual(partialGate.code, 0, '覆盖率门禁不能接受分段范围')
   assert.match(partialGate.output, /不能用 --key、--limit 或 --start-index/)
-  const unsafeMemory = await run(['--prefix=roms/', '--apply', '--concurrency=8', '--batch-blocks=8'])
-  assert.notEqual(unsafeMemory.code, 0, '过大的并发 Range 缓冲区预算必须拒绝')
-  assert.match(unsafeMemory.output, /安全内存预算/)
-  console.log('ROM integrity backfill: bounded apply, full read-only gate, and concurrency validation passed.')
+  for (const flags of [[], ['--apply']]) {
+    const unsafeMemory = await run(['--prefix=roms/', '--concurrency=8', '--batch-blocks=8', ...flags])
+    assert.notEqual(unsafeMemory.code, 0, '过大的并发 Range 缓冲区预算必须拒绝')
+    assert.match(unsafeMemory.output, /安全内存预算/)
+  }
+  console.log('ROM integrity backfill: bounded Range memory, full read-only gate, and concurrency validation passed.')
 } finally {
   server.close()
   await once(server, 'close')

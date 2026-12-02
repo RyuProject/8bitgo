@@ -76,6 +76,13 @@ function exactByteRange(value) {
   const length = end - offset + 1
   return Number.isSafeInteger(length) ? { offset, length } : null
 }
+function alignedByteRange(range, size, blockBytes) {
+  if (!range || !Number.isSafeInteger(blockBytes) || blockBytes <= 0) return range
+  const offset = Math.floor(range.offset / blockBytes) * blockBytes
+  const alignedEnd = Math.ceil((range.offset + range.length) / blockBytes) * blockBytes - 1
+  const end = Number.isSafeInteger(size) ? Math.min(size - 1, alignedEnd) : alignedEnd
+  return { offset, length: end - offset + 1 }
+}
 async function locatePinnedRange(env, key, etag, range, thumbFallback = true) {
   const buckets = readBuckets(env, key)
   const base = thumbFallback ? thumbBaseKey(key) : null
@@ -192,7 +199,11 @@ export async function serveObject(request, env, key, cors, policy, guessType, ex
     if (h.has('If-Match') && !matches(h.get('If-Match'), expectedHttpEtag, false)) {
       return new Response(null, { status: 412, headers: new Headers(cors) })
     }
-    const found = await locatePinnedRange(env, key, expectedVersion, pinnedRange, thumbFallback)
+    if (options.rangeBlockBytes && pinnedRange.length > 8 * 1024 * 1024) {
+      throw new HttpError(413, 'J2ME 校验分块请求超过 8 MiB 上限', 'integrity_range_too_large')
+    }
+    const readRange = alignedByteRange(pinnedRange, null, options.rangeBlockBytes)
+    const found = await locatePinnedRange(env, key, expectedVersion, readRange, thumbFallback)
     if (!found) return json({ error: 'not found' }, cors, 404)
     const { object, servedKey } = found
     const integrity = await checkIntegrity(object)
@@ -207,10 +218,10 @@ export async function serveObject(request, env, key, cors, policy, guessType, ex
       headers.set('Content-Range', `bytes */${object.size}`)
       return new Response(null, { status: 416, headers })
     }
-    const offset = Number(object.range?.offset ?? pinnedRange.offset)
+    const offset = Number(object.range?.offset ?? readRange.offset)
     // 请求末片时 R2 返回的 range 元数据可能仍是请求长度；响应范围必须以对象实际末尾为界，
     // 否则浏览器会把正确的短片判成 Content-Length 不符，断点续传永远重试最后一片。
-    const length = Math.min(Number(object.range?.length ?? pinnedRange.length), object.size - offset)
+    const length = Math.min(Number(object.range?.length ?? readRange.length), object.size - offset)
     headers.set('Content-Range', `bytes ${offset}-${offset + length - 1}/${object.size}`)
     headers.set('Content-Length', String(length))
     return new Response(object.body, r2BodyResponseInit(headers, 206))
@@ -237,10 +248,16 @@ export async function serveObject(request, env, key, cors, policy, guessType, ex
       headers.set('Content-Length', String(metadata.size))
       return new Response(null, { headers })
     }
-    const range = ifRangeMatches(h.get('If-Range'), metadata) ? parseRange(h.get('Range'), metadata.size) : null
+    let range = ifRangeMatches(h.get('If-Range'), metadata) ? parseRange(h.get('Range'), metadata.size) : null
     if (range?.unsatisfiable) {
       headers.set('Content-Range', `bytes */${metadata.size}`)
       return new Response(null, { status: 416, headers })
+    }
+    if (range && options.rangeBlockBytes && range.length > 8 * 1024 * 1024) {
+      throw new HttpError(413, 'J2ME 校验分块请求超过 8 MiB 上限', 'integrity_range_too_large')
+    }
+    if (range && Number.isSafeInteger(options.rangeBlockBytes) && options.rangeBlockBytes > 0) {
+      range = alignedByteRange(range, metadata.size, options.rangeBlockBytes)
     }
     const object = await bucket.get(servedKey, {
       onlyIf: { etagMatches: metadata.etag }, ...(range ? { range } : {}),

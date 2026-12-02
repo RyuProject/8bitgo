@@ -41,8 +41,10 @@ import {
 import { focusFrame, frameGamepads } from '../frameFocus'
 import { installAudioTap, type AudioTap } from '../audioTap'
 import { getT, fmt } from '@/services/i18n'
+import { onCnSite } from '@/services/cnHost'
 import { alternateRomUrls, reachableRomAssetUrl } from '@/services/romHosts'
 import { classifyRomRoute } from '@/services/romHostConfig'
+import { romCacheStatusFromHeaders } from '@/services/romCacheStatus'
 import { getLang } from '@/services/lang'
 import type { Lang } from '@/config/languages'
 import { guardPreConnectDisconnect, installIoHook, withSignalTimeout } from '../netplaySocketHook'
@@ -1749,7 +1751,7 @@ function installNetTap(
   const isHttpRequest = (url: string) => {
     return isHttpEmulatorJsRequest(url, [win.document.baseURI, ctx.gameUrl])
   }
-  const reportRomNetworkStage = (url: string, stage: 'start' | 'first-byte' | 'complete', responseUrl = url) => {
+  const reportRomNetworkStage = (url: string, stage: 'start' | 'first-byte' | 'complete', responseUrl = url, cache?: ReturnType<typeof romCacheStatusFromHeaders>) => {
     if (!ctx.live() || emulatorJsDownloadPhase(url, ctx.gameUrl) !== 'rom' || !isHttpRequest(url)) return
     if (stage === 'start') {
       if (romNetworkStarted) return
@@ -1761,7 +1763,7 @@ function installNetTap(
       if (romNetworkCompleteReported) return
       romNetworkCompleteReported = true
     }
-    try { ctx.onRomNetworkStage?.(stage, stage === 'complete' ? classifyRomRoute(responseUrl) : undefined) }
+    try { ctx.onRomNetworkStage?.(stage, stage === 'complete' ? classifyRomRoute(responseUrl) : undefined, cache) }
     catch { /* 观测回调不能改变 ROM 下载结果 */ }
   }
   const integrityTasks = new Map<string, ReturnType<typeof fetchRomIntegrityManifest>>()
@@ -1822,7 +1824,7 @@ function installNetTap(
       const phase = phaseOf(url)
       const coreDataKey = emulatorJsCoreDataKey(url)
       if (coreDataKey && ctx.live()) {
-        try { ctx.onCoreLoadEvent?.('start', coreDataKey, emulatorJsCoreRoute(url, win.location.origin)) } catch { /* 观测回调不能中断核心下载 */ }
+        try { ctx.onCoreLoadEvent?.('start', coreDataKey, emulatorJsCoreRoute(url, win.location.origin, onCnSite())) } catch { /* 观测回调不能中断核心下载 */ }
       }
       if (phase === 'rom' && ctx.live()) ctx.onRomLoadStart?.()
       reportRomNetworkStage(url, 'start')
@@ -1852,7 +1854,6 @@ function installNetTap(
       }
       if (res.headers.get('X-8BitGo-Integrity-Required') === 'sha256-v1') {
         const integrityTask = startIntegrityTask(url)
-        if (!integrityTask) return res
         try {
           res = await verifyRomResponse(url, res, undefined, integrityTask)
         } catch (error) {
@@ -1901,7 +1902,7 @@ function installNetTap(
                 if (coreDataKey) {
                   try { ctx.onCoreLoadEvent?.('complete', coreDataKey) } catch { /* 观测回调不能中断核心下载 */ }
                 }
-                if (phase === 'rom') reportRomNetworkStage(url, 'complete', responseUrl)
+                if (phase === 'rom') reportRomNetworkStage(url, 'complete', responseUrl, romCacheStatusFromHeaders(res.headers))
                 emit({ phase, loaded, total: loaded, ratio: 1 }, true)
               }
             },
@@ -1950,7 +1951,9 @@ function installNetTap(
     this.addEventListener('load', () => {
       if (!ctx.live()) return
       ctx.onBeat()
-      if (seen > 0 && this.status >= 200 && this.status < 300) reportRomNetworkStage(url, 'complete', this.responseURL || url)
+      if (seen > 0 && this.status >= 200 && this.status < 300) {
+        reportRomNetworkStage(url, 'complete', this.responseURL || url, romCacheStatusFromHeaders({ get: (name) => this.getResponseHeader(name) }))
+      }
       // 4xx / 5xx 必须在这里截住 —— 交给 EmulatorJS 的话它会死锁，见上面的说明
       if (this.status >= 400) {
         if (critical(url)) ctx.onFailed(this.status, url, phase)

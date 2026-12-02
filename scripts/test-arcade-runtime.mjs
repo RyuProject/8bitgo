@@ -60,8 +60,8 @@ await check('EmulatorJS 在 ROM 请求发出前报告阶段开始', () => {
     'ROM 首字节要在完整性校验读取原始流时计时，不能等校验结束后才误报')
   assert.match(emulatorjsAdapter, /isHttpEmulatorJsRequest\(url, \[win\.document\.baseURI, ctx\.gameUrl\]\)/,
     'srcdoc 的 null origin 应回退到文档或 ROM 基址，同时保留本机 blob 排除')
-  assert.match(emulatorjsAdapter, /if \(phase === 'rom'\) reportRomNetworkStage\(url, 'complete', responseUrl\)/,
-    'EmulatorJS 必须等 ROM 响应流读完，并用最终响应来源标记匿名线路类别')
+  assert.match(emulatorjsAdapter, /if \(phase === 'rom'\) reportRomNetworkStage\(url, 'complete', responseUrl, romCacheStatusFromHeaders\(res\.headers\)\)/,
+    'EmulatorJS 必须等 ROM 响应流读完，并用最终响应头标记匿名线路与缓存类别')
 })
 
 await check('自动换核后的失败恢复会收到真实核心身份', () => {
@@ -75,6 +75,8 @@ await check('自动换核后的失败恢复会收到真实核心身份', () => {
 await check('核心遥测只报告 EdgeOne、同源或外部线路类别', () => {
   const origin = 'https://8bitgo.com'
   assert.equal(emulatorJsCoreRoute('/emulatorjs/cores/fbneo-wasm.data?v=abc', origin), 'same-origin')
+  assert.equal(emulatorJsCoreRoute('/emulatorjs/cores/fbneo-wasm.data?v=abc', origin, true), 'edge',
+    '大陆 DNS 直连 EdgeOne 时，本站同源核心也必须归到 EdgeOne')
   assert.equal(emulatorJsCoreRoute('https://cn.8bitgo.com/_cn/emulatorjs/cores/fbneo-wasm.data?v=abc', origin), 'edge')
   assert.equal(emulatorJsCoreRoute('https://cdn.example/cores/fbneo-wasm.data?v=abc', origin), 'remote')
   assert.equal(emulatorJsCoreRoute('http://[', origin), 'unknown')

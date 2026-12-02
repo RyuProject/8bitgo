@@ -37,3 +37,14 @@ UPSTREAM_CACHE_TTL = "86400"
 UPSTREAM_HEADER_TIMEOUT_MS = "15000"
 # 大文件只限制正文无新字节的空档；持续传输的慢速网络没有总时长上限。
 UPSTREAM_BODY_IDLE_TIMEOUT_MS = "60000"
+
+# 静态入口和游戏脚本改写也纳入请求日志，后续可按路径对照 CPU 与 exceededCpu。
+[observability]
+enabled = true
+head_sampling_rate = 1
+redact_query_string = true
+
+[observability.logs]
+enabled = true
+invocation_logs = true
+head_sampling_rate = 1

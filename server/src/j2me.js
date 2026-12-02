@@ -21,6 +21,7 @@
  */
 import { createReadStream } from 'node:fs'
 import { stat as statFile } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
 import { TemporaryJarStore } from './temporary-jar-store.js'
 import { readResponseBuffer } from './bounded-response.js'
 import { envNumber } from './resource-limits.js'
@@ -92,12 +93,117 @@ function parseJarRange(header, size) {
   return { start, end }
 }
 
-/** Worker 的完整 SHA-256 流式响应没有可靠的 HTTP 长度头，只认随校验结果返回的对象长度。 */
+/** 优先用 R2 源长度；兼容仍在滚动发布期的旧 Worker 校验头。 */
 function verifiedFullJarLength(response) {
-  const raw = response.headers.get('x-8bg-verified-content-length')
+  const raw = response.headers.get('x-8bg-manifest-content-length') ||
+    response.headers.get('x-8bg-verified-content-length') || response.headers.get('content-length')
   if (raw === null || !/^\d+$/.test(raw)) return null
   const length = Number(raw)
   return Number.isSafeInteger(length) && length > 0 && length <= PROXY_BYTES ? length : null
+}
+
+const JAR_INTEGRITY_BLOCK_BYTES = 2 * 1024 * 1024
+const jarIntegrityManifests = new Map()
+
+/**
+ * Worker 只转发 JAR 和检查清单存在；清单 JSON 与 ROM 字节的 SHA-256 都在 Node 服务端处理。
+ * ETag 是键的一部分，旁注不可变，所以同一版本只解析一次；更新对象会自然进入新缓存项。
+ */
+async function jarIntegrityManifest(key, etag, size, signal) {
+  const cacheKey = `${key}\n${etag}`
+  const cached = jarIntegrityManifests.get(cacheKey)
+  if (cached?.size === size && cached.etag === etag) {
+    jarIntegrityManifests.delete(cacheKey)
+    jarIntegrityManifests.set(cacheKey, cached)
+    return cached
+  }
+  const url = new URL('/integrity', ROM_BASE)
+  url.searchParams.set('key', key)
+  const response = await fetch(url, { headers: { accept: 'application/json' }, cache: 'no-store', signal })
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => {})
+    throw new Error(`读取 JAR SHA-256 清单失败（HTTP ${response.status}）`)
+  }
+  let record = null
+  try {
+    const body = await readResponseBuffer(response, 1024 * 1024, signal)
+    record = JSON.parse(body.toString('utf8'))
+  } catch {
+    throw new Error('JAR SHA-256 清单不是有效的有界 JSON')
+  }
+  const manifest = record?.manifest ?? record
+  const recordEtag = record?.etag ?? manifest?.etag
+  const recordSize = record?.size ?? manifest?.size
+  const count = Math.ceil(size / JAR_INTEGRITY_BLOCK_BYTES)
+  if (recordEtag !== etag || recordSize !== size || !manifest || manifest.v !== 1 ||
+      manifest.alg !== 'sha256' || manifest.key !== key || manifest.etag !== etag || manifest.size !== size ||
+      manifest.blockBytes !== JAR_INTEGRITY_BLOCK_BYTES || !Array.isArray(manifest.blocks) ||
+      manifest.blocks.length !== count || manifest.blocks.some(hash => typeof hash !== 'string' || !/^[a-f0-9]{64}$/.test(hash))) {
+    throw new Error('JAR SHA-256 清单与当前 R2 对象版本或长度不匹配')
+  }
+  const validated = { etag, size, blockBytes: JAR_INTEGRITY_BLOCK_BYTES, blocks: manifest.blocks }
+  jarIntegrityManifests.set(cacheKey, validated)
+  while (jarIntegrityManifests.size > 24) jarIntegrityManifests.delete(jarIntegrityManifests.keys().next().value)
+  return validated
+}
+
+function verifyJarBlockRange(bytes, manifest, firstBlock, hashes = manifest.blocks) {
+  if (!(bytes instanceof Uint8Array) || !Number.isSafeInteger(firstBlock) || firstBlock < 0 || !Array.isArray(hashes)) {
+    throw new Error('JAR SHA-256 分块响应无效')
+  }
+  let offset = 0
+  for (let index = 0; index < hashes.length; index++) {
+    const blockIndex = firstBlock + index
+    const expectedLength = Math.min(manifest.blockBytes, manifest.size - blockIndex * manifest.blockBytes)
+    const length = Math.min(expectedLength, bytes.byteLength - offset)
+    if (!Number.isSafeInteger(expectedLength) || expectedLength <= 0 || length !== expectedLength) {
+      throw new Error(`JAR SHA-256 第 ${blockIndex + 1} 块长度不符`)
+    }
+    const actual = createHash('sha256').update(bytes.subarray(offset, offset + length)).digest('hex')
+    if (actual !== hashes[index]) throw new Error(`JAR 第 ${blockIndex + 1} 块 SHA-256 不符`)
+    offset += length
+  }
+  if (offset !== bytes.byteLength) throw new Error('JAR SHA-256 分块正文包含未校验字节')
+}
+
+function verifyForwardedJarRange(response, bytes, requestedHeader, manifest) {
+  const range = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(response.headers.get('content-range') || '')
+  const requested = parseJarRange(requestedHeader, Number(range?.[3]))
+  const forwardMarker = response.headers.get('x-8bg-integrity-forward-aligned') === 'sha256-v1'
+  const forwardedRange = response.headers.get('x-8bg-integrity-requested-range') || ''
+  const forwardedRequested = forwardMarker && /^(?:\d+)-(?:\d+)$/.test(forwardedRange)
+    ? parseJarRange(`bytes=${forwardedRange}`, Number(range?.[3]))
+    : null
+  if (!range || !/^"[^"\r\n]+"$/.test(response.headers.get('etag') || '') ||
+      response.headers.get('x-8bitgo-integrity-required') !== 'sha256-v1' ||
+      response.headers.has('content-encoding') ||
+      response.headers.get('content-length') !== String(bytes.byteLength)) {
+    throw new Error('JAR Range 缺少完整性门禁或有效响应头')
+  }
+  const [alignedStart, alignedEnd, total] = range.slice(1).map(Number)
+  if (!requested || (forwardMarker && (!forwardedRequested || requested.start !== forwardedRequested.start ||
+      requested.end !== forwardedRequested.end)) ||
+      ![alignedStart, alignedEnd, total].every(Number.isSafeInteger)) {
+    throw new Error('JAR Range 对齐版本或请求范围无效')
+  }
+  if (!manifest || manifest.etag !== response.headers.get('etag') || manifest.size !== total ||
+      manifest.blockBytes !== JAR_INTEGRITY_BLOCK_BYTES || !Array.isArray(manifest.blocks)) {
+    throw new Error('JAR Range SHA-256 清单与响应版本或长度不匹配')
+  }
+  const expectedStart = Math.floor(requested.start / manifest.blockBytes) * manifest.blockBytes
+  const expectedEnd = Math.min(total - 1,
+    Math.ceil((requested.end + 1) / manifest.blockBytes) * manifest.blockBytes - 1)
+  const firstBlock = Math.floor(expectedStart / JAR_INTEGRITY_BLOCK_BYTES)
+  const expectedBlocks = Math.floor(expectedEnd / JAR_INTEGRITY_BLOCK_BYTES) - firstBlock + 1
+  const hashes = manifest.blocks.slice(firstBlock, firstBlock + expectedBlocks)
+  if (alignedStart !== expectedStart || alignedEnd !== expectedEnd || hashes.length !== expectedBlocks) {
+    throw new Error('JAR Range 分块清单与对齐范围不一致')
+  }
+  verifyJarBlockRange(bytes, manifest, firstBlock, hashes)
+  return {
+    bytes: bytes.subarray(requested.start - alignedStart, requested.end - alignedStart + 1),
+    contentRange: `bytes ${requested.start}-${requested.end}/${total}`,
+  }
 }
 
 const store = new TemporaryJarStore({ directory: TMP_DIR, maxBytes: MAX_TOTAL_MB * 1024 * 1024, ttlMs: TTL_MS })
@@ -438,25 +544,30 @@ function startPackedJarTask(keyName, cached) {
       error.status = upstream.status === 404 ? 404 : 502
       throw error
     }
-    if (upstream.headers.get('x-8bg-integrity-verified') !== 'sha256-v1') {
+    if (upstream.headers.get('x-8bitgo-integrity-required') !== 'sha256-v1') {
       await upstream.body?.cancel().catch(() => {})
-      throw new Error('上游 8BG JAR 缺少完整 SHA-256 校验标记')
+      throw new Error('上游 8BG JAR 缺少必校验完整性标记')
     }
-    // Worker 的校验流会被边缘层改成 chunked 并移除标准 Content-Length；它在同一份响应里
-    // 返回已绑定 R2 ETag 的原始对象长度，避免拿压缩长度或缺失头误判完整包。
     const verifiedLength = verifiedFullJarLength(upstream)
     if (verifiedLength === null) {
       await upstream.body?.cancel().catch(() => {})
-      throw new Error('上游 8BG JAR 缺少有效的完整长度校验结果')
+      throw new Error('上游 8BG JAR 缺少有效长度')
     }
+    const sourceEtag = upstream.headers.get('etag') || ''
+    const manifestTask = jarIntegrityManifest(`${ROM_PREFIX}/java/${keyName}`, sourceEtag, verifiedLength, signal)
+      .then(manifest => ({ manifest }), error => ({ error }))
     const packed = await readResponseBuffer(upstream, PROXY_BYTES, signal)
     if (packed.length !== verifiedLength) {
       throw new Error('上游 8BG JAR 下载长度不完整')
     }
+    const manifestResult = await manifestTask
+    if (manifestResult.error) throw manifestResult.error
+    const manifest = manifestResult.manifest
+    verifyJarBlockRange(packed, manifest, 0)
     const bytes = await decryptPackedJar(packed)
     const entry = {
       bytes,
-      etag: upstream.headers.get('etag') || '',
+      etag: sourceEtag,
       lastModified: upstream.headers.get('last-modified') || '',
       checkedAt: Date.now(),
     }
@@ -619,19 +730,20 @@ export async function j2meJarProxy(req, res) {
     /*
       J2ME 适配器会丢掉播放地址上的 `?romv=<etag>`（freej2me-web 只接受纯文件名），
       因此代理响应必须每次重验证，避免管理员替换 ROM 后玩家还拿到旧缓存。
-      JAR 请求绕过浏览器 ROM loader，代理要求 Worker 对整包逐块校验、对 Range 校验覆盖块，
-      然后才交给 CheerpJ；整包响应使用带校验代次的代理 ETag，旧版原始 ETag 只能触发完整重取。
+      JAR 请求绕过浏览器 ROM loader，代理要求 Worker 确认 ETag 绑定清单存在；Node 本机核对整包 SHA-256，
+      Range 则让 Worker 只转发覆盖块，再由 Node 校验并切回请求范围，然后才交给 CheerpJ。
+      整包响应使用带校验代次的代理 ETag，旧版原始 ETag 只能触发完整重取。
       HEAD 没有正文，不做字节校验。
     */
     const verifyJar = req.method !== 'HEAD' && name.toLowerCase().endsWith('.jar')
     const verifyFullJar = verifyJar && !req.headers.range
     const headers = {}
     if (req.headers.range) headers.range = req.headers.range
-    // JAR 由服务端代理给 CheerpJ，不经过浏览器 ROM loader；分段与整包都强制 Worker 要求当前版本清单。
-    // Worker 按 Range 覆盖块验证，完整 200 响应则逐块流式验证后才会交给本进程。
+    // JAR 由服务端代理给 CheerpJ，不经过浏览器 ROM loader；分段与整包都要求当前版本清单。
     if (verifyJar) {
       headers['X-8BG-Require-Integrity'] = 'sha256-v1'
       headers['X-8BG-Verify-Full'] = 'sha256-v1'
+      if (req.headers.range) headers['X-8BG-Integrity-Forward-Aligned'] = 'sha256-v1'
     }
     if (verifyFullJar) {
       const sourceEtags = sourceEtagsForVerifiedJar(req.headers['if-none-match'])
@@ -655,7 +767,7 @@ export async function j2meJarProxy(req, res) {
       }
       const verifiedEtag = verifyFullJar ? verifiedJarEtag(upstream.headers.get('etag')) : ''
       if (verifyFullJar && !clientHasVerifiedJarEtag(req.headers['if-none-match'], verifiedEtag)) {
-        // 旧版缓存可能携带了正确 ETag 却保存了损坏正文；不把 Worker 的 304 直接转给它。
+        // 旧版缓存可能携带了正确 ETag 却保存了损坏正文；不把 304 直接转给它。
         await upstream.body?.cancel().catch(() => {})
         const retryHeaders = { ...headers }
         delete retryHeaders['if-none-match']
@@ -701,25 +813,91 @@ export async function j2meJarProxy(req, res) {
       return res.status(502).send('上游未返回完整 JAR')
     }
     const verifiedFullJarResponse = verifyJar && upstream.status === 200
-    if (verifiedFullJarResponse && upstream.headers.get('x-8bg-integrity-verified') !== 'sha256-v1') {
+    if (verifiedFullJarResponse && upstream.headers.get('x-8bitgo-integrity-required') !== 'sha256-v1') {
       await upstream.body?.cancel().catch(() => {})
-      console.error(`[j2me] 上游 JAR 缺少完整 SHA-256 校验标记 ${name}`)
-      return res.status(502).send('上游 JAR 未通过 SHA-256 完整性校验')
+      console.error(`[j2me] 上游 JAR 缺少必校验清单标记 ${name}`)
+      return res.status(502).send('上游 JAR 缺少完整性清单')
     }
     if (verifyJar && upstream.status === 206 && upstream.headers.get('x-8bitgo-integrity-required') !== 'sha256-v1') {
       await upstream.body?.cancel().catch(() => {})
       console.error(`[j2me] 上游 JAR Range 缺少完整性校验标记 ${name}`)
       return res.status(502).send('上游 JAR Range 未通过 SHA-256 完整性校验')
     }
+    if (verifyJar && upstream.status === 206 &&
+        upstream.headers.get('x-8bg-integrity-forward-aligned') !== 'sha256-v1') {
+      // 滚动发布期间兼容旧 Worker：先取消它返回的局部范围，再请求完整对齐块，Node 仍按清单校验。
+      // 新 Worker 会直接返回对齐块，不进入这次兼容重取。
+      const originalRange = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(upstream.headers.get('content-range') || '')
+      const originalEtag = upstream.headers.get('etag') || ''
+      const total = originalRange ? Number(originalRange[3]) : 0
+      const requested = parseJarRange(req.headers.range, total)
+      if (!originalRange || !/^"[^"\r\n]+"$/.test(originalEtag) || !requested || total <= 0 || total > PROXY_BYTES) {
+        await upstream.body?.cancel().catch(() => {})
+        return res.status(502).send('旧 Worker 返回的 JAR Range 无法安全续接')
+      }
+      const alignedStart = Math.floor(requested.start / JAR_INTEGRITY_BLOCK_BYTES) * JAR_INTEGRITY_BLOCK_BYTES
+      const alignedEnd = Math.min(total - 1,
+        Math.ceil((requested.end + 1) / JAR_INTEGRITY_BLOCK_BYTES) * JAR_INTEGRITY_BLOCK_BYTES - 1)
+      const alignedLength = alignedEnd - alignedStart + 1
+      if (alignedLength <= 0 || alignedLength > 8 * 1024 * 1024) {
+        await upstream.body?.cancel().catch(() => {})
+        return res.status(502).send('JAR 对齐校验范围超出安全上限')
+      }
+      await upstream.body?.cancel().catch(() => {})
+      const alignedHeaders = { ...headers, range: `bytes=${alignedStart}-${alignedEnd}`, 'if-match': originalEtag }
+      upstream = await fetch(target, { headers: alignedHeaders, signal, method: 'GET' })
+      const expectedContentRange = `bytes ${alignedStart}-${alignedEnd}/${total}`
+      if (upstream.status !== 206 || upstream.headers.get('etag') !== originalEtag ||
+          upstream.headers.get('content-range') !== expectedContentRange ||
+          upstream.headers.get('content-length') !== String(alignedLength) ||
+          upstream.headers.get('x-8bitgo-integrity-required') !== 'sha256-v1' ||
+          upstream.headers.has('content-encoding')) {
+        await upstream.body?.cancel().catch(() => {})
+        return res.status(502).send('旧 Worker 未返回同版本的完整 JAR 校验块')
+      }
+    }
     const verifiedLength = verifiedFullJarResponse ? verifiedFullJarLength(upstream) : null
     if (verifiedFullJarResponse && verifiedLength === null) {
       await upstream.body?.cancel().catch(() => {})
-      return res.status(502).send('上游 JAR 缺少有效的完整长度校验结果')
+      return res.status(502).send('上游 JAR 缺少有效长度')
     }
-    const body = await readResponseBuffer(upstream, PROXY_BYTES, signal)
+    const sourceEtag = upstream.headers.get('etag') || ''
+    const rangeMatch = verifyJar && upstream.status === 206
+      ? /^bytes (\d+)-(\d+)\/(\d+)$/.exec(upstream.headers.get('content-range') || '')
+      : null
+    if (verifyJar && upstream.status === 206 && (!rangeMatch || !/^\d+$/.test(upstream.headers.get('content-length') || ''))) {
+      await upstream.body?.cancel().catch(() => {})
+      return res.status(502).send('上游 JAR Range 缺少有效范围或长度')
+    }
+    const rangeTotal = rangeMatch ? Number(rangeMatch[3]) : null
+    if (rangeMatch && (!Number.isSafeInteger(rangeTotal) || rangeTotal <= 0 || rangeTotal > PROXY_BYTES)) {
+      await upstream.body?.cancel().catch(() => {})
+      return res.status(502).send('上游 JAR Range 总长度超出安全上限')
+    }
+    const manifestTask = verifiedFullJarResponse
+      ? jarIntegrityManifest(`${ROM_PREFIX}/java/${name}`, sourceEtag, verifiedLength, signal)
+        .then(manifest => ({ manifest }), error => ({ error }))
+      : rangeTotal
+        ? jarIntegrityManifest(`${ROM_PREFIX}/java/${name}`, sourceEtag, rangeTotal, signal)
+        .then(manifest => ({ manifest }), error => ({ error }))
+      : null
+    let body = await readResponseBuffer(upstream, PROXY_BYTES, signal)
     if (verifiedFullJarResponse && body.length !== verifiedLength) {
-      // Worker 的完整校验响应由流式边缘代理返回，只接受与清单绑定且和实收字节相等的原始长度。
       return res.status(502).send('上游 JAR 下载长度不完整')
+    }
+    if (verifiedFullJarResponse) {
+      const manifestResult = await manifestTask
+      if (manifestResult.error) throw manifestResult.error
+      if (manifestResult.manifest.size !== body.length) throw new Error('JAR 清单长度与收到的正文不符')
+      verifyJarBlockRange(body, manifestResult.manifest, 0)
+    }
+    let outgoingContentRange = upstream.headers.get('content-range')
+    if (verifyJar && upstream.status === 206) {
+      const manifestResult = await manifestTask
+      if (manifestResult.error) throw manifestResult.error
+      const verifiedRange = verifyForwardedJarRange(upstream, body, req.headers.range, manifestResult.manifest)
+      body = verifiedRange.bytes
+      outgoingContentRange = verifiedRange.contentRange
     }
     // 普通完整响应在转给 FreeJ2ME 前先验一次；Range 响应只有局部字节，不能冒充完整 JAR 去验。
     if (upstream.status === 200 && name.toLowerCase().endsWith('.jar')) {
@@ -731,10 +909,11 @@ export async function j2meJarProxy(req, res) {
       }
     }
     res.status(upstream.status)
-    for (const h of ['content-type', 'content-range', 'accept-ranges', 'last-modified']) {
+    for (const h of ['content-type', 'accept-ranges', 'last-modified']) {
       const v = upstream.headers.get(h)
       if (v) res.setHeader(h, v)
     }
+    if (outgoingContentRange) res.setHeader('Content-Range', outgoingContentRange)
     const proxyEtag = verifiedFullJarResponse ? verifiedJarEtag(upstream.headers.get('etag')) : upstream.headers.get('etag')
     if (proxyEtag) res.setHeader('ETag', proxyEtag)
     // Node fetch 可能已经把 gzip/br 响应解压；沿用上游 Content-Length 会让浏览器只读到半截。

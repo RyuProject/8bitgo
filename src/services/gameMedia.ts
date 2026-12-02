@@ -127,6 +127,20 @@ function mediaVersion(value: string, updatedAt?: string): string {
   return (hash >>> 0).toString(36)
 }
 
+/**
+ * R2 封面原地替换同一个 key，无版本 URL 只能按 Worker 的 s-maxage=600 缓存；
+ * 变换结果继承这条头，于是边缘每 10 分钟就丢掉一批缩放图。一旦 Cloudflare 免费变换额度
+ * （每月 5000 个「源图 × 宽度」）用尽，丢掉的变体再也生成不出来，几乎所有封面退回原图。
+ * 拼上 `?v=<key + updatedAt 指纹>` 后 Worker 按版本化策略给 30 天边缘缓存（cachePolicy），
+ * 变换结果跟着长缓存；换封面要保存游戏，updated_at 随之变化，URL 自然换新。
+ * ⚠️ 只有游戏行真实编辑才能改 updated_at：游玩计数、按需翻译缓存的写入都显式保留它，
+ * 否则每次变化都会让全部宽度重新计一遍额度。没有 updatedAt 的轻量数据保持原地址。
+ */
+export function versionedCoverUrl(url: string, key: string, updatedAt?: string): string {
+  if (!url || !updatedAt || !key.startsWith('covers/') || !/^https:\/\//i.test(url)) return url
+  return `${url}?v=${mediaVersion(key, updatedAt)}`
+}
+
 export function gameMediaUrl(
   game: { slug: string; cover?: string; video?: string; updatedAt?: string },
   kind: GameMediaKind,
@@ -135,7 +149,7 @@ export function gameMediaUrl(
   if (!value) return ''
   if (!/^https?:\/\//i.test(value)) {
     if (kind === 'video') return cnPreviewVideoUrl(value, coverCdnHint(), romMirrorBase()) || mediaAssetUrl(value)
-    return mediaAssetUrl(value)
+    return versionedCoverUrl(mediaAssetUrl(value), value, game.updatedAt)
   }
   return `/api/games/${encodeURIComponent(game.slug)}/media/${kind}?v=${mediaVersion(value, game.updatedAt)}`
 }
@@ -157,7 +171,15 @@ const DEFAULT_COVER_SLOT_WIDTH = 240
 const MIN_LAYOUT_VIEWPORT_WIDTH = 320
 // 保留 320px 覆盖 256–288px 卡片；合并 384px 中间档，减少一档独立变换且不让常见横卡退到 480px。
 const COVER_WIDTH_SCALES = [1, 1.6, 2] as const
-const COVER_WIDTH_BUCKETS = [96, 160, 240, 320, 480] as const
+/*
+ * ⚠️ Cloudflare 区域里有一条 WAF 规则，只放行这里能生成的变换参数（宽度 × 质量 × format，
+ * 外加 coverCdn.ts 的 16px 测速），其余 /cdn-cgi/image/ 一律 403，防止外人刷宽度耗光免费额度。
+ * 改档位 / 质量 / 参数顺序必须同一次更新规则：`node scripts/cloudflare-image-transform-rule.mjs`
+ * 生成表达式（见 AGENTS.md §2.36「封面变换额度」）。漏了的话新档位全被拦，封面静默退回原图。
+ */
+export const COVER_WIDTH_BUCKETS = [96, 160, 240, 320, 480] as const
+export const COVER_TRANSFORM_QUALITIES = [45, 60, 75] as const
+export const COVER_TRANSFORM_FORMATS = ['auto', 'webp'] as const
 const MAX_COVER_WIDTH = COVER_WIDTH_BUCKETS[COVER_WIDTH_BUCKETS.length - 1]
 type CoverImageWidth = number
 type CoverImageQuality = 45 | 60 | 75

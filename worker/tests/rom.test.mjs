@@ -53,6 +53,7 @@ test('CORS exposes Content-Encoding so browsers do not compare compressed length
   const r = await worker.fetch(req('/sockdrives/game-v1/50.raw'), e)
   const exposed = r.headers.get('Access-Control-Expose-Headers') || ''
   assert.match(exposed, /(?:^|,\s*)Content-Encoding(?:,|$)/i)
+  assert.match(exposed, /(?:^|,\s*)EO-Cache-Status(?:,|$)/i)
 })
 test('public objects send Timing-Allow-Origin so diagnostics can see transfer sizes', async () => {
   const e = environment()

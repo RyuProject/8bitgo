@@ -377,6 +377,9 @@ export interface StartupStats {
   romNetworkSizes: Array<{
     sizeBucket: 'le8MiB' | '8to64MiB' | 'gt64MiB' | 'unknown'
     route: 'download' | 'mirror' | 'primary' | 'same-origin' | 'external' | 'mixed' | 'unknown'
+    cloudflareCache: 'hit' | 'miss' | 'other' | 'unknown' | 'mixed' | 'partial'
+    workerCache: 'hit' | 'miss' | 'other' | 'unknown' | 'mixed' | 'partial'
+    edgeOneCache: 'hit' | 'miss' | 'other' | 'unknown' | 'mixed' | 'partial'
     country: string
     networkSamples: number
     avgNetworkMs: number | null
@@ -390,6 +393,15 @@ export interface StartupStats {
     avgAfterFirstByteMs: number | null
     afterFirstByteP50Ms: number | null
     afterFirstByteP90Ms: number | null
+  }>
+  /** ROM 本机缓存从读取开始到验证和运行时准备完成，按粗略对象大小与国家聚合。 */
+  romCacheSizes: Array<{
+    sizeBucket: 'le8MiB' | '8to64MiB' | 'gt64MiB' | 'unknown'
+    country: string
+    samples: number
+    avgPrepareMs: number | null
+    prepareP50Ms: number | null
+    prepareP90Ms: number | null
   }>
   /** 按一次启动归并后的自动兜底路线表现。 */
   fallbackRoutes: Array<{

@@ -371,9 +371,11 @@ interface Props {
   gameSlug?: string
   /** 详情页生成的本次访问 id；本地 ROM 页不传，也就不会被算进线上游戏漏斗。 */
   startupVisitId?: string
-  /** 隔离播放器跨整页导航继承的那次点击；只供第一次 begin 消费，自动重试走 session 自己的值。 */
+  /** 轻量启动壳或隔离页跨导航继承的那次点击；只供第一次 begin 消费，自动重试走 session 自己的值。 */
   initialStartupAttemptId?: string
   initialStartupStartedAt?: number
+  /** 轻量壳已经创建真实点击时间；首次挂载时补记 start_click，后续阶段都从点击计时。 */
+  initialStartupClickPending?: boolean
   /** 该游戏支持的最大玩家数（决定房间容量）。> 1 时默认走联机 */
   maxPlayers?: number
   /**
@@ -684,6 +686,7 @@ export function EmulatorPlayer({
   startupVisitId,
   initialStartupAttemptId,
   initialStartupStartedAt,
+  initialStartupClickPending = false,
   maxPlayers = 2,
   fill = false,
   invite,
@@ -2188,13 +2191,14 @@ export function EmulatorPlayer({
       setNotice((current) => current === previousNdsPerformanceNotice ? null : current)
     }
     setP2pConnectionFailed(false)
-    if (!extra?.startupAttemptId && !inherited && runtime.id !== 'liveview' && startupVisitId) {
+    if (!extra?.startupAttemptId && (!inherited || initialStartupClickPending) && runtime.id !== 'liveview' && startupVisitId) {
       recordStartupEvent(gameSlugRef.current, {
         visitId: startupVisitId,
         attemptId: startupAttemptId,
         event: 'start_click',
         runtime: runtime.id,
         platform: targetPlatform,
+        // 轻量壳在真正点击时已保存 startedAt；模块到货后补记事件仍以真实点击为 0 点。
         elapsedMs: 0,
       })
     }
@@ -2698,7 +2702,7 @@ export function EmulatorPlayer({
         }
         if (next.phase === 'rom' && next.romCacheHit && !romCacheHitReported) {
           romCacheHitReported = true
-          reportStartup('rom_cache_hit')
+          reportStartup('rom_cache_hit', `rom-size:${startupRomSizeBucket(romLargestObservedObjectBytes)}`)
         }
         if (next.detail === 'rom-pack-unpack-start' && !romUnpackStarted) {
           romUnpackStarted = true
@@ -2736,10 +2740,13 @@ export function EmulatorPlayer({
         // accept() 会在真实进度跑满阶段时推进状态机；此处只负责记录开局漏斗事件。
       },
       onRomLoadStart: markRomLoadStarted,
-      onRomNetworkStage: (stage, route) => {
+      onRomNetworkStage: (stage, route, cache) => {
         if (stage === 'start') reportStartup('rom_network_start')
         else if (stage === 'first-byte') reportStartup('rom_network_first_byte')
-        else reportStartup('rom_network_complete', `rom-size:${startupRomSizeBucket(romLargestObservedObjectBytes)}|route:${route ?? 'unknown'}`)
+        else reportStartup(
+          'rom_network_complete',
+          `rom-size:${startupRomSizeBucket(romLargestObservedObjectBytes)}|route:${route ?? 'unknown'}|cf-cache:${cache?.cloudflare ?? 'unknown'}|edge-cache:${cache?.worker ?? 'unknown'}|eo-cache:${cache?.edgeOne ?? 'unknown'}`,
+        )
       },
       // EmulatorJS 的阶段文字变化 / 内部网络活动不会总带来新的字节进度；这些活动仍应刷新外层启动超时。
       onStartupActivity: () => {
@@ -5951,7 +5958,12 @@ export function EmulatorPlayer({
           data-testid="emulator-toolbar"
           data-overlay={overlayBar ? (barHidden ? 'hidden' : 'shown') : undefined}
           className={cx(
-            // 窄屏 gap-1：320pt 上七道间隙省下 14px，正好是「一行」和「两行」的差别
+            /*
+              详情页手机端的 SSR 占位只留一行 57px；若仍在文档流里的工具栏折到第二行，会把弹幕栏和正文整块往下推。
+              只在这一路、且工具栏还在文档流时改为横向滚动；游戏运行后工具栏浮在画面上，继续允许换行以免裁掉弹出菜单。
+            */
+            pagePresentation && !playMode && !overlayBar && 'max-sm:flex-nowrap max-sm:overflow-x-auto max-sm:scrollbar-none',
+            // 其他播放器窄屏 gap-1：320pt 上七道间隙省下 14px，正好是「一行」和「两行」的差别
             'z-20 flex shrink-0 flex-wrap items-center gap-1 px-2 text-xs sm:gap-2 sm:px-3',
             overlayBar
               ? cx(

@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react'
-import { useParams, useSearchParams } from 'react-router-dom'
+import { useLocation, useParams, useSearchParams } from 'react-router-dom'
 import { InternalLink } from '@/components/ui/InternalLink'
 import { recordRecent, toggleFavorite, useCurrentUser } from '@/services/auth'
 import { openAuthModal } from '@/services/authModal'
@@ -13,6 +13,7 @@ import { requestMatch } from '@/services/matchRequest'
 import { requestIpxHost } from '@/services/ipxRequest'
 import { usePageData, type GameData } from '@/services/pageData'
 import { platformMap, EXPERIMENTAL_PLATFORMS } from '@/data/platforms'
+import type { PlatformId } from '@/types'
 import { genreMap } from '@/data/genres'
 import { isPlatformEnabled } from '@/config/platforms'
 import { usePlatformBiosUrl, usePsxBiosUrl } from '@/services/platformBios'
@@ -23,7 +24,7 @@ import { useT, fmt } from '@/services/i18n'
 import { getLang } from '@/services/lang'
 import { dosExtrasName, gameDescription, gameSeoLanguagePlan, gameSeoTitle, gameTitle, genreLabel, needsTranslation, platformLabel } from '@/services/i18nData'
 import { DetailStagePlaceholder, EmulatorPlayer } from '@/emulator/PlayerChunk'
-import { stageHeightCap } from '@/emulator/screenAspect'
+import { mobileScreenAspect, stageHeightCap } from '@/emulator/screenAspect'
 import { IsolatedPlayCard } from '@/components/game/IsolatedPlayCard'
 import { GameCover } from '@/components/game/GameCover'
 import { GameAgeGuard } from '@/components/game/AgeGate'
@@ -65,6 +66,15 @@ import { builtinWebGameFor } from '../../shared/builtin-web-games.js'
 
 export function GameDetailPage() {
   const { slug = '' } = useParams<{ slug: string }>()
+  const location = useLocation()
+  const routeState = location.state && typeof location.state === 'object'
+    ? location.state as { platformId?: unknown; adult?: unknown; runtime?: unknown }
+    : null
+  // 列表链接提前把平台带进 history state，这样移动端详情占位直接使用真实画面比例。
+  const loadingPlatformId = typeof routeState?.platformId === 'string' &&
+    Object.prototype.hasOwnProperty.call(platformMap, routeState.platformId)
+    ? routeState.platformId as PlatformId
+    : undefined
   const [searchParams] = useSearchParams()
   // ?p2p= 是 P2P 邀请链接；?room= 是云端房间（付费通道）
   const invite = searchParams.get('p2p') ?? undefined
@@ -84,7 +94,7 @@ export function GameDetailPage() {
   const t = useT()
   // 详情页要的就是这一款游戏和它的相关推荐，由后端一次给全 ——
   // v1 是把整个游戏库拉进内存再 find(slug)，几千款时光是首屏就得下载整个目录
-  const state = usePageData<GameData>(`/games/${encodeURIComponent(slug)}`, undefined, 'game')
+  const state = usePageData<GameData>(`/games/${encodeURIComponent(slug)}`, undefined, 'game', { keepPreviousData: false })
   // data.game 为 null 表示后端确认没有这款游戏；undefined 是「还没拿到」，两者不能混为一谈
   const game = state.data?.game ?? undefined
   const related = state.data?.related ?? []
@@ -226,7 +236,7 @@ export function GameDetailPage() {
    * 这一款是不是「要整页跨源隔离才跑得起来」的游戏（登记表在 shared/isolated-embeds.js）。
    * 命中的话详情页不内嵌模拟器，改成显示一个跳 /play/<slug> 的入口。
    */
-  const isolatedEmbed = isolatedEmbedFor(game?.slug)
+  const isolatedEmbed = isolatedEmbedFor(game?.slug ?? slug)
   // 少数第三方 HTML5 游戏的账号登录只允许在顶层页面完成；它们从详情页直接开新标签，不挂 iframe。
   const externalLaunchUrl = game?.platform === 'html5'
     ? builtinWebGameFor(game.slug)?.externalLaunchUrl
@@ -246,6 +256,9 @@ export function GameDetailPage() {
     : game && isIsolatedRuntimePlatform(game.platform) ? game.platform : undefined
   const requiresIsolation = Boolean(isolatedEmbed) || requiresIsolatedRuntime
   const usesIsolatedLaunchCard = requiresIsolation && !isInlineIsolatedPlatform(game?.platform)
+  const loadingUsesFixedStage = routeState?.adult === true || Boolean(isolatedEmbed) ||
+    Boolean(loadingPlatformId && !isInlineIsolatedPlatform(loadingPlatformId) && isIsolatedRuntimePlatform(loadingPlatformId)) ||
+    (loadingPlatformId === 'arcade' && routeState?.runtime === 'play')
   /*
     AI 临时修补（后台「AI 修补」，shared/hotfix.js）：这款游戏在这个浏览器上有没有生效的退路。
     ready 之前把 ROM 当成「检查中」，开始按钮晚一点出现，也不让一局开到一半被换核心。
@@ -389,7 +402,7 @@ export function GameDetailPage() {
   // 数据是异步来的，游戏还没到手不代表它不存在，否则每次进详情页都会先闪一下 404
   if (!game) {
     if (state.status === 'error') return <LoadError message={state.error} onRetry={state.retry} />
-    if (state.status === 'loading') return <DetailSkeleton />
+    if (state.status === 'loading') return <DetailSkeleton platformId={loadingUsesFixedStage ? undefined : loadingPlatformId} />
     return <NotFoundPage message={t.game.notFoundMsg} />
   }
 
@@ -1097,7 +1110,8 @@ function plainText(source: string): string {
  * 取数期间的占位。
  * 布局和真实页面对齐（播放器 + 弹幕栏整行，下面左栏资料、右栏 341px 卡片），数据到位时不会整页跳一下。
  */
-function DetailSkeleton() {
+function DetailSkeleton({ platformId }: { platformId?: PlatformId }) {
+  const mobileAspect = platformId ? mobileScreenAspect(platformId) : 'aspect-video'
   return (
     <div className="container-x py-6 sm:py-8 lg:pt-[22px]" aria-busy="true">
       {/*
@@ -1108,7 +1122,7 @@ function DetailSkeleton() {
       <div className="grid grid-cols-1 gap-x-6 gap-y-5 xl:gap-y-[21px] xl:grid-cols-[minmax(0,1fr)_341px]">
         <div className="w-full xl:col-span-2">
           <div className="xl:-ml-2 xl:w-[calc(100%+8px)]">
-            <SkeletonBlock className="aspect-video rounded-t-2xl border border-line sm:aspect-[2/1] xl:aspect-[286/141] lg:max-h-[calc(100dvh-10rem)]" />
+            <SkeletonBlock className={cx(mobileAspect, 'rounded-t-2xl border border-line sm:aspect-[2/1] xl:aspect-[286/141] lg:max-h-[calc(100dvh-10rem)]')} />
             <div className="h-[57px] rounded-b-2xl border border-t-0 border-[#dce3e8] bg-[#fcfcfc]" />
           </div>
         </div>

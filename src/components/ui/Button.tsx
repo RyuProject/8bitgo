@@ -33,7 +33,7 @@ interface CommonProps {
 }
 
 type ButtonProps = CommonProps & ButtonHTMLAttributes<HTMLButtonElement> & { to?: undefined }
-type LinkProps = CommonProps & { to: string; target?: string; rel?: string; onClick?: () => void }
+type LinkProps = CommonProps & { to: string; target?: string; rel?: string; onClick?: () => void; state?: { platformId?: string; adult?: boolean; runtime?: string | null } }
 
 export function buttonClasses(variant: Variant = 'primary', size: Size = 'md', className?: string) {
   return cx(base, variants[variant], sizes[size], className)
@@ -59,9 +59,9 @@ export function chipClasses(active = false, className?: string) {
 
 export function Button(props: ButtonProps | LinkProps) {
   if (typeof props.to === 'string') {
-    const { variant, size, className, children, to, target, rel, onClick } = props
+    const { variant, size, className, children, to, target, rel, onClick, state } = props
     return (
-      <Link to={to} target={target} rel={rel} onClick={onClick} className={buttonClasses(variant, size, className)}>
+      <Link to={to} target={target} rel={rel} onClick={onClick} state={state} className={buttonClasses(variant, size, className)}>
         {children}
       </Link>
     )

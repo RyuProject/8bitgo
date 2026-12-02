@@ -97,13 +97,27 @@ export function sanitizeStartupDetail(value) {
 
 const ROM_SIZE_BUCKETS = new Set(['le8MiB', '8to64MiB', 'gt64MiB', 'unknown'])
 const ROM_ROUTE_CLASSES = new Set(['download', 'mirror', 'primary', 'same-origin', 'external', 'mixed', 'unknown'])
+const ROM_CACHE_STATUS_CLASSES = new Set(['hit', 'miss', 'other', 'unknown', 'mixed', 'partial'])
 
-/** ROM 完成事件只存固定大小档和匿名线路类别，拒绝把客户端 URL / 域名带入统计表。 */
+/** ROM 完成事件只存固定大小档、匿名线路和缓存状态，拒绝把 URL / 域名 / 原始响应头带入统计表。 */
 function sanitizeRomNetworkDetail(value) {
-  const match = /^rom-size:(le8MiB|8to64MiB|gt64MiB|unknown)(?:\|route:(download|mirror|primary|same-origin|external|mixed|unknown))?$/.exec(String(value ?? ''))
+  const match = /^rom-size:(le8MiB|8to64MiB|gt64MiB|unknown)(?:\|route:([^|]{1,32}))?(?:\|cf-cache:([^|]{1,16})\|edge-cache:([^|]{1,16})(?:\|eo-cache:([^|]{1,16}))?)?$/.exec(String(value ?? ''))
   if (!match || !ROM_SIZE_BUCKETS.has(match[1])) return null
-  if (!match[2]) return `rom-size:${match[1]}` // 兼容尚未带线路类别的旧客户端
-  return ROM_ROUTE_CLASSES.has(match[2]) ? `rom-size:${match[1]}|route:${match[2]}` : `rom-size:${match[1]}`
+  if (match[2] && !ROM_ROUTE_CLASSES.has(match[2])) return null
+  if ((match[3] || match[4] || match[5]) && (!ROM_CACHE_STATUS_CLASSES.has(match[3]) || !ROM_CACHE_STATUS_CLASSES.has(match[4]) || (match[5] && !ROM_CACHE_STATUS_CLASSES.has(match[5])))) return null
+  let detail = `rom-size:${match[1]}`
+  if (match[2]) detail += `|route:${match[2]}`
+  if (match[3] && match[4]) {
+    detail += `|cf-cache:${match[3]}|edge-cache:${match[4]}`
+    if (match[5]) detail += `|eo-cache:${match[5]}`
+  }
+  return detail
+}
+
+/** ROM 本机缓存事件只保留粗略大小档，便于区分大文件的本地读取与校验成本。 */
+function sanitizeRomCacheDetail(value) {
+  const match = /^rom-size:(le8MiB|8to64MiB|gt64MiB|unknown)$/.exec(String(value ?? ''))
+  return match && ROM_SIZE_BUCKETS.has(match[1]) ? `rom-size:${match[1]}` : null
 }
 
 /**
@@ -128,7 +142,11 @@ export function normalizeStartupEvent(body = {}) {
     runtime,
     platform,
     elapsedMs: finiteMs(body.elapsedMs),
-    detail: event === 'rom_network_complete' ? sanitizeRomNetworkDetail(body.detail) : sanitizeStartupDetail(body.detail),
+    detail: event === 'rom_network_complete'
+      ? sanitizeRomNetworkDetail(body.detail)
+      : event === 'rom_cache_hit'
+        ? sanitizeRomCacheDetail(body.detail)
+        : sanitizeStartupDetail(body.detail),
   }
 }
 
@@ -389,15 +407,36 @@ export function shapeCoreRoute(row = {}) {
   }
 }
 
+/** ROM 本机缓存只返回大小档、国家和按启动配对后的耗时，不包含游戏或缓存键。 */
+export function shapeRomCacheSize(row = {}) {
+  const sizeBucket = ['le8MiB', '8to64MiB', 'gt64MiB', 'unknown'].includes(String(row.size_bucket))
+    ? String(row.size_bucket)
+    : 'unknown'
+  const country = /^[A-Z]{2,3}$/.test(String(row.country ?? '')) ? String(row.country) : 'UNKNOWN'
+  const average = (key) => row[key] == null ? null : Math.round(Number(row[key]))
+  return {
+    sizeBucket,
+    country,
+    samples: numeric(row, 'samples'),
+    avgPrepareMs: average('avg_prepare_ms'),
+    prepareP50Ms: average('prepare_p50_ms'),
+    prepareP90Ms: average('prepare_p90_ms'),
+  }
+}
+
 /** ROM 网络样本只返回白名单大小档、匿名线路类别与聚合耗时。 */
 export function shapeRomNetworkSize(row = {}) {
   const sizeBucket = ['le8MiB', '8to64MiB', 'gt64MiB'].includes(String(row.size_bucket)) ? String(row.size_bucket) : 'unknown'
   const country = /^[A-Z]{2,3}$/.test(String(row.country ?? '')) ? String(row.country) : 'UNKNOWN'
   const route = ROM_ROUTE_CLASSES.has(String(row.route)) ? String(row.route) : 'unknown'
+  const cacheStatus = (value) => ROM_CACHE_STATUS_CLASSES.has(String(value)) ? String(value) : 'unknown'
   const average = (key) => row[key] == null ? null : Math.round(Number(row[key]))
   return {
     sizeBucket,
     route,
+    cloudflareCache: cacheStatus(row.cf_cache),
+    workerCache: cacheStatus(row.worker_cache),
+    edgeOneCache: cacheStatus(row.edgeone_cache),
     country,
     networkSamples: numeric(row, 'network_samples'),
     avgNetworkMs: average('avg_network_ms'),
@@ -868,7 +907,7 @@ const PHASE_TIMING_QUERY = `
   LEFT JOIN phase_quantile_summary q
       ON q.dimension = a.dimension AND q.id <=> a.id`
 
-/** 按 ROM 大小、匿名线路类别与地区拆分真实网络下载，帮助验证选路效果。 */
+/** 按 ROM 大小、匿名线路 / 缓存状态与地区拆分真实网络下载，帮助验证慢尾来源。 */
 const ROM_NETWORK_SIZE_QUERY = `
   WITH network_attempts AS (
     SELECT e.game_id, e.visit_id, e.attempt_id,
@@ -894,28 +933,46 @@ const ROM_NETWORK_SIZE_QUERY = `
            END AS size_bucket,
            CASE
              WHEN LOCATE('|route:', network_detail) = 0 THEN 'unknown'
-             WHEN SUBSTRING_INDEX(network_detail, '|route:', -1) IN ('download', 'mirror', 'primary', 'same-origin', 'external', 'mixed', 'unknown')
-               THEN SUBSTRING_INDEX(network_detail, '|route:', -1)
+             WHEN SUBSTRING_INDEX(SUBSTRING_INDEX(network_detail, '|route:', -1), '|', 1) IN ('download', 'mirror', 'primary', 'same-origin', 'external', 'mixed', 'unknown')
+               THEN SUBSTRING_INDEX(SUBSTRING_INDEX(network_detail, '|route:', -1), '|', 1)
              ELSE 'unknown'
            END AS route,
+           CASE
+             WHEN LOCATE('|cf-cache:', network_detail) = 0 THEN 'unknown'
+             WHEN SUBSTRING_INDEX(SUBSTRING_INDEX(network_detail, '|cf-cache:', -1), '|', 1) IN ('hit', 'miss', 'other', 'unknown', 'mixed', 'partial')
+               THEN SUBSTRING_INDEX(SUBSTRING_INDEX(network_detail, '|cf-cache:', -1), '|', 1)
+             ELSE 'unknown'
+           END AS cf_cache,
+           CASE
+             WHEN LOCATE('|edge-cache:', network_detail) = 0 THEN 'unknown'
+             WHEN SUBSTRING_INDEX(SUBSTRING_INDEX(network_detail, '|edge-cache:', -1), '|', 1) IN ('hit', 'miss', 'other', 'unknown', 'mixed', 'partial')
+               THEN SUBSTRING_INDEX(SUBSTRING_INDEX(network_detail, '|edge-cache:', -1), '|', 1)
+             ELSE 'unknown'
+           END AS worker_cache,
+           CASE
+             WHEN LOCATE('|eo-cache:', network_detail) = 0 THEN 'unknown'
+             WHEN SUBSTRING_INDEX(network_detail, '|eo-cache:', -1) IN ('hit', 'miss', 'other', 'unknown', 'mixed', 'partial')
+               THEN SUBSTRING_INDEX(network_detail, '|eo-cache:', -1)
+             ELSE 'unknown'
+           END AS edgeone_cache,
            start_ms, first_byte_ms, complete_ms,
            start_runtime, first_byte_runtime, complete_runtime
       FROM network_attempts
      WHERE SUBSTRING_INDEX(network_detail, '|', 1) IN ('rom-size:le8MiB', 'rom-size:8to64MiB', 'rom-size:gt64MiB', 'rom-size:unknown')
   ), network_samples AS (
-    SELECT country, size_bucket, route, 'total' AS stage,
+    SELECT country, size_bucket, route, cf_cache, worker_cache, edgeone_cache, 'total' AS stage,
            complete_ms - start_ms AS duration_ms
       FROM bucketed_attempts
      WHERE start_ms IS NOT NULL AND complete_ms >= start_ms
        AND start_runtime = complete_runtime
     UNION ALL
-    SELECT country, size_bucket, route, 'first_byte' AS stage,
+    SELECT country, size_bucket, route, cf_cache, worker_cache, edgeone_cache, 'first_byte' AS stage,
            first_byte_ms - start_ms AS duration_ms
       FROM bucketed_attempts
      WHERE start_ms IS NOT NULL AND first_byte_ms >= start_ms
        AND start_runtime = first_byte_runtime
     UNION ALL
-    SELECT country, size_bucket, route, 'after_first_byte' AS stage,
+    SELECT country, size_bucket, route, cf_cache, worker_cache, edgeone_cache, 'after_first_byte' AS stage,
            complete_ms - first_byte_ms AS duration_ms
       FROM bucketed_attempts
      WHERE start_ms IS NOT NULL AND first_byte_ms >= start_ms
@@ -923,12 +980,12 @@ const ROM_NETWORK_SIZE_QUERY = `
        AND start_runtime = first_byte_runtime
        AND first_byte_runtime = complete_runtime
   ), ranked_network_samples AS (
-    SELECT country, size_bucket, route, stage, duration_ms,
-           ROW_NUMBER() OVER (PARTITION BY country, size_bucket, route, stage ORDER BY duration_ms) AS sample_rank,
-           COUNT(*) OVER (PARTITION BY country, size_bucket, route, stage) AS sample_count
+    SELECT country, size_bucket, route, cf_cache, worker_cache, edgeone_cache, stage, duration_ms,
+           ROW_NUMBER() OVER (PARTITION BY country, size_bucket, route, cf_cache, worker_cache, edgeone_cache, stage ORDER BY duration_ms) AS sample_rank,
+           COUNT(*) OVER (PARTITION BY country, size_bucket, route, cf_cache, worker_cache, edgeone_cache, stage) AS sample_count
       FROM network_samples
   )
-  SELECT size_bucket, route, country,
+  SELECT size_bucket, route, cf_cache, worker_cache, edgeone_cache, country,
          AVG(CASE WHEN stage = 'total' THEN duration_ms END) AS avg_network_ms,
          SUM(stage = 'total') AS network_samples,
          MAX(CASE WHEN stage = 'total' AND sample_rank = CEIL(sample_count * 0.5) THEN duration_ms END) AS network_p50_ms,
@@ -942,10 +999,53 @@ const ROM_NETWORK_SIZE_QUERY = `
          MAX(CASE WHEN stage = 'after_first_byte' AND sample_rank = CEIL(sample_count * 0.5) THEN duration_ms END) AS after_first_byte_p50_ms,
          MAX(CASE WHEN stage = 'after_first_byte' AND sample_rank = CEIL(sample_count * 0.9) THEN duration_ms END) AS after_first_byte_p90_ms
     FROM ranked_network_samples
-   GROUP BY size_bucket, route, country
+   GROUP BY size_bucket, route, cf_cache, worker_cache, edgeone_cache, country
   HAVING SUM(stage = 'total') > 0
    ORDER BY network_samples DESC, size_bucket, country
    LIMIT 30`
+
+/** 本机缓存按 ROM 大小与国家聚合；耗时从 ROM 阶段开始到验证、准备完成并交给运行时。 */
+const ROM_CACHE_SIZE_QUERY = `
+  WITH cache_attempts AS (
+    SELECT e.game_id, e.visit_id, e.attempt_id,
+           MAX(e.country) AS country,
+           MAX(CASE WHEN e.event = 'rom_cache_hit' THEN e.detail END) AS cache_detail,
+           MIN(CASE WHEN e.event = 'rom_load_start' THEN e.elapsed_ms END) AS start_ms,
+           MIN(CASE WHEN e.event = 'rom_cache_hit' THEN e.elapsed_ms END) AS hit_ms,
+           MAX(CASE WHEN e.event = 'rom_load_start' THEN e.runtime END) AS start_runtime,
+           MAX(CASE WHEN e.event = 'rom_cache_hit' THEN e.runtime END) AS hit_runtime
+      FROM game_startup_events e
+     WHERE e.created_at >= ? AND e.attempt_id <> ''
+       AND e.event IN ('rom_load_start', 'rom_cache_hit')
+     GROUP BY e.game_id, e.visit_id, e.attempt_id
+  ), cache_samples AS (
+    SELECT country,
+           CASE cache_detail
+             WHEN 'rom-size:le8MiB' THEN 'le8MiB'
+             WHEN 'rom-size:8to64MiB' THEN '8to64MiB'
+             WHEN 'rom-size:gt64MiB' THEN 'gt64MiB'
+             WHEN 'rom-size:unknown' THEN 'unknown'
+           END AS size_bucket,
+           hit_ms - start_ms AS duration_ms
+      FROM cache_attempts
+     WHERE cache_detail IN ('rom-size:le8MiB', 'rom-size:8to64MiB', 'rom-size:gt64MiB', 'rom-size:unknown')
+       AND start_ms IS NOT NULL AND hit_ms >= start_ms
+       AND start_runtime = hit_runtime
+  ), ranked_cache_samples AS (
+    SELECT country, size_bucket, duration_ms,
+           ROW_NUMBER() OVER (PARTITION BY country, size_bucket ORDER BY duration_ms) AS sample_rank,
+           COUNT(*) OVER (PARTITION BY country, size_bucket) AS sample_count
+      FROM cache_samples
+  )
+  SELECT size_bucket, country,
+         COUNT(*) AS samples,
+         AVG(duration_ms) AS avg_prepare_ms,
+         MAX(CASE WHEN sample_rank = CEIL(sample_count * 0.5) THEN duration_ms END) AS prepare_p50_ms,
+         MAX(CASE WHEN sample_rank = CEIL(sample_count * 0.9) THEN duration_ms END) AS prepare_p90_ms
+    FROM ranked_cache_samples
+   GROUP BY size_bucket, country
+   ORDER BY samples DESC, size_bucket, country
+   LIMIT 20`
 
 async function grouped(cutoff, dimension) {
   const definitions = {
@@ -977,7 +1077,7 @@ export async function startupStats(rawDays = 7, rawQuery = '') {
   const days = Math.max(1, Math.min(90, Math.round(Number(rawDays) || 7)))
   const cutoff = cutoffFor(days)
   const search = text(rawQuery, 80)
-  const [summaryRows, byGame, byRuntime, byCountry, phaseRows, coreRouteRows, romNetworkSizeRows, fallbackRoutes, recentSlow, recentFailures] = await Promise.all([
+  const [summaryRows, byGame, byRuntime, byCountry, phaseRows, coreRouteRows, romNetworkSizeRows, romCacheSizeRows, fallbackRoutes, recentSlow, recentFailures] = await Promise.all([
     query(`SELECT ${AGGREGATES} FROM game_startup_events e WHERE e.created_at >= ?`, [cutoff]),
     grouped(cutoff, 'game'),
     grouped(cutoff, 'runtime'),
@@ -985,6 +1085,7 @@ export async function startupStats(rawDays = 7, rawQuery = '') {
     query(PHASE_TIMING_QUERY, [cutoff]),
     query(CORE_ROUTE_TIMING_QUERY, [cutoff]),
     query(ROM_NETWORK_SIZE_QUERY, [cutoff]),
+    query(ROM_CACHE_SIZE_QUERY, [cutoff]),
     query(FALLBACK_ROUTE_QUERY, [cutoff]),
     query(
       `SELECT g.slug, COALESCE(NULLIF(g.title_zh, ''), g.title) AS title,
@@ -1029,6 +1130,7 @@ export async function startupStats(rawDays = 7, rawQuery = '') {
     byCountry: withPhaseTiming(byCountry, 'country'),
     coreRoutes: coreRouteRows.map(shapeCoreRoute),
     romNetworkSizes: romNetworkSizeRows.map(shapeRomNetworkSize),
+    romCacheSizes: romCacheSizeRows.map(shapeRomCacheSize),
     fallbackRoutes: fallbackRoutes.map(shapeFallbackRoute),
     recentSlow,
     recentFailures: recentFailures.map((row) => ({

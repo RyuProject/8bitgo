@@ -306,8 +306,10 @@ async function verifyRomIntegrityManifest(config, key, etag, size, expected) {
   )
   if (!response.ok) throw new Error(`Worker 读取 CHD SHA-256 清单失败：HTTP ${response.status}`)
   const body = await response.json().catch(() => null)
-  const manifest = body?.manifest
-  if (body?.etag !== etag || body?.size !== size || manifest?.etag !== etag ||
+  const manifest = body?.manifest ?? body
+  const bodyEtag = body?.etag ?? manifest?.etag
+  const bodySize = body?.size ?? manifest?.size
+  if (bodyEtag !== etag || bodySize !== size || manifest?.etag !== etag ||
       manifest?.key !== key || manifest?.size !== size || manifest?.blockBytes !== ROM_INTEGRITY_BLOCK_BYTES ||
       manifest?.alg !== 'sha256' || manifest?.v !== 1 || !Array.isArray(manifest.blocks) ||
       manifest.blocks.length !== expected.blocks.length ||

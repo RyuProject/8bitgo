@@ -68,6 +68,7 @@ export function SearchRescue({ q, onPick }: { q: string; onPick?: (q: string) =>
               <Link
                 key={g.slug}
                 to={`/games/${encodeURIComponent(g.slug)}`}
+                state={{ platformId: g.platform }}
                 className="flex items-center gap-2 rounded-xl border border-line bg-surface p-2 transition hover:border-brand"
               >
                 {/* 封面存的是对象 key，得先拼成公开地址，直接用会裂图 */}

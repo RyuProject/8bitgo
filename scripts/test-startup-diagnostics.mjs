@@ -149,6 +149,23 @@ const read = (p) => readFileSync(new URL(`../${p}`, import.meta.url), 'utf8')
   assert.notEqual(diagnoseStartupFailure({
     event: 'failed', runtime: 'emulatorjs', platform: 'gba', detail: 'TypeError: Failed to fetch',
   }).code, 'bios_download', '普通网络故障没有 BIOS 请求证据时不得细分')
+  for (const detail of ['引擎报错：网络错误', '引擎報錯：網絡錯誤', 'Emulator error: Network Error', 'Error del emulador: Error de Red']) {
+    const networkFailure = diagnoseStartupFailure({ event: 'failed', runtime: 'emulatorjs', platform: 'arcade', detail })
+    assert.deepEqual(
+      { code: networkFailure.code, phase: networkFailure.phase, confidence: networkFailure.confidence, signal: networkFailure.signals[0] },
+      { code: 'network_failure', phase: 'network', confidence: 'medium', signal: 'error.network' },
+      `多语言网络错误应归到网络请求失败：${detail}`,
+    )
+  }
+  const oldLocalizedNetworkFailure = shapeSample({
+    id: '4610', event: 'failed', runtime: 'emulatorjs', platform: 'gba', payload: JSON.stringify({
+      v: 1, capture: { level: 'full' }, reason: 'Error del emulador: Error de Red',
+      diagnosis: { code: 'unknown', label: '原因未能自动识别', phase: 'unknown', confidence: 'low', signals: ['no_specific_signal'] },
+    }),
+  })
+  assert.equal(oldLocalizedNetworkFailure.diagnostics.diagnosis.code, 'network_failure',
+    '历史未知分类应按已记录的本地化网络错误升级为网络故障')
+  assert.notEqual(oldLocalizedNetworkFailure.signature, undefined, '重分类样本应保留稳定签名')
   const requiredRomManifestFailure = diagnoseStartupFailure({
     event: 'timeout', runtime: 'emulatorjs', platform: 'arcade',
     detail: '街机游戏文件下载失败：本站要求校验此 ROM / BIOS，但 SHA-256 清单不可用',
@@ -164,6 +181,31 @@ const read = (p) => readFileSync(new URL(`../${p}`, import.meta.url), 'utf8')
     event: 'failed', runtime: 'emulatorjs', platform: 'arcade',
     diagnostics: { logs: [{ t: 2_000, s: 'page', l: 'warn', m: '[ROM integrity] pgm.zip: 清单暂不可读（SHA-256 清单请求超时）' }] },
   }).code, 'rom_integrity', '可选清单预警本身不能被当作已阻断的必校验 ROM')
+  const emptyIntegrityResponse = diagnoseStartupFailure({
+    event: 'failed', runtime: 'emulatorjs', platform: 'arcade',
+    detail: 'Emulator error: Network Error (HTTP 422): ROM / BIOS 长度不符：应为 1950045，实际 0',
+    diagnostics: { logs: [{ s: 'page', l: 'error', m: '[ROM integrity] SHA-256 校验失败，已阻止加载：ROM / BIOS 长度不符：应为 1950045，实际 0' }] },
+  })
+  assert.deepEqual(
+    { code: emptyIntegrityResponse.code, label: emptyIntegrityResponse.label, phase: emptyIntegrityResponse.phase,
+      confidence: emptyIntegrityResponse.confidence, signal: emptyIntegrityResponse.signals[0] },
+    { code: 'rom_integrity', label: 'ROM / BIOS 响应为 0 字节，完整性校验已拦截', phase: 'rom_download',
+      confidence: 'high', signal: 'error.rom_integrity_empty' },
+    '完整性守卫读到空响应时应指向下载响应，不得误报 ROM 本身损坏',
+  )
+  const oldEmptyIntegritySample = shapeSample({
+    id: '4573', event: 'failed', runtime: 'emulatorjs', platform: 'arcade', signature: '1111111111111111',
+    signatureText: 'failed · emulatorjs · ROM 内容或映射格式异常', payload: JSON.stringify({
+      v: 1, capture: { level: 'full' },
+      reason: 'Emulator error: Network Error (HTTP 422): ROM / BIOS 长度不符：应为 1950045，实际 0',
+      logs: [{ s: 'page', l: 'error', m: '[ROM integrity] SHA-256 校验失败，已阻止加载：ROM / BIOS 长度不符：应为 1950045，实际 0' }],
+      diagnosis: { code: 'rom_invalid', label: 'ROM 内容或映射格式异常', phase: 'content', confidence: 'high', signals: ['error.rom_format'] },
+    }),
+  })
+  assert.equal(oldEmptyIntegritySample.diagnostics.diagnosis.signals[0], 'error.rom_integrity_empty',
+    '历史空响应样本应升级为完整性拦截分类')
+  assert.notEqual(oldEmptyIntegritySample.signature, '1111111111111111',
+    '历史空响应分类升级时必须同步更新错误归组签名')
   assert.notEqual(diagnoseStartupFailure({
     event: 'failed', runtime: 'emulatorjs', platform: 'gba', detail: 'GBA BIOS is required and must be 16 KiB',
   }).code, 'bios_config', '平台 BIOS 专属诊断不能误判其他 GBA 运行时')

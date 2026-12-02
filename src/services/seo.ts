@@ -22,7 +22,7 @@ import { useEffect } from 'react'
 import { useT, fmt } from './i18n'
 import { getLang } from './lang'
 import { DEFAULT_LANG, HREFLANG, LANGUAGES, FALLBACK_LANG, localizedPath, stripLang, type Lang } from '@/config/languages'
-import { romUrlForKey } from './roms'
+import { mediaAssetUrl } from './gameMedia'
 import { developerSchemaType, splitDevelopers } from '@/lib/developers'
 import { FEATURES } from '@/config/features'
 
@@ -358,14 +358,14 @@ export function useSeo(opts: SeoOptions) {
    * 社交卡片图。
    *
    * 传进来的 image 可能是三种东西：对象存储 key（封面就是这种，`covers/xxx.jpg`）、
-   * 站内路径（`/og-default.png`）、完整 URL。romUrlForKey 三种都认，而 absoluteUrl 不认
+   * 站内路径（`/og-default.png`）、完整 URL。mediaAssetUrl 三种都认，而 absoluteUrl 不认
    * 第一种 —— 直接拿站点域名去拼，结果是 https://本站/covers/xxx.jpg，一个 404。
-   * 封面真身在对象存储上（assets.…），页面里的封面走的是 romUrlForKey 所以看着正常，
-   * 只有 og:image 和结构化数据这两处是坏的：分享出去没图，富媒体摘要也拿不到图。
+   * 封面真身在对象存储上（assets.…），分享图走轻量媒体地址入口；若从 roms.ts 引入 romUrlForKey，
+   * 会把 ROM 下载、测速和恢复代码一并带进普通页面首屏。
    *
    * 拼不出地址（没配公开根地址）时退回默认图，别输出一个必然 404 的 URL。
    */
-  const imgPath = (image ? romUrlForKey(image) : '') || OG_DEFAULT_IMAGE
+  const imgPath = (image ? mediaAssetUrl(image) : '') || OG_DEFAULT_IMAGE
   const img = absoluteUrl(imgPath)
   /** 只有默认图的尺寸是确定的。封面各不相同，宁可不写也别写错 —— 见下面 metas 里的说明。 */
   const knownImageSize = imgPath === OG_DEFAULT_IMAGE
@@ -675,7 +675,7 @@ export function videoGameSchema(g: GameSchemaInput) {
   if (alternateName && alternateName !== g.name.trim()) schema.alternateName = alternateName
   if (g.description) schema.description = g.description
   // 同 og:image：封面存的是对象 key，得先拼成公开地址（拼不出来就不输出这个字段）
-  const imageUrl = g.image ? romUrlForKey(g.image) : ''
+  const imageUrl = g.image ? mediaAssetUrl(g.image) : ''
   if (imageUrl) schema.image = absoluteUrl(imageUrl)
   if (g.platform) schema.gamePlatform = g.platform
   if (g.inLanguage?.length) schema.inLanguage = [...new Set(g.inLanguage.map((language) => language.trim()).filter(Boolean))]

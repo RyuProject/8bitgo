@@ -363,7 +363,8 @@ function fakeDist({ helper = true, dynamicTarget = 'Page-P.js', missing = [], ex
   assert.match(analyzeLazyImports(fakeDist({ missing: ['shared-legacy-S.js'] })).problems.join(), /legacy 文件 shared-legacy-S\.js 不在磁盘上（index-legacy-L\.js 引用）/)
   assert.equal(good.legacyTargets, 1, '从 legacy 入口走到了懒加载目标')
   assert.ok(!good.problems.some((p) => /gone/.test(p)), '旧哈希文件引用的东西不报')
-  assert.match(analyzeLazyImports(fakeDist({ extraDeps: MAX_LAZY_FANOUT })).problems.join(), /超过预算 40/)
+  assert.deepEqual(analyzeLazyImports(fakeDist({ extraDeps: MAX_LAZY_FANOUT - 2 })).problems, [], '首屏移除 ROM 服务后允许 js-dos 当前 41 个懒加载 chunk')
+  assert.match(analyzeLazyImports(fakeDist({ extraDeps: MAX_LAZY_FANOUT })).problems.join(), new RegExp(`超过预算 ${MAX_LAZY_FANOUT}`))
   assert.match(analyzeLazyImports(fakeDist({ entryBytes: MAX_ENTRY_CLOSURE_BYTES + 1 })).problems.join(), /首屏静态依赖闭包.*超过预算/)
 }
 

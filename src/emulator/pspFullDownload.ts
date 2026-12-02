@@ -170,10 +170,10 @@ async function downloadPspDiscUnlocked(
       if (signal.aborted) throw signal.reason ?? error
     }
     if (cacheVersion !== null) {
-      // 若清单请求失败，不能把它误当成缓存损坏再降级下载；已标记必校验的对象应失败关闭。
+      // 旧版只记录文件大小，无法证明缓存曾通过 SHA-256 校验；清单不可用时必须回到 Worker，不能直接把旧字节交给核心。
       integrity = await integrityTask
-      const expectedCacheVersion = integrity ? `${size}\\n${integrity.etag}` : String(size)
-      if (cacheVersion === expectedCacheVersion) {
+      const expectedCacheVersion = integrity ? `${size}\\n${integrity.etag}` : null
+      if (expectedCacheVersion && cacheVersion === expectedCacheVersion) {
         try {
           const file = await disc.getFile()
           if (file.size === size) {

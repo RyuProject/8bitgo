@@ -270,8 +270,10 @@ async function hasRomIntegrityManifest(key, expectedSize) {
   const response = await fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(20_000) })
   if (!response.ok) return false
   const body = await response.json().catch(() => null)
-  const manifest = body?.manifest
-  return body?.size === expectedSize && typeof body?.etag === 'string' && body.etag.length > 0 &&
+  const manifest = body?.manifest ?? body
+  const etag = body?.etag ?? manifest?.etag
+  const size = body?.size ?? manifest?.size
+  return size === expectedSize && typeof etag === 'string' && etag.length > 0 &&
     manifest?.key === key && manifest?.etag === body.etag && manifest?.size === expectedSize &&
     manifest?.v === 1 && manifest?.alg === 'sha256' && manifest?.blockBytes === 2 * 1024 * 1024 &&
     Array.isArray(manifest.blocks) && manifest.blocks.length === Math.ceil(expectedSize / (2 * 1024 * 1024)) &&

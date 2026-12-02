@@ -212,11 +212,13 @@ export type PageState<T> =
  * @param params 额外查询条件，如 { platform: 'nes', page: 2 }
  * @param expect 期望的 route 标识；服务端注入的数据对不上时会重新拉，
  *               避免把上一页的数据错当本页用
+ * @param options 详情页切换游戏时关闭旧数据保留，避免取数完成前仍显示上一款游戏
  */
 export function usePageData<T extends PageData>(
   path: string,
   params?: Record<string, string | number | undefined>,
   expect?: T['route'],
+  options?: { keepPreviousData?: boolean },
 ): PageState<T> {
   // 服务端渲染：直接用 entry-server 灌进来的那份，不发请求
   if (typeof window === 'undefined') {
@@ -230,6 +232,7 @@ export function usePageData<T extends PageData>(
   // 水合那一遍它是 false，用的是服务端注入的那份；水合后 key 变了，下面的 effect 再取精简版。
   const noWasm = useNoWasmMode()
   const key = pageUrl(path, noWasm ? { ...params, nowasm: 1 } : params)
+  const keepPreviousData = options?.keepPreviousData !== false
   // 首帧：如果服务端注入的数据正是本页的，直接同步用掉，不闪 loading
   // 注意是 peek 不是 take：这一遍渲染可能被丢掉重来，见 bootstrapped 的注释
   const [state, setState] = useState<PageState<T>>(() => {
@@ -239,6 +242,8 @@ export function usePageData<T extends PageData>(
     if (cached && (!expect || cached.route === expect)) return { status: 'ready', data: cached }
     return { status: 'loading', data: null }
   })
+  // 记录当前 state 属于哪个 URL key；详情页不保留旧游戏时，渲染期就能切骨架，不等 effect。
+  const [stateKey, setStateKey] = useState(key)
   // 记住上一次真正取过的 key：路由或筛选条件变了才重新拉
   const loadedKey = useRef<string | null>(state.status === 'ready' ? key : null)
   // 提交后缓存这次首屏数据，再释放 bootstrap；渲染期间不消费全局数据，避免 hydration 重试时丢失。
@@ -256,16 +261,19 @@ export function usePageData<T extends PageData>(
     if (cached && (!expect || cached.route === expect)) {
       loadedKey.current = key
       setState({ status: 'ready', data: cached })
+      setStateKey(key)
       return
     }
     if (!apiEnabled()) {
       setState({ status: 'error', data: null, error: '未配置后端（VITE_API_URL）' })
+      setStateKey(key)
       return
     }
     let cancelled = false
     const controller = new AbortController()
     loadedKey.current = key
-    setState((prev) => ({ status: 'loading', data: prev.data }))
+    setState((prev) => ({ status: 'loading', data: keepPreviousData ? prev.data : null }))
+    setStateKey(key)
     // 顶部进度条：这一下就是站内跳转真正花时间的地方。
     // 注意 done 必须走 finally —— 只挂在 then 上的话，一次失败就会把计数永远留在 1，
     // 那根条会一直卡在 90% 不下来
@@ -301,7 +309,11 @@ export function usePageData<T extends PageData>(
       */
       if (loadedKey.current === key) loadedKey.current = null
     }
-  }, [key, attempt, retry])
+  }, [key, attempt, retry, keepPreviousData])
 
-  return state
+  if (stateKey === key || keepPreviousData) return state
+  const cachedForKey = peekPageDataCache<T>(key)
+  return cachedForKey && (!expect || cachedForKey.route === expect)
+    ? { status: 'ready', data: cachedForKey }
+    : { status: 'loading', data: null }
 }
