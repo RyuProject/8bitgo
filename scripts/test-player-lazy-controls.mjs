@@ -22,6 +22,7 @@ assert.match(playerChunk, /'relative flex w-full flex-col overflow-hidden bg-bla
 assert.match(playerChunk, /'relative w-full flex-none overflow-hidden bg-black sm:flex-1 sm:aspect-auto',[\s\S]*?mobileScreenAspect\(platformId\)/, '移动端占位画面必须沿用真实播放器的平台比例')
 assert.match(playerChunk, /h-\[57px\].*sm:h-\[49px\]/, '占位必须按触屏 / 桌面工具栏的真实高度预留版位，避免挂载时推移详情内容')
 assert.match(source, /pagePresentation && 'h-48 sm:h-auto sm:min-h-48'/, '手机启动控件固定外框高度，避免内容增加时因 auto margin 重新居中造成 CLS')
+assert.match(source, /pagePresentation && !playMode && !overlayBar && 'max-sm:flex-nowrap max-sm:overflow-x-auto max-sm:scrollbar-none'/, '详情页手机流内工具栏必须保持一行并可横向滚动，与 57px 占位高度一致；浮在画面上时保留下拉菜单空间')
 
 assert.doesNotMatch(playerChunk, /if \(props\.romUnavailable \|\| props\.romUnreachable\) return false/, '在线 ROM 不可用时仍应保留轻量壳，避免首屏提前下载播放器')
 assert.match(playerChunk, /props\.romUrl \? onStart : onOpenPlayer/, '没有在线 ROM 时，主按钮应在用户主动点击后再打开完整播放器')

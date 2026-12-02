@@ -5958,7 +5958,12 @@ export function EmulatorPlayer({
           data-testid="emulator-toolbar"
           data-overlay={overlayBar ? (barHidden ? 'hidden' : 'shown') : undefined}
           className={cx(
-            // 窄屏 gap-1：320pt 上七道间隙省下 14px，正好是「一行」和「两行」的差别
+            /*
+              详情页手机端的 SSR 占位只留一行 57px；若仍在文档流里的工具栏折到第二行，会把弹幕栏和正文整块往下推。
+              只在这一路、且工具栏还在文档流时改为横向滚动；游戏运行后工具栏浮在画面上，继续允许换行以免裁掉弹出菜单。
+            */
+            pagePresentation && !playMode && !overlayBar && 'max-sm:flex-nowrap max-sm:overflow-x-auto max-sm:scrollbar-none',
+            // 其他播放器窄屏 gap-1：320pt 上七道间隙省下 14px，正好是「一行」和「两行」的差别
             'z-20 flex shrink-0 flex-wrap items-center gap-1 px-2 text-xs sm:gap-2 sm:px-3',
             overlayBar
               ? cx(
