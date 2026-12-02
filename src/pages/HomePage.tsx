@@ -1,3 +1,4 @@
+import { Fragment } from 'react'
 import { HomeHeading, HomeIntro } from '@/components/home/HomeIntro'
 import { HomeBanner } from '@/components/home/HomeBanner'
 import { NoticeBar } from '@/components/home/NoticeBar'
@@ -62,7 +63,7 @@ export function HomePage() {
         还没取到数据时各区块拿到的是空列表：标题和轨道照常渲染，只是里面没有卡片。
         这样从 loading 到 ready 页面不会整段长出来把下面的内容顶走。
       */}
-      <div className="space-y-10 pt-10">
+      <div className="space-y-10 pt-10" aria-busy={loading}>
         {loading ? (
           <HomeDataSkeleton />
         ) : (
@@ -91,37 +92,40 @@ export function HomePage() {
  */
 function HomeDataSkeleton() {
   return (
-    <div className="contents" aria-busy="true">
+    <Fragment>
       {(['game', 'platform', 'wide'] as const).map((kind) => (
-        <section key={kind} className="container-x" aria-hidden>
-          <div className="mb-3 flex items-end justify-between gap-4">
-            <div className="min-w-0 flex-1">
-              <SkeletonBlock className="h-5 w-36" />
-              <SkeletonBlock className="mt-2 h-3 w-56 max-w-[65vw]" />
-            </div>
-            <SkeletonBlock className="h-3 w-14" />
-          </div>
-          <div className="-mx-4 flex gap-4 overflow-hidden px-4 pb-2 sm:-mx-6 sm:px-6 lg:-mx-8 lg:px-8">
-            {Array.from({ length: 6 }, (_, i) => (
-              <div
-                key={i}
-                className={kind === 'wide' ? 'w-64 shrink-0 sm:w-72' : kind === 'platform' ? 'w-52 shrink-0 sm:w-56' : 'w-56 shrink-0 sm:w-60'}
-              >
-                {kind === 'platform' ? (
-                  <div className="h-44 rounded-card border border-line bg-surface p-4">
-                    <SkeletonBlock className="h-12 w-12 rounded-xl" />
-                    <SkeletonBlock className="mt-5 h-4 w-2/3" />
-                    <SkeletonBlock className="mt-3 h-3 w-full" />
-                    <SkeletonBlock className="mt-2 h-3 w-3/5" />
-                  </div>
-                ) : (
-                  <GameCardSkeleton coverRatio={kind === 'wide' ? 'landscape' : 'square'} />
-                )}
+        <Fragment key={kind}>
+          {kind === 'wide' && <RomLanguageLinks loading className="container-x" />}
+          <section className="container-x" aria-hidden>
+            <div className="mb-3 flex items-end justify-between gap-4">
+              <div className="min-w-0 flex-1">
+                <SkeletonBlock className="h-5 w-36" />
+                <SkeletonBlock className="mt-2 h-3 w-56 max-w-[65vw]" />
               </div>
-            ))}
-          </div>
-        </section>
+              <SkeletonBlock className="h-3 w-14" />
+            </div>
+            <div className="-mx-4 flex gap-4 overflow-hidden px-4 pb-2 sm:-mx-6 sm:px-6 lg:-mx-8 lg:px-8">
+              {Array.from({ length: 6 }, (_, i) => (
+                <div
+                  key={i}
+                  className={kind === 'wide' ? 'w-64 shrink-0 sm:w-72' : kind === 'platform' ? 'w-52 shrink-0 sm:w-56' : 'w-56 shrink-0 sm:w-60'}
+                >
+                  {kind === 'platform' ? (
+                    <div className="h-44 rounded-card border border-line bg-surface p-4">
+                      <SkeletonBlock className="h-12 w-12 rounded-xl" />
+                      <SkeletonBlock className="mt-5 h-4 w-2/3" />
+                      <SkeletonBlock className="mt-3 h-3 w-full" />
+                      <SkeletonBlock className="mt-2 h-3 w-3/5" />
+                    </div>
+                  ) : (
+                    <GameCardSkeleton coverRatio={kind === 'wide' ? 'landscape' : 'square'} />
+                  )}
+                </div>
+              ))}
+            </div>
+          </section>
+        </Fragment>
       ))}
-    </div>
+    </Fragment>
   )
 }

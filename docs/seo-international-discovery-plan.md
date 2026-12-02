@@ -516,7 +516,7 @@ Google 不使用 `meta keywords` 作为排名捷径。关键词应体现在准�
 | 搜索与 AI 的实际收录 | 公开搜索快照只能作线索；没有 Search Console / Bing Webmaster 的 URL Inspection、查询与索引报告，也未确认 Search Console 的生成式 AI 纳入状态/报告或 Bing AI Performance 可用性 | 未验证 |
 | AI 搜索与训练偏好 | 仓库 robots 只有 `User-agent: *`，公开路径允许；没有 `__usage_ai-training` 偏好 token，也没有 `NoArchive` / `NoCache` 配置。生产响应头、meta 与站长对训练用途的偏好未确认 | 当前默认允许搜索和训练。Microsoft 自 2027-02-01 起在重新抓取时执行偏好；若生产仍用 `NoArchive` / `NoCache` 且要保留相关限制，需在 2027-03-01 前完成过渡 |
 | 爬虫访问权限 | 最新普通浏览器 UA 巡检访问 robots 与 26 个 sitemap 均成功；普通浏览器、Googlebot、Bingbot、OAI-SearchBot、Python UA 的只读对比均返回 200；工作区 15 分钟巡检检查同一组公开入口 | 当前测试出口与 UA 组合均可读；真实搜索爬虫身份是否放行仍需日志，定时巡检部署状态另行核实 |
-| 页面体验 | 2026-12-03 PSI 来源级移动读数：LCP 3.6 秒、INP 250 毫秒、CLS 0.66、FCP 2.2 秒；首页/详情实验室 CLS 0 | 本地提交已修复详情骨架高度错位；当前补齐云存档详情导航的布局元数据，并记录新 PSI 诊断；尚未部署复测，来源级 CLS 的全部成因仍未定位 |
+| 页面体验 | 2026-12-03 PSI 来源级移动读数：LCP 3.6 秒、INP 250 毫秒、CLS 0.66、FCP 2.2 秒；首页/详情实验室 CLS 0，游戏库实验室 CLS 0.027 | 本地提交已修复详情骨架高度错位、云存档详情导航元数据，并补齐游戏库/首页 ROM 语言入口的加载占位；尚未部署复测，来源级 CLS 的全部成因仍未定位 |
 
 ## 下一步执行顺序
 
@@ -537,6 +537,12 @@ Google 不使用 `meta keywords` 作为排名捷径。关键词应体现在准�
 
 - [简体中文游戏库报告](https://pagespeed.web.dev/analysis/https-8bitgo-com-zh-Hans-games/7ykqhh1g2av70hpqy6kxa1?form_factor=mobile)：来源级 CrUX 仍为 LCP 3.6 秒、INP 250 毫秒、CLS 0.66、FCP 2.2 秒、TTFB 0.8 秒；单次 Lighthouse 性能 89、FCP 1.1 秒、LCP 3.2 秒、TBT 220 毫秒、CLS 0.027。LCP 分项 10/60/50/570 毫秒，元素仍是高优先级首屏封面；实验室 CLS 全部 0.027 来自「简体中文 297」ROM 语言链接。4 项长任务合计 443 毫秒，最大项是 `/games` 入口脚本 161 毫秒，另有入口任务 89/87 毫秒和 React vendor 106 毫秒。此报告的第三方清单仍传输 ZeoSeven 字体约 1,280 KiB，其中 63.9 KiB CSS 全部未使用；这份线上结果早于本地移除字体的改动。
 - [English games 对照报告](https://pagespeed.web.dev/analysis/https-8bitgo-com-en-games/y5hkx6ymkwx0ctnhbu3y7f?form_factor=mobile)：CrUX 同样退回来源级；单次 Lighthouse 性能 96、FCP 1.1 秒、LCP 2.7 秒、TBT 0、CLS 0。LCP 分项 10/60/40/160 毫秒，没有中文字体请求。这与中文报告的差异提示字体传输及中文路由工作值得复测，但两次 Lighthouse 是各一次、测量间隔十分钟，不能据此断言字体造成全部 410 毫秒 LCP 差值或 220 毫秒 TBT。需要部署无字体版本后用同一设备、同一路由重复测量，再比较现场 CLS。
+
+### 2026-12-03 07:15 移动端 PSI 游戏库复测
+
+- [简体中文游戏库报告](https://pagespeed.web.dev/analysis/https-8bitgo-com-zh-Hans-games/0ohbmu4yrecghfixpx0fd1?form_factor=mobile)：CrUX 仍退回来源级，显示 LCP 3.6 秒、INP 250 毫秒、CLS 0.66、FCP 2.2 秒、TTFB 0.8 秒；单次 Lighthouse 性能 93、FCP 1.1 秒、LCP 3.2 秒、TBT 110 毫秒、CLS 0.027。LCP 元素是首张 320px、quality 45 的游戏封面，分项为 TTFB 10、资源延迟 70、下载 50、绘制延迟 240 毫秒；数据提示首图下载很快，绘制延迟仍可观察，但分项总和与报告总 LCP 不一致，不据此归因。
+- 实验室 CLS 的 0.027 全部落在 ROM 语言链接「简体中文 297」上，选择器为 `main.site-main > div.container-x > nav.flex > a.inline-flex`。游戏库、平台总览、类型总览现在在 facets 请求期间用等高骨架占住该导航；首页骨架也补了该行，并改为 Fragment 直接子项，以便 `space-y-10` 间距与真实区块一致。此改动尚未部署，不能称作已改善。
+- 报告还列出 4 项长任务：React vendor 105 毫秒、`/games` 入口 96/68/66 毫秒（合计 335 毫秒）；未使用 JS 46 KiB、未使用 CSS 64 KiB，渲染阻塞 CSS 19.2 KiB（估算 130 毫秒）。生产 HTML 仍包含 ZeoSeven 字体资源，而移除该远端字体的代码尚未上线；两项本地工作都需上线后再以同一路由复测。
 
 ## 参考标准
 

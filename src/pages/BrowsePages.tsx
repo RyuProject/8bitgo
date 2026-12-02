@@ -135,7 +135,11 @@ export function PlatformsPage() {
         title={t.browse.platformsTitle}
         desc={fmt(t.browse.platformsDesc, { n: enabled.length })}
       />
-      <RomLanguageLinks languages={facets?.romLanguages} className="mt-6" />
+      <RomLanguageLinks
+        languages={facets?.romLanguages}
+        loading={state.status === 'loading' && !facets}
+        className="mt-6"
+      />
       {state.status === 'error' ? (
         <LoadError message={state.error} onRetry={state.retry} />
       ) : !facets ? (
@@ -208,7 +212,11 @@ export function GenresPage() {
   return (
     <div className="container-x py-8 sm:py-10">
       <PageIntro eyebrow="GENRES" title={t.browse.genresTitle} desc={t.browse.genresDesc} />
-      <RomLanguageLinks languages={facets?.romLanguages} className="mt-6" />
+      <RomLanguageLinks
+        languages={facets?.romLanguages}
+        loading={state.status === 'loading' && !facets}
+        className="mt-6"
+      />
       {state.status === 'error' ? (
         <LoadError message={state.error} onRetry={state.retry} />
       ) : !facets ? (

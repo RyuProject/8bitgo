@@ -377,7 +377,11 @@ export function GamesPage() {
         </FilterRow>
       </div>
 
-      <RomLanguageLinks languages={facets?.romLanguages} className="mt-5" />
+      <RomLanguageLinks
+        languages={facets?.romLanguages}
+        loading={state.status === 'loading' && !facets}
+        className="mt-5"
+      />
 
       {/* 结果 */}
       {state.status === 'error' ? (
