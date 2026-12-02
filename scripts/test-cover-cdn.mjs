@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { coverCdnProbeUrl, reportCoverCdnFailure, selectedCoverCdn, startCoverCdnProbe, subscribeCoverCdn } from '../src/services/coverCdn.ts'
-import { ASSETS_ORIGIN_QUERY, coverCdnHint, stripCoverCdnQuery, stripQueryParam } from '../shared/cover-cdn-hint.js'
+import { ASSETS_ORIGIN_QUERY, coverCdnHint, retargetStaticToCnEdge, stripCoverCdnQuery, stripQueryParam } from '../shared/cover-cdn-hint.js'
 import { readFileSync } from 'node:fs'
 
 const main = 'https://image.8bitgo.com'
@@ -95,9 +95,12 @@ assert.ok(index.indexOf('stripCoverCdnQuery(req.url)') < index.indexOf('app.use(
 assert.ok(index.indexOf('stripQueryParam(req.url, ASSETS_ORIGIN_QUERY)') < index.indexOf('app.use(normalizeUrl)'), '__assets 必须在 normalizeUrl 之前剥掉')
 const ssr = readFileSync(new URL('../server/src/ssr.js', import.meta.url), 'utf8')
 assert.match(ssr, /coverCdnHint\(\{[\s\S]*?queryValue: req\.coverCdnQuery/)
-assert.match(ssr, /if \(coverHint === 'cn' && !cnSite && !req\.assetsFromOrigin\) page = retargetStaticToCnEdge\(/, '带 __assets=origin 的这次不改写到 EdgeOne')
-assert.match(ssr, /page = preloadSsrStylesheet\(page, canPreloadSsrCss\)/, 'SSR 在可确定留在当前主机时提前预载地区版 CSS')
-assert.match(ssr, /const canPreloadSsrCss = !notFound && \(cnSite \|\| coverHint === 'main' \|\| Boolean\(req\.assetsFromOrigin\)\)/, '不确定会否跨主机选路时不提前下载 CSS')
+assert.match(ssr, /if \(cnSite && req\.assetsFromOrigin\) page = retargetStaticToOrigin\(/, '大陆资源兜底保持从主站取资源')
+assert.match(ssr, /else if \(coverHint === 'cn' && !req\.assetsFromOrigin\) page = retargetStaticToCnEdge\(/, '主域和 CN 子域统一到同一条 EdgeOne 资源 URL')
+assert.match(ssr, /page = preloadSsrStylesheet\(page, canPreloadSsrCss\)/, 'SSR 仅对可复用的地区 URL 提前预载 CSS')
+assert.match(ssr, /const canPreloadSsrCss = !notFound && \(cnSite \|\| coverHint === 'cn' \|\| coverHint === 'main' \|\| Boolean\(req\.assetsFromOrigin\)\)/, '仅已知地区与固定资源兜底页提前预载 CSS')
+const cnHostStatic = retargetStaticToCnEdge('<head><link rel="stylesheet" crossorigin href="/assets/index.css"></head>', 'https://cn.8bitgo.com')
+assert.match(cnHostStatic, /href="https:\/\/cn\.8bitgo\.com\/_cn\/assets\/index\.css"/, 'CN 子域必须与主域大陆变体使用相同的可缓存资源 URL')
 assert.match(ssr, /page = promoteSsrStylesheet\(page\)/, 'SSR 在地区静态资源改写后提前发现阻塞样式')
 assert.match(ssr, /COVER_CDN_META/)
 // 边缘路由（public/edge-route-v6.js）在 <head> 里同步读 <html data-8bitgo-cdn>：meta 在 </head> 前，那时还没解析到
