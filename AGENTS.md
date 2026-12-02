@@ -4099,6 +4099,15 @@ EdgeOne 只能用境外（香港）节点。主站、ROM、Pages 子域都不受
   主域是 `image.8bitgo.com`，大陆加速域 `image-cn.8bitgo.com`（EdgeOne 回源主域）；`/cdn-cgi/image/` 缩放
   照样回源给 Cloudflare 做，但大陆域固定 `format=webp`：EdgeOne 缓存键不看 Accept，`format=auto` 会把
   第一个访客拿到的 AVIF 发给不认 AVIF 的浏览器。回归：`npm run test:cover-cdn`。
+- **封面变换额度（2026-12-03）**：免费版每月 5000 个唯一变换，按「源图 × 宽度」计（质量、format 不计），用尽后新变体报 `429 / Cf-Resized: err=9422`，
+  已缓存的变体照常返回，GameCover 失败时退回原图。2026-11 宽度方案当月改了三次（按槽宽算 → 六档 → 五档），每次全库重计一遍才耗光。两道防线：
+  - **WAF 规则**（8bitgo.com 区域 `http_request_firewall_custom`，描述以 `Image transforms` 开头，排在 baidu skip 规则**之前**）：`/cdn-cgi/image/` 只放行
+    `gameMedia.ts` 的宽度 × 质量 × format 与 `coverCdn.ts` 的 16px 测速，按路径前缀精确匹配，其余 403，外人刷宽度不再计额度。
+    改档位 / 质量 / 参数顺序要同一次更新规则：`node --experimental-strip-types --import ./scripts/helpers/ts-register.mjs scripts/cloudflare-image-transform-rule.mjs`
+    生成请求体（脚本头注释有 cf 命令）；`test:game-media` 核对站点生成的每个变换 URL 都在放行表里。
+  - **封面 `?v=` 版本**：R2 封面原地替换同一个 key，无版本 URL 只有 Worker 的 `s-maxage=600`，变换结果继承它，每 10 分钟丢一批；额度一用尽，几乎所有封面退回原图。
+    `gameMediaUrl` 给 `covers/` 拼 `?v=<key + updatedAt 指纹>`，Worker 按版本化策略给 30 天边缘缓存，变换跟着长缓存。版本取 `games.updated_at`：
+    游玩计数和按需翻译缓存的写入都显式 `updated_at = updated_at`，新增「非内容编辑」的 games 写路径也要这样，否则每次写入都让该游戏全部宽度重计额度。
 - **主站上的大陆访客整页送到 cn.8bitgo.com**（2026-11-20，`public/edge-route-v3.js` → 当前 `edge-route-v6.js`）：以前的 `edge-route-v2.js` 用两个 180ms 测速探针决定去留，
   从大陆直连实测探已连上的 8bitgo.com 要 1.0 秒、第一次连 cn.8bitgo.com（含握手）要 1.4～3.2 秒，两个探针永远超时、按规则留在原地 ——
   上线以来没把一个大陆访客送去 EdgeOne。同一时刻经 Cloudflare 美国节点：首页 HTML 2.4～4.2 秒（偶尔 60 秒无响应）、入口 JS 7.9 秒、

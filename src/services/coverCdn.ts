@@ -121,6 +121,9 @@ export function subscribeCoverCdn(listener: () => void): () => void {
   return () => subscribers.delete(listener)
 }
 
+/** 测速变换参数；Cloudflare WAF 规则按字面放行它（见 gameMedia.ts 的 COVER_WIDTH_BUCKETS 注释）。 */
+export const COVER_CDN_PROBE_OPTIONS = 'width=16,quality=30'
+
 /** 产生小体积测速 URL；正式封面源不变，只把变换宽度压到 16px。 */
 export function coverCdnProbeUrl(
   base: string,
@@ -131,7 +134,7 @@ export function coverCdnProbeUrl(
   const encodedKey = key.replace(/^\/+/, '').split('/').map(encodeURIComponent).join('/')
   if (!transformEnabled) return `${base}/${encodedKey}`
   const format = base === cnBase ? 'webp' : 'auto'
-  return `${base}/cdn-cgi/image/width=16,quality=30,format=${format},fit=scale-down/${encodedKey}`
+  return `${base}/cdn-cgi/image/${COVER_CDN_PROBE_OPTIONS},format=${format},fit=scale-down/${encodedKey}`
 }
 
 function probeImage(url: string): Promise<number> {
