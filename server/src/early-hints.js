@@ -19,10 +19,50 @@
 /** 模板里体积最大、又在首屏关键路径上的那个 vendor 块；其余小块交给 HTML 里的 modulepreload */
 const VENDOR_CHUNK = /\/assets\/react-vendor-[^/]+\.js$/
 const SSR_CRITICAL_CSS_MARKER = '<!-- 8bitgo-ssr-critical-css -->'
+const SSR_CRITICAL_CSS_PRELOAD_MARKER = '<!-- 8bitgo-ssr-critical-css-preload -->'
 
 function attr(tag, name) {
   const match = new RegExp(`\\s${name}\\s*=\\s*"([^"]*)"`, 'i').exec(tag)
   return match ? match[1] : ''
+}
+
+function rawAttr(tag, name) {
+  const match = new RegExp(`\\s${name}\\s*=\\s*(?:"[^"]*"|'[^']*'|[^\\s>]+)`, 'i').exec(tag)
+  return match ? match[0].trim() : ''
+}
+
+/**
+ * 在同步选路脚本之前预载 SSR 阻塞样式。
+ *
+ * 只有 SSR 已经能确定本次文档不会跨主机跳转时才启用：否则预载可能随旧页面被丢弃，
+ * 新主机又会从自己的路径取同一份 CSS。样式 URL 必须从完成地区改写后的 link 读取，
+ * 这样大陆 EdgeOne 路径和主站兜底路径都能与后面的 stylesheet 精确复用请求。
+ *
+ * @param {string} html 已完成静态资源地区改写的页面
+ * @param {boolean} enabled 这次 SSR 是否可确定页面会留在当前主机
+ */
+export function preloadSsrStylesheet(html, enabled = true) {
+  const source = String(html || '')
+  const markerAt = source.indexOf(SSR_CRITICAL_CSS_PRELOAD_MARKER)
+  if (markerAt < 0 || source.indexOf(SSR_CRITICAL_CSS_PRELOAD_MARKER, markerAt + SSR_CRITICAL_CSS_PRELOAD_MARKER.length) >= 0) return source
+  if (!enabled) return source.replace(SSR_CRITICAL_CSS_PRELOAD_MARKER, '')
+
+  const stylesheets = [...source.matchAll(/<link\b[^>]*>/gi)]
+    .filter((match) => attr(match[0], 'rel').trim().toLowerCase() === 'stylesheet')
+  if (!stylesheets.length) return source.replace(SSR_CRITICAL_CSS_PRELOAD_MARKER, '')
+
+  const preloads = stylesheets.map((match) => {
+    const tag = match[0]
+    const href = rawAttr(tag, 'href')
+    if (!href) return ''
+    const crossorigin = /\scrossorigin(?:\s|=|\/|>)/i.test(tag) ? ' crossorigin' : ''
+    const integrity = rawAttr(tag, 'integrity')
+    const referrerpolicy = rawAttr(tag, 'referrerpolicy')
+    const media = rawAttr(tag, 'media')
+    return `<link rel="preload" as="style" ${href}${crossorigin}${integrity ? ` ${integrity}` : ''}${referrerpolicy ? ` ${referrerpolicy}` : ''}${media ? ` ${media}` : ''}>`
+  }).filter(Boolean)
+
+  return source.replace(SSR_CRITICAL_CSS_PRELOAD_MARKER, preloads.join('\n'))
 }
 
 /**
