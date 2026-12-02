@@ -2736,10 +2736,13 @@ export function EmulatorPlayer({
         // accept() 会在真实进度跑满阶段时推进状态机；此处只负责记录开局漏斗事件。
       },
       onRomLoadStart: markRomLoadStarted,
-      onRomNetworkStage: (stage, route) => {
+      onRomNetworkStage: (stage, route, cache) => {
         if (stage === 'start') reportStartup('rom_network_start')
         else if (stage === 'first-byte') reportStartup('rom_network_first_byte')
-        else reportStartup('rom_network_complete', `rom-size:${startupRomSizeBucket(romLargestObservedObjectBytes)}|route:${route ?? 'unknown'}`)
+        else reportStartup(
+          'rom_network_complete',
+          `rom-size:${startupRomSizeBucket(romLargestObservedObjectBytes)}|route:${route ?? 'unknown'}|cf-cache:${cache?.cloudflare ?? 'unknown'}|edge-cache:${cache?.worker ?? 'unknown'}`,
+        )
       },
       // EmulatorJS 的阶段文字变化 / 内部网络活动不会总带来新的字节进度；这些活动仍应刷新外层启动超时。
       onStartupActivity: () => {

@@ -239,16 +239,25 @@ function RomNetworkSizeBreakdown({ rows }: { rows: StartupStats['romNetworkSizes
     mixed: '多线路分片',
     unknown: '未知 / 旧数据',
   }[route])
+  const cacheLabel = (status: StartupStats['romNetworkSizes'][number]['cloudflareCache']) => ({
+    hit: '命中',
+    miss: '未命中',
+    other: '其他',
+    mixed: '混合',
+    partial: '部分可见',
+    unknown: '未知 / 旧数据',
+  }[status])
   return (
     <Card title="ROM 网络耗时与线路">
-      <p className="mb-3 text-xs text-muted">只记录 ROM 大小粗档和匿名线路类别，不含精确字节数、URL 或域名。多线路分片按参与线路单独标出；小于 20 个样本时不显示分位数。</p>
+      <p className="mb-3 text-xs text-muted">只记录 ROM 大小粗档、匿名线路类别和固定缓存状态，不含精确字节数、URL 或域名。多线路分片按参与线路单独标出；小于 20 个样本时不显示分位数。</p>
       <div className="overflow-x-auto">
-        <table className="w-full min-w-[64rem] text-sm">
+        <table className="w-full min-w-[72rem] text-sm">
           <thead className="text-left text-xs text-muted">
             <tr>
               <th className="pb-2 font-medium">国家</th>
               <th className="pb-2 font-medium">ROM 对象大小</th>
               <th className="pb-2 font-medium">实际线路</th>
+              <th className="pb-2 font-medium">边缘缓存状态</th>
               <th className="pb-2 text-right font-medium">请求→完整</th>
               <th className="pb-2 text-right font-medium">请求→首字节</th>
               <th className="pb-2 text-right font-medium">首字节→完整</th>
@@ -256,16 +265,17 @@ function RomNetworkSizeBreakdown({ rows }: { rows: StartupStats['romNetworkSizes
           </thead>
           <tbody className="divide-y divide-line">
             {rows.map((row) => (
-              <tr key={`${row.country}:${row.sizeBucket}:${row.route}`}>
+              <tr key={`${row.country}:${row.sizeBucket}:${row.route}:${row.cloudflareCache}:${row.workerCache}`}>
                 <td className="py-2">{row.country}</td>
                 <td className="py-2">{sizeLabel(row.sizeBucket)}</td>
                 <td className="py-2">{routeLabel(row.route)}</td>
+                <td className="py-2">CF {cacheLabel(row.cloudflareCache)} · 边缘 {cacheLabel(row.workerCache)}</td>
                 <StartupPhaseCell ms={row.avgNetworkMs} samples={row.networkSamples} p50Ms={row.networkP50Ms} p90Ms={row.networkP90Ms} />
                 <StartupPhaseCell ms={row.avgFirstByteMs} samples={row.firstByteSamples} p50Ms={row.firstByteP50Ms} p90Ms={row.firstByteP90Ms} />
                 <StartupPhaseCell ms={row.avgAfterFirstByteMs} samples={row.afterFirstByteSamples} p50Ms={row.afterFirstByteP50Ms} p90Ms={row.afterFirstByteP90Ms} />
               </tr>
             ))}
-            {!rows.length && <tr><td colSpan={6} className="py-5 text-center text-sm text-muted">新客户端积累 ROM 网络线路数据后会显示对照</td></tr>}
+            {!rows.length && <tr><td colSpan={7} className="py-5 text-center text-sm text-muted">新客户端积累 ROM 网络线路数据后会显示对照</td></tr>}
           </tbody>
         </table>
       </div>
