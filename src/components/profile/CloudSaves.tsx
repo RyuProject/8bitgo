@@ -95,8 +95,6 @@ export function CloudSaves() {
     const g = games.find((x) => x.slug === slug)
     return g ? gameTitle(g, lang) : slug
   }
-  const platformOf = (slug: string) => games.find((x) => x.slug === slug)?.platform ?? null
-
   const download = async (s: SaveMeta) => {
     setError(null)
     setBusy(keyOf(s))
@@ -209,7 +207,8 @@ export function CloudSaves() {
         <ul className="divide-y divide-line">
           {saves.map((s) => {
             const identity = identityOf(s)
-            const platform = platformOf(identity.gameSlug)
+            const game = games.find((x) => x.slug === identity.gameSlug)
+            const platform = game?.platform ?? null
             const isLocal = identity.gameSlug.startsWith('local:')
             const working = busy === keyOf(s)
             return (
@@ -219,7 +218,11 @@ export function CloudSaves() {
                     {isLocal ? (
                       titleOf(identity.gameSlug)
                     ) : (
-                      <Link to={`/games/${identity.gameSlug}`} className="hover:text-brand-hover hover:underline">
+                      <Link
+                        to={`/games/${identity.gameSlug}`}
+                        state={{ platformId: game?.platform, adult: game?.adult, runtime: game?.runtime ?? s.runtime }}
+                        className="hover:text-brand-hover hover:underline"
+                      >
                         {titleOf(identity.gameSlug)}
                       </Link>
                     )}

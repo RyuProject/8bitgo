@@ -9,6 +9,7 @@ const searchRescue = readFileSync(new URL('../src/components/game/SearchRescue.t
 const sidebar = readFileSync(new URL('../src/components/layout/Sidebar.tsx', import.meta.url), 'utf8')
 const gamesRepo = readFileSync(new URL('../server/src/games-repo.js', import.meta.url), 'utf8')
 const pokecatchPage = readFileSync(new URL('../src/pages/PokecatchSaveSyncPage.tsx', import.meta.url), 'utf8')
+const cloudSaves = readFileSync(new URL('../src/components/profile/CloudSaves.tsx', import.meta.url), 'utf8')
 
 assert.doesNotMatch(source, /import\s+\{\s*TouchPad\s*\}\s+from\s+['"]\.\/TouchPad['"]/, '触屏手柄不能静态进入播放器主模块')
 assert.match(source, /const loadTouchPad = \(\) => import\('\.\/TouchPad'\)/, '触屏手柄应独立成按需 chunk')
@@ -34,6 +35,7 @@ assert.match(searchBox, /state: \{ platformId: item\.platform, adult: item\.adul
 assert.match(searchRescue, /state=\{\{ platformId: g\.platform, adult: g\.adult, runtime: g\.runtime \}\}/, '补救搜索导航需传完整舞台判据')
 assert.match(sidebar, /game\?\.slug \? \{ state: \{ platformId: game\.platform, adult: game\.adult, runtime: game\.runtime \} \}/, '随机游戏导航需把服务端已有的舞台判据传给详情页')
 assert.match(pokecatchPage, /to="\/games\/pokecatch" state=\{\{ platformId: 'html5', adult: false \}\}/, '固定外链游戏的回详情入口需复用 16:9 骨架')
+assert.match(cloudSaves, /state=\{\{ platformId: game\?\.platform, adult: game\?\.adult, runtime: game\?\.runtime \?\? s\.runtime \}\}/, '云存档跳详情时需携带已缓存的游戏布局信息')
 assert.equal((gamesRepo.match(/g\.adult, g\.runtime, g\.year/g) ?? []).length, 2, '联想与拼写补救查询都要返回舞台判据，避免额外请求')
 assert.equal((gamesRepo.match(/adult: Boolean\(r\.adult\),[\s\S]{0,40}runtime: r\.runtime \?\? null/g) ?? []).length, 2, '两种轻量搜索结果都要序列化成人标记与运行时')
 assert.match(source, /pagePresentation && 'h-48 sm:h-auto sm:min-h-48'/, '手机启动控件固定外框高度，避免内容增加时因 auto margin 重新居中造成 CLS')
