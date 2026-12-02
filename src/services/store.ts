@@ -379,6 +379,7 @@ export interface StartupStats {
     route: 'download' | 'mirror' | 'primary' | 'same-origin' | 'external' | 'mixed' | 'unknown'
     cloudflareCache: 'hit' | 'miss' | 'other' | 'unknown' | 'mixed' | 'partial'
     workerCache: 'hit' | 'miss' | 'other' | 'unknown' | 'mixed' | 'partial'
+    edgeOneCache: 'hit' | 'miss' | 'other' | 'unknown' | 'mixed' | 'partial'
     country: string
     networkSamples: number
     avgNetworkMs: number | null

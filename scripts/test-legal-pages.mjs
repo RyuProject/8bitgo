@@ -366,7 +366,7 @@ const FACTS = [
     probe: ['server/src/startup-metrics.js', 'game_startup_events', 'src/services/startupFunnel.ts', 'startupRomSizeBucket', 'src/services/romCacheStatus.ts'],
     say: {
       zh: ['游戏启动阶段与耗时|遊戲啟動階段與耗時', '粗略大小档位|粗略大小級別', '匿名线路类别|匿名線路類別', 'Cloudflare / Worker', '固定', '缓存状态|快取狀態', '域名或原始响应头|網域或原始回應標頭', '精确字节数|精確位元組數', '不保存 IP', 'User-Agent', 'ROM 地址|ROM 位址', '账号 ID|帳號 ID'],
-      en: ['Game-startup stages and timing', 'coarse ROM size band', 'anonymous route class', 'fixed Cloudflare / Worker cache outcome', 'hostnames and raw response headers', 'exact byte count', 'do not store the IP address', 'User-Agent', 'ROM URL', 'account ID'],
+      en: ['Game-startup stages and timing', 'coarse ROM size band', 'anonymous route class', 'fixed Cloudflare / Worker / EdgeOne cache outcomes', 'hostnames and raw response headers', 'exact byte count', 'do not store the IP address', 'User-Agent', 'ROM URL', 'account ID'],
     },
   },
   {
