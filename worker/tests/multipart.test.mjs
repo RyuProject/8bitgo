@@ -54,6 +54,18 @@ test('planned multipart sessions enforce each part length before R2 accepts it',
     {parts,marker:s.marker,size},{},true),e)
   assert.equal(complete.status,200);assert.equal((await complete.json()).size,size)
 })
+test('multipart completion accepts shuffled parts without sorting the full payload',async()=>{
+  const e=environment();const s=await create(e,'roms/shuffled.bin',{size:3});const uploaded=[]
+  for(let partNumber=1;partNumber<=3;partNumber++){
+    const r=await worker.fetch(req(`/roms/shuffled.bin?uploadId=${s.uploadId}&partNumber=${partNumber}`,'PUT',String.fromCharCode(96+partNumber),{},true),e)
+    assert.equal(r.status,200);uploaded.push(await r.json())
+  }
+  const complete=await worker.fetch(req(`/roms/shuffled.bin?uploadId=${s.uploadId}`,'POST',{
+    parts:uploaded.reverse(),marker:s.marker,size:3,
+  },{},true),e)
+  assert.equal(complete.status,200)
+  assert.equal(new TextDecoder().decode(e.ROMS.objects.get('roms/shuffled.bin').data),'abc')
+})
 test('signed part ticket skips the per-part marker HEAD but preserves plan checks and fallback',async()=>{
   const e=environment();const partSize=5*1024*1024;const size=partSize+1
   const s=await create(e,'roms/ticket.bin',{size,partSize})

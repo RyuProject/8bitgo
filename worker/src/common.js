@@ -53,6 +53,8 @@ export async function readLimited(request, limit) {
       chunks.push(value)
     }
     if (declared !== null && length !== declared) throw new HttpError(400, '请求体长度不匹配')
+    // Worker 中最大的 JSON 往往是分片完成清单；单块正文直接复用，避免再复制整份请求体。
+    if (chunks.length === 1) return chunks[0]
     const out = new Uint8Array(length)
     let offset = 0
     for (const chunk of chunks) { out.set(chunk, offset); offset += chunk.byteLength }
@@ -111,7 +113,10 @@ export async function writeBody(request, limit, writer, unknownLimit = limit) {
   }
 }
 export function corsHeaders(request, env) {
-  const allowed = (env.ALLOWED_ORIGINS || '*').split(',').map(s => s.trim()).filter(Boolean)
+  const rawAllowed = String(env.ALLOWED_ORIGINS || '*').trim()
+  // 生产默认是 *；常见路径不必为每个请求拆分、映射并分配一组来源数组。
+  const allowAny = rawAllowed === '*'
+  const allowed = allowAny ? null : rawAllowed.split(',').map(s => s.trim()).filter(Boolean)
   const origin = request.headers.get('Origin') || ''
   const headers = {
     'Access-Control-Allow-Methods': 'GET, HEAD, POST, PUT, DELETE, OPTIONS',
@@ -126,12 +131,12 @@ export function corsHeaders(request, env) {
    * 把同一个 URL 存成两份 —— fetch() 预热（带 Origin）和 <img> / <script> / 引擎 XHR（可能不带）
    * 互相命中不了，同一份 ROM / 封面白下两遍。只有按来源反射 ACAO 时，响应才真的随 Origin 变。
    */
-  if (!allowed.includes('*')) headers.Vary = 'Origin'
+  if (!allowAny && !allowed.includes('*')) headers.Vary = 'Origin'
   // 启动诊断包读 Resource Timing：跨源对象不带这个头时传输量 / 内容量恒为 0，看不出 ROM 下了多少、
   // 是否命中缓存（2026-11-10《心灵之金》现场）。只放给同样被 CORS 放行的来源。
-  if (allowed.includes('*')) headers['Timing-Allow-Origin'] = '*'
+  if (allowAny || allowed.includes('*')) headers['Timing-Allow-Origin'] = '*'
   else if (allowed.includes(origin)) headers['Timing-Allow-Origin'] = origin
-  if (allowed.includes('*')) headers['Access-Control-Allow-Origin'] = '*'
+  if (allowAny || allowed.includes('*')) headers['Access-Control-Allow-Origin'] = '*'
   else if (allowed.includes(origin)) headers['Access-Control-Allow-Origin'] = origin
   return headers
 }

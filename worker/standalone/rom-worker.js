@@ -56,6 +56,8 @@ async function readLimited(request, limit) {
       chunks.push(value)
     }
     if (declared !== null && length !== declared) throw new HttpError(400, '请求体长度不匹配')
+    // Worker 中最大的 JSON 往往是分片完成清单；单块正文直接复用，避免再复制整份请求体。
+    if (chunks.length === 1) return chunks[0]
     const out = new Uint8Array(length)
     let offset = 0
     for (const chunk of chunks) { out.set(chunk, offset); offset += chunk.byteLength }
@@ -114,7 +116,10 @@ async function writeBody(request, limit, writer, unknownLimit = limit) {
   }
 }
 function corsHeaders(request, env) {
-  const allowed = (env.ALLOWED_ORIGINS || '*').split(',').map(s => s.trim()).filter(Boolean)
+  const rawAllowed = String(env.ALLOWED_ORIGINS || '*').trim()
+  // 生产默认是 *；常见路径不必为每个请求拆分、映射并分配一组来源数组。
+  const allowAny = rawAllowed === '*'
+  const allowed = allowAny ? null : rawAllowed.split(',').map(s => s.trim()).filter(Boolean)
   const origin = request.headers.get('Origin') || ''
   const headers = {
     'Access-Control-Allow-Methods': 'GET, HEAD, POST, PUT, DELETE, OPTIONS',
@@ -129,12 +134,12 @@ function corsHeaders(request, env) {
    * 把同一个 URL 存成两份 —— fetch() 预热（带 Origin）和 <img> / <script> / 引擎 XHR（可能不带）
    * 互相命中不了，同一份 ROM / 封面白下两遍。只有按来源反射 ACAO 时，响应才真的随 Origin 变。
    */
-  if (!allowed.includes('*')) headers.Vary = 'Origin'
+  if (!allowAny && !allowed.includes('*')) headers.Vary = 'Origin'
   // 启动诊断包读 Resource Timing：跨源对象不带这个头时传输量 / 内容量恒为 0，看不出 ROM 下了多少、
   // 是否命中缓存（2026-11-10《心灵之金》现场）。只放给同样被 CORS 放行的来源。
-  if (allowed.includes('*')) headers['Timing-Allow-Origin'] = '*'
+  if (allowAny || allowed.includes('*')) headers['Timing-Allow-Origin'] = '*'
   else if (allowed.includes(origin)) headers['Timing-Allow-Origin'] = origin
-  if (allowed.includes('*')) headers['Access-Control-Allow-Origin'] = '*'
+  if (allowAny || allowed.includes('*')) headers['Access-Control-Allow-Origin'] = '*'
   else if (allowed.includes(origin)) headers['Access-Control-Allow-Origin'] = origin
   return headers
 }
@@ -686,8 +691,12 @@ function html5List(value) {
 
 function html5Host(url, env) {
   // 固定公开域名即使漏配变量也必须进入只读处理；不能因此掉进通用 ROM 管理路由。
-  return [...HTML5_FIXED_HOSTS, ...html5List(env.HTML5_HOSTS)]
-    .map((h) => h.toLowerCase()).includes(url.hostname.toLowerCase())
+  const hostname = url.hostname.toLowerCase()
+  if (HTML5_FIXED_HOSTS.includes(hostname)) return true
+  const configured = String(env.HTML5_HOSTS || '').trim().toLowerCase()
+  if (!configured) return false
+  if (!configured.includes(',')) return configured === hostname
+  return configured.split(',').some((host) => host.trim() === hostname)
 }
 
 /** 与 R2 CORS 相同的匹配：精确来源，或 `https://*.example.com` 匹配任意层级子域（不含裸域）。 */
@@ -855,6 +864,8 @@ const INTEGRITY_MAX_BLOCKS = 2560
 const INTEGRITY_BACKFILL_BLOCK_BYTES = INTEGRITY_BLOCK_BYTES
 const INTEGRITY_MANIFEST_MISS_TTL_MS = 30_000
 const INTEGRITY_MANIFEST_PRESENCE_MAX_ENTRIES = 512
+const INTEGRITY_HASH = /^[a-f0-9]{64}$/
+const INTEGRITY_OBJECT_VERSION_HEADER = 'X-8BitGo-Integrity-Object-Version'
 const MAX_PART_BYTES = 32 * 1024 * 1024
 const MAX_JSON_BYTES = 2 * 1024 * 1024
 const PART_NUMBER_HEADER = 'X-8BG-Part-Number'
@@ -912,8 +923,12 @@ const PLAIN_PROXY_FORWARD_HEADERS = [
 ]
 
 function plainProxyHost(url, env) {
-  const hosts = String(env.PLAIN_PROXY_HOSTS || '').split(',').map((h) => h.trim().toLowerCase()).filter(Boolean)
-  return Boolean(env.PLAIN_PROXY_ORIGIN) && hosts.includes(url.hostname.toLowerCase())
+  if (!env.PLAIN_PROXY_ORIGIN) return false
+  const configured = String(env.PLAIN_PROXY_HOSTS || '').trim().toLowerCase()
+  const hostname = url.hostname.toLowerCase()
+  if (!configured) return false
+  if (!configured.includes(',')) return configured === hostname
+  return configured.split(',').some((host) => host.trim() === hostname)
 }
 
 async function proxyPlainDownload(request, env, url, cors) {
@@ -1023,6 +1038,10 @@ export function romvVersion(url) {
 function responseMatchesRomv(response, url) {
   const romv = url.searchParams.get('romv')
   if (!romv) return true
+  // 清单正文由 ROM 的不可变 ETag 唯一绑定；单独的版本头允许缓存 JSON，而不伪造正文 ETag。
+  if (url.pathname === '/integrity' && romvVersion(url)) {
+    return response.headers.get(INTEGRITY_OBJECT_VERSION_HEADER) === romvVersion(url)
+  }
   const etag = String(response.headers.get('ETag') || '').replace(/^W\//, '').replaceAll('"', '').trim()
   return Boolean(romvVersion(url)) && etag === romv
 }
@@ -1314,7 +1333,11 @@ const MIME = {
   gif: 'image/gif', mp4: 'video/mp4', webm: 'video/webm', wasm: 'application/wasm',
   zst: 'application/zstd',
 }
-function guessType(key) { return MIME[key.split('.').pop()?.toLowerCase()] || 'application/octet-stream' }
+function guessType(key) {
+  const extensionStart = key.lastIndexOf('.')
+  const extension = extensionStart >= 0 ? key.slice(extensionStart + 1).toLowerCase() : ''
+  return MIME[extension] || 'application/octet-stream'
+}
 function maxUploadBytes(env) { return positiveInt(env.MAX_UPLOAD_MB, 512, 5 * 1024 * 1024) * 1024 * 1024 }
 // 分片上传有独立总量上限：单次 PUT 的限制不能误伤断点续传的大型游戏包。
 // 8 MiB × R2 的 10,000 片上限是当前前端可实际上传的最大文件尺寸。
@@ -1432,10 +1455,14 @@ function integrityEtagVersion(etag) {
 function validIntegrityManifest(value, key, size) {
   if (!value || typeof value !== 'object') return false
   const count = Math.ceil(size / INTEGRITY_BLOCK_BYTES)
-  return value.v === 1 && value.alg === 'sha256' && value.key === key && value.size === size &&
-    value.blockBytes === INTEGRITY_BLOCK_BYTES && count > 0 && count <= INTEGRITY_MAX_BLOCKS &&
-    Array.isArray(value.blocks) && value.blocks.length === count &&
-    value.blocks.every(hash => typeof hash === 'string' && /^[a-f0-9]{64}$/.test(hash))
+  if (value.v !== 1 || value.alg !== 'sha256' || value.key !== key || value.size !== size ||
+      value.blockBytes !== INTEGRITY_BLOCK_BYTES || count <= 0 || count > INTEGRITY_MAX_BLOCKS ||
+      !Array.isArray(value.blocks) || value.blocks.length !== count) return false
+  // 清单最多有 2560 个摘要；单次线性校验且复用正则，避免回调与循环内重复创建正则对象。
+  for (const hash of value.blocks) {
+    if (typeof hash !== 'string' || !INTEGRITY_HASH.test(hash)) return false
+  }
+  return true
 }
 function romIntegrityRequired(env, key, object) {
   return object?.customMetadata?.['8bitgo-integrity-required'] === 'sha256-v1' ||
@@ -1474,6 +1501,7 @@ async function handleIntegrity(request, env, url, cors) {
     headers.set('Content-Type', 'application/json; charset=utf-8')
     headers.set('Content-Length', String(sidecar.size))
     headers.set('Cache-Control', cacheControl)
+    if (romvVersion(url)) headers.set(INTEGRITY_OBJECT_VERSION_HEADER, integrityEtagVersion(object.httpEtag))
     return new Response(sidecar.body, r2BodyResponseInit(headers))
   }
   if (request.method !== 'POST') return methodNotAllowed(cors, 'GET, POST, OPTIONS')
@@ -2009,10 +2037,21 @@ async function completeMultipart(request, env, key, uploadId, cors, scopedCreden
     }
     throw new HttpError(428, 'ROM 分片缺少 SHA-256 清单，未合并且已中止；请从头重新上传', 'integrity_manifest_required')
   }
-  const normalized = parts.map(p => ({ partNumber: Number(p?.partNumber), etag: typeof p?.etag === 'string' ? p.etag : '' })).sort((a,b) => a.partNumber - b.partNumber)
-  if (normalized.some((p, i) => p.partNumber !== i + 1 || !p.etag || p.etag.length > 256 || /[\x00-\x1f\x7f]/.test(p.etag))) {
-    throw new HttpError(400, 'parts 必须含连续 partNumber 和有效 etag')
+  // 客户端恢复上传时可能乱序提交 parts；按编号放回固定槽位，保持兼容但把 O(n log n) 排序改成 O(n)。
+  const normalized = []
+  normalized.length = parts.length
+  let normalizedCount = 0
+  for (const part of parts) {
+    const partNumber = Number(part?.partNumber)
+    const etag = typeof part?.etag === 'string' ? part.etag : ''
+    if (!Number.isInteger(partNumber) || partNumber < 1 || partNumber > parts.length ||
+        !etag || etag.length > 256 || /[\x00-\x1f\x7f]/.test(etag) || normalized[partNumber - 1]) {
+      throw new HttpError(400, 'parts 必须含连续 partNumber 和有效 etag')
+    }
+    normalized[partNumber - 1] = { partNumber, etag }
+    normalizedCount += 1
   }
+  if (normalizedCount !== parts.length) throw new HttpError(400, 'parts 必须含连续 partNumber 和有效 etag')
   const plannedPartSize = Number(markerMetadata.partSize) || 0
   if (plannedPartSize > 0 && normalized.length !== Math.ceil(expectedSize / plannedPartSize)) {
     throw new HttpError(400, '完成分片数与创建会话时的计划不符', 'multipart_part_count_mismatch')
