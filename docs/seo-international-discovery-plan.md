@@ -1,14 +1,16 @@
 # 8BitGo 国际搜索与 AI 可发现性方案
 
-更新日期：2026-12-02
+更新日期：2026-12-03
 
 目标：让玩家用自己的语言、游戏名、平台、类型和版本信息找到真正能玩的游戏；让搜索引擎与 AI 抓取器能直接读懂页面、语言、可玩版本和实体关系。
 
 ## 先看结论
 
-### 2026-12-02 当前生产复核
+### 2026-12-03 当前生产复核
 
 本节更新生产现状；下方 11-26 的抓取、性能与数据库记录保留为历史快照，不能再当作当前标题覆盖状态。
+
+- **《The Need for Speed》（DOS）正式标题补全（2026-12-03，生产已修正）**：生产热门榜快照第 28，本站绑定单份英语 DOS ROM。EA 的 1995 年软件手册封面与内文将名称写作 `ROAD & TRACK Presents: The Need for Speed`，而生产英文标题漏掉开头的 `The`；现将 `title` 改为 `The Need for Speed`，将 `Road & Track Presents` 留作完整品牌别名，中文标题「极品飞车」及中英文简介不变。写入前确认平台为 DOS、年份 1995、开发者 `Pioneer Productions, Electronic Arts Canada` 且只有英语 ROM；PATCH 后回读确认只改英文标题。英语与简中公开 SSR 均 HTTP 200；各自 `<title>`、H1、OG title 和 `VideoGame.name` 与当前 UI 标题相符，canonical 指向各语言页；英语页面 meta description 106 字并完整收句。hreflang 声明简中、英语和英语 `x-default`；英语游戏 sitemap 收录，简中 sitemap 不收录（本站当前仅有英语 ROM）。数据库内容已在线更新，无需构建部署。[EA 1995 DOS 手册扫描件（正式标题、开发团队与发行版权）](https://smetisteher.cz/manualy/nfs_manual.pdf#page=16)、[DOSBox 数据库（DOS 名称、平台与 1995 年）](https://www.dosbox.com/wiki/GAMES:The_Need_for_Speed)、[简中详情页](https://8bitgo.com/games/need-for-speed)、[英语详情页](https://8bitgo.com/en/games/need-for-speed)。
 
 - **《JOJO 的奇妙冒险》（欧洲版街机）标题、类型与摘要校对（2026-12-02，生产已修正）**：生产热门榜第 10，绑定唯一英语 ROM `jojobar1.zip`。MAME CPS-3 版本表将 Europe 990927 版列作 `JoJo's Bizarre Adventure`；旧英文标题带有 `Heritage for the Future` 日版副标题，简中标题也跟随该副标题。现将英文标题改为欧洲版名称 `JoJo's Bizarre Adventure`、中文标题改为「JOJO 的奇妙冒险」，将日版名保留为可检索别名，不填不存在的日文标题栏。原类型 `action` 改为 `fighting`；14 个标签删去 MAME / ROM 模拟器词及前作 `JoJo's Venture`，收敛为 8 个标题别名、发行商、硬件与核心格斗机制词。简中与英语简介重写为版本对应内容，说明 1999 年 CPS-3 格斗游戏、漫画《星尘斗士》、替身系统与欧洲 990927 ROM，并标明单人和两人游玩；标题、年份、开发者、人数和 ROM 绑定均经 PATCH 前置条件与写后 API 回读保护。公网简中、英语、日语 UI SSR 均 HTTP 200：简中 / 英语 `<title>`、H1、OG title 和 `VideoGame.name` 使用相应标题，JSON-LD 类型为格斗；日语 UI 无日文正文，回退显示英文标题并 canonical 到英语页。hreflang 互相声明简中 / 英语与英语 `x-default`；英语游戏 sitemap 收录唯一可玩语言页。最终 meta description 简中 98 字、英语 119 字、日语回退英语 119 字，均完整收句。此条目仅改生产数据库内容，无需构建部署。[Capcom 官方街机目录（日本版名与 1999 年）](https://www.capcom.co.jp/arcade/news/operator/20140930.html)、[MAME CPS-3 驱动（欧洲 990927 版名称 / 修订）](https://github.com/mamedev/mame/blob/master/src/mame/capcom/cps3.cpp#L2355-L2357)、[Capcom 日文街机说明书（CPS-3 与替身按键）](https://static.jojowiki.com/images/d/d2/latest/20210511061330/Heritage_for_the_Future_Japanese_Manual.pdf#page=1)、[简中详情页](https://8bitgo.com/games/jojos-bizarre-adventure)、[英语详情页](https://8bitgo.com/en/games/jojos-bizarre-adventure)、[日语详情页](https://8bitgo.com/ja/games/jojos-bizarre-adventure)。
 
