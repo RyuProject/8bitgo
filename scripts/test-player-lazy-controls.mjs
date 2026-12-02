@@ -3,6 +3,12 @@ import { readFileSync } from 'node:fs'
 
 const source = readFileSync(new URL('../src/emulator/EmulatorPlayer.tsx', import.meta.url), 'utf8')
 const playerChunk = readFileSync(new URL('../src/emulator/PlayerChunk.tsx', import.meta.url), 'utf8')
+const gameDetail = readFileSync(new URL('../src/pages/GameDetailPage.tsx', import.meta.url), 'utf8')
+const searchBox = readFileSync(new URL('../src/components/layout/SearchBox.tsx', import.meta.url), 'utf8')
+const searchRescue = readFileSync(new URL('../src/components/game/SearchRescue.tsx', import.meta.url), 'utf8')
+const sidebar = readFileSync(new URL('../src/components/layout/Sidebar.tsx', import.meta.url), 'utf8')
+const gamesRepo = readFileSync(new URL('../server/src/games-repo.js', import.meta.url), 'utf8')
+const pokecatchPage = readFileSync(new URL('../src/pages/PokecatchSaveSyncPage.tsx', import.meta.url), 'utf8')
 
 assert.doesNotMatch(source, /import\s+\{\s*TouchPad\s*\}\s+from\s+['"]\.\/TouchPad['"]/, '触屏手柄不能静态进入播放器主模块')
 assert.match(source, /const loadTouchPad = \(\) => import\('\.\/TouchPad'\)/, '触屏手柄应独立成按需 chunk')
@@ -21,6 +27,15 @@ assert.match(source, /\(!inherited \|\| initialStartupClickPending\)[\s\S]*?even
 assert.match(playerChunk, /'relative flex w-full flex-col overflow-hidden bg-black',[\s\S]*?DETAIL_PAGE_STAGE_ASPECT[\s\S]*?stageHeightCap\(false\)/, '详情页占位的桌面比例与高度上限必须落在播放器外框')
 assert.match(playerChunk, /'relative w-full flex-none overflow-hidden bg-black sm:flex-1 sm:aspect-auto',[\s\S]*?mobileScreenAspect\(platformId\)/, '移动端占位画面必须沿用真实播放器的平台比例')
 assert.match(playerChunk, /h-\[57px\].*sm:h-\[49px\]/, '占位必须按触屏 / 桌面工具栏的真实高度预留版位，避免挂载时推移详情内容')
+assert.match(gameDetail, /stageKind === 'age-gate'[\s\S]*?min-h-\[25rem\][\s\S]*?sm:aspect-video[\s\S]*?stageKind === 'fixed'[\s\S]*?aspect-video w-full/, '取数骨架要与年龄门、隔离入口各自的固定舞台尺寸一致')
+assert.match(gameDetail, /'relative flex w-full flex-col overflow-hidden rounded-t-2xl border border-line bg-black',[\s\S]*?DETAIL_PAGE_STAGE_ASPECT, stageHeightCap\(false\)[\s\S]*?mobileAspect[\s\S]*?sm:flex-1 sm:aspect-auto[\s\S]*?h-\[57px\].*sm:h-\[49px\]/, '普通详情骨架需复用真实舞台比例、移动屏幕比例和工具栏高度')
+assert.match(gameDetail, /stageKind === 'player' && \([\s\S]*?h-\[57px\] rounded-b-2xl/, '只有真正显示弹幕栏的播放器骨架才预留弹幕栏高度')
+assert.match(searchBox, /state: \{ platformId: item\.platform, adult: item\.adult, runtime: item\.runtime \}/, '搜索联想导航需把成人标记与运行时传给详情页骨架')
+assert.match(searchRescue, /state=\{\{ platformId: g\.platform, adult: g\.adult, runtime: g\.runtime \}\}/, '补救搜索导航需传完整舞台判据')
+assert.match(sidebar, /game\?\.slug \? \{ state: \{ platformId: game\.platform, adult: game\.adult, runtime: game\.runtime \} \}/, '随机游戏导航需把服务端已有的舞台判据传给详情页')
+assert.match(pokecatchPage, /to="\/games\/pokecatch" state=\{\{ platformId: 'html5', adult: false \}\}/, '固定外链游戏的回详情入口需复用 16:9 骨架')
+assert.equal((gamesRepo.match(/g\.adult, g\.runtime, g\.year/g) ?? []).length, 2, '联想与拼写补救查询都要返回舞台判据，避免额外请求')
+assert.equal((gamesRepo.match(/adult: Boolean\(r\.adult\),[\s\S]{0,40}runtime: r\.runtime \?\? null/g) ?? []).length, 2, '两种轻量搜索结果都要序列化成人标记与运行时')
 assert.match(source, /pagePresentation && 'h-48 sm:h-auto sm:min-h-48'/, '手机启动控件固定外框高度，避免内容增加时因 auto margin 重新居中造成 CLS')
 assert.match(source, /pagePresentation && !playMode && !overlayBar && 'max-sm:flex-nowrap max-sm:overflow-x-auto max-sm:scrollbar-none'/, '详情页手机流内工具栏必须保持一行并可横向滚动，与 57px 占位高度一致；浮在画面上时保留下拉菜单空间')
 

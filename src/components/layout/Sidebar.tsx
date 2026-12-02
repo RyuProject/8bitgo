@@ -406,11 +406,14 @@ function RandomGameButton({ collapsed }: { collapsed: boolean }) {
     setRolling(true)
     const startPath = location.pathname
     try {
-      const game = await api.get<{ slug: string }>(
+      const game = await api.get<{ slug: string; platform: string; adult?: boolean; runtime?: string | null }>(
         `/api/games/random${current ? `?exclude=${encodeURIComponent(current)}` : ''}`,
       )
       if (pathRef.current !== startPath) return
-      navigate(game?.slug ? `/games/${game.slug}` : '/games')
+      navigate(
+        game?.slug ? `/games/${game.slug}` : '/games',
+        game?.slug ? { state: { platformId: game.platform, adult: game.adult, runtime: game.runtime } } : undefined,
+      )
     } catch {
       if (pathRef.current === startPath) navigate('/games')
     } finally {

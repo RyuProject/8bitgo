@@ -424,7 +424,7 @@ export async function suggestGames(q, { limit = 8 } = {}) {
   const norm = normalize(q).trim()
   const likePrefix = `${escapeLike(norm)}%`
   const rows = await query(
-    `SELECT g.id, g.slug, g.title, g.title_zh, g.title_i18n, g.title_localized, g.platform, g.year, g.icon, g.cover, g.plays
+    `SELECT g.id, g.slug, g.title, g.title_zh, g.title_i18n, g.title_localized, g.platform, g.adult, g.runtime, g.year, g.icon, g.cover, g.plays
        FROM games g
        JOIN (${m.sql}) s ON s.game_id = g.id
       WHERE g.hidden = 0
@@ -442,6 +442,8 @@ export async function suggestGames(q, { limit = 8 } = {}) {
     titleI18n: readI18nMap(r.title_i18n),
     titleLocalized: readI18nMap(r.title_localized),
     platform: r.platform,
+    adult: Boolean(r.adult),
+    runtime: r.runtime ?? null,
     year: Number(r.year) || null,
     icon: r.icon,
     cover: r.cover ?? null,
@@ -490,7 +492,7 @@ export async function searchFallback(q, { limit = 12 } = {}) {
   if (!loose.length) return { suggestion: null, related: [] }
   const holes = loose.map(() => '?').join(',')
   const looseRows = await query(
-    `SELECT g.id, g.slug, g.title, g.title_zh, g.title_i18n, g.title_localized, g.platform, g.year, g.icon, g.cover
+    `SELECT g.id, g.slug, g.title, g.title_zh, g.title_i18n, g.title_localized, g.platform, g.adult, g.runtime, g.year, g.icon, g.cover
        FROM games g
        JOIN (SELECT game_id, SUM(weight) AS score, COUNT(*) AS hits
                FROM game_search_tokens WHERE token IN (${holes})
@@ -507,6 +509,8 @@ export async function searchFallback(q, { limit = 12 } = {}) {
     titleI18n: readI18nMap(r.title_i18n),
     titleLocalized: readI18nMap(r.title_localized),
     platform: r.platform,
+    adult: Boolean(r.adult),
+    runtime: r.runtime ?? null,
     year: Number(r.year) || null,
     icon: r.icon,
     cover: r.cover ?? null,

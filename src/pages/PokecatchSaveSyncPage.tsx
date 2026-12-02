@@ -358,7 +358,7 @@ export function PokecatchSaveSyncPage() {
   return (
     <main className="container-x max-w-3xl space-y-6 py-8 sm:py-12">
       <div>
-        <Link to="/games/pokecatch" className="text-sm font-semibold text-brand-hover hover:underline">← {t.back}</Link>
+        <Link to="/games/pokecatch" state={{ platformId: 'html5', adult: false }} className="text-sm font-semibold text-brand-hover hover:underline">← {t.back}</Link>
         <h1 className="mt-3 text-2xl font-extrabold sm:text-3xl">{t.title}</h1>
         <p className="mt-2 text-sm text-muted">{t.intro}</p>
       </div>

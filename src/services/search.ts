@@ -15,6 +15,8 @@ export interface SuggestItem {
   titleI18n?: Record<string, string>
   titleLocalized?: Record<string, string>
   platform: string
+  adult?: boolean
+  runtime?: string | null
   year: number | null
   icon: string
   cover: string | null

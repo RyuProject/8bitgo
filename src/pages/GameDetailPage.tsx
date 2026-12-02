@@ -24,7 +24,7 @@ import { useT, fmt } from '@/services/i18n'
 import { getLang } from '@/services/lang'
 import { dosExtrasName, gameDescription, gameSeoLanguagePlan, gameSeoTitle, gameTitle, genreLabel, needsTranslation, platformLabel } from '@/services/i18nData'
 import { DetailStagePlaceholder, EmulatorPlayer } from '@/emulator/PlayerChunk'
-import { mobileScreenAspect, stageHeightCap } from '@/emulator/screenAspect'
+import { DETAIL_PAGE_STAGE_ASPECT, mobileScreenAspect, stageHeightCap } from '@/emulator/screenAspect'
 import { IsolatedPlayCard } from '@/components/game/IsolatedPlayCard'
 import { GameCover } from '@/components/game/GameCover'
 import { GameAgeGuard } from '@/components/game/AgeGate'
@@ -256,9 +256,17 @@ export function GameDetailPage() {
     : game && isIsolatedRuntimePlatform(game.platform) ? game.platform : undefined
   const requiresIsolation = Boolean(isolatedEmbed) || requiresIsolatedRuntime
   const usesIsolatedLaunchCard = requiresIsolation && !isInlineIsolatedPlatform(game?.platform)
-  const loadingUsesFixedStage = routeState?.adult === true || Boolean(isolatedEmbed) ||
+  const loadingUsesFixedStage = Boolean(isolatedEmbed) ||
     Boolean(loadingPlatformId && !isInlineIsolatedPlatform(loadingPlatformId) && isIsolatedRuntimePlatform(loadingPlatformId)) ||
     (loadingPlatformId === 'arcade' && routeState?.runtime === 'play')
+  const loadingExternalLaunch = loadingPlatformId === 'html5' && Boolean(builtinWebGameFor(slug)?.externalLaunchUrl)
+  const loadingIsolationReload = typeof window !== 'undefined' && Boolean(loadingPlatformId &&
+    isInlineIsolatedPlatform(loadingPlatformId) && !window.crossOriginIsolated)
+  const loadingStageKind: DetailSkeletonKind = routeState?.adult === true
+    ? 'age-gate'
+    : loadingUsesFixedStage || loadingExternalLaunch || loadingIsolationReload
+      ? 'fixed'
+      : 'player'
   /*
     AI 临时修补（后台「AI 修补」，shared/hotfix.js）：这款游戏在这个浏览器上有没有生效的退路。
     ready 之前把 ROM 当成「检查中」，开始按钮晚一点出现，也不让一局开到一半被换核心。
@@ -402,7 +410,7 @@ export function GameDetailPage() {
   // 数据是异步来的，游戏还没到手不代表它不存在，否则每次进详情页都会先闪一下 404
   if (!game) {
     if (state.status === 'error') return <LoadError message={state.error} onRetry={state.retry} />
-    if (state.status === 'loading') return <DetailSkeleton platformId={loadingUsesFixedStage ? undefined : loadingPlatformId} />
+    if (state.status === 'loading') return <DetailSkeleton platformId={loadingStageKind === 'player' ? loadingPlatformId : undefined} stageKind={loadingStageKind} />
     return <NotFoundPage message={t.game.notFoundMsg} />
   }
 
@@ -1110,7 +1118,9 @@ function plainText(source: string): string {
  * 取数期间的占位。
  * 布局和真实页面对齐（播放器 + 弹幕栏整行，下面左栏资料、右栏 341px 卡片），数据到位时不会整页跳一下。
  */
-function DetailSkeleton({ platformId }: { platformId?: PlatformId }) {
+type DetailSkeletonKind = 'player' | 'fixed' | 'age-gate'
+
+function DetailSkeleton({ platformId, stageKind }: { platformId?: PlatformId; stageKind: DetailSkeletonKind }) {
   const mobileAspect = platformId ? mobileScreenAspect(platformId) : 'aspect-video'
   return (
     <div className="container-x py-6 sm:py-8 lg:pt-[22px]" aria-busy="true">
@@ -1122,8 +1132,24 @@ function DetailSkeleton({ platformId }: { platformId?: PlatformId }) {
       <div className="grid grid-cols-1 gap-x-6 gap-y-5 xl:gap-y-[21px] xl:grid-cols-[minmax(0,1fr)_341px]">
         <div className="w-full xl:col-span-2">
           <div className="xl:-ml-2 xl:w-[calc(100%+8px)]">
-            <SkeletonBlock className={cx(mobileAspect, 'rounded-t-2xl border border-line sm:aspect-[2/1] xl:aspect-[286/141] lg:max-h-[calc(100dvh-10rem)]')} />
-            <div className="h-[57px] rounded-b-2xl border border-t-0 border-[#dce3e8] bg-[#fcfcfc]" />
+            {stageKind === 'age-gate' ? (
+              <div className="overflow-hidden rounded-2xl border border-line bg-black">
+                <SkeletonBlock className="min-h-[25rem] w-full sm:aspect-video sm:min-h-0 lg:max-h-[calc(100dvh-10rem)]" />
+              </div>
+            ) : stageKind === 'fixed' ? (
+              <div className="overflow-hidden rounded-2xl border border-line bg-black">
+                <SkeletonBlock className={cx('aspect-video w-full rounded-none', stageHeightCap(false))} />
+              </div>
+            ) : (
+              <div className={cx('relative flex w-full flex-col overflow-hidden rounded-t-2xl border border-line bg-black', DETAIL_PAGE_STAGE_ASPECT, stageHeightCap(false))}>
+                <SkeletonBlock className={cx('relative w-full flex-none', mobileAspect, 'rounded-none sm:flex-1 sm:aspect-auto')} />
+                {/* 手机真实舞台在画面比例框后还固定留工具栏；桌面端工具栏位于 2:1 舞台内部。 */}
+                <div aria-hidden className="h-[57px] shrink-0 border-t border-line bg-surface sm:h-[49px]" />
+              </div>
+            )}
+            {stageKind === 'player' && (
+              <div className="h-[57px] rounded-b-2xl border border-t-0 border-[#dce3e8] bg-[#fcfcfc]" />
+            )}
           </div>
         </div>
         <div className="min-w-0 space-y-7">
