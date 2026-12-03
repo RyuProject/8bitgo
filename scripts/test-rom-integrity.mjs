@@ -936,6 +936,30 @@ try {
     RomIntegrityError,
   )
 
+  // 2026-12-02 Firefox：200 响应读出 0 字节（没有 Content-Length）。按清单逐块 Range 重取，不再整局失败。
+  const rangeServer = async (input, init = {}) => {
+    const range = /bytes=(\d+)-(\d+)/.exec(init.headers?.Range || '')
+    assert.ok(range, '空响应只能按块 Range 重取')
+    assert.equal(init.headers['If-Match'], etag)
+    const start = Number(range[1]); const end = Number(range[2])
+    return new Response(tiny.subarray(start, end + 1), { status: 206, headers: {
+      'Content-Range': `bytes ${start}-${end}/${tiny.byteLength}`, ETag: etag,
+    } })
+  }
+  globalThis.fetch = rangeServer
+  const emptyHeaders = { 'X-8BitGo-Integrity-Required': 'sha256-v1', ETag: etag }
+  const emptyStream = await verifyRomResponse(responseUrl, new Response(new ReadableStream({ start(c) { c.close() } }), { headers: emptyHeaders }), undefined, Promise.resolve(tinyManifest))
+  assert.deepEqual(new Uint8Array(await emptyStream.arrayBuffer()), tiny, '0 字节的流应按块重取补齐')
+  assert.equal(emptyStream.url, responseUrl, '替换后的响应必须保留原地址（引擎 XHR 兜底靠它）')
+  const truncatedStream = await verifyRomResponse(responseUrl, new Response(new ReadableStream({
+    start(c) { c.enqueue(tiny.subarray(0, 2)); c.close() },
+  }), { headers: emptyHeaders }), undefined, Promise.resolve(tinyManifest))
+  assert.deepEqual(new Uint8Array(await truncatedStream.arrayBuffer()), tiny, '没有声明长度的截断流应按块重取补齐')
+  const noBody = new Response(null, { headers: emptyHeaders })
+  Object.defineProperty(noBody, 'body', { value: null })
+  const repairedNoBody = await verifyRomResponse(responseUrl, noBody, undefined, Promise.resolve(tinyManifest))
+  assert.deepEqual(new Uint8Array(await repairedNoBody.arrayBuffer()), tiny, '没有正文的 200 应按块重取补齐')
+
   globalThis.fetch = async () => new Response(new Uint8Array(tiny.byteLength + 1024), { status: 206, headers: {
     'Content-Range': `bytes 0-${tiny.byteLength - 1}/${tiny.byteLength}`,
     ETag: etag,

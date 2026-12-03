@@ -328,8 +328,19 @@ export const WINDOWS_CHORD_STEP_MS = 80
 export const WINDOWS_START_MENU_READY_MS = 350
 /** 选择 Run 后给对话框创建输入框的时间；过早打字会把路径吞掉开头几位。 */
 export const WINDOWS_RUN_DIALOG_READY_MS = 450
-/** 第一次组合键没让画面明显变化时只重试一次；更多次只会把坏会话拖得更久。 */
-export const WINDOWS_START_MENU_ATTEMPTS = 2
+/**
+ * Ctrl+Esc 最多试几次。2026-11-29 / 12-02 两位玩家（Windows Chrome 132 / 158，4 核）的《帝国时代 2》
+ * 每局约 24 秒报「开始菜单没有响应」：桌面画出来了，但 Explorer 还在忙（光标是沙漏），早到的 Ctrl+Esc
+ * 被压着、开始菜单晚一两秒才弹，旧逻辑 350ms 只看一眼、两次就停手。同一游戏在快机器上直接启动成功。
+ * 现在每次按下后在 WINDOWS_START_MENU_WATCH_MS 内持续看（晚弹出的菜单也认得出），两次之间按
+ * WINDOWS_START_MENU_BACKOFF_MS 等 Explorer 空下来；任何一次都只在画面真的变了之后才按 R。
+ */
+export const WINDOWS_START_MENU_ATTEMPTS = 4
+/** 按下 Ctrl+Esc 后最多盯多久等开始菜单出现（从 WINDOWS_START_MENU_READY_MS 起，每 WINDOWS_START_MENU_POLL_MS 看一次）。 */
+export const WINDOWS_START_MENU_WATCH_MS = 3_000
+export const WINDOWS_START_MENU_POLL_MS = 600
+/** 第 n 次没打开后再等多久重按（下标 = 已失败次数 - 1）。 */
+export const WINDOWS_START_MENU_BACKOFF_MS = [1_500, 3_000, 5_000] as const
 
 /**
  * 进入客体图形模式后打开系统自己的“运行”对话框，再输入启动命令。
@@ -610,30 +621,41 @@ export function scheduleWindowsLaunch(
 
     const attempt = (number: number) => {
       chord(WIN_KEY.leftCtrl, WIN_KEY.esc, () => {
-        later(WINDOWS_START_MENU_READY_MS, () => {
-          const continueToRun = () => {
-            tap(WIN_KEY.r)
-            later(WINDOWS_RUN_DIALOG_READY_MS, onOpened)
+        const continueToRun = () => {
+          tap(WIN_KEY.r)
+          later(WINDOWS_RUN_DIALOG_READY_MS, onOpened)
+        }
+        const giveUpOrRetry = () => {
+          if (number + 1 < WINDOWS_START_MENU_ATTEMPTS) {
+            // 没有看到开始菜单：不要把 R 送给桌面（windepth 的 Recycle Bin 就是这样被打开的），等一会再按。
+            const wait = WINDOWS_START_MENU_BACKOFF_MS[Math.min(number, WINDOWS_START_MENU_BACKOFF_MS.length - 1)]
+            later(wait, () => attempt(number + 1))
+            return
           }
+          if (onFailed) {
+            reportFailure('Windows 开始菜单没有响应 Ctrl+Esc；已停止自动输入，避免误打开桌面图标。')
+            return
+          }
+          continueToRun()
+        }
+        // 菜单可能晚弹：在观察窗内反复看，任何一张和按键前明显不同就继续。
+        const look = (waited: number) => {
           const shot = ci.screenshot
           if (!before || typeof shot !== 'function') return continueToRun()
           void captureCriticalFrame()
             .then((frame) => {
               if (inactive()) return
               if (frameDiffRatio(before!, frame) >= CHANGE_RATIO) return continueToRun()
-              if (number + 1 < WINDOWS_START_MENU_ATTEMPTS) {
-                // 第一次没有看到开始菜单：不要把 R 送给桌面。windepth 的 Recycle Bin 就是这样被打开的。
-                attempt(number + 1)
+              const next = waited + WINDOWS_START_MENU_POLL_MS
+              if (next <= WINDOWS_START_MENU_WATCH_MS) {
+                later(WINDOWS_START_MENU_POLL_MS, () => look(next))
                 return
               }
-              if (onFailed) {
-                reportFailure('Windows 开始菜单没有响应 Ctrl+Esc；已停止自动输入，避免误打开桌面图标。')
-                return
-              }
-              continueToRun()
+              giveUpOrRetry()
             })
             .catch(failScreenshot)
-        })
+        }
+        later(WINDOWS_START_MENU_READY_MS, () => look(WINDOWS_START_MENU_READY_MS))
       })
     }
 

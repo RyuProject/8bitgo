@@ -43,6 +43,7 @@ import { installAudioTap, type AudioTap } from '../audioTap'
 import { getT, fmt } from '@/services/i18n'
 import { onCnSite } from '@/services/cnHost'
 import { alternateRomUrls, reachableRomAssetUrl } from '@/services/romHosts'
+import { recordRomRouteFailure } from '@/services/romRouteHealth'
 import { classifyRomRoute } from '@/services/romHostConfig'
 import { romCacheStatusFromHeaders } from '@/services/romCacheStatus'
 import { getLang } from '@/services/lang'
@@ -52,7 +53,7 @@ import { ICE_SERVERS, NETPLAY_URL, fetchIceConfig, gameIdFor, netplayUrlForFrame
 import { guardInputChannel } from '../netplayGuard'
 import { normalizeHostSync } from '../netplaySyncGuard'
 import { createNetplayStateUploadQueue, netplayStateFingerprint } from '../netplayStateUpload'
-import { fetchRomIntegrityManifest, romBlobIntegrityManifest, romBlobIntegrityTag, romIntegrityKey, romIntegrityManifestForUrl, romIntegrityManifestTag, verifyRomBlob, verifyRomResponse } from '@/services/romIntegrity'
+import { fetchRomIntegrityManifest, preserveResponseUrl, romBlobIntegrityManifest, romBlobIntegrityTag, romIntegrityKey, romIntegrityManifestForUrl, romIntegrityManifestTag, verifyRomBlob, verifyRomResponse } from '@/services/romIntegrity'
 import { extractZipEntryFromBlob, type ZipFileEntry } from '@/lib/unzip'
 import { prepareArcadeArchive } from '@/lib/arcadeArchive'
 import { romArchiveRef } from '@/lib/romArchiveUrl'
@@ -1678,6 +1679,11 @@ export function isOutOfMemoryText(text: string): boolean {
   return /out of memory|could not allocate memory|cannot allocate wasm memory|array buffer allocation failed|webassembly\.memory\(\): could not/i.test(text)
 }
 
+/** 诊断日志只写主机名，不写 ROM 路径（诊断包里 ROM 名本来也会被抹掉） */
+function safeHost(url: string): string {
+  try { return new URL(url).host } catch { return '?' }
+}
+
 function safeStr(v: unknown): string {
   /*
     ⚠️ 不能用 `instanceof Error`：引擎跑在 iframe 里，它抛的 Error / RuntimeError / RangeError 属于
@@ -1813,6 +1819,45 @@ function installNetTap(
    * 快的那路会把数据缓冲在内存里，而这里下的正是几十上百 MB 的东西。
    */
   const origFetch = win.fetch as typeof fetch | undefined
+  /**
+   * 小卡带（NES / GB / GBA）与 BIOS 由引擎直取，旧逻辑一条线路连接失败就整局失败，播放器原地重试三次都打同一个域名。
+   * 2026-11-30～12-01 香港 iOS（rom.8bitgo.com，Load failed）与澳洲 Edge（cn-assets，Failed to fetch）各连失败数次，
+   * 而同一对象的其它线路正常。这里只在网络层失败（TypeError，不含取消）时按 alternateRomUrls 换同一对象的另一条线路：
+   * 路径与 romv 相同，SHA-256 清单按路径取，校验照旧。HTTP 状态错误（含 404）不换：那是对象本身的结论。
+   */
+  const romFailoverUrls = (url: string, init: RequestInit | undefined, error: unknown): string[] => {
+    // ⚠️ 引擎的 fetch 在 iframe 里，抛的是 iframe realm 的 TypeError：`instanceof Error` 恒为 false，只能按 name 认。
+    if ((error as { name?: unknown } | null)?.name !== 'TypeError') return []
+    if (init?.signal?.aborted) return []
+    const method = (init?.method || 'GET').toUpperCase()
+    if (method !== 'GET' || init?.body) return []
+    if (!critical(url) || !isHttpRequest(url)) return []
+    let absolute: string
+    try { absolute = new URL(url, win.document.baseURI).href } catch { return [] }
+    try { recordRomRouteFailure(absolute, 'network') } catch { /* 记分板只影响后续排序 */ }
+    return alternateRomUrls(absolute)
+  }
+  const fetchRomFailover = async (url: string, candidates: string[], init: RequestInit | undefined, firstError: unknown): Promise<Response> => {
+    let lastError = firstError
+    for (const candidate of candidates) {
+      if (!ctx.live()) break
+      try {
+        const res = await origFetch!.call(win, candidate, init)
+        if (res.status >= 400) {
+          void res.body?.cancel().catch(() => {})
+          lastError = new TypeError(`备用线路 HTTP ${res.status}`)
+          continue
+        }
+        diagLog('adapter', 'warn', `[download] ${safeHost(url)} 连接失败，引擎直取改走 ${safeHost(candidate)}`)
+        return res
+      } catch (error) {
+        lastError = error
+        if ((error as { name?: unknown } | null)?.name !== 'TypeError') break
+        try { recordRomRouteFailure(candidate, 'network') } catch { /* 同上 */ }
+      }
+    }
+    throw lastError
+  }
   const W = win as unknown as {
     Response?: typeof Response
     TransformStream?: typeof TransformStream
@@ -1828,8 +1873,16 @@ function installNetTap(
       }
       if (phase === 'rom' && ctx.live()) ctx.onRomLoadStart?.()
       reportRomNetworkStage(url, 'start')
-      let res = await origFetch.call(win, input as RequestInfo, init)
-      const responseUrl = res.url || url
+      let res = await origFetch.call(win, input as RequestInfo, init).catch((error: unknown) => {
+        const failover = ctx.live() && !coreDataKey ? romFailoverUrls(url, init, error) : []
+        if (!failover.length) throw error
+        return fetchRomFailover(url, failover, init, error)
+      })
+      let responseUrl = res.url || url
+      if (!res.url && url) {
+        // 相对地址按 iframe 文档解析成绝对地址；srcdoc 的 base 是外层游戏页，空串或相对串都会被 XHR 兜底误取成那一页。
+        try { responseUrl = new URL(url, win.document.baseURI).href } catch { /* 保留原串 */ }
+      }
       if (!ctx.live() || !url) return res
       ctx.onBeat()
 
@@ -1847,7 +1900,7 @@ function installNetTap(
               controller.enqueue(chunk)
             },
           }))
-          res = new W.Response!(body, { status: res.status, statusText: res.statusText, headers: res.headers })
+          res = preserveResponseUrl(new W.Response!(body, { status: res.status, statusText: res.statusText, headers: res.headers }), responseUrl)
         } catch {
           // 浏览器无法包裹原始流时，原有 ROM 加载继续；这里只少一条观测样本。
         }
@@ -1856,6 +1909,7 @@ function installNetTap(
         const integrityTask = startIntegrityTask(url)
         try {
           res = await verifyRomResponse(url, res, undefined, integrityTask)
+          res = preserveResponseUrl(res, responseUrl)
         } catch (error) {
           const detail = error instanceof Error ? error.message : String(error)
           console.error('[emulatorjs] ROM / BIOS SHA-256 校验失败，已阻止加载：', url, error)
@@ -1908,7 +1962,8 @@ function installNetTap(
             },
           }),
         )
-        return new W.Response!(counting, { status: res.status, statusText: res.statusText, headers: res.headers })
+        // 必须带回原地址：引擎 XHR 兜底用 response.url 重取，空串会去取当前游戏页 HTML（见 preserveResponseUrl）。
+        return preserveResponseUrl(new W.Response!(counting, { status: res.status, statusText: res.statusText, headers: res.headers }), responseUrl)
       } catch {
         // 包不上就原样放行 —— 少一层进度，总好过把下载弄断
         return res
@@ -3566,6 +3621,26 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     if (/error loading emulatorjs runtime/i.test(line)) {
       try { localStorage.removeItem(EJS_CACHE_PURGED_KEY) } catch { /* 存储不可用时每局本来就会清 */ }
     }
+    /*
+      引擎缓存里的「已解压核心」缺了 .wasm（2026-11-30 印度 Android 10、2GB《铁拳 2》mame-current 三局，诊断包 #4483 / #4484）：
+      processCore 拿不到 wasm，wasmBinary 是 undefined，Emscripten 按 locateFile 把文件名当相对地址去取，
+      游戏页下的 /games/…/mame-current_libretro.wasm 404，报「both async and sync fetching of the wasm failed」。
+      每局都 core_cache_hit，重试永远拿到同一份坏缓存。第一次：撤掉清理记账，播放器重试时先清空引擎缓存再下载解压；
+      同一会话第二次仍缺 wasm，说明解压本身拿不全（大核心在小内存设备上最常见），停止自动重试，免得反复下几百 MB。
+    */
+    if (/both async and sync fetching of the wasm failed/i.test(`${line}\n${recent}`)) {
+      const marker = `8bitgo.ejs.wasmMissing:${core}`
+      let seen = false
+      try { seen = sessionStorage.getItem(marker) === '1'; sessionStorage.setItem(marker, '1') } catch { /* 存储不可用：按第一次处理 */ }
+      if (!seen) {
+        try { localStorage.removeItem(EJS_CACHE_PURGED_KEY) } catch { /* 存储不可用时每局本来就会清 */ }
+        logEngine(`[core] 缓存里的 ${core} 核心缺少 wasm；清空引擎缓存后重新下载`)
+        return failLoad(fmt(rt.ejsEngineError, { msg: line }), 'runtime')
+      }
+      const mem = typeof navigator !== 'undefined' ? (navigator as Navigator & { deviceMemory?: number }).deviceMemory : undefined
+      logEngine(`[core] 清缓存重下后 ${core} 仍缺 wasm；设备内存 ${mem ?? '未知'}GB，停止自动重试`)
+      return failLoad(mem !== undefined && mem <= 4 ? rt.ejsOutOfMemory : fmt(rt.ejsEngineError, { msg: line }), 'config')
+    }
     // 街机的两类根因给玩家能看懂的话；同一个包重下一遍不会变好，跳过原地重试，直接让播放器试备用 ROM
     const arcadeFatal = options.platform === 'arcade' ? arcadeFatalKind(line) : null
     if (arcadeFatal === 'unknown-set') return failLoad(fmt(rt.ejsArcadeUnknownSet, { msg: line }), 'deterministic')
@@ -3575,7 +3650,13 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
       「Failed to fetch non-http URL」那一行，上报的却是「网络错误」）：同样记下 Blob 存储已坏，按运行时故障
       原地重试一次，重试改走内存 ROM，不去换语言 ROM。
     */
-    if (preparedRomBlob && !memoryRomOf(preparedRomBlob) && nativeBlobReadError) {
+    /*
+      Chromium 读不出预下载的 ROM Blob 时，引擎那一行有时不是 NotReadableError，而是
+      「Failed to fetch non-http URL: blob:… TypeError: Failed to fetch」（2026-12-02 大陆 Chrome 132《拳皇 97》
+      27MB Blob 连续两局 30ms 内失败，诊断包 #4563）。这一路只可能是我们交给引擎的 Blob，按同一种坏法处理。
+    */
+    const engineBlobFetchFailed = /failed to fetch non-http url[^\n]*blob:/i.test(`${line}\n${recent}`)
+    if (preparedRomBlob && !memoryRomOf(preparedRomBlob) && (nativeBlobReadError || engineBlobFetchFailed)) {
       markRomBlobStorageBroken('引擎读 ROM ')
       return failLoad(fmt(rt.ejsEngineError, { msg: line }), 'runtime')
     }
@@ -6399,7 +6480,10 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
           const installed = installSoftwareWebgl(win as unknown as Window & typeof globalThis, () => {
             console.info(`[emulatorjs] ${softwareWebglOwner} 已创建 Canvas 2D 软件画面`)
             diagLog('adapter', 'info', `${softwareWebglOwner} Canvas 2D context 已创建`)
-          }, options.platform === 'gba')
+          // FBNeo legacy 与 mGBA legacy 的 Emscripten GL 包装都无条件校验 `instanceof WebGLRenderingContext`
+          // （canvas.getContextSafariWebGL2Fixed）；只给 GBA 挂原型时，FBNeo 的软件画面每次都被丢成 null，
+          // 报「Failed to initialize webgl … GLctx」（2026-12-02 大陆 Edge 116《三国战纪》《King of Gladiator Plus》9 次）。
+          }, true)
           if (!installed) {
             failLoad(rt.ejsWebglUnavailable, 'config')
             return

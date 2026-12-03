@@ -83,11 +83,17 @@ await check('渲染偏好：只有 Stage3D + navigator.gpu 才要 webgpu', async
   assert.deepEqual(await ruffleRendererPreference(stage3d, { gpu: {} }), { preferredRenderer: 'webgpu', stage3D: true })
   assert.deepEqual(await ruffleRendererPreference(plain, { gpu: {} }), { stage3D: false })
   assert.deepEqual(await ruffleRendererPreference(stage3d, {}), { stage3D: false }, '没有 WebGPU 时 Ruffle 默认就是 wgpu-webgl，不扫')
+  // GPU 后端崩溃过：普通内容改 canvas；Stage3D 离不开 GPU，照旧
+  assert.deepEqual(await ruffleRendererPreference(plain, {}, true), { preferredRenderer: 'canvas', stage3D: false })
+  assert.deepEqual(await ruffleRendererPreference(plain, { gpu: {} }, true), { preferredRenderer: 'canvas', stage3D: false })
+  assert.deepEqual(await ruffleRendererPreference(stage3d, { gpu: {} }, true), { preferredRenderer: 'webgpu', stage3D: true })
+  assert.deepEqual(await ruffleRendererPreference(stage3d, {}, true), { stage3D: true })
 })
 
 await check('适配器把偏好接进 Ruffle 配置（与旧 SDK 规则并行算，不串行拖启动）', () => {
   const adapter = readFileSync(new URL('../src/emulator/adapters/ruffle.ts', import.meta.url), 'utf8')
-  assert.match(adapter, /ruffleRendererPreference\(loaded\.data, win\.navigator\)/)
+  assert.match(adapter, /ruffleRendererPreference\(loaded\.data, win\.navigator, ruffleGpuFailedRecently\(\)\)/)
+  assert.match(adapter, /if \(isRuffleGpuFailure\(detail\)\) markRuffleGpuFailed\(\)/, 'GPU 后端 panic 要记下来，下一局改 canvas')
   assert.match(adapter, /Promise\.all\(\[\s*flashLegacyBundleRules\(/)
   assert.match(adapter, /\.\.\.\(renderer\.preferredRenderer \? \{ preferredRenderer: renderer\.preferredRenderer \} : \{\}\)/)
 })

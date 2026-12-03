@@ -1830,16 +1830,46 @@ console.log('\n── Windows 95 开始菜单没开：重试后必须停手 ─�
   )
   sizeConsumer?.(720, 400)
   sizeConsumer?.(640, 480)
-  await clock.runUntil(8_000)
+  await clock.runUntil(60_000)
   cancel()
 
   const ctrlAttempts = events.filter(([, code, pressed]) => code === 341 && pressed).length
   const runKeys = events.filter(([, code, pressed]) => code === 82 && pressed).length
   const enterKeys = events.filter(([, code, pressed]) => code === 257 && pressed).length
-  ok(ctrlAttempts === 2, '开始菜单没有视觉响应时只重试一次 Ctrl+Esc')
-  ok(runKeys === 0, '⭐ 两次都失败时不把 R 送给桌面，不会再选中 Recycle Bin')
+  ok(ctrlAttempts === 4, '开始菜单没有视觉响应时按退避重试到 4 次 Ctrl+Esc 才停手')
+  ok(runKeys === 0, '⭐ 几次都失败时不把 R 送给桌面，不会再选中 Recycle Bin')
   ok(enterKeys === 0, '⭐ 失败后也不发 Enter，不会误打开任何桌面图标')
   ok(failedAt !== null, '⭐ 明确上报启动失败，让播放器重试或提示，而不是假装已经运行')
+}
+
+console.log('\n── Windows 95 Explorer 还在忙：开始菜单晚 1.6 秒才弹出 ──')
+{
+  // 2026-11-29 / 12-02《帝国时代 2》慢机器现场：Ctrl+Esc 被 Explorer 压着，菜单晚弹；旧逻辑 350ms 只看一眼就判失败。
+  const clock = fakeClock()
+  globalThis.window = clock.win
+  const events = []
+  let sizeConsumer = null
+  let menuAt = null
+  let failedAt = null
+  const startMenu = mkDesktop(640, 480, 40, 230)
+  const ci = {
+    screenshot: async () => (menuAt !== null && clock.now >= menuAt ? startMenu : DESKTOP),
+    sendKeyEvent: (code, pressed) => {
+      events.push([clock.now, code, pressed])
+      if (code === 256 && pressed && menuAt === null) menuAt = clock.now + 1_600
+    },
+    events: () => ({ onFrameSize: (fn) => (sizeConsumer = fn) }),
+  }
+  const cancel = scheduleWindowsLaunch(ci, 'D:\\EMPIRES2.EXE', 24, () => false, () => {}, '9x', () => (failedAt = clock.now))
+  sizeConsumer?.(720, 400)
+  sizeConsumer?.(640, 480)
+  await clock.runUntil(20_000)
+  cancel()
+  const ctrlAttempts = events.filter(([, code, pressed]) => code === 341 && pressed).length
+  const runKey = events.find(([, code, pressed]) => code === 82 && pressed)
+  ok(ctrlAttempts === 1, '⭐ 菜单晚弹也认得出，不会再按一次 Ctrl+Esc 把它关掉')
+  ok(Boolean(runKey) && runKey[0] >= menuAt, '⭐ 只在菜单真的出现之后才按 R')
+  ok(failedAt === null, '⭐ 慢机器不再误报「开始菜单没有响应」')
 }
 
 console.log('\n── Windows 95 的壁纸静止：壳还没起来，不能当成桌面 ──')
