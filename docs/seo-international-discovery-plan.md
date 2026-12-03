@@ -12,6 +12,8 @@
 
 - **《Taiko Web》外站关闭后的索引退役（2026-12-03，生产已验收）**：外部入口 `cjdgrevival.com` 已显示网站关闭，因此没有把未经核实的第三方替代站冒充原游戏。生产仅将 `taiko-no-tatsujin-web` 设为隐藏，保留后台游戏资料及 8 个语言入口记录；全部 8 个语言详情页均返回 HTTP 404、`noindex,follow`，不输出 canonical 或 `VideoGame` 结构化数据；对应 8 份游戏 sitemap 均为 HTTP 200，目标 URL 计数为 0。Cloudflare 全站 HTML 标签缓存，以及 sitemap 索引、8 份游戏 sitemap、8 份分类 sitemap 的 17 个边缘 URL 均已清理；IndexNow 接收 96 个受影响详情与聚合 URL。百度推送被平台以 `over quota` 拒绝，额度恢复后再补交。仅改生产内容状态，无应用代码部署。来源：[Taiko Web 原站关闭页面](https://cjdgrevival.com/)。
 - **全游戏语言 SEO 内容覆盖复扫（2026-12-03，生产只读审计）**：生产有 661 款公开游戏、1,309 个具备对应 ROM 的语言详情页；简中 296、繁中 36、英文 557、西语 109、法语 61、意大利语 50、德语 55、日语 145。所有页面的本地化标题与简介字段均完整，报告中的人工标题 + 人工简介覆盖率各语言均为 100%，没有可玩语言页的 SEO 标题 / 简介待补项。另有 17 个公开合集，4 个达到索引门槛、13 个详情页 noindex 且仍从合集列表链接；后续结合站长工具与真实爬虫数据再评估列表入口，不据此改写用户合集。
+- **多语言游戏标题前台 / 后台链路复核（2026-12-03，生产已验证）**：生产 `pokemon-firered` API 有德、西、法、意、日、繁中六种 `titleLocalized`，且六种语言均有对应 ROM；六个详情 SSR 的 `<title>` 与 H1 均显示对应本地化标题。生产 `GameForm` 源码与构建包包含本地化标题输入框，代码只对已绑定且受支持的非简中 / 英文 ROM 语言显示相应字段；简中、英文继续使用原有标题框。生产覆盖报告显示所有具备语言 ROM 的详情页均有标题与简介。
+- **《黄金矿工双人版》搜索摘要滞后（2026-12-03，源站已核验）**：搜索结果快照仍显示旧年份 1990 和“最高 2 人联机”；生产 API、Cloudflare `MISS` 的当前 SSR 与 `VideoGame.datePublished` 均为 2008，简介明确是同屏本地双人、非在线联机。已向 IndexNow 定向提交简中与英文两条规范 URL，平台接收 2 条；搜索索引是否已更新仍待后续复核。当前开发者仍保留“未知”，没有可核实的作者署名。详情：[《黄金矿工双人版》](https://8bitgo.com/games/gold-miner-2-player)。
 
 - **热门榜第 601–700 名短简介补全（2026-12-03，第十二批生产已验收）**：补齐《大富翁》繁中、《宝石争霸：被遗忘者》《光明与黑暗：黑暗龙的复活》《漫画家之路》简中、《玉蒲團之浪史奇觀》繁中，以及《爱相随／愛相隨》《热血曲棍球／熱血曲棍球》《热血新记录／熱血新紀錄》的简繁中文，共 11 个可玩语言页。简介长 83–106 字符并完整收句；写入前校验原简介 SHA-256、标题、本地化标题、平台、年份、开发者及 ROM 语言槽，写后回读确认其余字段未变。11 个公网详情 SSR 均 HTTP 200，title、H1、meta / OG description、canonical、`VideoGame` 名称 / 描述与 `datePublished` 匹配；简中、繁中游戏 sitemap 均 HTTP 200，目标 URL 各精确出现一次。Cloudflare HTML、11 个详情页及 sitemap 索引和 16 份游戏 / 分类 sitemap 缓存均已清理；IndexNow 接收 11 个规范 URL；`/api/health` 返回 HTTP 200 且 `db=true`。当前榜单前 62 款共 92 个可玩语言页，短于 80 字符的 11 条已补齐至 0 条、缺简介为 0。扫描器另标记 8 条在 120 / 160 字符观察窗未出现句号；逐页核验本批 11 个实际 SSR meta / OG 描述后均为 83–106 字符完整句、两者一致，因此该启发式没有发现需要改写的摘要。来源：[大宇资讯《大富翁》系列沿革与初代玩法](https://km.softstar.com.tw/topic.aspx?tid=184)、[Game in a Bottle《GemCraft》官方页面](https://gameinabottle.com/gemcraft.php)、[《GemCraft: The Forgotten》关卡与机制资料](https://gemcraft.fandom.com/wiki/GemCraft_Chapter_1%3A_The_Forgotten)、[《玉蒲團之浪史奇觀》游戏介绍](https://retroonline.net/DOSX/%E7%8E%89%E8%92%B2%E5%9C%98%E4%B9%8B%E6%B5%AA%E5%8F%B2%E5%A5%87%E8%A7%80)、[Nintendo《Love Plus》官方介绍](https://www.nintendo.co.jp/ds/software/cxtj/index.html)、[热血高校冰球部说明书扫描与玩法资料](https://www.gamingalexandria.com/wp/2024/11/ike-ike-nekketsu-hockey-bu-subette-koronde-dairantou/)、[《Crash 'n the Boys: Street Challenge》NES 说明书](https://www.digitpress.com/library/manuals/nes/Crash%20%27n%27%20the%20Boys%20-%20Street%20Challenge.pdf)、[Atlus《Shining Force: Resurrection of the Dark Dragon》官方介绍](https://atlus.com/atlus-titles/sf_res/?ItemID=111)、[Kairosoft《漫画家之路》官方游戏介绍](https://kairosoft.net/game/pc/manga.html)。内容经生产 API 即时生效，无应用代码变化，无需代码部署。
 
@@ -564,7 +566,7 @@ Google 不使用 `meta keywords` 作为排名捷径。关键词应体现在准�
 - Google、Bing、百度和 AI 爬虫在实际线上环境中不被 robots、WAF、登录态、区域规则或 CDN 挑战拦截。
 - Search Console / Bing Webmaster 中已检查 URL 和索引状态，而不仅是本地测试通过或推送接口返回成功。
 
-## 历史验收快照（2026-11-26；当前状态请看上方 2026-11-28 生产复核）
+## 历史验收快照（2026-11-26；当前状态请看上方 2026-12-03 生产复核）
 
 | 目标 | 当时证据 | 当时状态 |
 |---|---|---|
@@ -581,7 +583,7 @@ Google 不使用 `meta keywords` 作为排名捷径。关键词应体现在准�
 ## 下一步执行顺序
 
 1. 元数据缺口目前已完成本轮来源复核：`cat-mario-flash` 缺年份和开发者，`gold-miner-2-player` 与 `1944-the-loop-master` 缺开发者。开发者字段继续留空；出现能与本站文件匹配的 ROM 哈希、说明书或版权信息后再补，不把投稿人、档案来源、原作开发商或发行方写成改版作者。旧计划中的“8 款”已过期；Kartboard、Pokecatch、腾讯 Flash 小游戏和 Game Store Simulator 的已核实字段均已补齐。
-2. `/collections` 当前共 16 个公开合集，其中 12 个详情页 noindex，但它们仍可供玩家访问。由于这只是小规模社区目录，且尚无真实爬虫日志证明它消耗了显著抓取资源，暂时保留完整目录链接；接入 Search Console / Bing / Cloudflare 爬虫数据后再按实际抓取量决定是否调整搜索入口，不代作者改写合集描述。
+2. `/collections` 当前共 17 个公开合集，其中 13 个详情页 noindex，但它们仍可供玩家访问。由于这只是小规模社区目录，且尚无真实爬虫日志证明它消耗了显著抓取资源，暂时保留完整目录链接；接入 Search Console / Bing / Cloudflare 爬虫数据后再按实际抓取量决定是否调整搜索入口，不代作者改写合集描述。
 3. 生产 `seo:coverage -- --review` 当前报告无待办；新增或替换 ROM 后再复核对应语言的标题、简介和 ROM 绑定。
 4. 连接 Search Console / Bing Webmaster 的只读数据源，取近 3 个月按国家、查询词、落地页、语言和设备拆分的表现与索引状态；同时检查生成式 AI 表现报告是否可用，并从 Cloudflare / EdgeOne 取近 7 天真实爬虫状态码。
 5. 更新 PSI 报告并用 Search Console 路由级 CWV 与真实页面布局位移记录定位 CLS；实验室 CLS=0 不能替代真实用户数据。
@@ -589,7 +591,7 @@ Google 不使用 `meta keywords` 作为排名捷径。关键词应体现在准�
 
 ## 尚需站长侧证据
 
-截至 2026-11-28，已通过 SSH 只读运行生产 `seo:coverage` 并核对公开 SSR 页面；数据库层标题 / 简介覆盖和合集索引门槛已有最新值。Search Console、Bing Webmaster、百度搜索资源平台与 Cloudflare / EdgeOne 日志仍未连接，生产推送任务是否启用也尚未读取。当前未验证各平台真实收录量、重复 / 抓取失败 URL、查询词、生成式 AI 报告可用性、推送接收情况及真实爬虫的 WAF 放行状态。普通浏览器或伪装 UA 返回 200 不足以证明真实爬虫已成功访问。若后续接入站长工具只读数据，可按国家、查询词和落地页继续量化。
+截至 2026-12-03，生产只读 `seo:coverage -- --todo --limit 12` 报告为 661 款公开游戏、1,309 个具备对应语言 ROM 的详情页，标题和简介覆盖均为 100%，无标题 / 简介待补项。`pokemon-firered` 的德、西、法、意、日、繁中六个生产 SSR 页面均与对应本地化标题匹配；《黄金矿工双人版》当前 SSR 与结构化数据为 2008 年、同屏本地双人，旧搜索结果摘要尚未同步，简中与英文规范 URL 已获 IndexNow 接收。另一条《Taiko Web》已从公开详情和 sitemap 退役。百度推送本轮返回 `over quota`。Search Console、Bing Webmaster、百度搜索资源平台及 Cloudflare / EdgeOne 爬虫分析仍未连接。生产 Nginx 使用默认访问日志格式，记录的是边缘代理地址与 User-Agent；虽有可信客户端地址映射，但没有写入日志，也没有已验证机器人标记，因此仅凭 UA 字符串不能确认真实搜索爬虫身份。当前仍未验证实际收录量、重复 / 抓取失败 URL、查询词、生成式 AI 报告和真实爬虫的 WAF / EdgeOne 放行状态。
 
 要完成线上结果审计，请提供最近 3 个月的 Search Console「效果」与「网页索引」导出、Sitemaps/URL Inspection 的代表性结果，以及 Bing Webmaster 的 IndexNow/Site Explorer 状态；若可用，再补 Cloudflare 最近 7 天 Googlebot/Bingbot/OAI-SearchBot 请求的状态码分布。导出前移除账号、令牌和用户隐私信息。
 
