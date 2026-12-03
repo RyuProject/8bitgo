@@ -1591,6 +1591,7 @@ const de: Translation = {
   runtime: {
     netplayUnavailable: 'Dieser EmulatorJS-Build hat kein Netplay (benötigt einen eigenen Build ab 4.3.0-pre)',
     netplayFailed: 'Multiplayer konnte nicht gestartet werden: {msg}',
+    netplayStateRestoreFailed: 'Der übernommene Spielstand konnte nicht geladen werden. Die Übernahme wurde gestoppt, um den bisherigen Fortschritt zu schützen.',
     netplaySignalUnreachable: 'Signalisierungsserver nicht erreichbar ({url}) – Multiplayer nicht verfügbar',
     netplayJoinTimeout: 'Multiplayer wurde nicht verbunden: Der Signalisierungsserver antwortet nicht oder der Raum konnte nicht betreten werden. Verbindung prüfen und erneut versuchen',
     netplayRoomGone: 'Dieser Mehrspieler-Raum existiert nicht mehr (der Host ist vielleicht gegangen). Wähl einen anderen Raum aus der Liste oder eröffne deinen eigenen.',

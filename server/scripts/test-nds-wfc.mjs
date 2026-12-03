@@ -4,7 +4,7 @@ import { createServer } from 'node:http'
 import net from 'node:net'
 import express from 'express'
 import { WebSocket } from 'ws'
-import { createNdsWfcService, dnsAReply, dnsAnswerIps, dnsQueryName, dnsRefusedReply, dnsServFailReply, gpTraceSummary, natnegConnectPeer, ndsWfcFrameFits, rememberSessionDns, resolveDns4Tcp, wfcDnsStaticIp, wfcDnsUpstream } from '../src/nds-wfc.js'
+import { buildNdsWfcDnsSnapshot, createNdsWfcDnsResolverGate, createNdsWfcService, dnsAReply, dnsAnswerIps, dnsQueryName, dnsRefusedReply, dnsResponseQuestionName, dnsServFailReply, gpTraceSummary, natnegConnectPeer, ndsWfcFrameFits, rememberSessionDns, removeNdsWfcPendingDns, resolveDns4Tcp, wfcDnsStaticIp, wfcDnsUpstream } from '../src/nds-wfc.js'
 
 assert.equal(ndsWfcFrameFits({ bufferedAmount: 512 * 1024 - 4 }, Buffer.alloc(4)), true,
   'NDS 中继队列恰好达到上限时最后一帧仍能发送')
@@ -12,6 +12,35 @@ assert.equal(ndsWfcFrameFits({ bufferedAmount: 512 * 1024 - 3 }, Buffer.alloc(4)
   'NDS 中继必须把待发帧计入预算，不能越过 512 KiB')
 assert.equal(ndsWfcFrameFits({ bufferedAmount: Number.NaN }, Buffer.alloc(4)), false,
   '未知队列长度不能被当作安全发送')
+
+// 随机 WFC 子域名不能把每个会话的有限 WebSocket 数放大成无界 DNS TCP 外连。
+{
+  const gate = createNdsWfcDnsResolverGate({ maxConcurrent: 1, maxQueued: 1, queueWaitMs: 10 })
+  let releaseFirst
+  let resolverCalls = 0
+  const first = gate.run(() => {
+    resolverCalls++
+    return new Promise((resolve) => { releaseFirst = resolve })
+  })
+  await new Promise((resolve) => setImmediate(resolve))
+  const queued = gate.run(async () => { resolverCalls++; return ['95.217.77.151'] })
+  assert.equal(gate.active, 1)
+  assert.equal(gate.queued, 1)
+  await assert.rejects(gate.run(async () => { resolverCalls++; return [] }), { code: 'DNS_RESOLVER_OVERLOADED' },
+    '队列满时必须拒绝新上游查询，不能继续分配 DNS TCP socket')
+  const queueTestKeepAlive = setTimeout(() => {}, 1_000)
+  try {
+    await assert.rejects(queued, { code: 'DNS_RESOLVER_QUEUE_TIMEOUT' },
+      '排队超过 WFC 可用时限的查询应释放队列位置')
+  } finally {
+    clearTimeout(queueTestKeepAlive)
+  }
+  assert.equal(gate.queued, 0)
+  assert.equal(resolverCalls, 1, '过期或被拒的工作不能迟到后再连接上游 DNS')
+  releaseFirst(['95.217.77.151'])
+  assert.deepEqual(await first, ['95.217.77.151'])
+  assert.equal(gate.active, 0, '解析完成后必须释放全局并发槽')
+}
 
 const dnsAuthSession = { allowedIps: new Map(), allowedNatnegIps: new Map() }
 for (let i = 0; i < 129; i++) {
@@ -21,6 +50,36 @@ assert.equal(dnsAuthSession.allowedIps.size, 128, 'DNS 出站白名单按会话�
 assert.equal(dnsAuthSession.allowedNatnegIps.size, 128, 'NATNEG 撮合信任不能绕开 DNS 白名单的内存上限')
 assert.equal(dnsAuthSession.allowedIps.has('8.8.0.0'), false, '旧 DNS 目标被白名单淘汰')
 assert.equal(dnsAuthSession.allowedNatnegIps.has('8.8.0.0'), false, '被淘汰的 NATNEG 目标同时失去撮合授权')
+
+// 新会话收到的本地解析表必须有界，且不能返回本会话白名单之外的地址。
+{
+  const now = 10_000
+  const prewarmNames = [
+    'conntest.nintendowifi.net', 'nas.nintendowifi.net', 'gpcm.gs.nintendowifi.net',
+    'gpsp.gs.nintendowifi.net', 'natneg1.gs.nintendowifi.net', 'natneg2.gs.nintendowifi.net',
+    'natneg3.gs.nintendowifi.net', 'gamestats.gs.nintendowifi.net', 'gamestats2.gs.nintendowifi.net',
+  ]
+  const sharedDns = new Map(prewarmNames.map((name, index) => [
+    `178.62.43.212|${name}`,
+    { ips: [`95.217.77.${index + 1}`], freshUntil: now + 60_000, staleUntil: now + 6 * 60 * 60_000 },
+  ]))
+  for (let i = 0; i < 160; i++) {
+    const name = `noise-${i}.nintendowifi.net`
+    sharedDns.set(`178.62.43.212|${name}`, {
+      ips: [`45.0.0.${i + 1}`], freshUntil: now + i, staleUntil: now + 6 * 60 * 60_000,
+    })
+  }
+  const session = { allowedIps: new Map(), allowedNatnegIps: new Map() }
+  const snapshot = buildNdsWfcDnsSnapshot(sharedDns, session, now)
+  assert.ok(Object.keys(snapshot.answers).length <= 64, '会话快照的名称数量必须有上限')
+  for (const [name, ips] of Object.entries(snapshot.answers)) {
+    for (const ip of ips) assert.ok(session.allowedIps.has(ip), `${name} 的本地答案 ${ip} 必须仍在会话授权表中`)
+  }
+  for (const name of prewarmNames) assert.ok(snapshot.answers[name], `必须优先保留登录预热域名 ${name}`)
+  for (const name of ['natneg1.gs.nintendowifi.net', 'natneg2.gs.nintendowifi.net', 'natneg3.gs.nintendowifi.net']) {
+    for (const ip of snapshot.answers[name]) assert.ok(session.allowedNatnegIps.has(ip), `${name} 的 NATNEG 地址必须同步保留撮合授权`)
+  }
+}
 
 const labels = 'nas.nintendowifi.net'.split('.')
 const name = Buffer.concat([...labels.map((label) => Buffer.concat([Buffer.from([label.length]), Buffer.from(label)])), Buffer.from([0])])
@@ -41,6 +100,22 @@ const fallbackQuestion = Buffer.concat([
 const fallbackQuery = Buffer.concat([header, fallbackQuestion])
 assert.equal(dnsQueryName(query), 'nas.nintendowifi.net')
 assert.equal(dnsQueryName(Buffer.concat([header, Buffer.from([3, 98, 97, 100, 0, 0, 1, 0, 1])])), null)
+assert.equal(dnsResponseQuestionName(dnsAReply(query, ['95.217.77.151'])), 'nas.nintendowifi.net')
+assert.equal(dnsResponseQuestionName(dnsServFailReply(query)), 'nas.nintendowifi.net', 'SERVFAIL 也必须保留可核对的问题名')
+assert.notEqual(dnsResponseQuestionName(dnsAReply(queryFor('other.nintendowifi.net'), ['95.217.77.151'])), 'nas.nintendowifi.net',
+  '延迟的旧事务响应不能匹配后来复用相同 ID 的另一个域名')
+{
+  const pendingById = new Map()
+  const cleared = []
+  const first = { timer: 'first-timeout' }
+  const second = { timer: 'second-timeout' }
+  pendingById.set(7, first)
+  assert.equal(removeNdsWfcPendingDns(pendingById, 7, second, (timer) => cleared.push(timer)), null,
+    '迟到事务不能删除同 ID 上的当前请求')
+  assert.equal(pendingById.get(7), first)
+  assert.equal(removeNdsWfcPendingDns(pendingById, 7, first, (timer) => cleared.push(timer)), first)
+  assert.deepEqual(cleared, ['first-timeout'], '事务结束时只清理自己持有的超时器')
+}
 const answer = (ip) => Buffer.from([0xc0, 0x0c, 0, 1, 0, 1, 0, 0, 0, 30, 0, 4, ...ip])
 let dnsTcpQueryCount = 0
 const dnsTcpServer = net.createServer((socket) => {
@@ -89,6 +164,12 @@ assert.deepEqual(dnsAnswerIps(reply, 'nas.nintendowifi.net'), ['178.62.43.212'])
 assert.deepEqual(dnsAnswerIps(reply, 'other.nintendowifi.net'), [])
 assert.deepEqual(dnsAnswerIps(dnsAReply(query, ['178.62.43.212']), 'nas.nintendowifi.net'), ['178.62.43.212'])
 assert.equal(dnsAReply(query, ['127.0.0.1']), null)
+assert.equal(dnsAReply(query, ['192.88.99.1']), null, '已弃用的 6to4 中继网段不可作为 WFC DNS 出站目标')
+const deprecatedSixToFourReply = Buffer.concat([
+  Buffer.from([0x12, 0x34, 0x81, 0x80, 0, 1, 0, 1, 0, 0, 0, 0]), question, answer([192, 88, 99, 1]),
+])
+assert.deepEqual(dnsAnswerIps(deprecatedSixToFourReply, 'nas.nintendowifi.net'), [],
+  '上游 DNS 返回已弃用地址时也必须过滤，不能只拦本地合成回答')
 const unrelated = Buffer.from('unrelated.nintendowifi.net'.split('.').flatMap((label) => [label.length, ...Buffer.from(label)]).concat(0))
 const unrelatedReply = Buffer.concat([
   Buffer.from([0x12, 0x34, 0x81, 0x80, 0, 1, 0, 2, 0, 0, 0, 0]), question,
@@ -121,6 +202,7 @@ const natnegConnect = (ip, port, finished = 0) => Buffer.from([
 ])
 assert.deepEqual(natnegConnectPeer(natnegConnect([203, 0, 114, 7], 40000)), { host: '203.0.114.7', port: 40000 })
 assert.equal(natnegConnectPeer(natnegConnect([10, 0, 0, 2], 40000)), null, '内网地址不能被 CONNECT 开出口')
+assert.equal(natnegConnectPeer(natnegConnect([192, 88, 99, 1], 40000)), null, 'NATNEG 不能把已弃用的 6to4 网段授权为对战对端')
 assert.equal(natnegConnectPeer(natnegConnect([203, 0, 114, 7], 40000, 1)), null, '撮合失败的 CONNECT 不授权')
 assert.equal(natnegConnectPeer(Buffer.from('\\heartbeat\\')), null)
 
@@ -128,6 +210,8 @@ const app = express()
 app.use(express.json())
 const udpSockets = []
 const resolverCalls = []
+let releasePendingResolver
+const pendingResolver = new Promise((resolve) => { releasePendingResolver = resolve })
 const tcpSockets = []
 class FakeUdpSocket extends EventEmitter {
   sent = []
@@ -162,6 +246,7 @@ const service = createNdsWfcService({ enabled: true, udpSocketFactory: () => {
   return socket
 }, dnsResolver: async (host, name) => {
   resolverCalls.push(`${host}|${name}`)
+  if (name === 'pending-test.nintendowifi.net') return pendingResolver
   return name.startsWith('natneg') ? ['95.217.77.152'] : ['95.217.77.151']
 }, maxSessionBytesPerSecond: 64 * 1024 })
 app.use('/api/nds-wfc', service.router)
@@ -235,6 +320,21 @@ try {
   const natnegDnsReply = new Promise((resolve) => firstSocket.once('message', resolve))
   firstSocket.send(queryFor('natneg1.gs.nintendowifi.net'))
   assert.deepEqual(dnsAnswerIps(Buffer.from(await natnegDnsReply), 'natneg1.gs.nintendowifi.net'), ['95.217.77.152'])
+
+  const pendingDnsReply = new Promise((resolve) => firstSocket.once('message', resolve))
+  const duplicateIdQuery = queryFor('pending-test.nintendowifi.net', 0x7777)
+  firstSocket.send(duplicateIdQuery)
+  for (let i = 0; i < 50 && !resolverCalls.includes('178.62.43.212|pending-test.nintendowifi.net'); i++) {
+    await new Promise((resolve) => setTimeout(resolve, 2))
+  }
+  assert.ok(resolverCalls.includes('178.62.43.212|pending-test.nintendowifi.net'), '第一条 DNS 事务应进入延迟解析')
+  const duplicateResolverCalls = resolverCalls.length
+  firstSocket.send(queryFor('duplicate-id.nintendowifi.net', 0x7777))
+  await new Promise((resolve) => setTimeout(resolve, 10))
+  assert.equal(resolverCalls.length, duplicateResolverCalls, '未完成的 DNS 事务 ID 不能被覆盖成第二个解析任务')
+  releasePendingResolver(['95.217.77.153'])
+  assert.deepEqual(dnsAnswerIps(Buffer.from(await pendingDnsReply), 'pending-test.nintendowifi.net'), ['95.217.77.153'],
+    '重复 ID 只能被原事务释放，迟到结果不能让有效查询丢失')
   firstSocket.close()
   await new Promise((resolve) => firstSocket.once('close', resolve))
 

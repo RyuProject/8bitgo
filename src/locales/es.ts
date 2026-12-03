@@ -1590,6 +1590,7 @@ const es: Translation = {
   runtime: {
     netplayUnavailable: 'Esta versión de EmulatorJS no tiene netplay (requiere una compilación propia 4.3.0-pre o superior)',
     netplayFailed: 'No se pudo iniciar el multijugador: {msg}',
+    netplayStateRestoreFailed: 'No se pudo cargar la partida del anfitrión. Se detuvo la toma de control para proteger el progreso existente.',
     netplaySignalUnreachable: 'No se puede contactar con el servidor de señalización ({url}); multijugador no disponible',
     netplayJoinTimeout: 'El multijugador no se conectó: el servidor de señalización no respondió o no se pudo entrar en la sala. Comprueba la conexión e inténtalo de nuevo',
     netplayRoomGone: 'Esta sala multijugador ya no existe (puede que el anfitrión se haya ido). Elige otra sala de la lista o crea la tuya.',

@@ -1591,6 +1591,7 @@ const it: Translation = {
   runtime: {
     netplayUnavailable: 'Questa build di EmulatorJS non ha il netplay (serve una build propria 4.3.0-pre o superiore)',
     netplayFailed: 'Impossibile avviare il multigiocatore: {msg}',
+    netplayStateRestoreFailed: 'Impossibile caricare il salvataggio per il subentro. Il subentro è stato interrotto per proteggere i progressi esistenti.',
     netplaySignalUnreachable: 'Server di segnalazione irraggiungibile ({url}): multigiocatore non disponibile',
     netplayJoinTimeout: 'Il multigiocatore non si è connesso: il server di segnalazione non risponde o non è stato possibile entrare nella stanza. Controlla la connessione e riprova',
     netplayRoomGone: 'Questa stanza multigiocatore non esiste più (forse l’host è uscito). Scegli un’altra stanza dall’elenco o creane una tua.',

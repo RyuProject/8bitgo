@@ -8,12 +8,16 @@ import { gunzipSync, gzipSync } from 'node:zlib'
 import express from 'express'
 import { io as ioc } from 'socket.io-client'
 import { testGameRoomPolicy } from './helpers/netplay-game-policy.mjs'
+import { createSocketIoAdmission, socketIoAdmissionIp } from '../src/socketIoAdmission.js'
 // 每 IP 上限是模块加载时读的，先设好再 import（测试里所有连接都是 127.0.0.1）
 process.env.NETPLAY_MAX_ROOMS_PER_IP = '3'
 // 每房间每 IP 的成员上限运行中现读 env，默认关掉，下面「第三批」里单独开一下测
 process.env.NETPLAY_MAX_MEMBERS_PER_IP = '0'
 // 存档总预算压到 64 字节：正常上传的 'SAVEDATA' 8 字节能过，第三批里试一份 100 字节的
 process.env.NETPLAY_STATE_BUDGET_BYTES = '64'
+// 共享 Socket.IO 握手限制用小额度验证；回环地址不做 per-IP 限流，单独用可信转发头覆盖 per-IP 情况。
+process.env.SOCKET_IO_MAX_CONNECTIONS = '8'
+process.env.SOCKET_IO_MAX_CONNECTIONS_PER_IP = '2'
 const { attachNetplay, MAX_DATA_MESSAGE_BYTES } = await import('../src/netplay.js')
 import { iceRouter } from '../src/routes/ice.js'
 
@@ -71,6 +75,64 @@ const flushRoomMessages = (sender, receiver, timeout = 2500) => new Promise((res
   sender.emit('data-message', { '__test-fence': marker })
 })
 
+console.log('── Engine.IO 准入边界 ──')
+const admission = createSocketIoAdmission({
+  maxConnections: 1, maxPerIp: 1, getIp: (req) => req?.ip || '', reservationTimeoutMs: 20,
+})
+const admissionSnapshot = () => admission.snapshot().total
+const handshake = (request) => {
+  let allowed = null
+  admission.allowRequest(request, (_error, ok) => { allowed = ok })
+  return allowed
+}
+const fakeEngineSocket = (request) => {
+  const listeners = new Map()
+  return {
+    request,
+    closed: false,
+    once(event, listener) { listeners.set(event, listener) },
+    close() { this.closed = true; listeners.get('close')?.() },
+  }
+}
+const failedRequest = { ip: '198.51.100.1' }
+ok(handshake(failedRequest) && admissionSnapshot() === 1, '并发握手先占位，不会越过连接上限')
+ok(!handshake({ ip: '198.51.100.1' }), '达到全局与单 IP 上限时拒绝新握手')
+admission.onConnectionError({ req: failedRequest })
+ok(admissionSnapshot() === 0, '握手失败事件及时释放占位')
+const timedRequest = { ip: '198.51.100.1' }
+handshake(timedRequest)
+await sleep(30)
+ok(admissionSnapshot() === 0, '未完成的握手在超时后释放占位')
+const delayedRequest = { ip: '198.51.100.1' }
+handshake(delayedRequest)
+await sleep(30)
+const occupyingRequest = { ip: '198.51.100.2' }
+handshake(occupyingRequest)
+const delayedSocket = fakeEngineSocket(delayedRequest)
+admission.onConnection(delayedSocket)
+ok(delayedSocket.closed && admissionSnapshot() === 1, '迟到的握手重新检查容量，不会形成未计数连接')
+const occupyingSocket = fakeEngineSocket(occupyingRequest)
+admission.onConnection(occupyingSocket)
+occupyingSocket.close()
+ok(admissionSnapshot() === 0, '已建立连接关闭时释放全局与单 IP 名额')
+
+ok(socketIoAdmissionIp({
+  socket: { remoteAddress: '127.0.0.1' },
+  headers: { 'x-forwarded-for': '198.51.100.7', 'cf-connecting-ip': '198.51.100.7' },
+}) === '198.51.100.7', 'Cloudflare IP 与受信代理地址一致时按访客计数')
+ok(socketIoAdmissionIp({
+  socket: { remoteAddress: '127.0.0.1' },
+  headers: { 'x-forwarded-for': '198.51.100.7, 104.16.1.1', 'cf-connecting-ip': '198.51.100.7' },
+}) === '', 'Cloudflare 边缘地址误入 XFF 时跳过单 IP 限制')
+ok(socketIoAdmissionIp({
+  socket: { remoteAddress: '198.51.100.9' },
+  headers: { 'x-forwarded-for': '198.51.100.7' },
+}) === '198.51.100.9', '公网直连时忽略客户端伪造的 X-Forwarded-For')
+ok(socketIoAdmissionIp({
+  socket: { remoteAddress: '198.51.100.9' },
+  headers: { 'cf-connecting-ip': '203.0.113.88' },
+}) === '198.51.100.9', '公网直连时忽略伪造的 CF-Connecting-IP，不得借此绕开单 IP 限额')
+
 const app = express()
 app.use('/api/netplay/ice', iceRouter)
 const httpServer = createServer(app)
@@ -82,6 +144,24 @@ const base = `http://127.0.0.1:${port}`
 const connect = () => {
   const s = ioc(`${base}/netplay`, { transports: ['websocket'], forceNew: true })
   return new Promise((res) => s.on('connect', () => res(s)))
+}
+const connectResult = (options = {}) => {
+  const s = ioc(`${base}/netplay`, {
+    transports: ['websocket'], forceNew: true, reconnection: false, timeout: 2000, ...options,
+  })
+  return new Promise((resolve) => {
+    let done = false
+    const finish = (result) => {
+      if (done) return
+      done = true
+      clearTimeout(timer)
+      if (!result.ok) s.close()
+      resolve({ ...result, socket: s })
+    }
+    const timer = setTimeout(() => finish({ ok: false, error: null }), 2500)
+    s.once('connect', () => finish({ ok: true }))
+    s.once('connect_error', (error) => finish({ ok: false, error }))
+  })
 }
 const extra = (sessionid, userid, gameId = 1) => ({
   sessionid, userid, game_id: gameId, domain: 'test', room_name: 'R', player_name: userid,
@@ -103,6 +183,30 @@ await new Promise((r) => guest.emit('join-room', { extra: extra('r1', 'u-guest')
 await waitFor(() => typeof guestToken === 'string')
 ok(typeof guestToken === 'string' && guestToken !== hostToken, '访客拿到不同的令牌')
 ok(guestUsers && !JSON.stringify(guestUsers).includes(hostToken), 'users 广播里不含任何人的令牌')
+
+console.log('\n── Socket.IO 空连接准入 ──')
+const heldSockets = []
+for (let i = 0; i < 6; i++) heldSockets.push(await connect())
+const globallyBlocked = await connectResult()
+ok(heldSockets.length === 6 && !globallyBlocked.ok && Boolean(globallyBlocked.error), '已连 8 条含空闲 socket 后，第 9 条握手在建长连接前被拒')
+for (const s of heldSockets) s.close()
+await sleep(120)
+const afterGlobalRelease = await connectResult()
+ok(afterGlobalRelease.ok, '其它 socket 关闭后立即归还全局名额')
+afterGlobalRelease.socket.close()
+
+const sameIp = { extraHeaders: { 'x-forwarded-for': '203.0.113.17' } }
+const ipOne = await connectResult(sameIp)
+const ipTwo = await connectResult(sameIp)
+const ipBlocked = await connectResult(sameIp)
+ok(ipOne.ok && ipTwo.ok && !ipBlocked.ok && Boolean(ipBlocked.error), '可信 IP 达到 2 条连接上限后，新握手被拒')
+ipOne.socket.close()
+await sleep(120)
+const afterIpRelease = await connectResult(sameIp)
+ok(afterIpRelease.ok, '同 IP 的连接断开后归还该 IP 名额')
+ipTwo.socket.close()
+afterIpRelease.socket.close()
+await sleep(120)
 
 console.log('\n── 存档鉴权 ──')
 const put = (token, userHeader, revision, body = Buffer.from('SAVEDATA')) =>
@@ -306,6 +410,12 @@ const wrong = await fetch(`${base}/api/netplay/rooms/r1/state`, { headers: { 'x-
 ok(wrong.status === 403, '拿错令牌取存档被拒')
 const mine = await fetch(`${base}/api/netplay/rooms/r1/state`, { headers: { 'x-netplay-token': hostToken } })
 ok(mine.ok, '成员凭自己的令牌能取')
+const unauthLargeUpload = await fetch(`${base}/api/netplay/rooms/r1/state`, {
+  method: 'POST',
+  headers: { 'content-type': 'application/octet-stream', 'x-netplay-state-revision': '1' },
+  body: Buffer.alloc(12 * 1024 * 1024 + 1),
+})
+ok(unauthLargeUpload.status === 403, `未授权的大存档请求必须在读取包体前拒绝（${unauthLargeUpload.status}）`)
 
 console.log('\n── 观众上场不能挤走别人的手柄号 ──')
 /**
@@ -438,6 +548,15 @@ host.on('webrtc-signal', (d) => { if (d.requestRenegotiate) renegGot++ })
 for (let i = 0; i < 12; i++) guest.emit('webrtc-signal', { target: host.id, requestRenegotiate: true })
 await sleep(250)
 ok(renegGot > 0 && renegGot <= 5, `requestRenegotiate 每 10 秒最多 5 条（收到 ${renegGot}）`)
+
+// 仅限消息条数仍允许 40 × 128 KiB/s；字节令牌桶必须把大包突发限制在房主可承受范围内。
+await sleep(1100)
+let largeSignalGot = 0
+const largeCandidate = 'x'.repeat(100 * 1024)
+host.on('webrtc-signal', (d) => { if (d.candidate === largeCandidate) largeSignalGot++ })
+for (let i = 0; i < 3; i++) guest.emit('webrtc-signal', { target: host.id, candidate: largeCandidate })
+await sleep(200)
+ok(largeSignalGot === 1, `大信令按字节预算限流，仍保留单个合法突发包（收到 ${largeSignalGot}）`)
 
 console.log('\n── 第三批：同一 IP 占不满一屋 ──')
 process.env.NETPLAY_MAX_MEMBERS_PER_IP = '2'

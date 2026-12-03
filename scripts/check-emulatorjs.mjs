@@ -88,6 +88,24 @@ if (!js.includes('this.functions.saveStateInfo()')) {
   )
 }
 
+if (!js.includes('this.functions.loadState("game.state",0);setTimeout(()=>{try{this.FS.unlink("game.state")}catch(t){}},5e3);return!!e')) {
+  fail(
+    'emulator.min.js 的 GameManager.loadState 丢弃了核心成功状态 —— 坏接管存档可能被当成成功并覆盖房主进度',
+    'npm run ejspatch；核心 retro_unserialize 返回 false 时必须让联机接管失败关闭',
+  )
+}
+
+if (!js.includes('Number.isSafeInteger(e)||e<0||e>=2147483648||!Array.isArray(t.connected_input)||t.connected_input.length!==3')
+  || !js.includes('Math.min(i+120,Math.max(i,e))')
+  || !js.includes('if(!this.owner){this.sendMessage({frameAck:e});return}')
+  || !js.includes('if(s.length>=32)return')
+  || !js.includes('if(n.length>=64)return')) {
+  fail(
+    'EmulatorJS 联机输入队列缺少帧窗或容量上限 —— 畸形超前帧、后台积压或访客回声会让 inputsData 持续增长',
+    'npm run ejspatch；房主输入帧需限制在当前帧前后两秒，访客不能缓存不会消费的控制事件',
+  )
+}
+
 if (!js.includes('const p=(t.split("/").pop()||"").split(/[?#]/)[0]')) {
   fail(
     'emulator.min.js 缺「版本化文件路径覆盖」补丁 —— 带 ?v= 的核心报告匹配不到 EJS_paths',

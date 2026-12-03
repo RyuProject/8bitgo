@@ -28,6 +28,8 @@ import {
   liveStreamGrant,
   liveStreamNudge,
   openLiveStream,
+  recordLiveStreamHeartbeat,
+  STREAM_RETRY_RESET_HEARTBEATS,
 } from '../src/services/liveStream.ts'
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url))
@@ -94,6 +96,19 @@ await check('拒绝原因归类：哪些退回 socket、哪些直接报错', () 
   assert.equal(new LiveStreamRefused('full', '').fallback, false)
   assert.equal(new LiveStreamRefused('adult', '').fallback, false)
   for (const c of ['p2p-room', 'unsupported', 'busy', 'network', 'timeout']) assert.equal(new LiveStreamRefused(c, '').fallback, true, c)
+})
+
+await check('短暂 welcome 不清重连退避；连续三次心跳才恢复，且状态计数有界', () => {
+  let state = { retryCount: 5, stableHeartbeats: 0 }
+  state = recordLiveStreamHeartbeat(state)
+  assert.deepEqual(state, { retryCount: 5, stableHeartbeats: 1 })
+  state = recordLiveStreamHeartbeat(state)
+  assert.deepEqual(state, { retryCount: 5, stableHeartbeats: 2 })
+  state = recordLiveStreamHeartbeat(state)
+  assert.deepEqual(state, { retryCount: 0, stableHeartbeats: STREAM_RETRY_RESET_HEARTBEATS })
+  state = recordLiveStreamHeartbeat(state)
+  assert.deepEqual(state, { retryCount: 0, stableHeartbeats: STREAM_RETRY_RESET_HEARTBEATS })
+  assert.deepEqual(recordLiveStreamHeartbeat({ retryCount: -3, stableHeartbeats: Number.NaN }), { retryCount: 0, stableHeartbeats: 1 })
 })
 
 await check('进房请求：POST、key 在请求体、登录令牌只走 Authorization 头（不进 URL）', async () => {
@@ -662,6 +677,18 @@ await check('liveview：旧代次使新 welcome 失效时，重连最终会再�
     /finally \{\s*streamConnecting = false[\s\S]*?if \(openedWithoutConnection && !switchingToSocket && !streamRetryTimer\) scheduleStreamReconnect\(\)/,
     '正常结束却没有建立新流时，应先释放连接锁再重试',
   )
+})
+
+await check('liveview：只在稳定心跳后清重连退避，welcome 本身不能清零', () => {
+  const welcomeStart = view.indexOf('onWelcome: (welcome, conn) =>')
+  const eventStart = view.indexOf('onEvent: (event, data) =>', welcomeStart)
+  const welcome = view.slice(welcomeStart, eventStart)
+  assert.match(welcome, /streamStableHeartbeats = 0/, '每条新流需要重新累计稳定心跳')
+  assert.doesNotMatch(welcome, /streamRetryCount\s*=\s*0/, '仅拿到 welcome 不代表网络稳定')
+  const pingStart = view.indexOf("case 'ping':")
+  const ping = view.slice(pingStart, view.indexOf('default:', pingStart))
+  assert.match(ping, /recordLiveStreamHeartbeat\(/, '心跳必须推进重试稳定计数')
+  assert.match(ping, /streamRetryCount = state\.retryCount/, '稳定心跳应把更新后的退避状态写回')
 })
 
 console.log(failed ? `\n${failed} 项失败（${passed} 项通过）` : `\n全部通过 ✅（${passed} 项）`)

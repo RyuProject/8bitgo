@@ -1528,6 +1528,7 @@ const ja: Translation = {
   runtime: {
     netplayUnavailable: 'この EmulatorJS ビルドは対戦に対応していません（4.3.0-pre 以降の自前ビルドが必要）',
     netplayFailed: '対戦の開始に失敗しました：{msg}',
+    netplayStateRestoreFailed: '引き継ぐセーブデータを読み込めませんでした。進行状況を守るため、引き継ぎを中止しました。',
     netplaySignalUnreachable: 'シグナリングサーバーに接続できません（{url}）。対戦は利用できません',
     netplayJoinTimeout: '対戦に接続できませんでした：シグナリングサーバーが応答しないか、ルームに参加できません。接続を確認して再試行してください',
     netplayRoomGone: 'このマルチプレイルームはもうありません（ホストが退出した可能性があります）。一覧から別のルームを選ぶか、自分でルームを作ってください。',

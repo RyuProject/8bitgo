@@ -26,7 +26,8 @@ function isPublicIpv4(value: unknown): value is string {
   return [a, b, c, d].every((part) => Number.isInteger(part) && part >= 0 && part <= 255) &&
     a > 0 && a < 224 && a !== 10 && a !== 127 && a !== 169 &&
     !(a === 100 && b >= 64 && b <= 127) && !(a === 172 && b >= 16 && b <= 31) &&
-    !(a === 192 && (b === 168 || (b === 0 && c <= 2))) &&
+    // 服务端也拒绝已弃用的 6to4 中继网段；两端规则要一致，旧响应不能把它重新授权给核心。
+    !(a === 192 && (b === 168 || (b === 0 && c <= 2) || (b === 88 && c === 99))) &&
     !(a === 198 && (b === 18 || b === 19 || (b === 51 && c === 100))) &&
     !(a === 203 && b === 0 && c === 113)
 }
@@ -375,13 +376,7 @@ export class RetryingWebSocket implements WebSocketLike {
       clearTimeout(this.connectTimer)
       this.connectTimer = undefined
       if (!this.opened && !this.closedByUser && this.attempt < this.delays.length) {
-        const delay = this.delays[this.attempt++]
-        this.retryCloseEvent = event
-        this.retryTimer = setTimeout(() => {
-          this.retryTimer = undefined
-          if (this.closedByUser) return this.finish(event)
-          this.current = this.connect()
-        }, delay)
+        this.retry(event)
         return
       }
       if (!this.opened && !this.closedByUser) this.onerror?.(event)
@@ -394,6 +389,28 @@ export class RetryingWebSocket implements WebSocketLike {
     if (this.state === 3) return
     this.state = 3
     this.onclose?.(event)
+  }
+
+  private retry(event: unknown): void {
+    if (this.closedByUser) return this.finish(this.retryCloseEvent ?? event)
+    if (this.attempt >= this.delays.length) {
+      this.onerror?.(event)
+      this.finish(event)
+      return
+    }
+    const delay = this.delays[this.attempt++]
+    this.retryCloseEvent = event
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = undefined
+      if (this.closedByUser) return this.finish(this.retryCloseEvent ?? event)
+      try {
+        this.current = this.connect()
+      } catch (error) {
+        // 浏览器资源紧张或会话地址刚轮换时，WebSocket 构造器也可能同步抛错；
+        // 这次失败同样消耗一次重试，不能让它从定时器里逃逸后把 socket 永久留在 CONNECTING。
+        this.retry(error)
+      }
+    }, delay)
   }
 }
 
@@ -766,6 +783,8 @@ export function installNdsWfcDnsShim(win: WfcWindow, table: NdsWfcDnsTable, path
 export function disposeNdsWfcDnsShim(win: WfcWindow): void {
   const state = win.WebSocket?.__8bitgoWfcDns
   if (!state) return
+  // 清空会话所有权后再异步回收：刷新请求可能正等网络返回，不能让退出后的迟到响应重新开池。
+  state.poolUrl = null
   state.pool?.stop()
   for (const socket of [...state.activeSockets]) {
     try { socket.close() } catch { /* iframe 正在销毁时个别流可能已经关闭 */ }

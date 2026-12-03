@@ -3,6 +3,24 @@ export const MAX_NETPLAY_STATE_BYTES = 12 * 1024 * 1024
 
 /** gzip 数据每次只喂 1 KiB，旧浏览器退路才能在展开越界后及时停下。 */
 const FFLATE_INPUT_CHUNK_BYTES = 1024
+const NATIVE_STREAM_CHUNK_BYTES = 64 * 1024
+
+/** 把已有字节按小块直接交给流处理器，避免 Blob 整份复制并给压缩器留出背压边界。 */
+export function streamNetplayStateBytes(bytes: Uint8Array): ReadableStream<Uint8Array> {
+  let offset = 0
+  return new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (offset >= bytes.byteLength) {
+        controller.close()
+        return
+      }
+      const end = Math.min(offset + NATIVE_STREAM_CHUNK_BYTES, bytes.byteLength)
+      controller.enqueue(bytes.subarray(offset, end))
+      offset = end
+      if (offset >= bytes.byteLength) controller.close()
+    },
+  })
+}
 
 /** 有界读取网络流；超限时立即取消底层流，避免把完整超大响应留在内存。 */
 export async function readStreamWithLimit(
@@ -44,6 +62,7 @@ export async function decodeNetplayStateBytes(
   bytes: Uint8Array,
   maxBytes = MAX_NETPLAY_STATE_BYTES,
 ): Promise<Uint8Array> {
+  if (bytes.byteLength === 0) throw new Error('empty netplay state')
   if (bytes.byteLength > maxBytes) throw new RangeError(`netplay state exceeds ${maxBytes} bytes`)
   if (bytes[0] !== 0x1f || bytes[1] !== 0x8b) return bytes
   if (typeof DecompressionStream !== 'function') {
@@ -85,7 +104,16 @@ export async function decodeNetplayStateBytes(
     return decoded
   }
 
-  const stream = new Blob([bytes as BlobPart]).stream().pipeThrough(new DecompressionStream('gzip'))
+  // Blob 构造会额外保留一份压缩存档；弱网手机接管时原字节和解压结果已可能各占数 MiB，
+  // 直接把原 Uint8Array 推入流，避免为解压再复制一份最多 12 MiB 的包体。
+  const compressedStream = streamNetplayStateBytes(bytes)
+  // DOM 类型把 DecompressionStream.writable 写成 BufferSource（含原始 ArrayBuffer），
+  // 但这里实际只推入 Uint8Array；收窄其入口类型以匹配 ReadableStream 的真实数据。
+  const decompressor = new DecompressionStream('gzip') as unknown as TransformStream<
+    Uint8Array<ArrayBufferLike>,
+    Uint8Array<ArrayBuffer>
+  >
+  const stream = compressedStream.pipeThrough(decompressor)
   return readStreamWithLimit(stream, maxBytes)
 }
 

@@ -22,7 +22,7 @@
  * 那时不知道云端有什么，推上去可能盖掉更新的进度。
  */
 import { diagLog } from '@/services/startupDiagnostics'
-import { MAX_SAVE_BYTES, cloudSaveOwnerId, cloudSavesEnabled, fetchCloudSaveStrict, getSaveTarget, pushSave } from '@/services/saves'
+import { MAX_SAVE_BYTES, cloudSaveOwnerId, cloudSaveOwnerTag, cloudSavesEnabled, fetchCloudSaveStrict, getSaveTarget, pushSave } from '@/services/saves'
 
 /** 云端 emulatorjs 存档里留给电池存档的那一格（即时存档用 0） */
 export const BATTERY_SAVE_SLOT = 9
@@ -131,7 +131,8 @@ export interface BatterySync {
 export function createBatterySync(saveSlug: string, partial: Partial<BatterySyncDeps> = {}): BatterySync {
   const deps = { ...defaultDeps(), ...partial }
   const ownerAtStart = deps.owner()
-  const metaKey = `${META_PREFIX}${saveSlug}`
+  // 同一浏览器的 IDBFS 会跨登录账号共用；指纹也必须按账号隔离，不能拿上个账号的基线判断新账号。
+  const metaKey = `${META_PREFIX}${cloudSaveOwnerTag(ownerAtStart) ?? 'local'}:${saveSlug}`
   const readLast = (): string | undefined => {
     try {
       return deps.storage?.getItem(metaKey) || undefined

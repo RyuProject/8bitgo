@@ -14,6 +14,12 @@ const WFC_DOMAINS = ['nintendowifi.net']
 const DNS_TCP_TIMEOUT_MS = 10_000
 // WFC 只查 A 记录，限制 TCP DNS 响应缓冲，避免坏上游拖大单个会话的内存占用。
 const DNS_TCP_MAX_MESSAGE = 4_096
+// 单条 WebSocket 的 DNS pending 有上限，但全站仍可从多个会话同时发起数千个不同域名解析；
+// 把外连 DNS TCP 数和等待队列一起封顶，避免公开 WFC 中继被转成上游连接放大器。
+const DNS_RESOLVER_MAX_CONCURRENT = 32
+const DNS_RESOLVER_MAX_QUEUED = 128
+// DS 自己约 2 秒就会重试；排队超过 5 秒的查询不应占着队列等到 10 秒上游超时。
+const DNS_RESOLVER_QUEUE_WAIT_MS = 5_000
 const SESSION_MS = 2 * 60 * 60 * 1000
 // DS 固件可能把 DNS 结果缓存整局；中继的授权不能比本局会话短，否则老玩家中途重新建 socket 会被误拒。
 const DNS_IP_MS = SESSION_MS
@@ -38,6 +44,8 @@ const NATNEG_DNS_NAMES = new Set(['natneg1.gs.nintendowifi.net', 'natneg2.gs.nin
 // GameSpy NATNEG 服务固定从 UDP 27901 回包；仅有 WFC DNS 的 IP 授权不足以信任该 IP 上的任意 UDP 服务。
 const NATNEG_SERVER_PORT = 27901
 const DNS_DEFAULT_SERVER = '178.62.43.212'
+// 本地 DNS 快照只需覆盖常用登录节点；否则共享缓存被填满后，每个新会话都可能收到数百条旧答案。
+const MAX_DNS_SNAPSHOT_NAMES = 64
 const MAX_SESSIONS = 256
 const MAX_SESSIONS_PER_IP = 8
 // 一次 WFC 登录会同时挂着：每次 DNS 查询各一个 UDP socket（slirp 10 秒后才回收）、conntest、
@@ -78,12 +86,95 @@ export function ndsWfcByteBudgetAllows(bucket, byteLength, now = Date.now(), max
   return true
 }
 
+/** 只有仍占用该事务 ID 的请求能收尾，忽略迟到的上游结果。 */
+export function removeNdsWfcPendingDns(pendingById, id, expected, clearTimer = clearTimeout) {
+  const request = pendingById.get(id)
+  if (!request || (expected && request !== expected)) return null
+  clearTimer(request.timer)
+  pendingById.delete(id)
+  return request
+}
+
+/**
+ * 把不同 DNS 名字触发的上游 TCP 查询限制在有界并发与短队列内。
+ * 共享缓存只能合并同名请求；没有此闸时，多会话用随机子域名仍能同时打开大量外连 socket。
+ */
+export function createNdsWfcDnsResolverGate({
+  maxConcurrent = DNS_RESOLVER_MAX_CONCURRENT,
+  maxQueued = DNS_RESOLVER_MAX_QUEUED,
+  queueWaitMs = DNS_RESOLVER_QUEUE_WAIT_MS,
+} = {}) {
+  const concurrency = Number.isSafeInteger(maxConcurrent) && maxConcurrent > 0
+    ? Math.min(maxConcurrent, DNS_RESOLVER_MAX_CONCURRENT)
+    : DNS_RESOLVER_MAX_CONCURRENT
+  const queueLimit = Number.isSafeInteger(maxQueued) && maxQueued >= 0
+    ? Math.min(maxQueued, DNS_RESOLVER_MAX_QUEUED)
+    : DNS_RESOLVER_MAX_QUEUED
+  const waitLimit = Number.isSafeInteger(queueWaitMs) && queueWaitMs > 0
+    ? Math.min(queueWaitMs, DNS_RESOLVER_QUEUE_WAIT_MS)
+    : DNS_RESOLVER_QUEUE_WAIT_MS
+  let active = 0
+  const queue = []
+
+  const start = (job) => {
+    job.state = 'running'
+    active++
+    Promise.resolve().then(job.resolveDns).then((value) => {
+      active--
+      pump()
+      job.resolve(value)
+    }, (error) => {
+      active--
+      pump()
+      job.reject(error)
+    })
+  }
+  const pump = () => {
+    while (active < concurrency && queue.length) {
+      const job = queue.shift()
+      if (job.state !== 'queued') continue
+      clearTimeout(job.timer)
+      job.timer = null
+      start(job)
+    }
+  }
+
+  return {
+    run(resolveDns) {
+      if (typeof resolveDns !== 'function') return Promise.reject(Object.assign(new Error('DNS_RESOLVER_INVALID_TASK'), { code: 'DNS_RESOLVER_INVALID_TASK' }))
+      return new Promise((resolve, reject) => {
+        const job = { resolveDns, resolve, reject, state: 'queued', timer: null }
+        if (active < concurrency) {
+          start(job)
+          return
+        }
+        if (queue.length >= queueLimit) {
+          reject(Object.assign(new Error('DNS_RESOLVER_OVERLOADED'), { code: 'DNS_RESOLVER_OVERLOADED' }))
+          return
+        }
+        job.timer = setTimeout(() => {
+          if (job.state !== 'queued') return
+          job.state = 'expired'
+          const index = queue.indexOf(job)
+          if (index >= 0) queue.splice(index, 1)
+          reject(Object.assign(new Error('DNS_RESOLVER_QUEUE_TIMEOUT'), { code: 'DNS_RESOLVER_QUEUE_TIMEOUT' }))
+        }, waitLimit)
+        job.timer.unref?.()
+        queue.push(job)
+      })
+    },
+    get active() { return active },
+    get queued() { return queue.length },
+  }
+}
+
 function publicIpv4(host) {
   if (net.isIP(host) !== 4) return false
   const [a, b, c] = host.split('.').map(Number)
+  // IANA 已弃用 192.88.99.0/24 的 6to4 中继段，不能让 WFC 中继把保留地址当公网目标。
   return a > 0 && a < 224 && a !== 10 && a !== 127 && a !== 169 &&
     !(a === 100 && b >= 64 && b <= 127) && !(a === 172 && b >= 16 && b <= 31) &&
-    !(a === 192 && (b === 168 || (b === 0 && c <= 2))) &&
+    !(a === 192 && (b === 168 || (b === 0 && c <= 2) || (b === 88 && c === 99))) &&
     !(a === 198 && (b === 18 || b === 19 || (b === 51 && c === 100))) &&
     !(a === 203 && b === 0 && c === 113)
 }
@@ -122,6 +213,15 @@ export function dnsQueryName(packet) {
   const question = dnsName(packet, 12)
   if (!question || question.next + 4 > packet.length) return null
   return wfcDomain(question.name) ? question.name.toLowerCase() : null
+}
+
+/** 响应里的问题名必须与当前事务吻合；UDP 延迟包不能冒充后来复用同一 ID 的新查询。 */
+export function dnsResponseQuestionName(packet) {
+  if (!Buffer.isBuffer(packet) || packet.length < 17 || !(packet[2] & 0x80) || packet.readUInt16BE(4) !== 1) return null
+  const question = dnsName(packet, 12)
+  if (!question || question.next + 4 > packet.length ||
+      packet.readUInt16BE(question.next) !== 1 || packet.readUInt16BE(question.next + 2) !== 1) return null
+  return question.name.toLowerCase()
 }
 
 export function dnsAnswerIps(packet, expectedName) {
@@ -407,6 +507,51 @@ export function rememberSessionDns(session, name, ips, now = Date.now()) {
   }
 }
 
+/** 生成与本会话 IP 白名单一致、且大小有界的本地 DNS 快照。 */
+export function buildNdsWfcDnsSnapshot(sharedDns, session, now = Date.now()) {
+  const prewarmOrder = new Map(DNS_PREWARM_NAMES.map((name, index) => [name, index]))
+  const candidates = []
+  for (const [key, entry] of sharedDns) {
+    const separator = key.indexOf('|')
+    if (separator < 0 || key.slice(0, separator) !== DNS_DEFAULT_SERVER || entry.staleUntil <= now || !entry.ips.length) continue
+    candidates.push({ name: key.slice(separator + 1), entry })
+  }
+
+  // 优先选登录必需域名，再选最近刷新的缓存；共享缓存的 Map 顺序本身不是访问顺序。
+  candidates.sort((a, b) => {
+    const aPriority = prewarmOrder.get(a.name)
+    const bPriority = prewarmOrder.get(b.name)
+    if (aPriority !== undefined || bPriority !== undefined) {
+      if (aPriority === undefined) return 1
+      if (bPriority === undefined) return -1
+      return aPriority - bPriority
+    }
+    return b.entry.freshUntil - a.entry.freshUntil
+  })
+  const selected = candidates.slice(0, MAX_DNS_SNAPSHOT_NAMES)
+
+  // 非预热项先入白名单，预热项后入，令 LRU 在地址预算紧张时优先保留开局关键节点。
+  selected.sort((a, b) => {
+    const aPriority = prewarmOrder.get(a.name)
+    const bPriority = prewarmOrder.get(b.name)
+    if (aPriority !== undefined || bPriority !== undefined) {
+      if (aPriority === undefined) return -1
+      if (bPriority === undefined) return 1
+      return aPriority - bPriority
+    }
+    return a.entry.freshUntil - b.entry.freshUntil
+  })
+  for (const { name, entry } of selected) rememberSessionDns(session, name, entry.ips, now)
+
+  const answers = {}
+  for (const { name, entry } of selected) {
+    // 快照与授权必须同源：被 128 地址 LRU 淘汰的 IP 不能再被客户端本地 DNS 答出去。
+    const authorized = entry.ips.filter((ip) => (session.allowedIps.get(ip) || 0) > now)
+    if (authorized.length) answers[name] = authorized
+  }
+  return { server: DNS_DEFAULT_SERVER, answers }
+}
+
 export function createNdsWfcService({
   enabled = process.env.NDS_WFC_ENABLED === '1',
   udpSocketFactory = () => dgram.createSocket('udp4'),
@@ -415,6 +560,9 @@ export function createNdsWfcService({
   dnsUpstream = wfcDnsUpstream(),
   dnsStaticIp = wfcDnsStaticIp(),
   maxSessionBytesPerSecond = MAX_SESSION_BYTES_PER_SECOND,
+  dnsResolverConcurrency = DNS_RESOLVER_MAX_CONCURRENT,
+  dnsResolverQueue = DNS_RESOLVER_MAX_QUEUED,
+  dnsResolverQueueWaitMs = DNS_RESOLVER_QUEUE_WAIT_MS,
 } = {}) {
   // 回归可缩小预算验证多 socket 汇总；外部配置不得把生产上限调高或意外关闭中继。
   const sessionByteLimit = Number.isSafeInteger(maxSessionBytesPerSecond) && maxSessionBytesPerSecond > 0
@@ -422,6 +570,11 @@ export function createNdsWfcService({
     : MAX_SESSION_BYTES_PER_SECOND
   const upstreamDns = wfcDnsUpstream(dnsUpstream ?? '')
   const staticDnsIp = wfcDnsStaticIp(dnsStaticIp ?? '')
+  const dnsResolverGate = createNdsWfcDnsResolverGate({
+    maxConcurrent: dnsResolverConcurrency,
+    maxQueued: dnsResolverQueue,
+    queueWaitMs: dnsResolverQueueWaitMs,
+  })
   /** DS 面向的 DNS 地址 → 实际去问的上游 */
   const dnsTarget = (host) => upstreamDns ?? host
   const dnsResolverOptions = upstreamDns ? { servers: new Set([upstreamDns]) } : undefined
@@ -450,7 +603,7 @@ export function createNdsWfcService({
     const task = Promise.resolve()
       .then(() => {
         if (staticDnsIp && wfcDomain(name)) return [staticDnsIp]
-        return dnsResolver(dnsTarget(host), name, dnsResolverOptions)
+        return dnsResolverGate.run(() => dnsResolver(dnsTarget(host), name, dnsResolverOptions))
       })
       .then((ips) => {
         const valid = (Array.isArray(ips) ? ips : []).filter(publicIpv4).slice(0, 8)
@@ -503,17 +656,7 @@ export function createNdsWfcService({
    * 有了这张表，浏览器在本地直接回答这些名字（见 src/emulator/ndsWfcDns.ts），
    * 同时这里预先给本会话放行这些 IP，后续 TCP/UDP 连接无需再等 DNS 授权。
    */
-  const dnsSnapshot = (session) => {
-    const now = Date.now()
-    const answers = {}
-    for (const [key, entry] of sharedDns) {
-      const [host, name] = key.split('|')
-      if (host !== DNS_DEFAULT_SERVER || entry.staleUntil <= now || !entry.ips.length) continue
-      answers[name] = entry.ips
-      rememberSessionDns(session, name, entry.ips, now)
-    }
-    return { server: DNS_DEFAULT_SERVER, answers }
-  }
+  const dnsSnapshot = (session) => buildNdsWfcDnsSnapshot(sharedDns, session)
   if (enabled) {
     // 进程一启动就把常用名字解析好，并定时刷新：第一位玩家也不必等跨洲 TCP DNS。
     if (staticDnsIp) trace('dns static answer', DNS_DEFAULT_SERVER, '->', staticDnsIp)
@@ -751,11 +894,12 @@ export function createNdsWfcService({
       upstream.on('error', (error) => { trace('udp error', host, port, error.code); close() })
       upstream.on('message', (message) => {
         if (message.length < 12) return
-        const request = pendingDns.get(message.readUInt16BE(0))
+        const id = message.readUInt16BE(0)
+        const request = pendingDns.get(id)
         if (!request) return
-        clearTimeout(request.timer)
-        pendingDns.delete(message.readUInt16BE(0))
         const finishDns = (answer) => {
+          if (pendingDns.get(id) !== request || dnsResponseQuestionName(answer) !== request.name) return
+          removeNdsWfcPendingDns(pendingDns, id, request)
           const ips = dnsAnswerIps(answer, request.name)
           trace('dns answer', request.name, ips)
           rememberSessionDns(session, request.name, ips)
@@ -772,11 +916,10 @@ export function createNdsWfcService({
           // 只对已验证的 WFC 域名，代它完成 TCP 重试，避免客体卡在 DNS 阶段。
           void resolveShared(host, request.name).then((ips) => {
             const answer = dnsAReply(request.packet, ips)
-            if (answer) finishDns(answer)
-            else send(dnsServFailReply(request.packet))
+            finishDns(answer && ips.length ? answer : dnsServFailReply(request.packet))
           }).catch((error) => {
             trace('dns TCP fallback error', host, request.name, error.code)
-            send(dnsServFailReply(request.packet))
+            finishDns(dnsServFailReply(request.packet))
           })
         } else finishDns(message)
       })
@@ -810,12 +953,13 @@ export function createNdsWfcService({
           }
         }
         for (const [id, request] of pendingDns) if (now - request.startedAt > 10_000) {
-          clearTimeout(request.timer)
-          pendingDns.delete(id)
+          removeNdsWfcPendingDns(pendingDns, id, request)
         }
         // 客体重试风暴时丢掉新包即可（它自己会再发），关 socket 反而让后续查询全部失效。
-        if (pendingDns.size >= 8) return trace('drop DNS query: too many pending', name)
         const id = message.readUInt16BE(0)
+        // DNS ID 在同一 UDP socket 上未完成前不得复用；替换旧项会让旧超时器脱离 Map，失去数量上限。
+        if (pendingDns.has(id)) return trace('drop DNS query: duplicate transaction id', name)
+        if (pendingDns.size >= 8) return trace('drop DNS query: too many pending', name)
         /*
           UDP 和 TCP 同时出发，谁先拿到合法 A 记录就用谁。以前先等 UDP 1.2 秒再走 TCP：
           生产机到 Kaeru 的 UDP 从来不回，每个名字都白等 1.2 秒再加一次跨洲 TCP，
@@ -825,9 +969,12 @@ export function createNdsWfcService({
         void resolveShared(host, name).then((ips) => {
           if (pendingDns.get(id) !== request) return
           const answer = dnsAReply(message, ips)
-          if (!answer || !ips.length) return
-          clearTimeout(request.timer)
-          pendingDns.delete(id)
+          if (!answer || !ips.length) {
+            removeNdsWfcPendingDns(pendingDns, id, request)
+            send(dnsServFailReply(request.packet))
+            return
+          }
+          removeNdsWfcPendingDns(pendingDns, id, request)
           rememberSessionDns(session, name, ips)
           if (session.dnsCache.size >= 32) session.dnsCache.delete(session.dnsCache.keys().next().value)
           session.dnsCache.set(name, { ips, expiresAt: Date.now() + DNS_CACHE_MS })
@@ -837,7 +984,7 @@ export function createNdsWfcService({
         // TCP 失败、UDP 也一直不回时，别让客体干等到自己的超时：给 SERVFAIL 让它立即重试。
         const timer = setTimeout(() => {
           if (pendingDns.get(id) !== request) return
-          pendingDns.delete(id)
+          removeNdsWfcPendingDns(pendingDns, id, request)
           trace('dns servfail after timeout', host, name)
           send(dnsServFailReply(request.packet))
         }, 6_000)

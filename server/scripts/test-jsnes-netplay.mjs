@@ -49,11 +49,12 @@ await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
 const port = server.address().port
 const base = `ws://127.0.0.1:${port}/jsnes-netplay`
 
-const connect = (origin = 'https://8bitgo.com', options = {}) => new Promise((resolve, reject) => {
-  const ws = new WebSocket(base, { origin, ...options })
+const connectAt = (url, origin = 'https://8bitgo.com', options = {}) => new Promise((resolve, reject) => {
+  const ws = new WebSocket(url, { origin, ...options })
   ws.once('open', () => resolve(ws))
   ws.once('error', reject)
 })
+const connect = (origin = 'https://8bitgo.com', options = {}) => connectAt(base, origin, options)
 const next = (ws) => new Promise((resolve, reject) => {
   const timer = setTimeout(() => reject(new Error('message timeout')), 2000)
   ws.once('message', (raw) => {
@@ -86,12 +87,37 @@ assert.equal(joined.type, 'joined')
 assert.equal(joined.roomId, opened.roomId)
 
 const relayed = next(guest)
-send(host, { type: 'signal', to: joined.you, data: { sdp: { type: 'offer', sdp: 'ok' } } })
+const validOffer = 'v=0\r\no=- 0 0 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n'
+send(host, { type: 'signal', to: joined.you, data: { sdp: { type: 'offer', sdp: validOffer } } })
 assert.deepEqual(await relayed, {
   type: 'signal',
   from: opened.you,
-  data: { sdp: { type: 'offer', sdp: 'ok' } },
+  data: { sdp: { type: 'offer', sdp: validOffer } },
 })
+
+// 房主只能发 offer、访客只能答 answer；拒绝畸形 / 多余字段，不能把任意对象交给 RTCPeerConnection。
+const invalidRole = next(host)
+let invalidSignalRelayed = false
+guest.once('message', () => { invalidSignalRelayed = true })
+send(host, { type: 'signal', to: joined.you, data: { sdp: { type: 'answer', sdp: validOffer } } })
+assert.equal((await invalidRole).reason, 'invalid WebRTC signal')
+await new Promise((resolve) => setTimeout(resolve, 30))
+assert.equal(invalidSignalRelayed, false, '房主不能将 answer 直接转给访客')
+
+const candidateRelayed = next(guest)
+send(host, {
+  type: 'signal',
+  to: joined.you,
+  data: { candidate: { candidate: 'candidate:1 1 UDP 1 192.0.2.1 1234 typ host', sdpMid: '0', sdpMLineIndex: 0, usernameFragment: 'test' } },
+})
+assert.equal((await candidateRelayed).type, 'signal', '合法 ICE candidate 仍可转发')
+const invalidCandidateNotice = next(host)
+send(host, {
+  type: 'signal',
+  to: joined.you,
+  data: { candidate: { candidate: 'candidate:2', unexpected: 'unbounded-field' } },
+})
+assert.equal((await invalidCandidateNotice).reason, 'invalid WebRTC signal')
 
 const outsider = await connect()
 send(outsider, { type: 'host' })
@@ -146,4 +172,112 @@ await Promise.all([
 ])
 
 await new Promise((resolve) => server.close(resolve))
-console.log('jsnes 信令自测通过：来源限制、加入、同房转发、跨房拦截、半开回收与房间清理')
+
+// 多个房间和单个大消息都受字节令牌桶约束；超额时丢帧，不把同一 IP / 全站其它玩家踢掉。
+const limitedApp = express()
+const limitedServer = createServer(limitedApp)
+const limitedWss = attachJsnesNetplay(limitedServer, ['https://8bitgo.com'], {
+  heartbeatMs: 80,
+  messageLimits: {
+    perSocketBytesPerSecond: 2_000,
+    perSocketBytesBurst: 4_000,
+    perSocketMessagesPerSecond: 100,
+    perSocketMessagesBurst: 200,
+    globalBytesPerSecond: 1_000,
+    globalBytesBurst: 1_500,
+    globalMessagesPerSecond: 1_000,
+    globalMessagesBurst: 2_000,
+  },
+})
+await new Promise((resolve) => limitedServer.listen(0, '127.0.0.1', resolve))
+const limitedBase = `ws://127.0.0.1:${limitedServer.address().port}/jsnes-netplay`
+const hostA = await connectAt(limitedBase)
+send(hostA, { type: 'host' })
+const roomA = await next(hostA)
+const guestA = await connectAt(limitedBase)
+send(guestA, { type: 'join', roomId: roomA.roomId })
+await next(hostA)
+const joinedA = await next(guestA)
+
+const hostB = await connectAt(limitedBase)
+send(hostB, { type: 'host' })
+const roomB = await next(hostB)
+const guestB = await connectAt(limitedBase)
+send(guestB, { type: 'join', roomId: roomB.roomId })
+await next(hostB)
+const joinedB = await next(guestB)
+
+const largeOffer = `v=0\r\n${'x'.repeat(1_000)}\r\n`
+let limitedRelays = 0
+guestA.on('message', (raw) => {
+  if (JSON.parse(raw.toString()).type === 'signal') limitedRelays++
+})
+guestB.on('message', (raw) => {
+  if (JSON.parse(raw.toString()).type === 'signal') limitedRelays++
+})
+send(hostA, { type: 'signal', to: joinedA.you, data: { sdp: { type: 'offer', sdp: largeOffer } } })
+send(hostB, { type: 'signal', to: joinedB.you, data: { sdp: { type: 'offer', sdp: largeOffer } } })
+await new Promise((resolve) => setTimeout(resolve, 80))
+assert.equal(limitedRelays, 1, '跨房间共享的全站字节预算能挡住聚合信令洪泛')
+assert.equal(hostA.readyState, WebSocket.OPEN)
+assert.equal(hostB.readyState, WebSocket.OPEN, '全站过额只丢当前信令，不误踢发送方')
+await new Promise((resolve) => setTimeout(resolve, 1_100))
+send(hostB, { type: 'signal', to: joinedB.you, data: { sdp: { type: 'offer', sdp: largeOffer } } })
+await new Promise((resolve) => setTimeout(resolve, 80))
+assert.equal(limitedRelays, 2, '全站预算补充后恢复信令转发')
+
+for (const ws of [hostA, guestA, hostB, guestB]) ws.close()
+await Promise.all([hostA, guestA, hostB, guestB].map((ws) => new Promise((resolve) => ws.once('close', resolve))))
+await new Promise((resolve) => limitedWss.close(resolve))
+await new Promise((resolve) => limitedServer.close(resolve))
+
+// 单连接字节桶独立于全站桶；短时突发受限后随时间补充，不能永久卡死联机。
+const perSocketApp = express()
+const perSocketServer = createServer(perSocketApp)
+const perSocketWss = attachJsnesNetplay(perSocketServer, ['https://8bitgo.com'], {
+  heartbeatMs: 80,
+  messageLimits: {
+    perSocketBytesPerSecond: 1_000,
+    perSocketBytesBurst: 1_500,
+    perSocketMessagesPerSecond: 100,
+    perSocketMessagesBurst: 200,
+    globalBytesPerSecond: 10_000,
+    globalBytesBurst: 20_000,
+    globalMessagesPerSecond: 2_000,
+    globalMessagesBurst: 4_000,
+  },
+})
+await new Promise((resolve) => perSocketServer.listen(0, '127.0.0.1', resolve))
+const perSocketBase = `ws://127.0.0.1:${perSocketServer.address().port}/jsnes-netplay`
+const perSocketHost = await connectAt(perSocketBase)
+send(perSocketHost, { type: 'host' })
+const perSocketRoom = await next(perSocketHost)
+const perSocketGuest = await connectAt(perSocketBase)
+send(perSocketGuest, { type: 'join', roomId: perSocketRoom.roomId })
+await next(perSocketHost)
+const perSocketJoined = await next(perSocketGuest)
+let perSocketRelays = 0
+perSocketGuest.on('message', (raw) => {
+  if (JSON.parse(raw.toString()).type === 'signal') perSocketRelays++
+})
+const mediumOffer = `v=0\r\n${'x'.repeat(1_000)}\r\n`
+const relayMediumOffer = () => send(perSocketHost, {
+  type: 'signal',
+  to: perSocketJoined.you,
+  data: { sdp: { type: 'offer', sdp: mediumOffer } },
+})
+relayMediumOffer()
+relayMediumOffer()
+await new Promise((resolve) => setTimeout(resolve, 80))
+assert.equal(perSocketRelays, 1, '单连接字节突发预算挡住连续大信令')
+assert.equal(perSocketHost.readyState, WebSocket.OPEN, '单连接短时超额只丢帧，不误断线')
+await new Promise((resolve) => setTimeout(resolve, 1_100))
+relayMediumOffer()
+await new Promise((resolve) => setTimeout(resolve, 80))
+assert.equal(perSocketRelays, 2, '单连接令牌桶恢复后可继续建联')
+perSocketHost.close()
+perSocketGuest.close()
+await Promise.all([perSocketHost, perSocketGuest].map((ws) => new Promise((resolve) => ws.once('close', resolve))))
+await new Promise((resolve) => perSocketWss.close(resolve))
+await new Promise((resolve) => perSocketServer.close(resolve))
+console.log('jsnes 信令自测通过：来源限制、协议校验、同房转发、聚合速率、跨房拦截、半开回收与清理')

@@ -128,8 +128,11 @@ assert.deepEqual(sanitizeDnsTable({ server: '178.62.43.212', answers: { 'NAS.nin
   { 'nas.nintendowifi.net': ['178.62.43.212'] })
 assert.equal(sanitizeDnsTable({ server: 'evil', answers: {} }), null)
 assert.equal(sanitizeDnsTable({ server: '999.1.2.3', answers: {} }), null, 'DNS 中继地址必须是有效公网 IPv4')
+assert.equal(sanitizeDnsTable({ server: '192.88.99.1', answers: {} }), null, '客户端也必须拒绝已弃用的 6to4 中继网段')
 assert.deepEqual(sanitizeDnsTable({ server: '178.62.43.212', answers: { 'nas.nintendowifi.net': ['192.168.1.1', '95.217.77.151'] } }).answers,
   { 'nas.nintendowifi.net': ['95.217.77.151'] }, 'DNS 缓存不能把内网地址带进模拟器')
+assert.deepEqual(sanitizeDnsTable({ server: '178.62.43.212', answers: { 'nas.nintendowifi.net': ['192.88.99.1', '95.217.77.151'] } }).answers,
+  { 'nas.nintendowifi.net': ['95.217.77.151'] }, 'DNS 缓存不能把已弃用的 6to4 中继地址带进模拟器')
 
 class FakeRealSocket {
   static created = []
@@ -297,6 +300,28 @@ FakeRealSocket.created[1].onclose({ code: 1006 })
 await waitFor(() => failEvents.length === 2, '重试用尽后必须通知 error 和 close')
 assert.deepEqual(failEvents, ['error', 'close'])
 assert.equal(failing.readyState, 3)
+
+// 弱网期间浏览器重新创建 WebSocket 也可能同步抛错；每次都要消耗重试额度，最终正常收尾。
+class RetryConstructorFailureSocket extends FakeRealSocket {
+  static attempts = 0
+  constructor(url, protocols) {
+    if (++RetryConstructorFailureSocket.attempts > 1) throw new Error('temporary WebSocket constructor failure')
+    super(url, protocols)
+  }
+}
+const constructorRetry = new RetryingWebSocket(
+  'wss://8bitgo.com/api/nds-wfc/socket/x/tcp/178.62.43.212/443',
+  ['binary'], RetryConstructorFailureSocket, [1, 1], 500,
+)
+const constructorRetryEvents = []
+constructorRetry.onerror = () => constructorRetryEvents.push('error')
+constructorRetry.onclose = () => constructorRetryEvents.push('close')
+FakeRealSocket.created.at(-1).onclose({ code: 1006 })
+await waitFor(() => RetryConstructorFailureSocket.attempts === 3,
+  '重试构造器同步抛错后仍需消耗剩余退避次数', 1_000)
+assert.deepEqual(constructorRetryEvents, ['error', 'close'], '构造器重试耗尽要通知 SOCKFS 并关闭，不得卡在 CONNECTING')
+assert.equal(constructorRetry.readyState, 3)
+
 assert.equal(installNdsWfcDnsShim(shimWin, { server: '178.62.43.212', answers: {} }, '/api/nds-wfc/socket/'), true, '重复安装只换表')
 // 开局就预热连接池：conntest 紧跟第一次 DNS，等 DNS 时才开池的话第一条 TCP 必然赶不上（52200）
 FakeRealSocket.created.length = 0
@@ -414,6 +439,27 @@ await new Promise((resolve) => setTimeout(resolve, 10))
 assert.equal(staleRecoveryWin.WebSocket.__8bitgoWfcDns.poolUrl, staleRecoveryB, '过期恢复响应不能覆盖玩家已切换的新池')
 assert.equal(staleRecoveryWin.WebSocket.__8bitgoWfcDns.pool, currentRecoveryPool, '过期恢复响应必须保留新池对象')
 currentRecoveryPool.stop()
+
+// teardown 与会话刷新并发时，迟到响应不能在玩家退出后重新打开四条预热连接。
+FakeRealSocket.created.length = 0
+const disposingWin = { WebSocket: FakeRealSocket }
+const disposingUrl = `wss://8bitgo.com/api/nds-wfc/socket/${'J'.repeat(32)}/pool/${'e'.repeat(16)}`
+let finishDisposingRecovery
+assert.equal(installNdsWfcDnsShim(disposingWin, dnsTable, '/api/nds-wfc/socket/', disposingUrl, () => new Promise((resolve) => {
+  finishDisposingRecovery = resolve
+})), true)
+const disposingPoolSockets = FakeRealSocket.pooled().slice()
+disposingPoolSockets[0].onclose({ code: 1006 })
+disposingPoolSockets[1].onclose({ code: 1006 })
+assert.equal(typeof finishDisposingRecovery, 'function', '连续失败后应开始刷新会话')
+const disposingPool = disposingWin.WebSocket.__8bitgoWfcDns.pool
+disposeNdsWfcDnsShim(disposingWin)
+finishDisposingRecovery({ table: dnsTable, poolUrl: `wss://8bitgo.com/api/nds-wfc/socket/${'K'.repeat(32)}/pool/${'e'.repeat(16)}` })
+await new Promise((resolve) => setTimeout(resolve, 10))
+assert.equal(disposingWin.WebSocket.__8bitgoWfcDns.pool, disposingPool, '销毁后的迟到刷新不能替换连接池')
+assert.equal(disposingPool.isStopped, true, '销毁后原连接池必须保持关闭')
+assert.equal(disposingWin.WebSocket.__8bitgoWfcDns.poolUrl, null, '销毁后不能保留可恢复的旧会话地址')
+assert.equal(FakeRealSocket.created.length, 4, '销毁后的异步结果不能新建任何 WebSocket')
 
 // 销毁模拟器时必须关掉已分配的 TCP / DNS socket 和未使用的预热连接，避免快速重开时旧会话残留。
 FakeRealSocket.created.length = 0

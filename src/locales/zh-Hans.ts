@@ -1611,6 +1611,7 @@ export const zhHans = {
   runtime: {
     netplayUnavailable: '当前 EmulatorJS 版本不支持联机（需要 4.3.0-pre 及以上的自建版本）',
     netplayFailed: '联机启动失败：{msg}',
+    netplayStateRestoreFailed: '无法载入接管存档，已停止接手以保护原有进度。',
     netplaySignalUnreachable: '连不上联机信令服务器（{url}），联机暂时不可用',
     netplayJoinTimeout: '联机没有连上：信令服务器没有回应，或者房间无法加入。请检查网络后重试',
     netplayRoomGone: '这个联机房间已经不在了（房主可能已经离开）。回房间列表换一个，或者自己开一局。',

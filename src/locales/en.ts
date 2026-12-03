@@ -1590,6 +1590,7 @@ const en: Translation = {
   runtime: {
     netplayUnavailable: 'This EmulatorJS build has no netplay (needs a self-hosted 4.3.0-pre or newer)',
     netplayFailed: 'Could not start multiplayer: {msg}',
+    netplayStateRestoreFailed: 'Could not load the takeover save. Takeover was stopped to protect the existing progress.',
     netplaySignalUnreachable: 'Cannot reach the signalling server ({url}) — multiplayer is unavailable',
     netplayJoinTimeout: 'Multiplayer did not connect: the signalling server did not respond or the room could not be joined. Check your connection and try again',
     netplayRoomGone: 'This multiplayer room no longer exists (the host may have left). Pick another room from the list or start your own.',

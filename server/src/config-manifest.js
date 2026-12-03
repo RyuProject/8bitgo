@@ -209,6 +209,8 @@ export const ENV_MANIFEST = [
   { name: 'NETPLAY_MAX_SPECTATORS', group: '联机信令', kind: 'config', file: 'netplay.js' },
   { name: 'NETPLAY_STATE_BUDGET_BYTES', group: '联机信令', kind: 'config', file: 'netplay.js' },
   { name: 'NETPLAY_STATE_PER_IP_BYTES', group: '联机信令', kind: 'config', file: 'netplay.js' },
+  { name: 'SOCKET_IO_MAX_CONNECTIONS', group: '联机信令', kind: 'config', file: 'netplay.js', note: 'Socket.IO 信令握手与连接的全局上限' },
+  { name: 'SOCKET_IO_MAX_CONNECTIONS_PER_IP', group: '联机信令', kind: 'config', file: 'netplay.js', note: 'Socket.IO 信令握手与连接的单 IP 上限' },
   { name: 'NETPLAY_SEAT_REQUEST_MS', group: '联机信令', kind: 'config', file: 'netplay.js', note: '请求房间座位的等待窗口，默认 15 秒' },
   { name: 'NETPLAY_SEAT_REQUEST_COOLDOWN_MS', group: '联机信令', kind: 'config', file: 'netplay.js', note: '同一玩家重复请求座位的冷却时间，默认 5 秒' },
   { name: 'NDS_WFC_DNS_STATIC_IP', group: 'NDS 联机', kind: 'config', file: 'nds-wfc.js', note: 'WFC DNS/53 不可达时，白名单域名直接指向这个公网 IPv4' },

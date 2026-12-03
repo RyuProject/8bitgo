@@ -1534,6 +1534,7 @@ const zhHant: Translation = {
   runtime: {
     netplayUnavailable: '目前的 EmulatorJS 版本不支援連線（需要 4.3.0-pre 以上的自建版本）',
     netplayFailed: '連線啟動失敗：{msg}',
+    netplayStateRestoreFailed: '無法載入接管存檔，已停止接手以保護原有進度。',
     netplaySignalUnreachable: '連不上信令伺服器（{url}），連線暫時無法使用',
     netplayJoinTimeout: '連線沒有接上：信令伺服器沒有回應，或房間無法加入。請檢查網路後重試',
     netplayRoomGone: '這個連線房間已經不在了（房主可能已經離開）。回房間列表換一個，或者自己開一局。',

@@ -41,7 +41,7 @@
 import type { Capability, CaptureSources, MountOptions, PadButton, RuntimeHandle } from '../types'
 import { getT, fmt } from '@/services/i18n'
 import { connectLive, exchangeLiveSrsSdp, liveEnabled, liveIceConfig, liveSrsErrorStatus, liveSrsIceServers, preferLiveSrsCodecs, srsOfferSdp, srsPeerConfiguration, tuneLiveSrsJitter, type LiveChatMessage, type LiveSocket, type LiveViewerEntry } from '@/services/live'
-import { LiveStreamCallError, LiveStreamRefused, liveStreamChat, liveStreamGrant, liveStreamNudge, openLiveStream, type LiveStreamConnection } from '@/services/liveStream'
+import { LiveStreamCallError, LiveStreamRefused, liveStreamChat, liveStreamGrant, liveStreamNudge, openLiveStream, recordLiveStreamHeartbeat, type LiveStreamConnection } from '@/services/liveStream'
 import { sendChatWithAck, type ChatSendResult } from '../chatSend'
 import { usableVideoSize } from '../videoTuning'
 import { COOP_CHANNEL, encode as encodeCoop, parse as parseCoop } from '../coopSeat'
@@ -239,6 +239,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
   let streamGen = 0
   let streamRetryTimer = 0
   let streamRetryCount = 0
+  let streamStableHeartbeats = 0
   let streamConnecting = false
   /** 正在改连 socket.io（上场当 2P / 事件流走不通） */
   let switchingToSocket = false
@@ -1813,8 +1814,14 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
         // 2P 位刚出现：改连 socket，才收得到主播的协作通道
         if (p.open) void switchToSocket('coop')
         return
+      case 'ping': {
+        const state = recordLiveStreamHeartbeat({ retryCount: streamRetryCount, stableHeartbeats: streamStableHeartbeats })
+        streamRetryCount = state.retryCount
+        streamStableHeartbeats = state.stableHeartbeats
+        return
+      }
       default:
-      // ping：只用来喂静默看门狗；replaced：openLiveStream 记下了，onEnd 里看
+      // replaced：openLiveStream 记下了，onEnd 里看
     }
   }
 
@@ -1830,7 +1837,8 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
           streamConn = conn
           streamSession = welcome.session
           streamMode = true
-          streamRetryCount = 0
+          // 收到 welcome 只证明一次往返成功；连续心跳到达后才清掉弱网退避。
+          streamStableHeartbeats = 0
           rewatchCount = 0
           // 断流重连时服务端凭 key 把 SRS 拉流认领回来（45 秒宽限），还活着的拉流 applyRoomInfo 不会去动
           applyRoomInfo(welcome as unknown as RoomSnapshot, !welcome.hostAway)
