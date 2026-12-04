@@ -4788,8 +4788,29 @@ E32 头校验才运行它，否则运行 `<代号>`，不运行的那份不写 `
 - 另外：引擎读预下载 ROM Blob 报「Failed to fetch non-http URL: blob:」也按 Blob 存储坏处理（改内存重试，#4563）；Ruffle GPU 后端 panic
   （iPad Safari「Unable to create texture object」「wgpu Out of Memory」）记 `8bitgo.ruffle.gpuFailed.v1`，7 天内非 Stage3D 内容改 canvas；
   《以撒》游玩中后台恢复后脚本超时，逐款把 Ruffle 时限放到 120 秒（全站仍 15 秒）；j2me-web 补最小 `Form`（《模拟人生 2》实测进到新游戏）。
-- 没修、证据不足：CS1.6 iOS 入口未加载（1 次）、KOF2003 单个 8MB 分片在 download.8bitgo.com 上 23KB/s 滴流 362 秒（旧构建，1 次）、
-  M3G 3D J2ME（不支持）。
+- 上一轮没修的三项已在 §2.40.4 补上。
+
+### 2.40.4 2026-12-04 补修：慢线路滴流、Pages 入口不出、M3G 游戏误切备用 JVM
+
+- **分片下载的慢片救援**（诊断 #4474 / #4475《拳皇 2003》）：续传接着下时首片已在库里，不走首片测速；弱网提示把并发压成 1 路，
+  尾部对冲（要有空闲的一路）也不开。一片 8MB 在 download.8bitgo.com 上 23KB/s 爬了 362 秒，同时 cn-assets 一片 3～18 秒。
+  `fetchBlobWithProgress` 现在与工作线程并行跑一个巡检（`RESCUE_*` 常量）：首字节后 ≥8 秒、预计还要 >20 秒、且比换线重下慢一倍以上
+  （不知道备用线路多快时只救慢于 1 Mbps 的片）的片，在同一对象的另一条线路上重下，先完的落盘；每片一次、同时最多救一片，与并发数无关。
+  省流量 / 2G、不带 romv（不能混线路）时不做。救援赢了会把慢线路记进记分板，后面的片自然少分给它。
+- **引擎直取的 ROM / BIOS 滴流换线**（同一现场：大包下完后 neogeo.zip 也落在那条慢线路上）：`src/emulator/slowBodyRescue.ts` 包在
+  emulatorjs 适配器的 fetch 上（GET、200、未压缩、有总长、没带 Range、非核心），同样阈值下用 `Range: bytes=<已收>-` 从另一条线路接着下，
+  要求 206、起点 / 总长 / ETag 一致才换，每个响应最多换一次；下游 SHA-256 校验照常对完整字节做。
+  另外必校验响应在校验器整份读完之前也给看门狗心跳、报真实进度：以前读得慢就一个进度事件都没有，120 秒看门狗先判超时。
+- **非大陆访客的 Pages 入口退回主站副本**（诊断 #4477，香港 iPad《CS 1.6》）：cs16.8bitgo.com 120 秒连入口文档都没到（iframe 没有一次 load）。
+  `originBackupHtml5Entry`：页面在主站上、游戏在 `CN_MIRRORED_PAGES_ENTRIES` 里（已逐文件核对过源站副本）时，Pages 入口 20 秒前台时间里
+  既没 load 也没生命周期信号，就换到同源的 `/web/cs16`（PvZ 同理）。Pages 文档一 load 就不再换，之后的就绪交给游戏页自己的桥。
+  大陆访客仍是「先 EdgeOne、再 Pages」。
+- **M3G（3D）J2ME 游戏不切 j2me-web**（诊断 #4363 / #4461 / #4463《模拟人生 3》系列）：j2me-web 没有 M3G，主运行时 CheerpJ + FreeJ2ME 有
+  （同批游戏在 CheerpJ 上进过游戏）。大陆 CheerpJ 慢时 45 秒卡死规则把它们切过去，必然 NoClassDefFoundError: javax.microedition.m3g.*。
+  现在正要切换时先查 JAR（`src/emulator/j2meM3g.ts`，任何 class 常量池里有 `javax/microedition/m3g/`；线上 JAR 实测 3～7ms）：
+  用到 M3G 就继续等 CheerpJ（按 120 秒无进展规则），查不出（不是 JAR、读失败）按原逻辑切换。
+- 回归：`npm run test:rom-route-health`（慢片救援两条）、`test:ejs-download`（`test-slow-body-rescue.mjs`）、`test:html5-pages-bridge`、
+  `test:j2me`（`test-j2me-m3g.mjs`）。三项都还没有真实受影响设备上的现场验证，下一批诊断要回看。
 
 ## 3. 常用命令
 

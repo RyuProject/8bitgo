@@ -75,6 +75,8 @@ export interface CnMirrorContext {
   pageOrigin: string
   /** AI 临时修补 runtime_origin：运行时不走大陆加速入口 */
   disabled?: boolean
+  /** 主站 origin（VITE_SITE_URL）；页面就在主站上时，非大陆访客可退回同源的源站副本 */
+  siteOrigin?: string
 }
 
 /**
@@ -98,8 +100,36 @@ export function cnMirrorHtml5Entry(entry: string, ctx: CnMirrorContext): { url: 
   }
 }
 
+/**
+ * 非大陆访客的 Pages 入口在主站上的同源副本（2026-11-30 诊断 #4477：香港 iPad 打开 CS 1.6，cs16.8bitgo.com
+ * 120 秒连入口文档都没交出来，iframe 一次 load 都没有）。大陆访客反过来先走 EdgeOne、再退 Pages，见 cnMirrorHtml5Entry。
+ * 只在页面本身就在主站上时给（同源嵌入、生命周期桥与存档桥都认）；其它域名（本地开发、pages.dev）不给。
+ */
+export function originBackupHtml5Entry(entry: string, ctx: CnMirrorContext): { url: string; readySelector: string } | null {
+  if (ctx.cnVisitor || !ctx.siteOrigin || ctx.pageOrigin !== ctx.siteOrigin || !ctx.pageOrigin.startsWith('https://')) return null
+  try {
+    const url = new URL(entry)
+    const mirror = CN_MIRRORED_PAGES_ENTRIES.find((item) => url.origin === item.pagesOrigin &&
+      (url.pathname === item.path || url.pathname.startsWith(`${item.path}/`)))
+    if (!mirror) return null
+    const pathname = url.pathname === `${mirror.path}/` ? mirror.path : url.pathname
+    return { url: `${ctx.pageOrigin}${pathname}${url.search}${url.hash}`, readySelector: mirror.readySelector }
+  } catch {
+    return null
+  }
+}
+
+function siteOriginOf(value: string): string {
+  try {
+    return value ? new URL(value).origin : ''
+  } catch {
+    return ''
+  }
+}
+
 function currentCnMirrorContext(): CnMirrorContext {
   return {
+    siteOrigin: siteOriginOf(import.meta.env.VITE_SITE_URL ?? ''),
     cnVisitor: coverCdnHint() === 'cn',
     onCnSite: onCnSite(),
     edgeOrigin: cnEdgeOrigin(import.meta.env.VITE_SITE_URL ?? ''),
@@ -244,7 +274,12 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
   // 但存档桥仍只接受主站 origin，表现为游戏能玩却永远没有云存档按钮。
   const pagesEntry = typeof options.game === 'string' ? versionHtml5Entry(options.game) : null
   // 大陆访客先走 EdgeOne 镜像；失败（错误页 / 超时）时 fallbackToPages 把 frameEntry 换回 Pages 入口。
-  const cnMirror = pagesEntry ? cnMirrorHtml5Entry(pagesEntry, currentCnMirrorContext()) : null
+  const mirrorContext = currentCnMirrorContext()
+  const cnMirror = pagesEntry ? cnMirrorHtml5Entry(pagesEntry, mirrorContext) : null
+  // 非大陆访客反过来：先走 Pages，入口文档 20 秒没到就退回主站上的同源副本
+  const originBackup = !cnMirror && pagesEntry ? originBackupHtml5Entry(pagesEntry, mirrorContext) : null
+  /** 首选入口没交出游戏页时退回的那一个（每局最多一次） */
+  const backupEntry = cnMirror ? pagesEntry : originBackup?.url ?? null
   let frameEntry = cnMirror?.url ?? pagesEntry
   let saveBridgeOrigin = html5SaveBridgeOrigin(frameEntry ?? options.game)
   let gameSdkOrigin = ''
@@ -258,8 +293,8 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
   let gameSdkReady = false
   let gameSdkLiveCapable = false
   let gameSdkToken = ''
-  /** 大陆镜像入口还没被确认是游戏页；确认或已退回 Pages 后为 false（每局最多退回一次） */
-  let mirrorPending = Boolean(cnMirror)
+  /** 首选入口还没被确认是游戏页；确认或已退回备用入口后为 false（每局最多退回一次） */
+  let mirrorPending = Boolean(cnMirror || originBackup)
   let mirrorTimer = 0
   const clearMirrorTimer = () => {
     if (mirrorTimer) window.clearTimeout(mirrorTimer)
@@ -269,23 +304,24 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     if (!mirrorPending) return
     mirrorPending = false
     clearMirrorTimer()
-    console.info('[html5] 大陆入口已交出游戏页', { entry: frameEntry })
+    console.info('[html5] 首选入口已交出游戏页', { entry: frameEntry })
   }
   const fallbackToPages = (reason: string): boolean => {
-    if (!mirrorPending || destroyed || !pagesEntry) return false
+    if (!mirrorPending || destroyed || !backupEntry) return false
     mirrorPending = false
     clearMirrorTimer()
-    console.warn('[html5] 大陆入口未能交出游戏页，改用 Pages 入口', { reason, mirror: frameEntry, pages: pagesEntry })
-    frameEntry = pagesEntry
+    console.warn(cnMirror ? '[html5] 大陆入口未能交出游戏页，改用 Pages 入口' : '[html5] Pages 入口未能交出游戏页，改用主站副本',
+      { reason, from: frameEntry, to: backupEntry })
+    frameEntry = backupEntry
     saveBridgeOrigin = html5SaveBridgeOrigin(frameEntry ?? options.game)
     try {
-      gameSdkOrigin = new URL(pagesEntry, location.href).origin
+      gameSdkOrigin = new URL(backupEntry, location.href).origin
     } catch {
       gameSdkOrigin = ''
     }
     gameSdkReady = false
     gameSdkToken = ''
-    iframe.src = pagesEntry
+    iframe.src = backupEntry
     return true
   }
   /** 只数前台时间：后台标签页里浏览器会节流加载，不能因此误判镜像失败 */
@@ -300,7 +336,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
         armMirrorTimer(5_000)
         return
       }
-      fallbackToPages(`${CN_MIRROR_FALLBACK_MS / 1000} 秒内没有收到游戏页的生命周期信号`)
+      fallbackToPages(`${CN_MIRROR_FALLBACK_MS / 1000} 秒内没有收到游戏页的${cnMirror ? '生命周期信号' : '入口文档'}`)
     }, remaining)
   }
   let remoteLiveSession = ''
@@ -1022,6 +1058,9 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
         if (isGame) confirmMirror()
         else if (fallbackToPages('大陆入口返回的不是游戏页')) return
       }
+    } else if (mirrorPending && originBackup) {
+      // Pages 入口文档已经到了（跨源，看不到内容）：之后的就绪交给游戏页的生命周期桥，不再换线
+      confirmMirror()
     }
     if (isManagedPvzEntry()) console.info('[live][html5-sdk] 游戏 iframe 加载完成', { repeated: loaded })
     // 门户页跳进真正游戏页也会再次 load；就绪只报一次，媒体来源却必须跟着换到新文档。
@@ -1077,7 +1116,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
 
   if (typeof options.game === 'string') {
     iframe.src = frameEntry as string
-    if (cnMirror) armMirrorTimer()
+    if (cnMirror || originBackup) armMirrorTimer()
   } else {
     // 单文件 HTML 可以直接运行；需要其它素材的项目应部署完整目录并绑定 index.html。
     objectUrl = URL.createObjectURL(options.game)

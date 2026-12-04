@@ -156,6 +156,17 @@ export function routeHeadersHedgeDelayMs(rttMs: number, medianHeaderMs: number, 
 const TAIL_HEDGE_POLL_MS = 400
 /** 预计还要这么久以上才下完的片才值得在另一条线路上重下 */
 const TAIL_HEDGE_MIN_REMAINING_MS = 2_000
+/**
+ * 慢片救援（2026-11-30 诊断 #4474 / #4475《拳皇 2003》）：续传接着下时首片已在库里，不走首片测速；
+ * 弱网提示把并发压成 1 路后尾部对冲也不开（没有空闲的一路）。结果一片 8MB 在 download.8bitgo.com 上
+ * 以 23KB/s 爬了 362 秒，同时 cn-assets 一片只要 3～18 秒。救援不看并发：首字节后至少看这么久……
+ */
+const RESCUE_MIN_ELAPSED_MS = 8_000
+/** ……预计还要这么久以上、且比换线重下慢一倍以上的片，才在另一条线路上重下（每片一次，同时最多救一片） */
+const RESCUE_MIN_REMAINING_MS = 20_000
+const RESCUE_POLL_MS = 1_000
+/** 不知道备用线路多快时，只救慢于这个速度的片（1 Mbps，字节 / 毫秒） */
+const RESCUE_UNKNOWN_ALT_MAX_RATE = 125
 /** 比已知最快线路慢这么多的线路，不再分新片给它（对冲和失败换线仍可用它兜底） */
 const SLOW_ROUTE_SHARE = 0.4
 
@@ -581,6 +592,8 @@ export interface BlobFetchOptions {
   verifyCompletedParts?: (parts: Blob[], total: number) => Promise<Blob[]>
   /** 覆盖响应头对冲的最小等待时间，同时缩短尾部对冲的判定门槛；只给测试用 */
   routeHedgeMs?: number
+  /** 覆盖慢片救援的判定时间（首字节后多久开始看、预计还要多久才救）；只给测试用 */
+  rescueHedgeMs?: number
 }
 
 /** 外层交给每一轮下载的线路池（当前线路 + 尚未放弃的备用线路），不对外暴露 */
@@ -2333,6 +2346,58 @@ async function blobWithProgressGuarded(url: string, opts: GuardedFetchOptions, g
     }
   }
 
+  const rescueElapsedMs = opts.rescueHedgeMs ?? RESCUE_MIN_ELAPSED_MS
+  const rescueRemainingMs = opts.rescueHedgeMs !== undefined ? opts.rescueHedgeMs * 2.5 : RESCUE_MIN_REMAINING_MS
+  const rescuePollMs = opts.rescueHedgeMs !== undefined ? Math.max(5, opts.rescueHedgeMs / 4) : RESCUE_POLL_MS
+  /** 挑「明显卡住」的那一片：首字节后够久、预计还要很久、换线重下明显更快。正常慢网不救，免得白下两份。 */
+  const pickRescue = (): { index: number; route: string } | null => {
+    const now = monotonicNow()
+    const headerMs = medianHeaderMs() || 1000
+    let target: { index: number; route: string } | null = null
+    let worst = rescueRemainingMs
+    for (const [index, running] of runningParts) {
+      if (parts[index] || hedges.has(index) || !running.headersAt) continue
+      const elapsed = now - running.headersAt
+      if (elapsed < rescueElapsedMs) continue
+      const expect = Math.min(chunkBytes, total - index * chunkBytes)
+      const loaded = mainLoaded.get(index) ?? 0
+      const rate = loaded / Math.max(1, elapsed)
+      const remainingMs = loaded > 0 ? (expect - loaded) / rate : Infinity
+      if (remainingMs <= worst) continue
+      const route = pickRoute(running.route)
+      if (!route || route === running.route) continue
+      const altRate = romRouteRate(route) ?? 0
+      if (altRate > 0) {
+        if (remainingMs !== Infinity && remainingMs < (headerMs + expect / altRate) * 2) continue
+      } else if (rate >= RESCUE_UNKNOWN_ALT_MAX_RATE) {
+        continue
+      }
+      worst = remainingMs
+      target = { index, route }
+    }
+    return target
+  }
+  let workersDone = false
+  // 不用 AbortSignal.any：Chrome 116 以前没有它，而模拟器下限是 Chrome 80
+  const rescueStop = new AbortController()
+  const stopRescueFromGuard = () => rescueStop.abort()
+  const rescueMonitor = async () => {
+    while (!workersDone && !wholeResponse && fatalError === undefined && !guard.signal.aborted) {
+      try {
+        await abortableDelay(rescuePollMs, rescueStop.signal)
+      } catch {
+        return
+      }
+      if (workersDone || wholeResponse || fatalError !== undefined) return
+      const target = pickRescue()
+      if (!target) continue
+      diagLog('download', 'warn', `分片 ${target.index} 明显卡住，救援`)
+      const task = runHedge(target.index, target.route)
+      hedges.set(target.index, task)
+      await task
+    }
+  }
+
   let cursor = 0
   const worker = async () => {
     while (!wholeResponse && fatalError === undefined) {
@@ -2372,7 +2437,18 @@ async function blobWithProgressGuarded(url: string, opts: GuardedFetchOptions, g
   const workerCount = pending.length
     ? Math.min(concurrency, hedgeEnabled ? Math.max(pending.length, 2) : pending.length)
     : 0
-  await Promise.all(Array.from({ length: workerCount }, () => worker()))
+  // 救援巡检与工作线程并行；工作线程都退出后立刻停下，正在跑的救援由 commitPart 中止后很快结束
+  if (guard.signal.aborted) rescueStop.abort()
+  else guard.signal.addEventListener('abort', stopRescueFromGuard, { once: true })
+  const rescuing = canHedgeRoutes && workerCount > 0 ? rescueMonitor() : Promise.resolve()
+  try {
+    await Promise.all(Array.from({ length: workerCount }, () => worker()))
+  } finally {
+    workersDone = true
+    rescueStop.abort()
+    guard.signal.removeEventListener('abort', stopRescueFromGuard)
+  }
+  await rescuing
   // 整局失败时提前分片已被中止；等它们真正退出，免得之后还往 parts / 续传库里写
   if (earlyTasks.size) await Promise.all(earlyTasks.values())
   if (resumedIntegrityVerification) await resumedIntegrityVerification

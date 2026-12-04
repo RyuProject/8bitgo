@@ -621,6 +621,41 @@ await check('尾部对冲：一条线路上的片下得特别慢，空出来的�
   assert.ok(elapsed < 1000, `对冲后不必等满慢片的 1.2 秒（实际 ${elapsed}ms）`)
 })
 
+await check('慢片救援：只开一路时，某一片在原线路上几乎不动，也换线重下（2026-11-30《拳皇 2003》23KB/s 爬了 362 秒）', async () => {
+  const requests = []
+  const fetchImpl = async (url, init) => {
+    const range = init.headers.Range
+    requests.push(`${hostOf(url)} ${range}`)
+    // a.test 第二片每 16KB 要等 2 秒（整片 8 秒），其余正常
+    const stuck = hostOf(url) === 'a.test' && range === `bytes=${CHUNK}-${2 * CHUNK - 1}`
+    return rangeResponse(SIZE, range, { pieceDelay: stuck ? 2000 : 0, signal: init.signal })
+  }
+  const started = Date.now()
+  const blob = await fetchBlobWithProgress('https://a.test/x.zip?romv=1', {
+    fetchImpl, chunkBytes: CHUNK, routeHealth: true, routeHedgeMs: 5000, rescueHedgeMs: 40, maxConcurrency: 1,
+    alternateUrls: ['https://b.test/x.zip?romv=1'], networkHints: { effectiveType: '3g', downlinkMbps: 1.45, rttMs: 950 },
+  })
+  expectExact(await readAll(blob), SIZE)
+  const elapsed = Date.now() - started
+  assert.ok(requests.includes(`b.test bytes=${CHUNK}-${2 * CHUNK - 1}`), `卡住的第二片应在 b.test 上重下：${requests.join(', ')}`)
+  assert.ok(elapsed < 2500, `救援后不必等满 8 秒（实际 ${elapsed}ms）`)
+})
+
+await check('慢片救援不误伤：备用线路记分板更慢时，稳定下载的片不重下', async () => {
+  health.recordRomRouteTransfer('https://b.test/', 1_000, 1000)
+  const requests = []
+  const fetchImpl = async (url, init) => {
+    requests.push(`${hostOf(url)} ${init.headers.Range}`)
+    return rangeResponse(SIZE, init.headers.Range, { pieceDelay: hostOf(url) === 'a.test' ? 10 : 0, signal: init.signal })
+  }
+  const blob = await fetchBlobWithProgress('https://a.test/x.zip?romv=1', {
+    fetchImpl, chunkBytes: CHUNK, routeHealth: true, routeHedgeMs: 5000, rescueHedgeMs: 60, maxConcurrency: 1,
+    alternateUrls: ['https://b.test/x.zip?romv=1'], networkHints: {},
+  })
+  expectExact(await readAll(blob), SIZE)
+  assert.equal(requests.filter((r) => r.startsWith('b.test')).length, 0, `不应去更慢的 b.test 重下：${requests.join(', ')}`)
+})
+
 await check('不带 romv 的地址：不跨线路取分片、也不对冲', async () => {
   const urls = []
   const fetchImpl = async (url, init) => {
