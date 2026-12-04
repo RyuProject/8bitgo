@@ -1829,6 +1829,11 @@ const en: Translation = {
       java: '',
     },
     descriptionFallback: 'Explore it in your browser on 8BitGo with no emulator installation, plus platform details, controls, save states, gamepad support and more classic games.',
+    /* 本页专属的补充句子：description 不够 150 码点时排在 descriptionFallback 之前追加（见 services/seo.ts）。 */
+    gameMetaContext: 'Play {title} ({platform}) free in your browser on 8BitGo — no emulator download, with save states, gamepad and touch controls.',
+    includesGames: 'Includes {games} and more.',
+    listItem: '{title}',
+    listSeparator: ', ',
     home: 'Play classic emulator games free online. Hundreds of NES, SNES, GBA, PS1, N64 and arcade classics in your browser — no downloads, save states and gamepad support.',
     games: 'Browse every retro game on 8BitGo — filter by platform, genre or developer, then click and play instantly. No downloads, no installs.',
     platforms: 'Browse retro games by platform: NES, SNES, GBA, PS1, N64, arcade, DOS and more — all of them free to play right in your browser.',

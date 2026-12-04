@@ -11,7 +11,7 @@ import { LANGUAGES } from '@/config/languages'
 import { isPlatformEnabled } from '@/config/platforms'
 import { useSeo, breadcrumbSchema, itemListSchema } from '@/services/seo'
 import { useT, fmt } from '@/services/i18n'
-import { gameTitle, genreDesc, genreLabel, platformDesc, platformLabel } from '@/services/i18nData'
+import { gameTitle, genreDesc, genreLabel, includesGamesSentence, platformDesc, platformLabel } from '@/services/i18nData'
 import { useLang } from '@/services/lang'
 import { ABOVE_FOLD_CARDS, GAME_CARD_IMAGE_SIZES, GameCard } from '@/components/game/GameCard'
 import { Pagination } from '@/components/ui/Pagination'
@@ -52,6 +52,8 @@ interface CollectionProps {
   articleTitle?: string
   /** meta description */
   description: string
+  /** description 不够长时按句补上的本页专属上下文（介绍文字、头几款游戏名） */
+  descriptionContext?: readonly (string | undefined)[]
   /** 上级列表页 */
   parent: { name: string; path: string }
   /** 本页路径（不带 page） */
@@ -76,6 +78,7 @@ function Collection({
   heading,
   intro,
   description,
+  descriptionContext,
   parent,
   basePath,
   article,
@@ -101,6 +104,13 @@ function Collection({
     // 第二页起标题带上页码，避免多页共用同一个 title
     title: page > 1 ? `${heading}${fmt(t.games.pageOf, { page, total: totalPages })}` : heading,
     description,
+    // 平台 / 类型页的模板描述只有名称和数量，补上本页介绍和头几款游戏名才够 Bing 的长度，
+    // 也让每一页摘要各不相同。列表还没到时只补介绍。
+    // 游戏名排在介绍前：它最能区分各页，介绍长短不一、放不下时也不至于把游戏名挤掉。
+    descriptionContext: [
+      includesGamesSentence(t, (list?.items ?? []).map((g) => gameTitle(g, lang))),
+      ...(descriptionContext ?? []),
+    ],
     // 站内跳转时若列表接口失败，不要把只有标题和报错提示的临时页面继续留在索引里。
     noindex: Boolean(error),
     // 每一页 canonical 指向自己：分页内容不同，不该被合并掉
@@ -280,6 +290,12 @@ export function PlatformPage() {
         description={platform.id === 'symbian'
           ? t.browse.symbianPageIntro
           : fmt(t.seo.platformDesc, { platform: name, n: list?.total ?? 0 })}
+        descriptionContext={platform.id === 'symbian'
+          ? undefined
+          : [
+              platformDesc(t, platform.id, platform.description),
+              t.seo.platformIntro[platform.id as keyof typeof t.seo.platformIntro],
+            ]}
         parent={{ name: t.browse.platformsTitle, path: '/platforms' }}
         basePath={`/platforms/${platform.id}`}
         list={list}
@@ -325,6 +341,7 @@ export function GenrePage() {
       heading={fmt(t.seo.genreH1, { genre: name })}
       intro={genreDesc(t, genre.id, genre.description)}
       description={fmt(t.seo.genreDesc, { genre: name, n: list?.total ?? 0 })}
+      descriptionContext={[genreDesc(t, genre.id, genre.description)]}
       parent={{ name: t.browse.genresTitle, path: '/genres' }}
       basePath={`/genres/${genre.id}`}
       list={list}

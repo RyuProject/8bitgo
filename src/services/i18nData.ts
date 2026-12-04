@@ -292,3 +292,16 @@ export function postSeoLanguagePlan(
     canonicalLanguage: contentLanguages.includes(current) ? current : 'zh-Hans',
   }
 }
+
+/**
+ * meta description 用的「收录 A、B、C 等作品」。平台、类型和合集页的模板描述只有名称和数量，
+ * Bing 嫌短，而列出头几款游戏名既能补足长度，又让每一页的摘要各不相同、带上玩家真会搜的词。
+ * 没有游戏时返回空串，由调用方跳过。
+ */
+export function includesGamesSentence(t: Translation, titles: readonly string[], limit = 4): string {
+  const picked = [...new Set(titles.map((title) => title.trim()).filter(Boolean))].slice(0, limit)
+  if (!picked.length) return ''
+  // 不引 services/i18n 的 fmt：本文件被很多轻量模块引用，避免带出循环依赖。
+  const games = picked.map((title) => t.seo.listItem.replace('{title}', title)).join(t.seo.listSeparator)
+  return t.seo.includesGames.replace('{games}', games)
+}

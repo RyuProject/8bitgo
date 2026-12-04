@@ -61,7 +61,10 @@ const DESC_KEYS = [
  * 英文 50 个字符偏短，所以其他语言实际都在 100 以上，这条线只是兜底。
  */
 const MIN_DESC = 50
-const MIN_EXPANDED_DESC = 80
+// 2026-12-04 Bing 把 87～113 码点的中日文摘要仍判为 too short，建议 150～160 字符；
+// 它按字符数、不分 CJK，所以所有语言统一以 150 为下限、160 为上限。
+const MIN_EXPANDED_DESC = 150
+const MAX_DESC = 160
 const MIN_CJK_TITLE = 22
 const MIN_LATIN_TITLE = 35
 
@@ -87,6 +90,23 @@ function valueOf(block, key) {
   const dbl = block.match(new RegExp(`^\\s*${key}: "((?:[^"\\\\]|\\\\.)*)",$`, 'm'))
   return dbl ? dbl[1] : null
 }
+
+/**
+ * 直接执行 seo.ts 里的摘要函数（只截取纯函数那一段，避免带出 React / 环境变量依赖），
+ * 拿真实逻辑而不是正则去验长度。
+ */
+const { completeMetaDescription } = (() => {
+  const src = read('src/services/seo.ts')
+  const from = src.indexOf('export function normalizeMetaDescription(')
+  const to = src.indexOf('export interface SeoLanguagePlan')
+  assert.ok(from > 0 && to > from, 'seo.ts 里找不到摘要函数段')
+  const compiled = ts.transpileModule(src.slice(from, to), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText
+  const module = { exports: {} }
+  runInNewContext(compiled, { module, exports: module.exports })
+  return module.exports
+})()
 
 console.log('一、每种语言的页面标题都带搜索上下文')
 
@@ -128,10 +148,22 @@ for (const lang of LANGS) {
 }
 
 for (const lang of LANGS) {
-  check(`${lang}：短简介补充文案足以把摘要扩展到 ${MIN_EXPANDED_DESC} 码点`, () => {
-    const expansion = valueOf(seoBlock(lang), 'descriptionFallback')
+  check(`${lang}：本页上下文 + 通用补充足以把一句短简介扩展到 ${MIN_EXPANDED_DESC} 码点`, () => {
+    const block = seoBlock(lang)
+    const expansion = valueOf(block, 'descriptionFallback')
     assert.ok(expansion, `${lang} 缺 seo.descriptionFallback`)
-    assert.ok([...`短简介 — ${expansion}`].length >= MIN_EXPANDED_DESC, `补充后仍太短：${expansion}`)
+    for (const key of ['gameMetaContext', 'includesGames', 'listItem', 'listSeparator']) {
+      assert.ok(valueOf(block, key) !== null, `${lang} 缺 seo.${key}`)
+    }
+    const game = valueOf(block, 'gameMetaContext')
+    assert.ok(game.includes('{title}') && game.includes('{platform}'), `gameMetaContext 必须带 {title} 与 {platform}：${game}`)
+    assert.ok(valueOf(block, 'includesGames').includes('{games}'), 'includesGames 必须带 {games}')
+    assert.ok(valueOf(block, 'listItem').includes('{title}'), 'listItem 必须带 {title}')
+    const filled = completeMetaDescription(
+      '短简介。',
+      [game.replace('{title}', 'Contra').replace('{platform}', 'NES'), expansion],
+    )
+    assert.ok([...filled].length >= MIN_EXPANDED_DESC, `补充后仍太短（${[...filled].length}）：${filled}`)
   })
 }
 
@@ -181,28 +213,55 @@ check('首页合集卡片不再把「还没有描述」暴露给搜索摘要', (
 
 console.log('四、短简介要补足上下文，过长简介要收敛成可读摘要')
 
-check('短简介按 CJK / 拉丁语言分别收敛，再供 meta / Open Graph / Twitter 共用', () => {
+check('所有语言统一按 150～160 码点收敛，再供 meta / Open Graph / Twitter 共用', () => {
   const src = code('src/services/seo.ts')
-  assert.match(src, /META_DESCRIPTION_MIN_LENGTH = 80/, '短简介下限不再是 80 个 Unicode 码点')
-  assert.match(src, /META_DESCRIPTION_MAX_LENGTH = 160/, '拉丁语摘要上限不再是 160 个 Unicode 码点')
-  assert.match(src, /CJK_META_DESCRIPTION_MIN_LENGTH = 80/, 'CJK 摘要下限不再是 80 个 Unicode 码点')
-  assert.match(src, /CJK_META_DESCRIPTION_MAX_LENGTH = 120/, 'CJK 摘要上限不再是 120 个 Unicode 码点')
-  assert.match(src, /CJK_META_LANGUAGES\.has\(lang\)/, '没有按当前页面语言选择摘要长度')
+  assert.match(src, /META_DESCRIPTION_MIN_LENGTH = 150/, '摘要下限不再是 150 个 Unicode 码点')
+  assert.match(src, /META_DESCRIPTION_MAX_LENGTH = 160/, '摘要上限不再是 160 个 Unicode 码点')
+  assert.doesNotMatch(src, /CJK_META_DESCRIPTION_(MIN|MAX)_LENGTH/, 'CJK 又回到了更短的单独上下限，Bing 会继续判短')
   assert.match(
     src,
-    /completeMetaDescription\([\s\S]*?description,[\s\S]*?t\.seo\.descriptionFallback,[\s\S]*?CJK_META_DESCRIPTION_MIN_LENGTH[\s\S]*?CJK_META_DESCRIPTION_MAX_LENGTH/,
-    '页面描述没有使用当前语言的补充文案',
+    /completeMetaDescription\([\s\S]*?description,[\s\S]*?descriptionContext[\s\S]*?t\.seo\.descriptionFallback/,
+    '页面描述没有先补本页上下文、再补当前语言的通用说明',
   )
   assert.match(src, /maxLength = META_DESCRIPTION_MAX_LENGTH/, '默认摘要上限没有复用统一常量')
-  assert.match(
-    src,
-    /normalizeMetaDescription\(`\$\{primary\}\$\{separator\}\$\{expansion\.trim\(\)\}`,[\s\S]*?maxLength,[\s\S]*?minLength\)/,
-    '补全后的摘要没有把最短长度传给断句逻辑，可能又在原简介句号处截短',
-  )
   assert.ok(src.includes("replace(/[，,]$/u, '')"), '软断句仍可能让摘要以逗号收尾')
   for (const tag of ["['name', 'description', shortDescription]", "['property', 'og:description', shortDescription]", "['name', 'twitter:description', shortDescription]"]) {
     assert.ok(src.includes(tag), `${tag} 没有使用同一份短摘要`)
   }
+})
+
+check('补全按整句追加：落在 150～160，原文开头保留，不重复、不拆开缩写', () => {
+  const len = (v) => [...v].length
+  // 中文：Bing 报过的《魂斗罗》简介 108 码点，补一句本页上下文就该越过 150。
+  const contra = '《魂斗罗》（Contra）是 Konami 的横向卷轴射击游戏。街机版于 1987 年推出，NES 移植版于 1988 年发行。玩家操控比尔·雷泽或兰斯·比恩，穿越丛林、基地等关卡，对抗 Red Falcon 部队。'
+  const zh = completeMetaDescription(contra, ['在 8BitGo 用浏览器直接玩红白机游戏《魂斗罗》，无需下载模拟器，支持即时存档、手柄和手机触屏操作。', '在 8BitGo 可直接使用浏览器体验相关经典游戏内容。'])
+  assert.ok(len(zh) >= MIN_EXPANDED_DESC && len(zh) <= MAX_DESC, `中文摘要长度 ${len(zh)}：${zh}`)
+  assert.ok(zh.startsWith(contra), '补全把原简介改掉了')
+  // 英文：Dr. Mario / Bros. 这种缩写不能被当成句末拆开。
+  const en = completeMetaDescription('Dr. Mario is a puzzle game.', ['Play Super Mario Bros. 3 (NES) free in your browser on 8BitGo, no emulator download needed.', 'Explore it in your browser on 8BitGo with no emulator installation, plus platform details, controls, save states, gamepad support and more classic games.'])
+  assert.ok(len(en) >= MIN_EXPANDED_DESC && len(en) <= MAX_DESC, `英文摘要长度 ${len(en)}：${en}`)
+  assert.ok(en.includes('Super Mario Bros. 3 (NES)'), `游戏名被拆开了：${en}`)
+  // 原文已包含的句子不能再追加一遍（合集简介恰好就是模板那句时）。
+  const same = '《Pokémon》是玩家整理的游戏清单，收录 16 款复古游戏。'
+  const dedup = completeMetaDescription(same, [same, '收录《宝可梦 红》、《宝可梦 绿宝石》等作品。'])
+  assert.equal(dedup.split('玩家整理的游戏清单').length, 2, `同一句重复出现：${dedup}`)
+  // 已经够长的原文只收敛上限，且不在 150 之前截断。
+  const long = '这是一段很长的简介。'.repeat(30)
+  const capped = completeMetaDescription(long, ['不该被追加。'])
+  assert.ok(len(capped) >= MIN_EXPANDED_DESC && len(capped) <= MAX_DESC, `长简介收敛后 ${len(capped)}`)
+  assert.ok(!capped.includes('不该被追加'), '原文够长时仍追加了补充句')
+  assert.equal(completeMetaDescription('', ['补充']), '', '没有原文时不该凭空造摘要')
+})
+
+check('平台 / 类型 / 合集 / 游戏页都传了本页专属的补充上下文', () => {
+  const collection = code('src/pages/CollectionPage.tsx')
+  const detail = code('src/pages/CollectionDetailPage.tsx')
+  const game = code('src/pages/GameDetailPage.tsx')
+  assert.match(collection, /descriptionContext: \[\s*includesGamesSentence\(/, '平台 / 类型页没有用头几款游戏名补摘要')
+  assert.match(collection, /descriptionContext=\{platform\.id === 'symbian'[\s\S]*?platformDesc\(t, platform\.id[\s\S]*?t\.seo\.platformIntro/, '平台页没有用平台介绍补摘要')
+  assert.match(collection, /descriptionContext=\{\[genreDesc\(t, genre\.id/, '类型页没有用类型说明补摘要')
+  assert.match(detail, /descriptionContext: c[\s\S]*?t\.seo\.collectionDesc[\s\S]*?includesGamesSentence\(/, '合集详情没有用标题数量与游戏名补摘要')
+  assert.match(game, /descriptionContext: \[fmt\(t\.seo\.gameMetaContext/, '游戏详情没有用本页上下文补摘要')
 })
 
 console.log('五、noindex 的页面要 follow，不能 nofollow')
@@ -282,7 +341,7 @@ check('ROM 语言专题页与游戏库筛选共用同一语言条件', () => {
 
 check('目录数据加载失败时不把临时错误页留在搜索索引中', () => {
   const collection = code('src/pages/CollectionPage.tsx')
-  assert.match(collection, /description,\s*noindex: Boolean\(error\)/, '平台、类型或 ROM 语言目录报错时仍可索引')
+  assert.match(collection, /description,\s*descriptionContext: \[[\s\S]*?\],\s*noindex: Boolean\(error\)/, '平台、类型或 ROM 语言目录报错时仍可索引')
   const browse = code('src/pages/BrowsePages.tsx')
   assert.equal((browse.match(/noindex: state\.status === 'error'/g) ?? []).length, 3, '平台、类型与开发商目录错误态都要 noindex')
   const games = code('src/pages/GamesPage.tsx')

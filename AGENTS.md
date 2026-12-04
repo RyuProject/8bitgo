@@ -3610,9 +3610,12 @@ hreflang，Google 会收到多份正文完全相同的 URL，抓取预算和规�
 - 图片 sitemap 只接收主域、`image.8bitgo.com`、`assets.8bitgo.com` 这类本站可验证域名；数据库
   里的第三方热链可以继续在页面显示，但不能写进 `<image:loc>`。内部 `covers/` key 走
   `COVER_BASE_URL`（默认 `https://image.8bitgo.com`）。
-- `completeMetaDescription` 会给不足 80 个 Unicode 码点的数据库简介补上当前语言的
-  `seo.descriptionFallback`，再由 `normalizeMetaDescription` 把 meta / OG / Twitter 摘要收敛到
-  160 个码点；页面正文和 JSON-LD 保留全文。不要在调用方各自 `slice()`，否则中英文会按
+- meta / OG / Twitter 摘要**所有语言统一 150～160 个 Unicode 码点**（2026-12-04 Bing 把 87～113 码点的
+  中日文摘要仍判为 too short，它按字符数、不分 CJK，旧的 CJK 80～120 永远达不到）。`completeMetaDescription`
+  在原文不足 150 时按**整句**追加：先 `useSeo` 的 `descriptionContext`（本页专属：游戏页
+  `seo.gameMetaContext`；平台 / 类型页 `includesGamesSentence` 列头 4 款游戏名 + 平台/类型介绍；
+  合集页标题数量句 + 游戏名），再 `seo.descriptionFallback`；放不下的句子跳过，仍不足才截断。
+  新增有 SEO 价值的页面时传 `descriptionContext`，别只靠通用补充。页面正文和 JSON-LD 保留全文。不要在调用方各自 `slice()`，否则中英文会按
   UTF-16 截出半个字符。普通页标题统一通过本地化的 `site.titleTemplate` 补足搜索意图关键词。
 
 ### 2.32 PSP ISO 后台压缩必须产出可随机读取的 CHD，不能套 8BG 整包

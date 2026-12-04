@@ -356,6 +356,8 @@ export function GameDetailPage() {
           canonicalPath: `/games/${game.slug}`,
           // 优先用游戏自己的简介，没有再套通用模板
           description: seoDesc || fmt(t.seo.gameDesc, { title: seoTitle, platform: seoPlatformName }),
+          // 简介不足 150 码点时先补「在浏览器玩《X》（平台）」这句本页专属的话，再补站点通用说明。
+          descriptionContext: [fmt(t.seo.gameMetaContext, { title: seoTitle, platform: seoPlatformName })],
           contentLanguages: seoLanguages?.contentLanguages,
           canonicalLanguage: seoLanguages?.canonicalLanguage,
           image: game.cover,

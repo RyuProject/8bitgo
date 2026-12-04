@@ -1829,6 +1829,11 @@ const es: Translation = {
       java: '',
     },
     descriptionFallback: 'Explóralo en el navegador con 8BitGo sin instalar un emulador, con información de plataforma, controles, guardado rápido, mando y más juegos clásicos.',
+    /* 本页专属的补充句子：description 不够 150 码点时排在 descriptionFallback 之前追加（见 services/seo.ts）。 */
+    gameMetaContext: 'Juega gratis a {title} ({platform}) en tu navegador con 8BitGo: sin descargar emuladores, con guardado rápido, mando y controles táctiles.',
+    includesGames: 'Incluye {games} y más.',
+    listItem: '{title}',
+    listSeparator: ', ',
     home: 'Juega gratis a los juegos de emulador clásicos: cientos de títulos de NES, SNES, GBA, PS1, N64 y arcade en tu navegador, sin descargas y con guardado rápido.',
     games: 'Explora todos los juegos retro de 8BitGo: filtra por plataforma, género o desarrollador y juega al instante, sin descargar ni instalar nada.',
     platforms: 'Juegos retro por plataforma: NES, SNES, GBA, PS1, N64, arcade, DOS y muchas más, todas gratis y listas para jugar en tu navegador.',

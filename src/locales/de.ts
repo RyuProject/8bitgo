@@ -1830,6 +1830,11 @@ const de: Translation = {
       java: '',
     },
     descriptionFallback: 'Entdecke die Inhalte direkt im Browser mit 8BitGo, ohne Emulator-Installation, mit Plattforminfos, Steuerung, Speicherständen, Gamepad-Support und weiteren Klassikern.',
+    /* 本页专属的补充句子：description 不够 150 码点时排在 descriptionFallback 之前追加（见 services/seo.ts）。 */
+    gameMetaContext: 'Spiele {title} ({platform}) kostenlos im Browser auf 8BitGo – ohne Emulator-Download, mit Speicherständen, Gamepad- und Touch-Steuerung.',
+    includesGames: 'Mit dabei: {games} und mehr.',
+    listItem: '{title}',
+    listSeparator: ', ',
     home: 'Klassische Emulator-Spiele kostenlos im Browser: Hunderte Titel für NES, SNES, GBA, PS1, N64 und Arcade – ohne Download, mit Speicherpunkten und Gamepad-Support.',
     games: 'Alle Retro-Spiele auf 8BitGo durchstöbern: nach Plattform, Genre oder Entwickler filtern und sofort losspielen – ohne Download, ohne Installation.',
     platforms: 'Retro-Spiele nach Plattform: NES, SNES, GBA, PS1, N64, Arcade, DOS und mehr – alle kostenlos und direkt im Browser spielbar.',

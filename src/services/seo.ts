@@ -50,8 +50,13 @@ const MARK = 'data-seo-managed'
 export interface SeoOptions {
   /** 页面标题（不含站点名，会自动拼成「标题 - 8BitGo」） */
   title?: string
-  /** 页面描述，建议 70–160 字符 */
+  /** 页面描述；不足 150 码点时由 descriptionContext 与站点通用说明补足，上限 160 */
   description?: string
+  /**
+   * 本页专属的补充句子（平台介绍、类型说明、合集里的游戏名等），只在 description
+   * 不够长时按完整句子追加，排在站点通用说明之前。不进页面正文和 JSON-LD。
+   */
+  descriptionContext?: string | readonly (string | undefined | null)[]
   /** 社交分享图：对象存储 key 或完整 URL */
   image?: string
   /** og:type，文章页传 'article' */
@@ -174,34 +179,79 @@ export function normalizeMetaDescription(
 }
 
 /**
- * 搜索摘要的安全下限。
+ * 搜索摘要的目标长度。
  *
- * 固定页面的 SEO 文案可以逐条写够，但游戏、文章和玩家合集的简介来自数据库，无法保证
- * 每条都足够完整。只在原文不足 80 个码点时补一段当前语言的站点上下文，既保留页面自己
- * 的关键词，也避免所有短简介退化成同一句通用描述；最后仍由 normalizeMetaDescription
- * 按语言收敛到 120 或 160 个码点，搜索结果不会被一大段正文塞满。
+ * 固定页面的 SEO 文案可以逐条写够，但游戏、文章、平台、类型和玩家合集的描述来自数据库或
+ * 带数量的模板，长短不一。原文不足下限时，先按句子补本页专属上下文（平台介绍、类型说明、
+ * 合集里的游戏名、游戏所属平台），再补当前语言的站点通用说明；每次只追加完整句子，
+ * 放得下才放，尽量不在半句话处截断。最后仍由 normalizeMetaDescription 收敛到上限。
+ *
+ * 2026-12-04 Bing Webmaster 把线上 87～113 码点的中日文摘要（游戏 / 平台 / 类型 / 合集页）
+ * 继续判为「too short」，并建议 150～160 字符。Bing 按字符计数、不区分 CJK，
+ * 之前给 CJK 定的 80～120 永远达不到它的线，所以现在所有语言统一按 150～160 码点。
+ * 代价是中日文摘要在 Google 结果里会被截得更多，但截掉的是补充说明，开头仍是页面自己的内容。
  */
-export const META_DESCRIPTION_MIN_LENGTH = 80
+export const META_DESCRIPTION_MIN_LENGTH = 150
 export const META_DESCRIPTION_MAX_LENGTH = 160
-// 2026-09-30 Bing 把线上 58～79 码点的中日文摘要继续判为过短。CJK 不必照搬
-// 拉丁语的 160 上限，但 50 的下限已经不足以通过实际抓取；80～120 是信息量与自然度的折中。
-export const CJK_META_DESCRIPTION_MIN_LENGTH = 80
-export const CJK_META_DESCRIPTION_MAX_LENGTH = 120
-const CJK_META_LANGUAGES = new Set<Lang>(['zh-Hans', 'zh-Hant', 'ja'])
+
+/**
+ * 把补充文案拆成完整句子。中日文句号后面不带空格；拉丁语只在「至少 4 个小写字母 +
+ * 句末标点 + 空白」处切，避免把 3.0、e.g.、Dr. Mario、Super Mario Bros. 这类缩写和游戏名拆开。
+ */
+function splitSentences(text: string): string[] {
+  return text
+    .replace(/\s+/g, ' ')
+    .split(/(?<=[。！？])|(?<=\p{Ll}{4}[.!?])\s+/u)
+    .map((part) => part.trim())
+    .filter(Boolean)
+}
+
+const CJK_CHAR = /[\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff\uac00-\ud7af]/u
+
+/** 两段之间的衔接：已有句末标点就直接接；中日文无标点补句号；拉丁语用破折号连接。 */
+function joinSentence(head: string, tail: string): string {
+  if (/[。！？]$/u.test(head)) return `${head}${tail}`
+  if (/[.!?;:；：]$/u.test(head)) return `${head} ${tail}`
+  if (CJK_CHAR.test(head.slice(-1))) return `${head}。${tail}`
+  return `${head} — ${tail}`
+}
 
 export function completeMetaDescription(
   value?: string,
-  expansion?: string,
+  expansion?: string | readonly (string | undefined | null)[],
   minLength = META_DESCRIPTION_MIN_LENGTH,
   maxLength = META_DESCRIPTION_MAX_LENGTH,
 ): string {
   const primary = String(value || '').replace(/\s+/g, ' ').trim()
   if (!primary) return ''
-  if ([...primary].length >= minLength || !expansion?.trim()) {
-    return normalizeMetaDescription(primary, maxLength)
+  const len = (s: string) => [...s].length
+  // 原文本身够长时只收敛上限；断句下限仍按 minLength，免得截回一句过短的开头。
+  if (len(primary) >= minLength) return normalizeMetaDescription(primary, maxLength, minLength)
+
+  const sources = (Array.isArray(expansion) ? expansion : [expansion]) as (string | undefined | null)[]
+  const seen = new Set<string>()
+  const sentences: string[] = []
+  for (const source of sources) {
+    for (const sentence of splitSentences(String(source || ''))) {
+      // 同一句话已经出现在原文里（例如合集简介恰好就是那句模板）就不再重复。
+      if (seen.has(sentence) || primary.includes(sentence)) continue
+      seen.add(sentence)
+      sentences.push(sentence)
+    }
   }
-  const separator = /[。！？.!?；;：:]$/.test(primary) ? ' ' : ' — '
-  return normalizeMetaDescription(`${primary}${separator}${expansion.trim()}`, maxLength, minLength)
+
+  let out = primary
+  const unused: string[] = []
+  for (const sentence of sentences) {
+    if (len(out) >= minLength) break
+    const next = joinSentence(out, sentence)
+    // 放不下的句子先跳过，看后面有没有更短、能整句放进去的。
+    if (len(next) <= maxLength) out = next
+    else unused.push(sentence)
+  }
+  // 整句都放不下而仍未达标时，接上第一句没用上的，由 normalizeMetaDescription 在下限之后断句。
+  if (len(out) < minLength && unused.length) out = joinSentence(out, unused[0])
+  return normalizeMetaDescription(out, maxLength, minLength)
 }
 
 export interface SeoLanguagePlan {
@@ -330,6 +380,7 @@ export function useSeo(opts: SeoOptions) {
     canonicalOrigin,
     contentLanguages,
     canonicalLanguage,
+    descriptionContext,
     jsonLd,
   } = opts
 
@@ -413,14 +464,10 @@ export function useSeo(opts: SeoOptions) {
     metas.push(['property', 'og:image:height', OG_DEFAULT_HEIGHT])
   }
   if (TWITTER_SITE) metas.push(['name', 'twitter:site', TWITTER_SITE])
-  // CJK 一个字承载的信息远多于拉丁字母，所以仍不照搬 160 的拉丁语上限；但线上抓取已经
-  // 证明 50～79 会被 Bing 判短。数据库短简介统一补上下文，再在 80～120 内找完整句子。
-  const cjkDescription = CJK_META_LANGUAGES.has(lang)
+  // 先补本页专属的上下文，再补站点通用说明；统一按 150～160 码点收敛（理由见常量注释）。
   const shortDescription = completeMetaDescription(
     description,
-    t.seo.descriptionFallback,
-    cjkDescription ? CJK_META_DESCRIPTION_MIN_LENGTH : META_DESCRIPTION_MIN_LENGTH,
-    cjkDescription ? CJK_META_DESCRIPTION_MAX_LENGTH : META_DESCRIPTION_MAX_LENGTH,
+    [...(Array.isArray(descriptionContext) ? descriptionContext : [descriptionContext]), t.seo.descriptionFallback],
   )
   if (shortDescription) {
     metas.push(['name', 'description', shortDescription])

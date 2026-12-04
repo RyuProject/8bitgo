@@ -20,6 +20,8 @@ import { Button } from '@/components/ui/Button'
 import { GameGridSkeleton } from '@/components/ui/PageSkeleton'
 import { useSeo } from '@/services/seo'
 import { useT, fmt } from '@/services/i18n'
+import { gameTitle, includesGamesSentence } from '@/services/i18nData'
+import { useLang } from '@/services/lang'
 import { usePageData, type CollectionData } from '@/services/pageData'
 import { NotFoundPage } from './NotFoundPage'
 import { shouldIndexCollection } from '../../shared/collection-seo.js'
@@ -28,6 +30,7 @@ import { shouldIndexCollection } from '../../shared/collection-seo.js'
 export function CollectionDetailPage() {
   const { id = '' } = useParams()
   const t = useT()
+  const lang = useLang()
   const navigate = useNavigate()
   const pageState = usePageData<CollectionData>(`/collections/${encodeURIComponent(id)}`, undefined, 'collection')
   const initial = pageState.data?.detail ?? null
@@ -182,6 +185,14 @@ export function CollectionDetailPage() {
     */
     description:
       c?.description || (c ? fmt(t.seo.collectionDesc, { title: c.title, n: c.gameCount }) : t.seo.collections),
+    // 玩家写的简介常常只有几个字（如「合金」），补上标题数量那句和头几款游戏名，
+    // 摘要才够长、也能说清这份清单装了什么。
+    descriptionContext: c
+      ? [
+          fmt(t.seo.collectionDesc, { title: c.title, n: c.gameCount }),
+          includesGamesSentence(t, (data?.games ?? []).map((g) => gameTitle(g, lang))),
+        ]
+      : undefined,
     canonicalPath: `/collections/${id}`,
     // 合集标题和简介由用户只写一份；语言前缀只翻译界面，不能冒充八份独立正文。
     contentLanguages: ['zh-Hans'],
