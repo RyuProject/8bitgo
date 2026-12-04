@@ -54,12 +54,13 @@ export const EXPECTED_COLUMNS = [
   { table: 'games', column: 'requires_network', why: 'Flash 外部网络依赖状态；NULL 表示尚未核实' },
   { table: 'games', column: 'adult', why: '成人游戏 18 岁验证' },
   { table: 'games', column: 'created_at', why: '真实入库时间' },
-  { table: 'games', column: 'rating_sum', why: '评分聚合；缺了详情页星星读得出来，但一有人打分 POST /api/ratings 就 500' },
-  { table: 'games', column: 'rating_weight', why: '评分权重合计（登录 1.0 / 匿名 0.5），按评分排序靠它' },
-  { table: 'games', column: 'rating_count', why: '评分人数，卡片上「N 人评分」用' },
+  { table: 'games', column: 'rating_sum', why: '好评人数聚合；缺了评分排序和详情页好评率无法读取' },
+  { table: 'games', column: 'rating_weight', why: '投票总人数聚合；缺了按好评率排序和卡片摘要无法读取' },
+  { table: 'games', column: 'rating_count', why: '投票人数，卡片上「N 评分」用' },
   { table: 'game_comments', column: 'post_id', why: '博客文章评论；缺了文章页发表评论会 500（评论表的宿主二选一，见 schema-v2.sql）' },
   { table: 'game_comments', column: 'pending_review', why: '游客评论审核状态；缺列时评论读取和发表会 500' },
   { table: 'game_comments', column: 'client_request_id', why: '弱网重复提交保护；缺列时评论发表会 500' },
+  { table: 'game_comments', column: 'game_tag', why: '玩家评论标签；缺列时评论发表与好评卡片的标签汇总会 500' },
   { table: 'users', column: 'token_version', why: '退出所有设备 / 改完密码作废旧令牌' },
   { table: 'users', column: 'email_verified_at', why: '邮箱验证时刻；缺列时登录注册照常（只打一行警告），但 2026-11-17 前抢注老号的密码清不掉' },
   { table: 'users', column: 'birth_date', why: '成人内容年龄验证：出生日期记在账号上，缺了 PUT /api/me/birth-date 会 500，成人游戏谁也进不去' },
@@ -142,6 +143,7 @@ export const EXPECTED_TABLES = [
     table: 'game_ratings',
     why: '游戏评分明细；缺了详情页的评分卡整块读不出来、打分全 500，而页面其它部分一切正常',
   },
+  { table: 'game_ratings', column: 'vote', why: '二档好/差投票；缺列时详情页评价会 500' },
   /*
     开放平台那几张。⚠️ 它们的缺席**特别难联想到库**：
 

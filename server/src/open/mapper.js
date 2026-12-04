@@ -51,9 +51,15 @@ export function openGame(row, rel = {}, ctx = {}) {
     icon: row.icon || '🎮',
     /** 绝对地址。给不出来时是 null，**不给一个必然 404 的 URL** */
     cover: ctx.coverUrl ? ctx.coverUrl(row.cover) || null : null,
+    // v1 的 rating 保留 1–5 范围，避免悄悄改变开放平台已有客户端的字段语义。
+    // 页面和新接入方使用 rating_percent；当前投票是二档，所以旧字段只能由好评率投影得到。
     rating: Number(row.rating_weight) > 0
-      ? Math.round((Number(row.rating_sum) / Number(row.rating_weight)) * 10) / 10
+      ? Math.round((1 + (Number(row.rating_sum) / Number(row.rating_weight)) * 4) * 10) / 10
       : 0,
+    // 新版接口明确给百分比；rating 保留 1–5 范围以兼容既有调用方。
+    rating_percent: Number(row.rating_weight) > 0
+      ? Math.round((Number(row.rating_sum) / Number(row.rating_weight)) * 1000) / 10
+      : null,
     rating_count: Number(row.rating_count) || 0,
     plays: Number(row.plays) || 0,
     added_at: dateOnly(row.added_at) || dateOnly(row.created_at),

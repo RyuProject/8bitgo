@@ -69,6 +69,16 @@ function cleanContent(raw) {
     .trim()
 }
 
+/** 只收一个 Unicode 词语，归一化大小写后存储，避免同一标签被大小写拆成多组。 */
+function cleanGameTag(raw) {
+  if (raw == null || raw === '') return null
+  if (typeof raw !== 'string') return undefined
+  const tag = raw.normalize('NFC').trim().toLowerCase()
+  if (!tag) return null
+  if ([...tag].length > 24 || !/^[\p{L}\p{M}\p{N}]+$/u.test(tag)) return undefined
+  return tag
+}
+
 /**
  * 页码要封顶。
  *
@@ -101,13 +111,12 @@ function pageParams(req) {
  * 前端就能直接画引用卡片，不用为每条回复再打一次请求（N+1）。
  * 只带一层 —— 卡片里要的就是「回复谁、说了什么」这一句，不做整棵树。
  *
- * 第三个是评分：把作者给这款游戏打的分带出来，评论旁边就能显示星星。
+ * 第三个是投票：把作者当前的好/差选择带出来，避免重复查询。
  * 走的是 game_ratings 上 (game_id, user_id) 的唯一索引，一行一次索引查找。
- * 不在 game_comments 上冗余存一份，是因为「发表时的分」和「现在的分」不一致时，
- * 同一个人的两条评论会挂着两个不同的星级 —— 看的人只会以为哪边坏了。
+ * 不在 game_comments 上冗余存一份，是因为评价是用户对游戏的当前选择，不属于单条发言。
  */
 const SELECT_COLS = `
-  c.*, u.nickname, u.avatar, u.role, u.email, r.score AS rating_score,
+  c.*, u.nickname, u.avatar, u.role, u.email, r.score AS rating_score, r.vote AS rating_vote,
   p.content AS parent_content, p.hidden AS parent_hidden, p.pending_review AS parent_pending_review,
   p.deleted_at AS parent_deleted_at,
   pu.nickname AS parent_nickname, pu.avatar AS parent_avatar, pu.role AS parent_role`
@@ -395,14 +404,11 @@ async function loadOne(id, opts) {
 }
 
 /**
- * 发表：POST /api/comments { gameSlug | postSlug, content, parentId? }
+ * 发表：POST /api/comments { gameSlug | postSlug, content, parentId?, tag? }
  *
  * 宿主二选一：游戏详情页传 gameSlug，博客文章页传 postSlug。
  *
- * **不收 score。** 打分只有一个入口 —— 详情页侧栏那张评分卡（走 /api/ratings）。
- * 这里曾经收过一个可选的 score，和评分卡共用同一票；拿掉是因为两个入口摆在一起时，
- * 「发表」这一下到底改没改我的分说不清。作者的分仍然会显示在他每条评论上，
- * 那是下面 SELECT 里 LEFT JOIN game_ratings 现查的当前值，和发评论这个动作无关。
+ * 评价由独立的 /api/ratings 处理。评论可以附一个游戏标签，但标签跟随评论审核状态公开。
  *
  * 登录用户按用户和 IP 限流并立即公开；游客按 IP 和全站总量限流，写入待审核队列。
  * IP 那道只在拿得到真实 IP 时才算 —— 反代没透传时所有人都塌缩成同一个值，
@@ -415,11 +421,14 @@ commentsRouter.post('/', optionalUser, async (req, res, next) => {
     const gameSlug = String(req.body?.gameSlug ?? '').trim()
     const postSlug = String(req.body?.postSlug ?? '').trim()
     const content = cleanContent(req.body?.content)
+    const tag = cleanGameTag(req.body?.tag)
     const rawRequestId = req.body?.clientRequestId
     const clientRequestId = rawRequestId == null || rawRequestId === '' ? null : String(rawRequestId).trim().toLowerCase()
     // 宿主参数先做纯字符串校验，别让「参数都不对」的请求也消耗限流额度
     if (!gameSlug && !postSlug) return res.status(400).json({ error: '缺少 gameSlug 或 postSlug' })
     if (gameSlug && postSlug) return res.status(400).json({ error: 'gameSlug 和 postSlug 只能给一个' })
+    if (tag === undefined) return res.status(400).json({ error: '标签只能是一个不超过 24 个字符的词语' })
+    if (postSlug && tag) return res.status(400).json({ error: '文章评论不支持游戏标签' })
     if (!content) return res.status(400).json({ error: '评论内容不能为空' })
     if (content.length > MAX_LEN) return res.status(400).json({ error: `评论不能超过 ${MAX_LEN} 字` })
     if (clientRequestId && !CLIENT_REQUEST_ID_RE.test(clientRequestId)) {
@@ -469,15 +478,15 @@ commentsRouter.post('/', optionalUser, async (req, res, next) => {
     let r
     try {
       r = await query(
-        `INSERT INTO game_comments (${target.col}, user_id, parent_id, content, country, pending_review, client_request_id) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-        [target.id, req.user?.id ?? null, parentId, content, country, pendingReview ? 1 : 0, clientRequestId],
+        `INSERT INTO game_comments (${target.col}, user_id, parent_id, content, game_tag, country, pending_review, client_request_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        [target.id, req.user?.id ?? null, parentId, content, tag, country, pendingReview ? 1 : 0, clientRequestId],
       )
     } catch (e) {
       if (!clientRequestId || e?.code !== 'ER_DUP_ENTRY') throw e
       // INSERT 成功但响应丢失后，重试会撞唯一键。只有完全相同的作者、宿主、正文和引用
       // 才返回原结果；复用请求键发另一条内容只回冲突，不能覆盖或泄漏已有评论。
       const existing = await queryOne(
-        `SELECT id, ${target.col}, user_id, parent_id, content, hidden, deleted_at FROM game_comments WHERE client_request_id = ?`,
+        `SELECT id, ${target.col}, user_id, parent_id, content, game_tag, hidden, deleted_at FROM game_comments WHERE client_request_id = ?`,
         [clientRequestId],
       )
       if (!existing) throw e
@@ -485,7 +494,8 @@ commentsRouter.post('/', optionalUser, async (req, res, next) => {
         String(existing[target.col]) === String(target.id) &&
         String(existing.user_id ?? '') === String(req.user?.id ?? '') &&
         String(existing.parent_id ?? '') === String(parentId ?? '') &&
-        String(existing.content) === content
+        String(existing.content) === content &&
+        String(existing.game_tag ?? '') === String(tag ?? '')
       if (!sameRequest) return res.status(409).json({ error: '评论请求已被使用，请重新提交' })
       if (Number(existing.hidden ?? 0) !== 0 || existing.deleted_at) return res.status(409).json({ error: '评论状态已变化，请刷新后重试' })
       const repeated = await loadOne(existing.id)

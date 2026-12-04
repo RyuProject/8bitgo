@@ -241,7 +241,7 @@ function fakeStore() {
   const m = new Map()
   return { m, getItem: (k) => m.get(k) ?? null, setItem: (k, v) => m.set(k, v) }
 }
-const deps = (over) => ({ enabled: () => true, now: () => 1, timeoutMs: 50, log: () => {}, storage: fakeStore(), ...over })
+const deps = (over) => ({ enabled: () => true, owner: () => 'user-a', now: () => 1, timeoutMs: 50, log: () => {}, storage: fakeStore(), ...over })
 const P = '/data/saves/mGBA/pokemon-firered.srm'
 
 await check('新设备：云端有、本地没有 → 开机前写进 FS，随后没改过就不重复上传', async () => {
@@ -289,6 +289,57 @@ await check('开局没读到云端（断网 / 超时）→ 本局只用本地，
     assert.equal(pushed, 0)
     assert.deepEqual([...fs.readFile('/data/saves/mGBA/g.srm')], [5])
   }
+})
+
+await check('账号在云端读取期间切换后，不把旧账号电池存档写进新账号游戏', async () => {
+  let owner = 'user-a'
+  let resolveFetch
+  let pushed = 0
+  const pendingCloud = new Promise((resolve) => { resolveFetch = resolve })
+  const sync = createBatterySync('g', deps({
+    owner: () => owner,
+    fetch: () => pendingCloud,
+    push: async () => { pushed++; return { where: 'cloud' } },
+  }))
+  const fs = fakeFs({ '/data/saves/mGBA/g.srm': bytes(1) })
+  const applying = sync.apply(fs)
+  owner = 'user-b'
+  resolveFetch({ data: bytes(9), revision: 'a-rev', updatedAt: 1, format: 'battery:mGBA/g.srm' })
+  assert.equal(await applying, 'pull-failed')
+  assert.deepEqual([...fs.readFile('/data/saves/mGBA/g.srm')], [1])
+  assert.equal(await sync.push(fs, '/data/saves/mGBA/g.srm'), 'skipped')
+  assert.equal(pushed, 0, '切号后不能把本局已有数据自动上传到新账号')
+})
+
+await check('电池存档同步指纹按账号隔离，不能把上个账号的基线用于当前账号', async () => {
+  const storage = fakeStore()
+  const cloudSave = { data: bytes(1), revision: 'a-rev', updatedAt: 1, format: 'battery:mGBA/g.srm' }
+  const accountA = createBatterySync('shared-game', deps({
+    owner: () => 'user-a',
+    storage,
+    fetch: async () => cloudSave,
+  }))
+  assert.equal(await accountA.apply(fakeFs({ '/data/saves/mGBA/g.srm': bytes(1) })), 'in-sync')
+  accountA.stop()
+
+  const fsB = fakeFs({ '/data/saves/mGBA/g.srm': bytes(1) })
+  const accountB = createBatterySync('shared-game', deps({
+    owner: () => 'user-b',
+    storage,
+    fetch: async () => ({ ...cloudSave, data: bytes(2), revision: 'b-rev' }),
+  }))
+  assert.equal(await accountB.apply(fsB), 'conflict', '账号 B 不得继承 A 的上次同步指纹')
+  assert.deepEqual([...fsB.readFile('/data/saves/mGBA/g.srm')], [1], '冲突时继续保留设备上的本地存档')
+  assert.deepEqual([...fsB.readFile('/data/saves/mGBA/g.srm.cloud-1.bak')], [2], '账号 B 的云端版本仍先备份，不丢进度')
+  const accountBInSync = createBatterySync('shared-game', deps({
+    owner: () => 'user-b',
+    storage,
+    fetch: async () => ({ ...cloudSave, data: bytes(2), revision: 'b-rev' }),
+  }))
+  assert.equal(await accountBInSync.apply(fakeFs({ '/data/saves/mGBA/g.srm': bytes(2) })), 'in-sync')
+  accountBInSync.stop()
+  assert.equal(storage.m.size, 2, '两个账号各自保存一份指纹')
+  assert.ok([...storage.m.keys()].every((key) => !key.includes('user-a') && !key.includes('user-b')), '本地键不暴露原始账号 ID')
 })
 
 await check('两边都改过 → 留本地，云端那份另存 .bak，不丢', async () => {

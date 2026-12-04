@@ -452,6 +452,18 @@ async function fetchRepairBlock(url: string, manifest: RomIntegrityManifest, ind
   })
 }
 
+/** 整份响应读不出来时，按清单逐块 Range 重取同一 ETag 的对象（每块已核 SHA-256），四路并行。 */
+async function refetchAllBlocks(rawUrl: string, manifest: RomIntegrityManifest, signal?: AbortSignal): Promise<Uint8Array<ArrayBuffer>> {
+  const bytes = new Uint8Array(manifest.size)
+  for (let first = 0; first < manifest.blocks.length; first += 4) {
+    if (signal?.aborted) throw new DOMException('已取消', 'AbortError')
+    const count = Math.min(4, manifest.blocks.length - first)
+    const parts = await Promise.all(Array.from({ length: count }, (_, offset) => fetchRepairBlock(rawUrl, manifest, first + offset, signal)))
+    parts.forEach((part, offset) => bytes.set(part, (first + offset) * manifest.blockBytes))
+  }
+  return bytes
+}
+
 /** 已完整下载或命中浏览器 ROM 缓存的字节：分块核对，损坏时只重取对应块一次。 */
 export async function verifyRomBytes(
   rawUrl: string,
@@ -624,6 +636,17 @@ export async function verifyRomRange(
   }
 }
 
+/**
+ * 用新流重建的 Response 默认 `url` 是空串。EmulatorJS 下载器的 XHR 兜底按 `response.url` 重取：
+ * 空串会被当成当前文档地址，拿回 150KB 游戏页 HTML 当核心 / ROM（2026-11-26～12-02 诊断包
+ * #4445、#4519、#4534、#4592、#4593、#4603 的「XHR fallback … text/html」都是它）。所有替换响应都要保留原地址。
+ */
+export function preserveResponseUrl<T extends Response>(response: T, url: string): T {
+  if (!url || response.url) return response
+  try { Object.defineProperty(response, 'url', { value: url, configurable: true }) } catch { /* 冻结对象不改 */ }
+  return response
+}
+
 /** EmulatorJS 的 fetch 旁路：逐块验流后才交给引擎，额外内存始终不超过一个 2 MiB 块。 */
 export async function verifyRomResponse(
   rawUrl: string,
@@ -631,10 +654,17 @@ export async function verifyRomResponse(
   signal?: AbortSignal,
   manifestTask?: Promise<RomIntegrityManifest | null>,
 ): Promise<Response> {
-  const key = romIntegrityKey(rawUrl)
-  if (!key || response.status === 204 || response.status === 304 || response.status >= 400) return response
+  if (response.status === 204 || response.status === 304 || response.status >= 400) return response
   // 旧对象没有完整性标记，不额外等待旁路清单请求，避免它拖慢游戏开局。
-  if (response.headers.get('X-8BitGo-Integrity-Required') !== 'sha256-v1') return response
+  const required = response.headers.get('X-8BitGo-Integrity-Required') === 'sha256-v1'
+  const key = romIntegrityKey(rawUrl)
+  if (!key) {
+    if (!required) return response
+    // 必校验标记只能由本站 ROM Worker 发出；地址无法映射到受信任清单时，不能把字节交给模拟器。
+    void response.body?.cancel().catch(() => {})
+    throw new RomIntegrityError('响应要求校验，但请求地址不属于本站可验证的 ROM / BIOS 路径')
+  }
+  if (!required) return response
   const manifest = await (manifestTask ?? fetchRomIntegrityManifest(rawUrl, signal))
   if (!manifest) {
     if (response.headers.get('X-8BitGo-Integrity-Required') === 'sha256-v1') {
@@ -653,9 +683,16 @@ export async function verifyRomResponse(
     throw new RomIntegrityError(`ROM / BIOS 响应长度不符：应为 ${manifest.size}，实际 ${length}`)
   }
   if (!response.body) {
-    const bytes = new Uint8Array(await response.arrayBuffer())
-    await verifyRomBytes(rawUrl, bytes, manifest, signal)
-    return new Response(bytes, { status: 200, statusText: response.statusText, headers: response.headers })
+    let bytes: Uint8Array<ArrayBuffer> = new Uint8Array(await response.arrayBuffer())
+    // 2026-12-02 加拿大 Firefox 161 / Linux《拳皇 97》三局：neogeo.zip 的 200 响应读出 0 字节（缓存 / 浏览器侧，原因未证实）。
+    // 长度对不上时按清单逐块 Range 重取同一 ETag 的对象，每块照样核 SHA-256，不再整局失败。
+    if (bytes.byteLength !== manifest.size) {
+      // refetchAllBlocks 已逐块锁定 ETag 并校验 SHA-256，避免又把整份大 ROM 扫一遍。
+      bytes = await refetchAllBlocks(rawUrl, manifest, signal)
+    } else {
+      await verifyRomBytes(rawUrl, bytes, manifest, signal)
+    }
+    return preserveResponseUrl(new Response(bytes, { status: 200, statusText: response.statusText, headers: response.headers }), response.url || rawUrl)
   }
 
   const reader = response.body.getReader()
@@ -667,13 +704,29 @@ export async function verifyRomResponse(
   let pending: Uint8Array | null = null
   let pendingOffset = 0
   let sourceDone = false
+  let truncated = false
   const headers = new Headers(response.headers)
+  const isAbort = (error: unknown) => signal?.aborted ||
+    (typeof error === 'object' && error !== null && 'name' in error && error.name === 'AbortError')
   const stream = new ReadableStream<Uint8Array>({
     async pull(controller) {
       try {
         while (used < block.byteLength) {
           if (!pending || pendingOffset >= pending.byteLength) {
-            const next = await reader.read()
+            if (sourceDone) break
+            let next: ReadableStreamReadResult<Uint8Array>
+            try {
+              next = await reader.read()
+            } catch (error) {
+              if (isAbort(error)) throw error
+              // 正文读取途中断流时，已到达的半块不能交给核心；后续按 ETag 和块摘要逐块重取。
+              sourceDone = true
+              truncated = true
+              pending = null
+              pendingOffset = 0
+              void reader.cancel(error).catch(() => {})
+              break
+            }
             if (next.done) {
               sourceDone = true
               break
@@ -688,19 +741,31 @@ export async function verifyRomResponse(
           used += count
           pendingOffset += count
         }
+        if (sourceDone && used < block.byteLength) {
+          // 源流提前结束（截断 / 0 字节）：这一块和后面的块改按 Range 重取，ETag 钉住、逐块核 SHA-256。
+          block = await fetchRepairBlock(rawUrl, manifest, index, signal)
+          used = block.byteLength
+          truncated = true
+        }
         if (used === block.byteLength) {
-          if (await digest(block) !== manifest.blocks[index]) block = await fetchRepairBlock(rawUrl, manifest, index, signal)
+          if (!truncated && await digest(block) !== manifest.blocks[index]) block = await fetchRepairBlock(rawUrl, manifest, index, signal)
           controller.enqueue(block)
           totalConsumed += block.byteLength
           index++
           used = 0
           if (totalConsumed === manifest.size) {
-            if ((pending && pendingOffset < pending.byteLength) || totalReceived !== manifest.size) {
+            if ((pending && pendingOffset < pending.byteLength) || (!truncated && totalReceived !== manifest.size)) {
               throw new RomIntegrityError('ROM / BIOS 响应含有清单之外的额外字节')
             }
             if (!sourceDone) {
-              const extra = await reader.read()
-              if (!extra.done) throw new RomIntegrityError('ROM / BIOS 响应超过清单声明长度')
+              try {
+                const extra = await reader.read()
+                if (!extra.done) throw new RomIntegrityError('ROM / BIOS 响应超过清单声明长度')
+              } catch (error) {
+                if (isAbort(error) || error instanceof RomIntegrityError) throw error
+                // 已收到并验证清单声明的全部字节；末尾探测断流不影响 ROM 内容。
+                sourceDone = true
+              }
             }
             controller.close()
             reader.releaseLock()
@@ -709,7 +774,6 @@ export async function verifyRomResponse(
           block = new Uint8Array(Math.min(manifest.blockBytes, manifest.size - totalConsumed))
           return
         }
-        if (sourceDone) throw new RomIntegrityError(`ROM / BIOS 下载长度不符：应为 ${manifest.size}，实际 ${totalReceived}`)
       } catch (error) {
         await reader.cancel(error).catch(() => {})
         try { reader.releaseLock() } catch { /* already released */ }
@@ -719,7 +783,7 @@ export async function verifyRomResponse(
     async cancel(reason) { await reader.cancel(reason).catch(() => {}) },
   })
   // 流已经逐块验证；Content-Length 保留原值供 EJS 进度回调使用。
-  return new Response(stream, { status: 200, statusText: response.statusText, headers })
+  return preserveResponseUrl(new Response(stream, { status: 200, statusText: response.statusText, headers }), response.url || rawUrl)
 }
 
 /** 下载进度层的统一入口：只对 Worker 明确标记的 ROM / BIOS 等待清单并验证内容。 */

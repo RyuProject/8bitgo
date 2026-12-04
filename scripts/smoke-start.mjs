@@ -19,7 +19,7 @@
  * 不引入任何依赖：Chrome 自带 DevTools 协议，Node 22 自带 WebSocket。找 Chrome 的顺序：
  * 环境变量 CHROME_PATH → 常见安装位置。找不到就退出码 2（redeploy 据此只记一行「跳过」）。
  *
- * 退出码：0 全部到首帧；1 有游戏失败；2 环境不满足（没有 Chrome 等）。
+ * 退出码：0 全部进入可玩态并收到按键；1 有游戏失败；2 环境不满足（没有 Chrome 等）。
  */
 import { spawn } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
@@ -40,12 +40,44 @@ export const DEFAULT_SMOKE_GAMES = 'super-mario-bros,cadillacs-and-dinosaurs,pok
 const GAMES = argOf('--games', process.env.SMOKE_GAMES || DEFAULT_SMOKE_GAMES)
   .split(',').map((s) => s.trim()).filter(Boolean)
 const TIMEOUT_MS = Number(argOf('--timeout', process.env.SMOKE_TIMEOUT_MS || 150_000))
+const TIMEOUT_OVERRIDE_MS = args.includes('--timeout') || process.env.SMOKE_TIMEOUT_MS ? TIMEOUT_MS : null
 const DISABLE_WEBGL = process.env.SMOKE_DISABLE_WEBGL === '1'
 const DISABLE_WASM = process.env.SMOKE_DISABLE_WASM === '1'
+const NETWORK_PROFILE_NAME = argOf('--network', process.env.SMOKE_NETWORK_PROFILE || '').trim()
+/**
+ * 复现现场中的手机弱网：Chromium 用字节 / 秒限速，吞吐与玩家诊断包里的 1.35 Mbps / 250 ms 对齐。
+ * 只在显式选择时启用，避免部署冒烟把正常网络模拟成慢网，也顺带覆盖移动 viewport 与触控能力。
+ */
+export const SMOKE_NETWORK_PROFILES = Object.freeze({
+  'mobile-3g': Object.freeze({
+    network: Object.freeze({ offline: false, latency: 250, downloadThroughput: 168_750, uploadThroughput: 64_000, connectionType: 'cellular3g' }),
+    device: Object.freeze({ width: 390, height: 844, deviceScaleFactor: 3, mobile: true }),
+    touch: Object.freeze({ enabled: true, maxTouchPoints: 5 }),
+  }),
+})
+export function smokeNetworkProfile(name) {
+  return SMOKE_NETWORK_PROFILES[name] ?? null
+}
 /** 只在新文档脚本运行前覆盖能力探针，真实走站点的纯 JS 退路选择。 */
 export const DISABLE_WASM_SCRIPT = 'Object.defineProperty(globalThis, "WebAssembly", { configurable: true, value: undefined })'
+/** 仅移动弱网手动冒烟收集长任务耗时；不采集调用栈、脚本内容或页面数据。 */
+export const LONG_TASK_PROBE_SCRIPT = String.raw`(() => {
+  const tasks = []
+  Object.defineProperty(window, '__8bgSmokeLongTasks', { configurable: false, value: tasks })
+  if (typeof PerformanceObserver !== 'function') return
+  try {
+    new PerformanceObserver((list) => {
+      for (const entry of list.getEntries()) {
+        tasks.push({ startTime: entry.startTime, duration: entry.duration })
+        if (tasks.length > 40) tasks.splice(0, tasks.length - 40)
+      }
+    }).observe({ type: 'longtask', buffered: true })
+  } catch { /* 浏览器不支持长任务 API 时只省略这组本机信息 */ }
+})()`
 /** 带大 CHD 的 MAME 柜台不能沿用普通 ROM 的 150 秒预算。 */
 export const MAME_CHD_TIMEOUT_MS = 420_000
+/** NDS 大卡带先整份落 Blob；弱网下下载本身可能超过普通游戏预算。 */
+export const NDS_TIMEOUT_MS = 420_000
 /** DevTools 自己没回应时，不能把测试机问题写成游戏启动失败。 */
 export const CDP_COMMAND_TIMEOUT_MS = 15_000
 // Page.navigate 的回包要等服务端先交出主文档；公网 SSR 在高峰可超过普通 CDP 指令预算。
@@ -119,6 +151,14 @@ export const PRIVATE_START_EXPRESSION = String.raw`(() => {
   }
 
   if (liveButton && liveButton.getAttribute('aria-pressed') !== 'false') return { state: 'waiting-private' }
+  // HTMLElement.click() 不会产生真实指针事件；若不补这一步，冒烟会绕过玩家靠近按钮时的运行时 / 核心预热，
+  // 在慢网里人为制造点击后十几秒才请求 ROM 的空档，测到的是测试脚本而不是站点的正常触屏路径。
+  const Pointer = document.defaultView?.PointerEvent
+  if (!window.__8bgSmokePrewarmRequested && typeof Pointer === 'function') {
+    const pointerType = Number(window.navigator?.maxTouchPoints) > 0 ? 'touch' : 'mouse'
+    startButton.dispatchEvent(new Pointer('pointerover', { bubbles: true, pointerId: 1, pointerType, isPrimary: true }))
+    window.__8bgSmokePrewarmRequested = true
+  }
   startButton.click()
   return { state: 'started-private' }
 })()`
@@ -140,13 +180,24 @@ export function findChrome(env = process.env, exists = existsSync) {
 
 /** 拦下的启动漏斗请求体 → 事件名列表；兼容合并了阶段与首帧的批量请求。 */
 export function startupEventsOf(postData) {
+  return startupEventRecordsOf(postData).map(({ event }) => event)
+}
+
+/** 批量上报在首帧或 15 秒后才送达；保留每个阶段原先记录的 elapsedMs。 */
+export function startupEventRecordsOf(postData, fallbackElapsedMs = 0) {
   try {
     const body = JSON.parse(postData || '{}')
-    if (typeof body.event === 'string') return [body.event]
-    if (Array.isArray(body.events)) {
-      return body.events.flatMap((event) => typeof event?.event === 'string' ? [event.event] : [])
-    }
-    return []
+    const rows = typeof body.event === 'string' ? [body] : Array.isArray(body.events) ? body.events : []
+    const fallback = Number.isFinite(Number(fallbackElapsedMs)) ? Math.max(0, Number(fallbackElapsedMs)) : 0
+    return rows.flatMap((row) => {
+      if (typeof row?.event !== 'string') return []
+      const elapsed = Number(row.elapsedMs)
+      return [{
+        event: row.event,
+        attemptId: typeof row.attemptId === 'string' ? row.attemptId : '',
+        elapsedMs: Number.isFinite(elapsed) && elapsed >= 0 ? elapsed : fallback,
+      }]
+    })
   } catch {
     return []
   }
@@ -164,6 +215,64 @@ export function startupDetailOf(postData) {
     return sanitizeStartupDetail(body?.detail) || ''
   } catch {
     return ''
+  }
+}
+
+/** 慢启动请求里的诊断包只在本机冒烟输出；再次脱敏并去掉 ROM 文件名，绝不写回线上。 */
+export function startupDiagnosticsOf(postData) {
+  try {
+    const raw = JSON.parse(postData || '{}')?.diagnostics
+    if (!raw || typeof raw !== 'object') return null
+    const number = (value) => Number.isFinite(Number(value)) ? Number(value) : null
+    return {
+      reason: sanitizeStartupDetail(raw.reason) || '',
+      timeline: Array.isArray(raw.timeline) ? raw.timeline.slice(-20).map((item) => ({
+        t: number(item?.t),
+        event: sanitizeStartupDetail(item?.e) || '',
+      })) : [],
+      logs: Array.isArray(raw.logs) ? raw.logs.slice(-20).map((item) => ({
+        t: number(item?.t),
+        source: sanitizeStartupDetail(item?.s) || '',
+        level: sanitizeStartupDetail(item?.l) || '',
+        message: sanitizeStartupDetail(item?.m) || '',
+      })) : [],
+      resources: Array.isArray(raw.resources) ? raw.resources.slice(-12).map((item) => ({
+        resource: `${String(item?.n ?? '').split('/')[0] || '未知来源'}/[资源]`,
+        durationMs: number(item?.d),
+        transferredBytes: number(item?.tx),
+        status: number(item?.st),
+      })) : [],
+    }
+  } catch {
+    return null
+  }
+}
+
+/** 弱网通过时也要把已捕获的启动阶段输出，否则只能看到慢 ROM、看不到首请求前的空档。 */
+export function startupDiagnosticLines(diagnostics) {
+  if (!diagnostics || typeof diagnostics !== 'object') return []
+  const timeline = Array.isArray(diagnostics.timeline) ? diagnostics.timeline : []
+  const logs = Array.isArray(diagnostics.logs) ? diagnostics.logs : []
+  return [
+    ...timeline.map((item) => `阶段 +${Number(item.t) || 0}ms ${item.event}`),
+    ...logs.map((item) => `诊断 ${Number(item.t) || 0}ms ${item.source}/${item.level} ${item.message}`),
+  ]
+}
+
+/** PerformanceObserver 的本机长任务样本；坏数据直接丢弃，避免冒烟输出无限值。 */
+export function longTaskRecordsOf(raw) {
+  try {
+    const items = typeof raw === 'string' ? JSON.parse(raw) : raw
+    if (!Array.isArray(items)) return []
+    return items.slice(-40).flatMap((item) => {
+      const startTime = Number(item?.startTime)
+      const duration = Number(item?.duration)
+      return Number.isFinite(startTime) && Number.isFinite(duration) && duration >= 100
+        ? [{ startTime: Math.round(startTime), duration: Math.round(duration) }]
+        : []
+    })
+  } catch {
+    return []
   }
 }
 
@@ -238,16 +347,21 @@ export function adultGateReason(access) {
   return reason ? `年龄门：${reason}` : '年龄门未放行'
 }
 
-/** 已知大 CHD 的 MAME 柜台会先完整下载媒体盘，再能交给核心启动。 */
-export function timeoutForGame(game, fallback) {
+/** 大 CHD 与 NDS ROM 都要先完整下载，再能交给核心启动。 */
+export function timeoutForGame(game, fallback, override = null) {
+  if (Number.isFinite(override) && override > 0) return Math.trunc(override)
   const disks = Array.isArray(game?.arcadeMameDisks) ? game.arcadeMameDisks : []
-  return disks.some((disk) => Number(disk?.storedBytes) >= 32 * 1024 * 1024)
-    ? Math.max(fallback, MAME_CHD_TIMEOUT_MS)
-    : fallback
+  const hasLargeMameDisk = disks.some((disk) => Number(disk?.storedBytes) >= 32 * 1024 * 1024)
+  const minimum = Math.max(
+    fallback,
+    game?.platform === 'nds' ? NDS_TIMEOUT_MS : 0,
+    hasLargeMameDisk ? MAME_CHD_TIMEOUT_MS : 0,
+  )
+  return minimum
 }
 
-/** 失败冒烟只输出大请求和异常请求；过滤 URL 查询串，避免日志带出临时凭据。 */
-export function summarizeSmokeNetwork(requests, now = Date.now()) {
+/** 失败或弱网冒烟只输出慢 / 大 / 异常请求；过滤 URL 查询串，避免日志带出临时凭据。 */
+export function summarizeSmokeNetwork(requests, now = Date.now(), minimumDurationMs = 5000) {
   return requests
     .map((request) => {
       let path = request.url
@@ -263,7 +377,7 @@ export function summarizeSmokeNetwork(requests, now = Date.now()) {
         error: request.error || '',
       }
     })
-    .filter((request) => request.error || request.durationMs >= 5000 || request.bytes >= 5 * 1048576)
+    .filter((request) => request.error || request.durationMs >= minimumDurationMs || request.bytes >= 5 * 1048576)
     .sort((a, b) => Number(Boolean(b.error)) - Number(Boolean(a.error)) || b.durationMs - a.durationMs || b.bytes - a.bytes)
     .slice(0, 12)
 }
@@ -291,7 +405,7 @@ async function smokePreflight(slug) {
     game,
     gameNotFound: gameResult?.status === 404,
     adultGate: adultGateReason(accessResult?.value),
-    timeoutMs: timeoutForGame(game, TIMEOUT_MS),
+    timeoutMs: timeoutForGame(game, TIMEOUT_MS, TIMEOUT_OVERRIDE_MS),
   }
 }
 
@@ -443,7 +557,12 @@ async function smokeOne(cdp, slug) {
   let sessionId = ''
   const events = []
   const errors = []
+  const warnings = []
+  const diagnostics = []
   const networkRequests = new Map()
+  const frameKinds = new Map()
+  const frameMilestones = []
+  const attemptStarts = new Map()
   let startState = ''
   let settle
   let settleInput
@@ -469,7 +588,19 @@ async function smokeOne(cdp, slug) {
   }
   off = cdp.on(async (msg) => {
     if (msg.sessionId !== sessionId) return
-    if (msg.method === 'Runtime.bindingCalled' && msg.params.name === INPUT_PROBE_BINDING && msg.params.payload === 'KeyD') {
+    if (NETWORK_PROFILE_NAME && msg.method === 'Page.frameNavigated') {
+      const frame = msg.params.frame
+      const kind = frame.parentId ? 'iframe' : '页面'
+      frameKinds.set(frame.id, kind)
+      frameMilestones.push({ elapsedMs: Date.now() - started, kind, event: 'navigated', urlKind: String(frame.url).startsWith('about:') ? 'about' : 'remote' })
+    } else if (NETWORK_PROFILE_NAME && (msg.method === 'Page.frameStartedLoading' || msg.method === 'Page.frameStoppedLoading')) {
+      frameMilestones.push({
+        elapsedMs: Date.now() - started,
+        kind: frameKinds.get(msg.params.frameId) ?? 'frame',
+        event: msg.method === 'Page.frameStartedLoading' ? 'loading' : 'loaded',
+        urlKind: 'known',
+      })
+    } else if (msg.method === 'Runtime.bindingCalled' && msg.params.name === INPUT_PROBE_BINDING && msg.params.payload === 'KeyD') {
       settleInput(true)
     } else if (msg.method === 'Network.requestWillBeSent') {
       const { requestId, request } = msg.params
@@ -498,12 +629,22 @@ async function smokeOne(cdp, slug) {
         if (!body && request.hasPostData) {
           body = (await sendWithin(cdp, 'Fetch.getRequestPostData', { requestId }, sessionId).catch(() => ({}))).postData
         }
-        const eventsInRequest = startupEventsOf(body)
+        const requestElapsedMs = Date.now() - started
+        const eventRows = startupEventRecordsOf(body, requestElapsedMs)
         const detail = startupDetailOf(body)
-        for (const event of eventsInRequest) {
-          events.push(`${event}${detail ? ` (${detail})` : ''}@${Math.round((Date.now() - started) / 1000)}s`)
-          const verdict = verdictOf(event)
-          if (verdict) settle({ verdict, event })
+        const diagnostic = startupDiagnosticsOf(body)
+        if (diagnostic) {
+          diagnostics.push(diagnostic)
+          if (diagnostics.length > 3) diagnostics.shift()
+        }
+        for (const row of eventRows) {
+          if (row.event === 'start_click' && row.attemptId) attemptStarts.set(row.attemptId, requestElapsedMs)
+          const eventElapsedMs = row.attemptId && attemptStarts.has(row.attemptId)
+            ? attemptStarts.get(row.attemptId) + row.elapsedMs
+            : requestElapsedMs
+          events.push(`${row.event}${detail ? ` (${detail})` : ''}@${Math.round(eventElapsedMs / 1000)}s`)
+          const verdict = verdictOf(row.event)
+          if (verdict) settle({ verdict, event: row.event })
         }
       }
       // 回假的 200：不进生产漏斗、诊断包、游玩次数
@@ -517,10 +658,22 @@ async function smokeOne(cdp, slug) {
       errors.push(msg.params.exceptionDetails?.exception?.description?.split('\n')[0] || msg.params.exceptionDetails?.text)
     } else if (msg.method === 'Runtime.consoleAPICalled' && msg.params.type === 'error') {
       errors.push(msg.params.args?.map((a) => a.value ?? a.description ?? '').join(' ').slice(0, 200))
+    } else if (msg.method === 'Runtime.consoleAPICalled' && msg.params.type === 'warning') {
+      const warning = sanitizeStartupDetail(msg.params.args?.map((a) => a.value ?? a.description ?? '').join(' '))
+      if (warning) {
+        warnings.push(warning)
+        if (warnings.length > 12) warnings.shift()
+      }
     }
   })
   try {
     await sendWithin(cdp, 'Network.enable', {}, sessionId)
+    const networkProfile = smokeNetworkProfile(NETWORK_PROFILE_NAME)
+    if (networkProfile) {
+      await sendWithin(cdp, 'Network.emulateNetworkConditions', networkProfile.network, sessionId)
+      await sendWithin(cdp, 'Emulation.setDeviceMetricsOverride', networkProfile.device, sessionId)
+      await sendWithin(cdp, 'Emulation.setTouchEmulationEnabled', networkProfile.touch, sessionId)
+    }
     await sendWithin(cdp, 'Fetch.enable', {
       patterns: [
         { urlPattern: '*/api/games/*/startup*', requestStage: 'Request' },
@@ -528,8 +681,12 @@ async function smokeOne(cdp, slug) {
       ],
     }, sessionId)
     await sendWithin(cdp, 'Page.enable', {}, sessionId)
+    if (NETWORK_PROFILE_NAME) await sendWithin(cdp, 'Page.setLifecycleEventsEnabled', { enabled: true }, sessionId)
     if (DISABLE_WASM) {
       await sendWithin(cdp, 'Page.addScriptToEvaluateOnNewDocument', { source: DISABLE_WASM_SCRIPT }, sessionId)
+    }
+    if (NETWORK_PROFILE_NAME) {
+      await sendWithin(cdp, 'Page.addScriptToEvaluateOnNewDocument', { source: LONG_TASK_PROBE_SCRIPT }, sessionId)
     }
     await sendWithin(cdp, 'Runtime.enable', {}, sessionId)
     await sendWithin(cdp, 'Page.navigate', { url: `${BASE}/games/${encodeURIComponent(slug)}` }, sessionId, PAGE_NAVIGATION_COMMAND_TIMEOUT_MS)
@@ -585,7 +742,18 @@ async function smokeOne(cdp, slug) {
       pageState,
       events,
       errors: errors.filter(Boolean).slice(-5),
-      network: result.verdict === 'fail' ? summarizeSmokeNetwork([...networkRequests.values()]) : [],
+      warnings,
+      diagnostics: diagnostics.at(-1) ?? null,
+      frameMilestones: NETWORK_PROFILE_NAME ? frameMilestones.slice(-20) : [],
+      longTasks: NETWORK_PROFILE_NAME
+        ? longTaskRecordsOf((await sendWithin(cdp, 'Runtime.evaluate', {
+            expression: 'JSON.stringify(window.__8bgSmokeLongTasks || [])',
+            returnByValue: true,
+          }, sessionId).catch(() => null))?.result?.value)
+        : [],
+      network: result.verdict === 'fail' || NETWORK_PROFILE_NAME
+        ? summarizeSmokeNetwork([...networkRequests.values()], Date.now(), NETWORK_PROFILE_NAME ? 1000 : 5000)
+        : [],
     }
   } catch (error) {
     return {
@@ -604,6 +772,10 @@ async function smokeOne(cdp, slug) {
 }
 
 async function main() {
+  if (NETWORK_PROFILE_NAME && !smokeNetworkProfile(NETWORK_PROFILE_NAME)) {
+    console.error(`✖ 未知弱网配置「${NETWORK_PROFILE_NAME}」；可选：${Object.keys(SMOKE_NETWORK_PROFILES).join('、')}`)
+    process.exit(2)
+  }
   const chrome = findChrome()
   if (!chrome) {
     console.error('✖ 找不到 Chrome / Chromium（设 CHROME_PATH 指定）；跳过开局冒烟')
@@ -613,7 +785,10 @@ async function main() {
     console.error('✖ 这个 Node 没有全局 WebSocket（需要 Node 22+）；跳过开局冒烟')
     process.exit(2)
   }
-  console.log(`开局冒烟：${BASE}，${GAMES.join('、')}（${DISABLE_WEBGL ? '禁用 WebGL；' : ''}普通游戏最多 ${Math.round(TIMEOUT_MS / 1000)} 秒；大 CHD 柜台最多 ${Math.round(MAME_CHD_TIMEOUT_MS / 1000)} 秒）`)
+  const timeoutSummary = TIMEOUT_OVERRIDE_MS
+    ? `本次手动时限 ${Math.round(TIMEOUT_OVERRIDE_MS / 1000)} 秒`
+    : `普通游戏最多 ${Math.round(TIMEOUT_MS / 1000)} 秒；大 CHD / NDS 最多 ${Math.round(Math.max(MAME_CHD_TIMEOUT_MS, NDS_TIMEOUT_MS) / 1000)} 秒`
+  console.log(`开局冒烟：${BASE}，${GAMES.join('、')}（${NETWORK_PROFILE_NAME ? `网络模拟 ${NETWORK_PROFILE_NAME}；` : ''}${DISABLE_WEBGL ? '禁用 WebGL；' : ''}${timeoutSummary}）`)
   const browser = await launchChrome(chrome)
   const cdp = new Cdp(browser.url)
   let failed = 0
@@ -639,9 +814,31 @@ async function main() {
         if (r.startState) console.error(`    开局按钮状态：${r.startState}`)
         if (r.pageState) console.error(`    页面状态：${JSON.stringify(r.pageState)}`)
         for (const e of r.errors) console.error(`    ${e}`)
+        for (const warning of r.warnings ?? []) console.error(`    浏览器日志：${warning}`)
+        if (r.diagnostics) {
+          if (r.diagnostics.reason) console.error(`    诊断原因：${r.diagnostics.reason}`)
+          for (const item of r.diagnostics.logs) console.error(`    诊断日志：${item.source}/${item.level} ${item.message}`)
+          for (const item of r.diagnostics.resources) {
+            const details = [item.status ? `HTTP ${item.status}` : '', item.transferredBytes ? `${item.transferredBytes} 字节` : '', item.durationMs ? `${item.durationMs} 毫秒` : ''].filter(Boolean).join('；')
+            console.error(`    诊断资源：${item.resource}${details ? `（${details}）` : ''}`)
+          }
+        }
         for (const request of r.network ?? []) {
           const details = [request.status ? `HTTP ${request.status}` : '', request.bytes ? `${(request.bytes / 1048576).toFixed(1)} MiB` : '', `${(request.durationMs / 1000).toFixed(1)} 秒`, request.error].filter(Boolean).join('；')
           console.error(`    请求：${request.path}（${details}）`)
+        }
+      }
+      if (r.verdict === 'pass' && NETWORK_PROFILE_NAME) {
+        for (const line of startupDiagnosticLines(r.diagnostics)) console.log(`    ${line}`)
+        for (const frame of r.frameMilestones ?? []) {
+          console.log(`    frame +${frame.elapsedMs}ms ${frame.kind} ${frame.event} (${frame.urlKind})`)
+        }
+        for (const task of r.longTasks ?? []) {
+          console.log(`    主线程长任务：页面 +${task.startTime}ms 持续 ${task.duration}ms`)
+        }
+        for (const request of r.network ?? []) {
+          const details = [request.status ? `HTTP ${request.status}` : '', request.bytes ? `${(request.bytes / 1048576).toFixed(1)} MiB` : '', `${(request.durationMs / 1000).toFixed(1)} 秒`].filter(Boolean).join('；')
+          console.log(`    慢网请求：${request.path}（${details}）`)
         }
       }
     }

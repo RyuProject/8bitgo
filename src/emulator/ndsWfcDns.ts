@@ -26,7 +26,8 @@ function isPublicIpv4(value: unknown): value is string {
   return [a, b, c, d].every((part) => Number.isInteger(part) && part >= 0 && part <= 255) &&
     a > 0 && a < 224 && a !== 10 && a !== 127 && a !== 169 &&
     !(a === 100 && b >= 64 && b <= 127) && !(a === 172 && b >= 16 && b <= 31) &&
-    !(a === 192 && (b === 168 || (b === 0 && c <= 2))) &&
+    // 服务端也拒绝已弃用的 6to4 中继网段；两端规则要一致，旧响应不能把它重新授权给核心。
+    !(a === 192 && (b === 168 || (b === 0 && c <= 2) || (b === 88 && c === 99))) &&
     !(a === 198 && (b === 18 || b === 19 || (b === 51 && c === 100))) &&
     !(a === 203 && b === 0 && c === 113)
 }
@@ -375,13 +376,7 @@ export class RetryingWebSocket implements WebSocketLike {
       clearTimeout(this.connectTimer)
       this.connectTimer = undefined
       if (!this.opened && !this.closedByUser && this.attempt < this.delays.length) {
-        const delay = this.delays[this.attempt++]
-        this.retryCloseEvent = event
-        this.retryTimer = setTimeout(() => {
-          this.retryTimer = undefined
-          if (this.closedByUser) return this.finish(event)
-          this.current = this.connect()
-        }, delay)
+        this.retry(event)
         return
       }
       if (!this.opened && !this.closedByUser) this.onerror?.(event)
@@ -394,6 +389,28 @@ export class RetryingWebSocket implements WebSocketLike {
     if (this.state === 3) return
     this.state = 3
     this.onclose?.(event)
+  }
+
+  private retry(event: unknown): void {
+    if (this.closedByUser) return this.finish(this.retryCloseEvent ?? event)
+    if (this.attempt >= this.delays.length) {
+      this.onerror?.(event)
+      this.finish(event)
+      return
+    }
+    const delay = this.delays[this.attempt++]
+    this.retryCloseEvent = event
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = undefined
+      if (this.closedByUser) return this.finish(this.retryCloseEvent ?? event)
+      try {
+        this.current = this.connect()
+      } catch (error) {
+        // 浏览器资源紧张或会话地址刚轮换时，WebSocket 构造器也可能同步抛错；
+        // 这次失败同样消耗一次重试，不能让它从定时器里逃逸后把 socket 永久留在 CONNECTING。
+        this.retry(error)
+      }
+    }, delay)
   }
 }
 
@@ -432,20 +449,24 @@ export class RelayPool {
   private readonly url: string
   private readonly RealWebSocket: WebSocketCtor
   private readonly size: number
+  private readonly connectTimeoutMs: number
   private readonly idle: WebSocket[] = []
   private readonly openingSockets = new Set<WebSocket>()
+  private readonly openingTimers = new Map<WebSocket, ReturnType<typeof setTimeout>>()
   private opening = 0
   private failures = 0
   private nextRecoveryAt = 0
+  private retryTimer: ReturnType<typeof setTimeout> | null = null
   private lastUse = Date.now()
   private stopped = false
-  private readonly onHandshakeFailures?: () => void | Promise<void>
+  private readonly onPoolFailures?: () => void | Promise<void>
 
-  constructor(url: string, RealWebSocket: WebSocketCtor, size = 3, onHandshakeFailures?: () => void | Promise<void>) {
+  constructor(url: string, RealWebSocket: WebSocketCtor, size = 3, onPoolFailures?: () => void | Promise<void>, connectTimeoutMs = 8_000) {
     this.url = url
     this.RealWebSocket = RealWebSocket
     this.size = size
-    this.onHandshakeFailures = onHandshakeFailures
+    this.connectTimeoutMs = connectTimeoutMs
+    this.onPoolFailures = onPoolFailures
     this.refill()
   }
 
@@ -453,6 +474,14 @@ export class RelayPool {
     this.lastUse = Date.now()
     let ws = this.idle.shift() ?? null
     while (ws && ws.readyState !== 1) ws = this.idle.shift() ?? null
+    if (ws) {
+      this.failures = 0
+      // 现有连接能成功交给客体，说明链路已恢复；别让旧退避计时继续延迟下一条预热连接。
+      if (this.retryTimer !== null) {
+        clearTimeout(this.retryTimer)
+        this.retryTimer = null
+      }
+    }
     this.refill()
     return ws
   }
@@ -462,13 +491,19 @@ export class RelayPool {
   stop(): void {
     if (this.stopped) return
     this.stopped = true
+    if (this.retryTimer !== null) {
+      clearTimeout(this.retryTimer)
+      this.retryTimer = null
+    }
+    for (const timer of this.openingTimers.values()) clearTimeout(timer)
+    this.openingTimers.clear()
     for (const ws of this.idle.splice(0)) { try { ws.close() } catch { /* 已关闭 */ } }
     for (const ws of this.openingSockets) { try { ws.close() } catch { /* 握手已结束 */ } }
   }
 
   private refill(): void {
     // 十分钟没人用就不再补：玩家早就离开 WFC 了，别一直挂着空闲连接
-    if (this.stopped || Date.now() - this.lastUse > 10 * 60 * 1000) return
+    if (this.stopped || this.retryTimer !== null || Date.now() - this.lastUse > 10 * 60 * 1000) return
     while (this.idle.length + this.opening < this.size) {
       this.opening++
       let ws: WebSocket
@@ -476,41 +511,81 @@ export class RelayPool {
         ws = new this.RealWebSocket(this.url, 'binary')
       } catch {
         this.opening--
+        this.noteFailure()
         return
       }
       ws.binaryType = 'arraybuffer'
       this.openingSockets.add(ws)
-      let settled = false
-      ws.onopen = () => {
-        settled = true
+      let phase: 'opening' | 'open' | 'closed' = 'opening'
+      const clearOpeningTimer = () => {
+        const timer = this.openingTimers.get(ws)
+        if (timer !== undefined) clearTimeout(timer)
+        this.openingTimers.delete(ws)
+      }
+      const failOpening = () => {
+        if (phase !== 'opening') return
+        phase = 'closed'
+        clearOpeningTimer()
         this.opening--
         this.openingSockets.delete(ws)
-        this.failures = 0
+        if (!this.stopped) this.noteFailure()
+        // 浏览器应发 close，但不能把握手超时的回收寄托在该事件上；少数断网态会一直停在 CONNECTING。
+        try { ws.close() } catch { /* 网络栈可能已自行收尾 */ }
+      }
+      const openingTimer = setTimeout(failOpening, Math.max(1, this.connectTimeoutMs))
+      this.openingTimers.set(ws, openingTimer)
+      ws.onopen = () => {
+        if (phase !== 'opening') {
+          // 超时或 teardown 后迟到的 open 不能重新塞回已废弃的连接池。
+          try { ws.close() } catch { /* 迟到的网络握手 */ }
+          return
+        }
+        phase = 'open'
+        clearOpeningTimer()
+        this.opening--
+        this.openingSockets.delete(ws)
         if (this.stopped) return ws.close()
+        // 成功握手会打断连续失败序列；否则一条旧失败会和之后的单次断开拼成伪“连续失败”。
+        this.failures = 0
         this.idle.push(ws)
       }
       ws.onclose = () => {
         const index = this.idle.indexOf(ws)
         if (index >= 0) this.idle.splice(index, 1)
         this.openingSockets.delete(ws)
-        if (!settled) {
-          settled = true
+        if (phase === 'opening') {
+          phase = 'closed'
+          clearOpeningTimer()
           this.opening--
-          // 握手失败：退避后再补，免得网络断开时狂开连接
-          this.failures++
-          if (this.failures >= 2 && Date.now() >= this.nextRecoveryAt) {
-            // 两条预热连接连续在 OPEN 前失败，常见原因是服务进程重启后令牌已失效；
-            // 只触发一次短冷却，避免弱网时每条失败都打会话接口。
-            this.nextRecoveryAt = Date.now() + 30_000
-            try { void Promise.resolve(this.onHandshakeFailures?.()).catch(() => {}) } catch { /* 修复会话失败不阻断旧池退避重试 */ }
-          }
-          setTimeout(() => this.refill(), Math.min(10_000, 250 * 2 ** this.failures))
+          if (!this.stopped) this.noteFailure()
           return
         }
-        this.refill()
+        if (phase !== 'open') return
+        phase = 'closed'
+        clearOpeningTimer()
+        // 空闲连接已 OPEN 后又被服务端 / 边缘断开，也属于网络失败；同步回补会在
+        // 移动端切网或服务重启时形成无间隔的 WebSocket 重连风暴。
+        if (!this.stopped) this.noteFailure()
       }
       ws.onerror = () => {}
     }
+  }
+
+  private noteFailure(): void {
+    if (this.stopped) return
+    this.failures++
+    if (this.failures >= 2 && Date.now() >= this.nextRecoveryAt) {
+      // 两条预热连接连续失败常见于服务重启后旧令牌失效；已 OPEN 后再断也同样需要刷新会话。
+      // 冷却避免弱网下每次回补都打会话接口。
+      this.nextRecoveryAt = Date.now() + 30_000
+      try { void Promise.resolve(this.onPoolFailures?.()).catch(() => {}) } catch { /* 修复会话失败不阻断旧池退避重试 */ }
+    }
+    const delay = Math.min(10_000, 250 * 2 ** Math.min(this.failures, 5))
+    if (this.retryTimer !== null) clearTimeout(this.retryTimer)
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = null
+      this.refill()
+    }, delay)
   }
 }
 
@@ -708,6 +783,8 @@ export function installNdsWfcDnsShim(win: WfcWindow, table: NdsWfcDnsTable, path
 export function disposeNdsWfcDnsShim(win: WfcWindow): void {
   const state = win.WebSocket?.__8bitgoWfcDns
   if (!state) return
+  // 清空会话所有权后再异步回收：刷新请求可能正等网络返回，不能让退出后的迟到响应重新开池。
+  state.poolUrl = null
   state.pool?.stop()
   for (const socket of [...state.activeSockets]) {
     try { socket.close() } catch { /* iframe 正在销毁时个别流可能已经关闭 */ }
@@ -717,11 +794,15 @@ export function disposeNdsWfcDnsShim(win: WfcWindow): void {
 
 /** 进程重启会清空内存会话；池握手连续失败时用同一个浏览器身份取新令牌并整体换池。 */
 async function recoverWfcPool(state: WfcDnsShimState): Promise<void> {
-  if (!state.recoverSession) return
+  const failedPool = state.pool
+  const failedPoolUrl = state.poolUrl
+  if (!state.recoverSession || !failedPool || !failedPoolUrl) return
   const refreshed = await state.recoverSession()
+  // 取令牌可能跨越玩家重开或换游戏；旧请求回来时不能把新会话的池反向覆盖。
+  if (state.pool !== failedPool || state.poolUrl !== failedPoolUrl) return
   if (!refreshed || !refreshed.poolUrl || state.poolUrl === refreshed.poolUrl) return
   state.table = refreshed.table
-  state.pool?.stop()
+  failedPool.stop()
   state.poolUrl = refreshed.poolUrl
   state.pool = new RelayPool(refreshed.poolUrl, state.RealWebSocket, 4, () => recoverWfcPool(state))
 }

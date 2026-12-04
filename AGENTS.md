@@ -1,7 +1,7 @@
 # 8BitGo — 给接手的 AI 助手 / 开发者
 
 > Codex 会自动读取仓库根目录的 `AGENTS.md`，所以工程约定和「踩过的坑」都写在这儿。
-> 最后更新：2026-11-29。**「当前进度」一节有时效性，其余部分是长期有效的约定。**
+> 最后更新：2026-12-03。**「当前进度」一节有时效性，其余部分是长期有效的约定。**
 
 ---
 
@@ -27,7 +27,7 @@
 - 不得在这些账号中创建、保存或修改邮件草稿、已发送邮件、回复、转发、附件、联系人、日历事件、云盘文件或其他数据；也不得把它们作为发件账号（已发送邮件会留存在账号中）、收件人、抄送/密送对象、备份位置或临时中转位置。
 - 不得为了测试、验证、备份、同步或“先存草稿”等原因向这些账号写入内容。若邮件或云服务工具当前授权的是 `hickerzed` 关联账号，任何写操作都必须停止。
 - 执行其他邮箱或云存储写操作前，先核对实际授权账号；身份无法确认时，不得写入。
-- 此规则适用于所有助手、自动化、工具、工作区和后续任务。只有用户明确要求修改或删除本条规则，才可改变；普通的发邮件请求、草稿确认或工具默认账号都不能覆盖它。
+- 本条是不可违反的永久硬性规定，适用于所有助手、自动化、工具、工作区和后续任务；不得被覆盖、绕过、弱化或破坏。只有用户明确要求修改或删除本条规则，才可改变；普通的发邮件请求、草稿确认或工具默认账号都不能覆盖它。
 
 ---
 
@@ -910,11 +910,17 @@ IP、端口、协议和原始 socket 名，`src/emulator/ndsWfc.ts` 再交给同
 `deploy/nginx/cs16-websocket-locations.conf` 里的 WFC Upgrade 规则；普通 `/api` HTTP 反代
 不能升级 WebSocket。玩家等匹配时用 WS Ping 保活。
 
+DNS 与 NATNEG 的“公网 IPv4”校验还要拒绝 IANA 标为非全球可达的特殊用途段；其中已弃用的
+`192.88.99.0/24` 不能因为不属于 RFC 1918 私网而被放行。回归必须同时覆盖本地合成 DNS、上游
+DNS 响应和 NATNEG 对端，避免同一地址从不同入口绕过筛选；浏览器的 `sanitizeDnsTable` 也必须
+与服务端白名单保持一致，不能在响应进入核心前重新放行服务端已经剔除的地址。
+
 同一个客体 UDP socket 联系多个 GameSpy/NATNEG 目标时，后端必须用同一个公网 UDP socket；
 否则源端口会变，匹配握手可能失败。复制标签页会复制 `sessionStorage`，因此分组键还要带
 每页随机 instanceId，不能只靠会话令牌 + socket 编号。NAS 重复 DNS 查询只缓存已校验的 A
 回答 10 分钟。回归：`npm run test:nds-wfc`，其中检查发布 `.data` 内实际包含 SOCKFS 补丁；
 `server/scripts/probe-nds-wfc-live.mjs` 只验证当前配置 DNS、NAS HTTP 与 GP 挑战，**不等于进房**。
+DNS-over-TCP 解析还要有进程级并发和短队列上限：每条 WebSocket 的 pending 上限并不能限制多会话对不同子域名同时打开的外连；当前最多 32 个解析在途、128 个排队且排队 5 秒过期，队列满时拒绝新任务，不能为了提高命中率取消这些总量限制。
 
 ⚠️ WFC DNS 上游 UDP 1.2 秒无回应或返回 `TC=1` 时，备用解析必须是真正的 DNS-over-TCP（2 字节长度前缀）；
 Node `dns.Resolver` 默认仍走 UDP，不能当成 TCP 回退。只对固定 WFC DNS IP 和 `nintendowifi.net`
@@ -1533,6 +1539,8 @@ Chrome / Edge 桌面使用目录内的 MV3 `manifest.json`；Firefox Android 使
 IndexedDB 的 `IDBRequest.onsuccess` 也不代表本地已经持久提交；写操作须等 `IDBTransaction.oncomplete`，事务 abort 要回报失败，
 否则云端请求失败时玩家会以为有本地兜底，实际却没有落盘。回归：`npm run test:save-sync`。
 
+同一存档格的保存与删除必须共用 `serializePush` 队列。空云档还没有 revision 时，先发起的 PUT 若在删除响应之后到达，会重新创建刚删掉的云档；排队删除还要捕获发起时的账号，不能等队列释放后用新账号令牌删同名存档。`npm run test:save-sync` 覆盖上传与删除乱序、本机副本保留和切号保护。
+
 ### 2.16 房主国旗全是 ❓ ＝ 反代没传真实 IP
 
 房间卡片上房主的设备 💻📱 / 地区 🇨🇳 / 网络 👌🀄️👎 三个格子由 `server/src/presence.js`
@@ -1823,9 +1831,21 @@ cd .. && npm run test:flash-online-save
 不要在新代码里再手写另一个 4。P2P 手柄位满后仍可按“观众”进入，观众不占玩家名额；云端房间没有
 观众席，人数和座位号都由 `/api/rooms/heartbeat` 按后台配置拒绝越界。
 
+**EmulatorJS WebRTC 信令同时限制消息数和序列化字节数**：Socket.IO 的单帧上限只挡一条超大消息，不挡 40 条 × 128 KiB/秒把房主推到约 5 MiB/s；固定墙钟窗口还会在窗口边界瞬间放行两倍。`server/src/netplay.js` 对条数、字节和 `requestRenegotiate` 使用单调时钟令牌桶，访客与房主用不同预算（房主需要承接多人同时加入的 SDP 突发）。调整额度必须验证普通多玩家协商和大候选洪泛；回归：`cd server && npm run test:netplay:hardening`。
+
+**Socket.IO 必须在 Engine.IO 首次握手就给空连接设上限（2026-12-02）**：`MAX_ROOMS` / 每 IP 房间上限是在入房之后才检查，不能限制连上 `/socket.io` 却不发 `open-room` / `join-room` 的匿名长连接；这条 Engine.IO 同时服务 `/netplay` 和 `/live`，额度要给两边共享。`server/src/socketIoAdmission.js` 在握手前占全局 / 可信 IP 名额，连接错误、关闭、延迟握手都会释放；真实 IP 缺失或 CF 头与代理转发地址不一致时跳过单 IP 限制，不能把一个边缘出口上的玩家误当成同一人。默认总额按当前房间配置的理论并发容量留余量。调整后跑 `cd server && npm run test:netplay:hardening` 和 `npm run test:live`，确认正常联机与直播也能连接。
+
 自测：`cd server && npm run test:netplay:all`。这一项不改数据库结构，不需要迁移。
 
 **房主离页存档必须越过在途上传，并拒绝乱序旧快照。** 定时上传尚未完成时，`pagehide` 的最终快照不能排在它后面等回包；普通请求会随页面卸载取消。最终快照要同步启动 `keepalive` 请求。它可能和普通 POST 并行，所以每次上传带递增 `x-netplay-state-revision`，服务端按房主令牌摘要校验，只接受更高版本，并在 gzip 异步校验后重查房间、房主身份和版本，防止旧请求晚到覆盖新档。迁移复制版本元数据；新房主令牌开启独立序号空间。旧客户端未带版本时仅在当前令牌尚未写过版本化存档前兼容。回归：`npm run test:netplay-request-lifecycle`、`cd server && npm run test:netplay-state-revision && npm run test:netplay:hardening`。
+
+**联机存档上传要在 `express.raw` 之前验证房主令牌和版本（2026-12-03）。** `/api/netplay/rooms/:roomId/state` 单次包体可到 12 MiB；若先读包体再鉴权，任何匿名请求都能先占内存再收到 403。读取包体期间房间仍可能换主，因此读取后、解压后都要重查房间、成员身份和版本。回归：`cd server && npm run test:netplay:hardening`，包含超限匿名包体在解析前被拒。
+
+**接管房间不能接受零字节存档（2026-12-03）。** 旧数据或异常下载即使得到空 `Uint8Array` 也是真值；若把它交给 EmulatorJS 并继续开房，初始空进度可能覆盖服务器保存的房主进度。客户端解码、认领后和模拟器恢复入口都拒绝零字节状态。压缩 / 解压直接把现有字节交给 `ReadableStream`，不要为了创建流先复制整份 `Blob`；接管移动端可能同时保留压缩包与展开状态。回归：`npm run test:netplay-request-lifecycle`。
+
+接管人拿到认领令牌后若下载存档失败，必须清掉本地令牌并等服务端 `claimed` 变回 false 再参加下一轮；立即重试会反复下载大存档，而不清令牌则会永远跳过后续选举。`npm run test:netplay-request-lifecycle` 覆盖该生命周期。
+
+**EmulatorJS 的 `inputsData` 必须限制帧窗和每帧队列（2026-12-03）。** 服务端每条 `sync-control` 限 32 条仍不足：超前帧永远等不到、访客端却从不消费房主回声，都会让引擎对象表持续增长。`scripts/patch-emulatorjs.mjs` 把房主目标帧压到当前帧至未来 120 帧，过期帧并入当前帧，每帧最多排 32 条；访客只发原有 `frameAck`、不留队列。DataChannel 输入每帧最多留 64 条，避免主线程冻结时的积压。升级 EmulatorJS 后必须重跑 `npm run ejspatch`；`scripts/check-emulatorjs.mjs` 与 `npm run test:netplay-request-lifecycle` 会核对真实引擎产物里的逻辑。
 
 **联机 / 直播资源上限必须安全解析（2026-11-28）。** 房间数、每 IP 配额、存档内存预算和开播限流不能直接用
 `Number(process.env.X || 默认值)`：拼错环境变量会得到 `NaN`，而 `数量 >= NaN` 永远为 false，等于静默移除防护。
@@ -1880,6 +1900,8 @@ auto 下街机按 ROM 短名（或 RomData 的 `DrvName`）查 `shared/arcade-pl
 ### 2.22.2 jsnes 信令连接必须由服务端探测半开状态
 
 jsnes 的页面应用层 ping 会随标签页冻结而停止，不能用它判断手机切网后的 WebSocket 是否仍活着。`server/src/jsnes-netplay.js` 每 30 秒发 WebSocket 协议 ping；下一轮仍未收到 pong 就终止连接，让统一的 close 清理释放房间、每 IP 配额和全站连接名额。协议 ping 也给代理连接提供双向活动，避免空闲信令通道先被边缘超时关闭。HTTP server 或 WebSocketServer 关闭时都要清理定时器。回归：`cd server && npm run test:jsnes-netplay`。
+
+客户端建连阶段的 `error` 与 15 秒超时要关闭仍在 `CONNECTING` 的 WebSocket；只拒绝 `connect()` Promise 不会释放浏览器连接，服务端也可能继续占用每 IP / 全站配额。回归：`npm run test:jsnes` 覆盖超时与 error 两条清理路径。
 
 ### 2.23 成人游戏直播的年龄门必须守在服务端
 
@@ -2152,6 +2174,7 @@ DOSBox-X 配置，都显式写 `[ipx] ipx=true`；DOSBox / DOSBox-X 默认关闭
 离开房间 / 退出游戏后释放。逐游戏高级配置可显式写 `[ipx] ipx=false`；自带 `.jsdos/dosbox.conf` 的预制包继续保留包内配置，
 避免为改一个小配置而复制大型 ROM 包。`server/src/ipx.js` 还必须限制发往每个接收端的 `bufferedAmount`：连接数和单帧大小有限，
 并不代表 `ws.send()` 的 TCP 待写队列有界；慢客户端超过 512 KiB 时只关闭该接收端，不能让广播把服务进程内存拖成无界增长。
+IPX 中继还必须同时做每 IP、进程级入站限速和房间 / 进程级出站预算；单人房没有出站接收者，不能让分布式发送绕过进程 CPU 预算。出站按广播实际接收人数计算字节和发送次数，否则多 IP 或单个大房间可把一帧放大成大量待发数据。聚合预算超限只丢当前帧，不随机断开同房玩家；`npm --prefix server run test:ipx` 守住跨房间、扇出、恢复和重连场景。
 30 秒 WebSocket ping 与下一轮 pong 检查也要保留：手机睡眠 / 切网留下的半开连接须在约 60 秒内释放，避免占满每 IP 与全站名额。
 
 **所有 WebSocket 广播都要按“现有待发送字节 + 下一帧字节”检查背压**：仅检查 `bufferedAmount` 会让最后一帧越过上限；超限时只关闭或丢弃慢接收端的消息，不能阻塞其它玩家。Socket.IO 房间广播也要在清洗协议字段后限制单条 JSON 大小，避免一个 128 KiB 扩展字段被放大到整间房；正常按键同步和聊天必须有针对性回归。
@@ -2391,6 +2414,10 @@ WebRTC 的 `disconnected` 不保证后面一定会进 `failed`。网络切换时
 观众端 10 秒后仍没回来就主动 `rewatch()`，主播端 12 秒后收掉这路 PeerConnection，
 否则会一边给空连接编码、一边让观众永久看最后一帧。远端 video track 也能在
 `connectionState=connected` 时单独 `ended`，它同样必须触发恢复，不能只盯 ICE 状态。
+
+SRS 观众事件流断线重连时，收到一次 `welcome` 只证明这次请求往返成功，不能立刻清空退避；
+弱网若反复在首个心跳前断开，会让每位观众一直以最短间隔重连。只有连续收到 3 次服务端 `ping`
+（默认约 30 秒稳定）才重置重试次数。回归：`npm run test:live-stream-client`。
 
 `captureStream()` 轨结束时，canvas 节点本身可能完全没换；`captureFeed.check()` 要允许在
 **同一块 canvas** 上重建新轨。转发 Worker 在拿走 generator 的 writable 之后每 2 秒报心跳，
@@ -4635,8 +4662,8 @@ PK / TH 两份现场：`The requested module './live-Cqhc9j-k.js' does not provi
 
 **不用 MD5，统一用 SHA-256。** 传输完整性必须在字节交给模拟器前验证；构建机上的哈希清单不能代替浏览器运行时校验。
 
-- 站内 R2 的 ROM / BIOS 用按 ETag 绑定的 2 MiB SHA-256 分块清单。新上传在清单发布前不可读；有清单的整包下载、Range 读盘和浏览器缓存都会校验，发现坏块只重取对应块一次，仍不匹配就停止开局。
-- 严格模式同时约束所有发布入口：Worker 单发 PUT / multipart complete 缺清单或长度不符时必须在 R2 写入 / 合并前拒绝；PSP / PS1 CHD 按同一 2 MiB 边界对上传缓冲区求哈希，R2 提交后回读 ETag-bound 清单核对；`.8bg` 明文迁移使用 Worker 的 R2 Range 回填工具。新增任何 roms/ 写路径都要纳入这条链，不能只修玩家下载端。
+- 站内 R2 的 ROM / BIOS 用按 ETag 绑定的 2 MiB SHA-256 分块清单。新上传在清单发布前不可读；浏览器或 Node 服务端在字节交给模拟器前校验，发现坏块只重取对应块一次，仍不匹配就停止开局。Worker 只确认清单 sidecar 存在、锁定 ETag 并转发字节；热路径不能解析清单 JSON 或扫描 ROM 字节。
+- 严格模式同时约束所有发布入口：Worker 单发 PUT / multipart complete 缺清单或长度不符时必须在 R2 写入 / 合并前拒绝；PSP / PS1 CHD 按同一 2 MiB 边界对上传缓冲区求哈希，R2 提交后由客户端回读 ETag-bound 清单核对；`.8bg` 明文迁移由 Worker 鉴权并一次转发一个 ETag 锁定的 R2 Range，SHA-256 在 `scripts/backfill-rom-integrity.mjs` 本机计算。禁止把 ROM 摘要循环重新放回 Worker；Worker 的范围缓存只记录已命中 ETag 清单门禁的字节，浏览器或 Node 必须自行验证摘要。新增任何 roms/ 写路径都要纳入这条链，不能只修玩家下载端。
 - 旧 R2 对象没有清单时仍走兼容读取，避免未盘点前突然让老游戏无法启动。迁移时先用 `npm run rom:integrity-backfill -- --prefix=roms/ --require-complete` 做全量只读门禁；有缺项时用 `--apply` 回填后重跑门禁，确认零缺项再把 `worker/wrangler.toml` 的 `REQUIRE_ALL_ROM_INTEGRITY` 从 `"false"` 改为 `"true"` 并部署。全局严格模式会对 R2 全部 `roms/` 对象 fail closed，且不增加玩家开局往返；Worker `/ping` 会报告开关状态。回填记录的是当前 R2 字节，**只能保护之后的传输一致性，不能证明存量对象原本就是正确 ROM / BIOS**。要验证源内容正确，必须另有可信发布方摘要或人工验收。
 - 批量回填遇到边缘 HTML 503 或瞬时 `fetch failed` 时必须有界指数退避重试（最多 5 次；本地超时仍限 3 次），失败需带对象序号便于定位；自动化摘要应隐藏 R2 key。支持 `--start-index` / `--limit` 分段续跑，但只有从头完整通过 `--require-complete` 才能开启严格模式。持续失败时停止并保持严格模式关闭，修复/确认服务健康后可重跑，已发布的条件清单会安全跳过。
 - 外站直链与玩家本地文件没有独立可信摘要时，不能把“下载后计算出的摘要”当成原件校验。格式 / 长度检查只能筛掉明显错误，不能确认 BIOS / ROM 内容正确；不得伪造可信哈希。

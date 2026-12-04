@@ -564,6 +564,24 @@ const EXIT_UNMOUNT_FROM =
 const EXIT_UNMOUNT_TO =
   'this.toggleMainLoop(0),setTimeout(()=>{try{this.Module.abort()}catch(t){console.warn(t)}},1e3)'
 
+/** 接管存档必须读到核心的成功位；原版 GameManager 丢弃 load_state 的返回值，坏快照会被当作已恢复。 */
+const GAME_STATE_LOAD_FROM =
+  ',this.functions.loadState("game.state",0),setTimeout(()=>{try{this.FS.unlink("game.state")}catch(t){}},5e3)}'
+const GAME_STATE_LOAD_TO =
+  ';const e=this.functions.loadState("game.state",0);setTimeout(()=>{try{this.FS.unlink("game.state")}catch(t){}},5e3);return!!e}'
+
+/** 联机输入只能排进有限帧窗；访客并不消费 inputsData，缓存房主广播会让数组永久增长。 */
+const NETPLAY_SYNC_CONTROL_FROM =
+  't["sync-control"]&&t["sync-control"].forEach(t=>{const e=parseInt(t.frame,10);!t.connected_input||t.connected_input[0]<0||(this.inputsData[e]=this.inputsData[e]||[],this.inputsData[e].push(t),this.sendMessage({frameAck:e}),this.owner&&this.emu.gameManager&&this.emu.gameManager.functions&&this.emu.gameManager.functions.simulateInput&&this.emu.gameManager.functions.simulateInput(t.connected_input[0],t.connected_input[1],t.connected_input[2]))})'
+const NETPLAY_SYNC_CONTROL_TO =
+  't["sync-control"]&&t["sync-control"].forEach(t=>{const e=Number(t.frame),i=this.currentFrame||0;if(!Number.isSafeInteger(e)||e<0||e>=2147483648||!Array.isArray(t.connected_input)||t.connected_input.length!==3||t.connected_input[0]<0)return;if(!this.owner){this.sendMessage({frameAck:e});return}const n=Math.min(i+120,Math.max(i,e)),s=this.inputsData[n]||(this.inputsData[n]=[]);if(s.length>=32)return;s.push(t),this.sendMessage({frameAck:e}),this.emu.gameManager&&this.emu.gameManager.functions&&this.emu.gameManager.functions.simulateInput&&this.emu.gameManager.functions.simulateInput(t.connected_input[0],t.connected_input[1],t.connected_input[2])})'
+
+/** DataChannel 输入也进入同一帧队列；后台冻结或高频输入时最多留 64 条待转发记录。 */
+const NETPLAY_CHANNEL_INPUT_FROM =
+  'const i=this.currentFrame||0;this.inputsData[i]=this.inputsData[i]||[],this.inputsData[i].push({frame:i,connected_input:[e.player,e.index,e.value]}),this.emu.gameManager&&this.emu.gameManager.functions&&this.emu.gameManager.functions.simulateInput&&this.emu.gameManager.functions.simulateInput(e.player,e.index,e.value)'
+const NETPLAY_CHANNEL_INPUT_TO =
+  'const i=this.currentFrame||0,n=this.inputsData[i]||(this.inputsData[i]=[]);if(n.length>=64)return;n.push({frame:i,connected_input:[e.player,e.index,e.value]}),this.emu.gameManager&&this.emu.gameManager.functions&&this.emu.gameManager.functions.simulateInput&&this.emu.gameManager.functions.simulateInput(e.player,e.index,e.value)'
+
 /**
  * 第十四节：游戏文件写进虚拟文件系统时让 MEMFS 直接接管那块数组，不再整份复制（2026-11-14）。
  *
@@ -875,6 +893,25 @@ const GROUPS = [
     hint: [
       '在 gameManager 构造里找 this.EJS.on("exit",…)：saveSaveFiles / restart / toggleMainLoop(0) 之后那句 FS.unmount("/data/saves")；',
       '删掉它。卸载后 autoPersist 排队的 syncfs 会把 IndexedDB 里所有电池存档当成「已删除」清空（见头注释第十三节）。',
+    ],
+  },
+  {
+    name: '读档返回核心成功状态',
+    patches: [[GAME_STATE_LOAD_FROM, GAME_STATE_LOAD_TO]],
+    hint: [
+      '在 GameManager.loadState 里保留 load_state 的布尔结果；retro_unserialize=false 时接管方必须停止开房。',
+      '错误存档若被当成成功，接管玩家会从旧进度继续并覆盖房主存档。',
+    ],
+  },
+  {
+    name: '联机输入队列有界',
+    patches: [
+      [NETPLAY_SYNC_CONTROL_FROM, NETPLAY_SYNC_CONTROL_TO],
+      [NETPLAY_CHANNEL_INPUT_FROM, NETPLAY_CHANNEL_INPUT_TO],
+    ],
+    hint: [
+      '房主只保留当前帧到未来两秒内的 sync-control；过期帧并入当前帧，过远帧压到窗口边界。',
+      '访客不缓存自己不会消费的 inputsData；每帧 sync-control 与 DataChannel 输入分别有数量上限，防止掉后台或恶意高频输入造成永久增长。',
     ],
   },
 

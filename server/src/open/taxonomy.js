@@ -11,7 +11,7 @@
  * - **类型**：`shared/site-taxonomy.js` 只给 `GENRE_IDS`（id 名单），**展示名在
  *   `src/data/genres.ts`**（TS，服务端 import 不了）。所以 `OPEN_GENRES` 在这里镜像一份
  *   `id + name`。⚠️ 这份和 `GENRE_IDS`、以及 `genres.ts` 的 id 集合**必须一致**：
- *   `genres.ts` 增减一个类型（比如加 `simulation`），这里和 `GENRE_IDS` 都要同步，
+ *   `genres.ts` 增减类型时，这里和 `GENRE_IDS` 都要同步，
  *   否则前端类型页正常、开放接口却列不出来的那种「半生效」最难查。
  */
 
@@ -24,17 +24,25 @@ import { SITE_LANGUAGES } from '../../../shared/site-languages.js'
  */
 const GENRE_LABELS = {
   action: '动作',
-  fighting: '格斗',
-  shooter: '射击',
-  platformer: '平台跳跃',
   adventure: '冒险',
-  rpg: '角色扮演',
-  strategy: '策略',
-  racing: '竞速',
-  sports: '体育',
-  music: '音乐',
-  puzzle: '益智',
+  'beat-em-up': '清版动作',
+  board: '棋盘',
   card: '卡牌',
+  casino: '赌场',
+  casual: '休闲',
+  fighting: '格斗',
+  kids: '儿童',
+  music: '音乐',
+  platformer: '平台跳跃',
+  puzzle: '益智',
+  racing: '竞速',
+  rpg: '角色扮演',
+  shooter: '射击',
+  simulation: '模拟',
+  sports: '体育',
+  strategy: '策略',
+  trivia: '问答',
+  word: '文字',
 }
 
 /** 对外的类型目录。name 找不到（类型下线但 id 还残留）时回退到 id 本身 */

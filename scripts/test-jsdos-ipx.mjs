@@ -42,12 +42,127 @@ const emulators = readFileSync(new URL('emulators/emulators.js', runtimeRoot), '
 assert.match(main, /__8bitgoEnsureIpxNetwork/, '运行时必须按玩家操作惰性创建 IPX 网络')
 assert.match(main, /IPX network setup timed out/, '网络初始化挂起时必须释放等待状态')
 assert.match(main, /__8bitgoReleaseIpxNetwork/, '离开游戏时必须关闭本站创建的网络')
+assert.match(main, /WebRTC-NET module HTTP /, 'WebRTC-NET 错误页不能被误读成可执行模块')
+assert.match(main, /WebRTC-NET module request timed out/, '请求层超时必须独立结束等待，不能只依赖底层兑现 abort')
+assert.match(main, /WebRTC-NET module load timed out/, '动态模块加载必须有自己的有限时')
+assert.match(main, /_8bgCleanup=\(\)=>\{clearInterval\(_8bgPoll\);clearTimeout\(_8bgTimer\);URL\.revokeObjectURL\(r\)/, '模块失败和超时都必须清理轮询与 Blob URL')
 assert.match(emulators, /setNet\(e\)/, '运行中的 CommandInterface 必须支持安装 Net 并启动收包轮询')
 assert.match(emulators, /cancelNetworkConnect\(\)/, 'IPX 连接超时后必须清除连接状态')
 assert.match(emulators, /cancelNetworkDisconnect\(\)/, 'IPX 断开超时后必须清除断开状态')
 for (const core of ['wdosbox.js', 'wdosbox-x.js', 'wdosbox-x-jspi.js']) {
   const worker = readFileSync(new URL(`emulators/${core}`, runtimeRoot), 'utf8')
   assert.match(worker, /wc-net-peer-id/, `${core} 必须接受运行时更新的 WebRTC peer id`)
+}
+
+// 从真正发布的 js-dos 产物中运行 WebRTC-NET 初始化闭包，验证资源请求与动态模块的失败都会清掉资源。
+const moduleLoaderStart = main.indexOf('async function Al(')
+const moduleLoaderEnd = main.indexOf('function Dl(', moduleLoaderStart)
+assert.ok(moduleLoaderStart >= 0 && moduleLoaderEnd > moduleLoaderStart, '必须定位真实的 WebRTC-NET 初始化闭包')
+const moduleLoader = main.slice(moduleLoaderStart, moduleLoaderEnd)
+const runModuleLoader = async ({ fetchImpl, appendScript } = {}) => {
+  const timeouts = new Set()
+  const intervals = new Set()
+  const revoked = []
+  const appended = []
+  const schedule = (callback, ms, repeating) => {
+    let timer
+    const run = () => {
+      if (!repeating) timeouts.delete(timer)
+      callback()
+    }
+    timer = repeating
+      ? globalThis.setInterval(run, Math.max(1, ms / 1000))
+      : globalThis.setTimeout(run, Math.max(1, ms / 1000))
+    ;(repeating ? intervals : timeouts).add(timer)
+    return timer
+  }
+  const context = {
+    AbortController,
+    Blob: class TestBlob {},
+    URL: {
+      createObjectURL: () => 'blob:webrtcnet-test',
+      revokeObjectURL: (url) => revoked.push(url),
+    },
+    document: {
+      createElement: () => ({ remove() { this.removed = true } }),
+      body: {
+        appendChild(script) {
+          appended.push(script)
+          appendScript?.(script)
+        },
+      },
+    },
+    fetch: fetchImpl,
+    window: {},
+    setTimeout: (fn, ms) => schedule(fn, ms, false),
+    clearTimeout(timer) { timeouts.delete(timer); globalThis.clearTimeout(timer) },
+    setInterval: (fn, ms) => schedule(fn, ms, true),
+    clearInterval(timer) { intervals.delete(timer); globalThis.clearInterval(timer) },
+  }
+  vm.runInNewContext(moduleLoader, context, { timeout: 5_000 })
+  const options = { options: { pathPrefix: '/jsdos/', pathSuffix: '', net: {}, sharedNet: null } }
+  const outcome = await context.Al(() => {}, () => {}, options).then(
+    () => ({ error: null }),
+    (error) => ({ error }),
+  )
+  return { ...outcome, timeouts, intervals, revoked, appended }
+}
+{
+  const controllerSignals = []
+  const result = await runModuleLoader({
+    fetchImpl: (_url, options) => new Promise((_resolve, reject) => {
+      controllerSignals.push(options.signal)
+      options.signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
+    }),
+  })
+  assert.match(result.error?.message ?? '', /WebRTC-NET module request timed out/,
+    '挂起的模块请求应以明确的超时原因有界结束')
+  assert.equal(controllerSignals.length, 1)
+  assert.equal(controllerSignals[0].aborted, true)
+  assert.equal(result.timeouts.size, 0, '模块请求失败后不能留下下载超时器')
+  assert.equal(result.revoked.length, 0, '模块请求尚未完成时不应创建 Blob URL')
+}
+{
+  const controllerSignals = []
+  const result = await runModuleLoader({
+    // 故意模拟忽略 AbortSignal 的底层实现；即使网络请求不兑现取消，调用方也必须结束等待。
+    fetchImpl: (_url, options) => {
+      controllerSignals.push(options.signal)
+      return new Promise(() => {})
+    },
+  })
+  assert.match(result.error?.message ?? '', /WebRTC-NET module request timed out/)
+  assert.equal(controllerSignals[0]?.aborted, true, '请求超时仍应尽力取消底层传输')
+  assert.equal(result.timeouts.size, 0, '请求超时后不能留下计时器')
+  assert.equal(result.revoked.length, 0, '未取到模块文本不能创建 Blob URL')
+}
+{
+  const result = await runModuleLoader({
+    fetchImpl: async () => ({ ok: false, status: 404, text: async () => '<html>not found</html>' }),
+  })
+  assert.match(result.error?.message ?? '', /WebRTC-NET module HTTP 404/, 'HTTP 错误页必须按网络资源失败处理')
+  assert.equal(result.timeouts.size, 0, 'HTTP 错误必须清理请求超时器')
+  assert.equal(result.revoked.length, 0, '错误响应不能生成模块 Blob URL')
+}
+{
+  const result = await runModuleLoader({
+    fetchImpl: async () => ({ ok: true, text: async () => 'export default {}' }),
+  })
+  assert.match(result.error?.message ?? '', /WebRTC-NET module load timed out/)
+  assert.equal(result.timeouts.size, 0, '动态模块加载超时后必须清除计时器')
+  assert.equal(result.intervals.size, 0, '动态模块加载超时后必须清除轮询器')
+  assert.deepEqual(result.revoked, ['blob:webrtcnet-test'], '失败后必须释放临时模块 URL')
+  assert.equal(result.appended[0]?.removed, true, '失败后应移除失效的模块脚本节点')
+}
+{
+  const result = await runModuleLoader({
+    fetchImpl: async () => ({ ok: true, text: async () => 'export default {}' }),
+    appendScript: (script) => globalThis.setTimeout(() => script.onerror?.(new Error('module blocked')), 0),
+  })
+  assert.match(result.error?.message ?? '', /module blocked/)
+  assert.equal(result.timeouts.size, 0, '模块加载报错后必须清除超时器')
+  assert.equal(result.intervals.size, 0, '模块加载报错后必须清除轮询器')
+  assert.equal(result.revoked.length, 1, '模块加载报错后必须释放临时模块 URL')
 }
 
 // 运行从实际 js-dos 主 bundle 抽出的闭包：普通单机不开 peer、并发点击只建一份网络，且迟到结果会关闭。

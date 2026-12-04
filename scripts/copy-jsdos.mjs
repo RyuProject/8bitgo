@@ -619,6 +619,21 @@ function patchLazyIpxWorker(file) {
   writeFileSync(file, code.replace(needle, replacement))
 }
 
+/** 弱网 / 边缘错误页不能让动态模块请求与脚本轮询在播放器重试后永久悬挂。 */
+function patchIpxNetworkModuleLoader(file) {
+  let code = readFileSync(file, 'utf8')
+  const fetchNeedle = 'o=await(await fetch(t)).text(),r=URL.createObjectURL(new Blob([o],{type:"text/javascript"}));'
+  const fetchReplacement = 'o=await(async()=>{const c=new AbortController;let h;try{return await Promise.race([fetch(t,{signal:c.signal}).then(x=>{if(!x.ok)throw new Error("WebRTC-NET module HTTP "+x.status);return x.text()}),new Promise((_,reject)=>{h=setTimeout(()=>{c.abort();reject(new Error("WebRTC-NET module request timed out"))},15e3)})])}finally{clearTimeout(h)}})(),r=URL.createObjectURL(new Blob([o],{type:"text/javascript"}));'
+  if (code.split(fetchNeedle).length !== 2) fail('WebRTC-NET 模块请求结构变化，不能安全增加弱网超时')
+  code = code.replace(fetchNeedle, fetchReplacement)
+
+  const scriptNeedle = 'o.onerror=t,document.body.appendChild(o);const i=setInterval((()=>{void 0!==window.WebRTCNetImpl&&(clearInterval(i),URL.revokeObjectURL(r),window.WebRTCNet=()=>WebRTCNetImpl({locateFile:e=>e.endsWith(".wasm")?n:e}),e())}),1e3)'
+  const scriptReplacement = '(()=>{let _8bgPoll=0,_8bgTimer=0;const _8bgCleanup=()=>{clearInterval(_8bgPoll);clearTimeout(_8bgTimer);URL.revokeObjectURL(r);o.onerror=null;o.remove?.()};const _8bgFail=e=>{_8bgCleanup();t(e instanceof Error?e:new Error(typeof e?.message==="string"?e.message:"WebRTC-NET module failed to load"))};_8bgPoll=setInterval(()=>{if(void 0!==window.WebRTCNetImpl){_8bgCleanup();window.WebRTCNet=()=>WebRTCNetImpl({locateFile:e=>e.endsWith(".wasm")?n:e});e()}},100);_8bgTimer=setTimeout(()=>_8bgFail(new Error("WebRTC-NET module load timed out")),8e3);o.onerror=_8bgFail;try{document.body.appendChild(o)}catch(error){_8bgFail(error)}})()'
+  if (code.split(scriptNeedle).length !== 2) fail('WebRTC-NET 模块脚本加载结构变化，不能安全清理超时轮询')
+  code = code.replace(scriptNeedle, scriptReplacement)
+  writeFileSync(file, code)
+}
+
 /**
  * 把创建 WebRTC-NET 的闭包留在上游 UI 里：ICE 配置、信令令牌和自托管 WASM 路径继续复用
  * js-dos 官方初始化；开局完成后只在玩家点 IPX 时调用，不为单机开局建空房间。
@@ -639,6 +654,7 @@ function patchLazyIpxNetwork(file) {
 
 const mainJs = join(out, 'js-dos.js')
 patchIpxPort(mainJs)
+patchIpxNetworkModuleLoader(mainJs)
 patchLazyIpxNetwork(mainJs)
 patchAdjustedPointerLock(mainJs)
 patchKeyboardLockRejection(mainJs)

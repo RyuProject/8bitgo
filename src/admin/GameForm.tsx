@@ -83,6 +83,15 @@ import { FEATURES } from '@/config/features'
 import { isPlayable } from '@/emulator'
 import { NETPLAY_MAX_PLAYERS } from '../../shared/netplay-players.js'
 import { normalizeDevelopers } from '@/lib/developers'
+import {
+  buildGameMetadataTask,
+  createGameMetadataRequestId,
+  gameMetadataContextKey,
+  GAME_METADATA_SCHEMA_URL,
+  parseGameMetadataResponse,
+  type MetadataRequestInput,
+  type ParsedGameMetadata,
+} from './gameMetadataSpec'
 import { Field, btnClass, inputClass } from './ui'
 import { RomOpenLink } from './RomOpenLink'
 import { fetchAdminGames, patchGame } from '@/services/store'
@@ -246,7 +255,8 @@ const EMPTY: Game = {
   titleZh: '',
   titleLocalized: {},
   platform: 'nes',
-  genres: ['action'],
+  // 新游戏不预选“动作”：不确定类型时必须由管理员或 AI 选择，避免留下一个看似合法的错分类。
+  genres: [],
   // 不知道发行年份时存 0，避免新游戏沿用一个看似真实的 1990 年。
   year: 0,
   developer: '',
@@ -306,6 +316,24 @@ interface Props {
   onCancel: () => void
 }
 
+function metadataValueForEvidence(
+  metadata: ParsedGameMetadata['metadata'],
+  field: string,
+  genreChoices: Array<{ id: string; name: string }>,
+): string {
+  if (field === 'title') return metadata.title ?? ''
+  if (field === 'titleZh') return metadata.titleZh ?? ''
+  if (field === 'genres') return metadata.genres?.map((id) => genreChoices.find(({ id: choice }) => choice === id)?.name ?? id).join('、') ?? ''
+  if (field === 'year') return metadata.year ? String(metadata.year) : ''
+  if (field === 'developers') return metadata.developers?.join('、') ?? ''
+  if (field === 'tags') return metadata.tags?.join('、') ?? ''
+  const titleLanguage = field.match(/^titleLocalized\.(.+)$/)
+  if (titleLanguage) return metadata.titleLocalized?.[titleLanguage[1]] ?? ''
+  const descriptionLanguage = field.match(/^descriptions\.(.+)$/)
+  if (descriptionLanguage) return metadata.descriptions?.[descriptionLanguage[1]] ?? ''
+  return ''
+}
+
 export function GameForm({
   initial,
   personalLibrary = false,
@@ -334,6 +362,13 @@ export function GameForm({
     Object.keys(initial?.roms ?? {}).some((lang) => lang !== 'en'),
   )
   const [tagsText, setTagsText] = useState(initialTagsText)
+  const [metadataJson, setMetadataJson] = useState('')
+  const [metadataTask, setMetadataTask] = useState('')
+  const [metadataFeedback, setMetadataFeedback] = useState<{ ok: boolean; text: string } | null>(null)
+  const [metadataRequestId, setMetadataRequestId] = useState<string | null>(null)
+  const [metadataContextKey, setMetadataContextKey] = useState<string | null>(null)
+  const [pendingMetadata, setPendingMetadata] = useState<ParsedGameMetadata | null>(null)
+  const [metadataSourcesReviewed, setMetadataSourcesReviewed] = useState(false)
   const [backgroundFilePoll, setBackgroundFilePoll] = useState(0)
   const formRef = useRef(form)
   const keywordDescriptions = useMemo(() => ({
@@ -957,6 +992,139 @@ export function GameForm({
     setError(null)
   }
 
+  const metadataDescriptionLanguages = [...new Set([
+    ...LANGUAGES.map(({ code }) => code),
+    ...Object.keys(form.descriptionLocalized ?? {}),
+    ...customRomLangs,
+  ])].map((code) => ({ code, label: romLanguageLabel(code) }))
+  const metadataTitleLanguages = [...new Set([
+    ...localizedTitleRomLanguages,
+    ...Object.keys(form.titleLocalized ?? {}),
+  ])].map((code) => ({ code, label: romLanguageLabel(code) }))
+
+  const buildCurrentMetadataInput = (): MetadataRequestInput => ({
+    game: { ...form, slug: slugify(form.slug || form.title) },
+    tags: tagsText.split(/[,，]/).map((tag) => tag.trim()).filter(Boolean),
+    platformLabel: platformMap[form.platform]?.nameZh ?? form.platform,
+    genres: genres.map(({ id, name }) => ({ id, name })),
+    descriptionLanguages: metadataDescriptionLanguages,
+    titleLanguages: metadataTitleLanguages,
+  })
+
+  const copyMetadataTask = async () => {
+    const input = buildCurrentMetadataInput()
+    const hasTitle = Boolean(input.game.title.trim() || input.game.titleZh?.trim() || Object.values(input.game.titleLocalized ?? {}).some((value) => value.trim()))
+    const hasRom = Boolean(input.game.rom?.trim() || Object.values(input.game.roms ?? {}).some((value) => value?.trim()))
+    if (!hasTitle && !hasRom) {
+      setMetadataFeedback({ ok: false, text: '请先填写一个游戏名称或绑定至少一个 ROM，再生成 AI 任务。' })
+      return
+    }
+    const requestId = createGameMetadataRequestId()
+    const task = buildGameMetadataTask(input, requestId)
+    setMetadataTask(task)
+    setMetadataRequestId(requestId)
+    setMetadataContextKey(gameMetadataContextKey(input))
+    setMetadataJson('')
+    setPendingMetadata(null)
+    setMetadataSourcesReviewed(false)
+    try {
+      await navigator.clipboard.writeText(task)
+      setMetadataFeedback({ ok: true, text: 'AI 任务已复制。把它发给 AI，再将 AI 返回的 JSON 粘贴到下方。' })
+    } catch {
+      setMetadataFeedback({ ok: false, text: '浏览器未允许自动复制；任务已显示在下方文本框，可手动全选复制。' })
+    }
+  }
+
+  const validateMetadataResponse = () => {
+    try {
+      const currentContextKey = gameMetadataContextKey(buildCurrentMetadataInput())
+      if (!metadataRequestId || !metadataContextKey || currentContextKey !== metadataContextKey) {
+        throw new Error('复制任务后，游戏资料、类型、标签或 ROM 已变化；请重新复制任务，避免把旧版本结果填入当前游戏。')
+      }
+      const parsed = parseGameMetadataResponse(metadataJson, {
+        slug: slugify(form.slug || form.title),
+        platform: form.platform,
+        requestId: metadataRequestId,
+        genreIds: genres.map(({ id }) => id),
+        descriptionLanguageCodes: metadataDescriptionLanguages.map(({ code }) => code),
+        titleLanguageCodes: metadataTitleLanguages.map(({ code }) => code),
+      })
+      setPendingMetadata(parsed)
+      setMetadataSourcesReviewed(false)
+      setMetadataFeedback({
+        ok: true,
+        text: `格式校验通过，待填入 ${Object.keys(parsed.metadata).length} 组资料。请先逐条核对下方来源与游戏版本，再确认填入。`,
+      })
+      setError(null)
+    } catch (err) {
+      setPendingMetadata(null)
+      setMetadataSourcesReviewed(false)
+      setMetadataFeedback({ ok: false, text: err instanceof Error ? err.message : '无法读取 AI 返回的 JSON。' })
+    }
+  }
+
+  const applyReviewedMetadata = () => {
+    if (!pendingMetadata || !metadataSourcesReviewed) return
+    const currentContextKey = gameMetadataContextKey(buildCurrentMetadataInput())
+    if (!metadataContextKey || currentContextKey !== metadataContextKey) {
+      setPendingMetadata(null)
+      setMetadataSourcesReviewed(false)
+      setMetadataFeedback({ ok: false, text: '复核期间游戏资料或 ROM 已变化；请重新复制任务并生成结果。' })
+      return
+    }
+    const metadata = pendingMetadata.metadata
+    const changed: string[] = []
+    if (metadata.title && metadata.title !== form.title) changed.push('英文标题')
+    if (metadata.titleZh && metadata.titleZh !== form.titleZh) changed.push('中文译名')
+    if (metadata.titleLocalized && Object.entries(metadata.titleLocalized).some(([code, value]) => value !== form.titleLocalized?.[code])) changed.push('各语言标题')
+    if (metadata.genres && JSON.stringify([...metadata.genres].sort()) !== JSON.stringify([...form.genres].sort())) changed.push('类型')
+    if (metadata.year && metadata.year !== (form.year || 0)) changed.push('发行年份')
+    if (metadata.developers && normalizeDevelopers(metadata.developers.join(', ')) !== normalizeDevelopers(form.developer)) changed.push('开发商')
+    if (metadata.descriptions && Object.entries(metadata.descriptions).some(([code, value]) => {
+      const current = code === 'zh-Hans' ? form.description : code === 'en' ? form.descriptionEn : form.descriptionLocalized?.[code]
+      return value !== (current ?? '').trim()
+    })) changed.push('各语言简介')
+    if (metadata.tags && JSON.stringify([...metadata.tags].sort()) !== JSON.stringify(tagsText.split(/[,，]/).map((tag) => tag.trim()).filter(Boolean).sort())) changed.push('关键词 / 标签')
+
+    if (changed.length && !window.confirm(`AI 返回值将替换已有的：${changed.join('、')}。\n\n请确认来源和版本匹配后再应用。继续吗？`)) return
+
+    const descriptions = { ...form.descriptionLocalized }
+    let description = form.description
+    let descriptionEn = form.descriptionEn
+    for (const [code, value] of Object.entries(metadata.descriptions ?? {})) {
+      if (code === 'zh-Hans') description = value
+      else if (code === 'en') descriptionEn = value
+      else descriptions[code] = value
+    }
+    setForm((current) => ({
+      ...current,
+      ...(metadata.title ? { title: metadata.title } : {}),
+      ...(metadata.titleZh ? { titleZh: metadata.titleZh } : {}),
+      ...(metadata.titleLocalized ? { titleLocalized: { ...current.titleLocalized, ...metadata.titleLocalized } } : {}),
+      ...(metadata.genres ? { genres: metadata.genres as GenreId[] } : {}),
+      ...(metadata.year ? { year: metadata.year } : {}),
+      ...(metadata.developers ? { developer: normalizeDevelopers(metadata.developers.join(', ')) } : {}),
+      description,
+      descriptionEn,
+      ...(Object.keys(descriptions).length ? { descriptionLocalized: descriptions } : {}),
+    }))
+    if (metadata.tags) {
+      autoTagsValue.current = ''
+      tagsManuallyEdited.current = true
+      setTagsText(metadata.tags.join(', '))
+    }
+    const evidenceCount = pendingMetadata.evidence.length
+    setPendingMetadata(null)
+    setMetadataSourcesReviewed(false)
+    setMetadataRequestId(null)
+    setMetadataContextKey(null)
+    setMetadataFeedback({
+      ok: true,
+      text: `已把 ${Object.keys(metadata).length} 组资料填入表单；你已确认核对 ${evidenceCount} 条来源。来源只用于本次复核，不会写入游戏资料；请检查表单后再保存。`,
+    })
+    setError(null)
+  }
+
   const submit = (e: FormEvent) => {
     e.preventDefault()
     if (submitting) return
@@ -1202,10 +1370,10 @@ export function GameForm({
       /**
        * rating / ratingCount / plays 都不在表单里填，编辑时原样带回、新建时是 0。
        *
-       * plays 由后端在玩家真正开始游戏时累加；评分是 game_ratings 明细的聚合，
-       * 服务端在每次有人打分时按明细重算（见 server/src/ratings-repo.js）。
+       * plays 由后端在玩家真正开始游戏时累加；好评率是 game_ratings 明细的聚合，
+       * 服务端在每次有人投票时按明细重算（见 server/src/ratings-repo.js）。
        * ⚠️ 也就是说这两个字段发上去服务端根本不看（gameApiToRow 不映射它们），
-       * 想手动「调一下评分」是调不动的 —— 下一票一来就被算回真实值。
+       * 想手动「调一下好评率」是调不动的 —— 下一票一来就被算回真实值。
        */
       rating: Math.max(0, Number(form.rating) || 0),
       ratingCount: Math.max(0, Math.round(Number(form.ratingCount) || 0)),
@@ -1332,6 +1500,106 @@ export function GameForm({
           <h3 className="text-sm font-semibold">基础信息</h3>
           <p className="mt-1 text-xs text-muted">先填标题、平台与分类；slug 会跟随英文标题生成，也可以在新建时手动调整。</p>
         </header>
+      <details className="rounded-lg border border-brand/30 bg-brand-soft/30 p-3">
+        <summary className="cursor-pointer text-sm font-semibold">AI 信息补全 · 机器可读规格 v1</summary>
+        <div className="mt-3 space-y-3">
+          <p className="text-xs leading-5 text-muted">
+            复制任务给你使用的 AI；任务会包含当前已填写的资料、平台和 ROM 文件名，发给外部 AI 前请确认可以外传。AI 按允许的类型和语言返回带逐字段来源的 JSON 后粘贴回来。任务会绑定当前资料和 ROM，生成后若这些信息变化，旧结果会被拒绝。系统只校验来源格式；请先逐条核对来源内容和版本，再确认填入。只会更新标题、类型、年份、开发商、简介和标签，游戏文件、ROM 地址、平台、运行方式与发布状态不会从 JSON 导入。
+            JSON Schema：<a className="text-brand-hover underline" href={GAME_METADATA_SCHEMA_URL} target="_blank" rel="noreferrer">game-metadata.v1.schema.json</a>
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <button type="button" className={btnClass.secondary} onClick={() => void copyMetadataTask()}>
+              复制 AI 补全任务
+            </button>
+            <button
+              type="button"
+              className={btnClass.small}
+              onClick={() => {
+                setMetadataJson('')
+                setMetadataRequestId(null)
+                setMetadataContextKey(null)
+                setPendingMetadata(null)
+                setMetadataSourcesReviewed(false)
+                setMetadataFeedback(null)
+              }}
+            >
+              清空返回 JSON
+            </button>
+          </div>
+          {metadataTask && (
+            <Field label="发给 AI 的任务文本" hint="若剪贴板不可用，可在此全选复制。只包含 ROM 语言槽和文件名，不包含存储地址或文件内容。">
+              <textarea className={cx(inputClass, 'h-40 resize-y py-2 font-mono text-xs')} value={metadataTask} readOnly onFocus={(event) => event.currentTarget.select()} />
+            </Field>
+          )}
+          <Field label="粘贴 AI 返回的 JSON">
+            <textarea
+              className={cx(inputClass, 'h-44 resize-y py-2 font-mono text-xs')}
+              value={metadataJson}
+              onChange={(event) => {
+                setMetadataJson(event.target.value)
+                setMetadataFeedback(null)
+                setPendingMetadata(null)
+                setMetadataSourcesReviewed(false)
+              }}
+              placeholder={'{\n  "$schema": "https://8bitgo.com/schemas/game-metadata.v1.schema.json",\n  "schema": "8bitgo.game-metadata.v1",\n  "requestId": "copy-this-from-the-task",\n  "game": { "slug": "", "platform": "nes" },\n  "metadata": { "title": null, "genres": [], "year": null, "developers": [], "descriptions": {}, "tags": [] }\n}'}
+              spellCheck={false}
+            />
+          </Field>
+          <div className="flex flex-wrap items-center gap-3">
+            <button type="button" className={btnClass.primary} onClick={validateMetadataResponse} disabled={!metadataJson.trim() || !metadataRequestId}>
+              校验并查看来源
+            </button>
+            {metadataFeedback && (
+              <p className={cx('text-xs', metadataFeedback.ok ? 'text-emerald-500' : 'text-live')} role="status" aria-live="polite">
+                {metadataFeedback.text}
+              </p>
+            )}
+          </div>
+          {pendingMetadata?.evidence.length ? (
+            <div className="rounded-md bg-surface-2 p-2 text-xs">
+              <p className="font-semibold">待复核的 AI 来源（尚未填入表单，也不会保存到游戏资料）</p>
+              <p className="mt-1 text-muted">系统不能确认网页内容是否支持对应结论。请逐条打开并核对字段、具体游戏版本和地区；不能确认的结果请勿填入。</p>
+              <ul className="mt-1 space-y-1">
+                {pendingMetadata.evidence.map((item, index) => {
+                  const proposedValue = metadataValueForEvidence(pendingMetadata.metadata, item.field, genres)
+                  const sourceHost = new URL(item.url).host
+                  return (
+                    <li key={`${item.url}-${index}`} className="break-words rounded border border-line p-2">
+                      <p className="text-muted">{item.field} · {item.confidence}</p>
+                      <p className="mt-1"><b>拟填入：</b>{proposedValue.length > 500 ? `${proposedValue.slice(0, 500)}…` : proposedValue}</p>
+                      {proposedValue.length > 500 && (
+                        <details className="mt-1">
+                          <summary className="cursor-pointer text-muted">展开完整拟填内容</summary>
+                          <p className="mt-1 whitespace-pre-wrap">{proposedValue}</p>
+                        </details>
+                      )}
+                      <a className="mt-1 inline-block text-brand-hover underline" href={item.url} target="_blank" rel="noreferrer">{item.source} · {sourceHost}</a>
+                      {item.note ? <p className="text-muted">来源说明：{item.note}</p> : null}
+                    </li>
+                  )
+                })}
+              </ul>
+              <label className="mt-3 flex items-start gap-2">
+                <input
+                  type="checkbox"
+                  className="mt-0.5"
+                  checked={metadataSourcesReviewed}
+                  onChange={(event) => setMetadataSourcesReviewed(event.target.checked)}
+                />
+                <span>我已逐条核对来源内容，确认对应字段与这款游戏的版本和地区相符。</span>
+              </label>
+              <button
+                type="button"
+                className={cx(btnClass.primary, 'mt-3')}
+                onClick={applyReviewedMetadata}
+                disabled={!metadataSourcesReviewed}
+              >
+                确认来源并填入表单
+              </button>
+            </div>
+          ) : null}
+        </div>
+      </details>
       <div className="grid gap-3 sm:grid-cols-2">
         <Field label="英文标题 *">
           <input className={inputClass} value={form.title} onChange={(e) => set('title', e.target.value)} placeholder="Super Mario Bros." maxLength={200} required />

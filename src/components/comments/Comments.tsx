@@ -21,7 +21,8 @@ import { flagOrSvg } from '@/components/Flag'
 import { DmAvatar } from '@/components/im/DmButton'
 import { UserRoleDot } from '@/components/UserRole'
 import { FEATURES } from '@/config/features'
-import { Stars } from '@/components/game/StarRating'
+import { GameRatingActions } from '@/components/game/GameRating'
+import { refreshRating } from '@/services/ratings'
 import { Button } from '@/components/ui/Button'
 import { SkeletonBlock } from '@/components/ui/PageSkeleton'
 
@@ -35,6 +36,14 @@ function newCommentRequestId(): string {
   bytes[8] = (bytes[8] & 0x3f) | 0x80
   const hex = [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('')
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
+}
+
+/** 前端先给玩家即时反馈，服务端会用同一规则再次校验。 */
+function normalizeGameTag(value: string): string | null | undefined {
+  const tag = value.normalize('NFC').trim().toLowerCase()
+  if (!tag) return null
+  if ([...tag].length > 24 || !/^[\p{L}\p{M}\p{N}]+$/u.test(tag)) return undefined
+  return tag
 }
 
 /**
@@ -52,8 +61,8 @@ function newCommentRequestId(): string {
  *    这样既不挡住访客参与，也不会让匿名内容绕过审核出现在公开页面。
  *
  * 宿主（游戏 / 文章）用 target 表达；后端同一张表、同一套路由（见 services/comments.ts）。
- * 文章没有评分，所以文章评论上不会出现星星 —— 那是 score 字段为空时自然的结果，
- * 不需要再传一个 showScore 开关。
+ * 文章没有游戏评价，所以文章评论上不会出现好/差投票 —— 那是 vote 字段为空时自然的结果，
+ * 不需要再传一个 showVote 开关。
  *
  * ⚠️ 依赖不要用 target 对象本身：调用方每次 render 都会新建一个字面量，
  * 拿它进 useCallback 依赖会让 load 每帧都变，重置 effect 跟着无限跑。
@@ -75,7 +84,7 @@ export function PostComments({ postSlug }: { postSlug: string }) {
 function CommentsPanel({ target, variant = 'default' }: { target: CommentTarget; variant?: 'default' | 'card' }) {
   const card = variant === 'card'
   const { kind, slug } = target
-  const showScore = kind === 'game'
+  const showVote = kind === 'game'
   const t = useT()
   const c = t.comments
   const user = useCurrentUser()
@@ -93,6 +102,10 @@ function CommentsPanel({ target, variant = 'default' }: { target: CommentTarget;
   const [more, setMore] = useState(false)
 
   const [text, setText] = useState('')
+  const [gameTag, setGameTag] = useState('')
+  const [tagInput, setTagInput] = useState('')
+  const [tagEditor, setTagEditor] = useState(false)
+  const [tagError, setTagError] = useState('')
   const [replyTo, setReplyTo] = useState<GameComment | null>(null)
   const [sending, setSending] = useState(false)
   const sendingRef = useRef<object | null>(null)
@@ -170,6 +183,10 @@ function CommentsPanel({ target, variant = 'default' }: { target: CommentTarget;
     setLoadMoreError('')
     setReplyTo(null)
     setText('')
+    setGameTag('')
+    setTagInput('')
+    setTagEditor(false)
+    setTagError('')
     setFormError('')
     setFormNotice('')
     sendingRef.current = null
@@ -182,6 +199,10 @@ function CommentsPanel({ target, variant = 'default' }: { target: CommentTarget;
     if (ownsDraft) return
     setStoredDraftOwner(draftOwnerKey)
     setText('')
+    setGameTag('')
+    setTagInput('')
+    setTagEditor(false)
+    setTagError('')
     setReplyTo(null)
     setFormError('')
     setFormNotice('')
@@ -192,13 +213,18 @@ function CommentsPanel({ target, variant = 'default' }: { target: CommentTarget;
   const submit = async () => {
     const content = draftText.trim()
     if (!ownsDraft || !content || sending || sendingRef.current || !authReady) return
+    const tag = kind === 'game' ? normalizeGameTag(gameTag) : null
+    if (tag === undefined) {
+      setTagError(c.tagInvalid)
+      return
+    }
     if (content.length > COMMENT_MAX_LENGTH) {
       setFormError(fmt(c.tooLong, { n: COMMENT_MAX_LENGTH }))
       return
     }
     const host = `${kind}:${slug}`
     const epoch = hostEpoch.current
-    const signature = JSON.stringify([host, draftOwnerKey, content, draftReplyTo?.id ?? null])
+    const signature = JSON.stringify([host, draftOwnerKey, content, draftReplyTo?.id ?? null, tag])
     let clientRequestId = requestAttempts.current.get(signature)
     if (!clientRequestId) {
       clientRequestId = newCommentRequestId()
@@ -215,7 +241,7 @@ function CommentsPanel({ target, variant = 'default' }: { target: CommentTarget;
     setFormError('')
     setFormNotice('')
     try {
-      const created = await postComment({ kind, slug }, content, draftReplyTo?.id, clientRequestId)
+      const created = await postComment({ kind, slug }, content, draftReplyTo?.id, clientRequestId, tag ?? undefined)
       if (requestAttempts.current.get(signature) === clientRequestId) requestAttempts.current.delete(signature)
       // 发表期间已经换到别的游戏 / 文章：评论已经存上了，但不能插进新宿主的列表
       if (draftOwnerRef.current !== draftOwnerKey || hostRef.current !== host || hostEpoch.current !== epoch) return
@@ -226,8 +252,13 @@ function CommentsPanel({ target, variant = 'default' }: { target: CommentTarget;
         // 列表是最新在前，所以新评论插在最前面
         setItems((prev) => [created, ...prev])
         setTotal((n) => n + 1)
+        if (kind === 'game' && tag) void refreshRating(slug).catch(() => {})
       }
       setText('')
+      setGameTag('')
+      setTagInput('')
+      setTagEditor(false)
+      setTagError('')
       setReplyTo(null)
     } catch (e) {
       if (draftOwnerRef.current === draftOwnerKey && hostRef.current === host && hostEpoch.current === epoch) {
@@ -249,8 +280,10 @@ function CommentsPanel({ target, variant = 'default' }: { target: CommentTarget;
   }
 
   const onDeleted = (id: string) => {
+    const removed = items.find((item) => item.id === id)
     setItems((prev) => prev.filter((x) => x.id !== id))
     setTotal((n) => Math.max(0, n - 1))
+    if (kind === 'game' && removed?.tag) void refreshRating(slug).catch(() => {})
   }
 
   const onEdited = (next: GameComment) => {
@@ -285,18 +318,19 @@ function CommentsPanel({ target, variant = 'default' }: { target: CommentTarget;
         <>
           {/* ---- 发表 ---- */}
           <div className={card ? 'mt-3' : 'mt-4'}>
-              {draftReplyTo && (
-                <div className="mb-2 flex items-center justify-between gap-2 rounded-lg bg-surface-2 px-2.5 py-1.5 text-xs">
-                  <span className="truncate text-muted">{fmt(c.replyingTo, { name: draftReplyTo.author.nickname || c.guestAuthor })}</span>
-                  <button
-                    type="button"
-                    onClick={() => setReplyTo(null)}
-                    className="inline-flex min-h-10 shrink-0 items-center px-2 text-dim transition hover:text-fg"
-                  >
-                    {c.cancel}
-                  </button>
-                </div>
-              )}
+            {draftReplyTo && (
+              <div className="mb-2 flex items-center justify-between gap-2 rounded-lg bg-surface-2 px-2.5 py-1.5 text-xs">
+                <span className="truncate text-muted">{fmt(c.replyingTo, { name: draftReplyTo.author.nickname || c.guestAuthor })}</span>
+                <button
+                  type="button"
+                  onClick={() => setReplyTo(null)}
+                  className="inline-flex min-h-10 shrink-0 items-center px-2 text-dim transition hover:text-fg"
+                >
+                  {c.cancel}
+                </button>
+              </div>
+            )}
+            <div className="relative">
               <textarea
                 ref={boxRef}
                 value={draftText}
@@ -316,45 +350,97 @@ function CommentsPanel({ target, variant = 'default' }: { target: CommentTarget;
                 className={
                   card
                     ? // 设计稿：105px 高的白底输入框、7px 圆角、#dfe4ea 描边、#bcc1cb 占位字
-                      'block h-[105px] min-h-[105px] w-full resize-y rounded-[7px] border border-[#dfe4ea] bg-white px-[11px] py-2 text-sm font-medium leading-[21px] tracking-[-0.31px] text-fg placeholder:text-[#bcc1cb] focus:border-brand focus:outline-none focus:ring-2 focus:ring-brand/30'
+                      'block h-[105px] min-h-[105px] w-full resize-y rounded-[7px] border border-[#dfe4ea] bg-white px-[11px] pb-10 pt-2 text-sm font-medium leading-[21px] tracking-[-0.31px] text-fg placeholder:text-[#bcc1cb] focus:border-brand focus:outline-none focus:ring-2 focus:ring-brand/30'
                     : 'w-full resize-y rounded-xl border border-line bg-surface-2 px-3 py-2 text-sm text-fg placeholder:text-dim focus:border-brand focus:outline-none focus:ring-2 focus:ring-brand/30'
                 }
               />
-              {!authReady && <p className="mt-1.5 text-[11px] text-dim">{c.authChecking}</p>}
-              {authReady && !user && <p className="mt-1.5 text-[11px] text-dim">{c.guestHint}</p>}
-              {/*
-                游戏评论这里**没有**打分控件，是有意的：全站给一款游戏打分只有一个入口 ——
-                侧栏那张评分卡（GameRating）。理由是打分和评论是两件事：分是给游戏的、
-                一人一票、随时可改；评论是一条一条的发言。两个入口摆在一起，
-                「发表」这一下到底改没改我的分就说不清了。
-                作者打过的分会显示在他每条评论的气泡上（见下面 comment.score 那一段）。
-              */}
-              <div className={cx('flex items-center justify-between gap-2', card ? 'mt-[11px]' : 'mt-2')}>
+              {card && kind === 'game' && (
+                <div className="absolute bottom-2.5 left-2.5 flex max-w-[calc(100%-20px)] items-center gap-2">
+                  {gameTag ? (
+                    <span className="inline-flex h-[25px] items-center gap-1 rounded-[7px] border border-[#dfe4ea] bg-[#f2f4f8] px-2 text-xs text-[#40485b]">
+                      #{gameTag}
+                      <button
+                        type="button"
+                        aria-label={c.removeTag}
+                        onClick={() => { setGameTag(''); setTagError('') }}
+                        className="ml-0.5 text-[#858891] hover:text-live"
+                      >
+                        ×
+                      </button>
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => { setTagEditor(true); setTagError('') }}
+                      className="inline-flex h-[25px] items-center rounded-[7px] border border-dashed border-[#dfe4ea] px-2 text-xs text-[#858891] transition hover:border-brand hover:text-brand"
+                    >
+                      +tag
+                    </button>
+                  )}
+                  {tagEditor && !gameTag && (
+                    <form
+                      className="absolute bottom-8 left-0 z-10 flex items-center gap-1 rounded-lg border border-[#dfe4ea] bg-white p-1 shadow-lg"
+                      onSubmit={(event) => {
+                        event.preventDefault()
+                        const next = normalizeGameTag(tagInput)
+                        if (next === undefined) { setTagError(c.tagInvalid); return }
+                        if (next) setGameTag(next)
+                        setTagInput('')
+                        setTagEditor(false)
+                        setTagError('')
+                      }}
+                    >
+                      <input
+                        autoFocus
+                        value={tagInput}
+                        onChange={(event) => { setTagInput(event.target.value); setTagError('') }}
+                        maxLength={48}
+                        aria-label={c.tagInput}
+                        placeholder={c.tagInput}
+                        className="h-8 w-28 rounded-md px-2 text-xs text-fg outline-none placeholder:text-dim"
+                      />
+                      <button type="submit" className="h-8 rounded-md bg-[#f2f4f8] px-2 text-xs font-semibold text-[#40485b] hover:bg-[#e6eaf0]">{c.addTag}</button>
+                    </form>
+                  )}
+                </div>
+              )}
+            </div>
+            {tagError && <p className="mt-1 text-[11px] text-live" role="alert">{tagError}</p>}
+            {!authReady && <p className="mt-1.5 text-[11px] text-dim">{c.authChecking}</p>}
+            {authReady && !user && <p className="mt-1.5 text-[11px] text-dim">{c.guestHint}</p>}
+            <div className={cx('flex items-center justify-between gap-2', card ? 'mt-[11px]' : 'mt-2')}>
+              {card && kind === 'game' ? (
+                <div className="flex min-w-0 items-center gap-2">
+                  <GameRatingActions gameSlug={slug} />
+                  {remaining < 50 && <span className="text-[11px] text-live">{fmt(c.remaining, { n: remaining })}</span>}
+                </div>
+              ) : (
                 <span className={cx('text-[11px]', remaining < 50 ? 'text-live' : 'text-dim')}>
                   {remaining < 200 ? fmt(c.remaining, { n: remaining }) : ''}
                 </span>
-                {card ? (
-                  /* 设计稿的「发表评论」：32px 高、2px #dfe4ea 描边、底部 4px 同色实心阴影 */
-                  <button
-                    type="button"
-                    onClick={() => void submit()}
-                    disabled={!draftText.trim() || sending || !authReady}
-                    className="inline-flex h-8 shrink-0 items-center gap-2 rounded-2xl border-2 border-[#dfe4ea] bg-white px-3 text-xs font-bold text-[#263329] shadow-[0_4px_0_0_#dfe4ea] transition-[transform,box-shadow,background-color] duration-100 hover:bg-surface-2 active:translate-y-[3px] active:shadow-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50"
-                  >
-                    <span aria-hidden>💬</span>
-                    {sending ? c.submitting : c.submitCard}
-                  </button>
-                ) : (
-                  <Button size="md" onClick={() => void submit()} disabled={!draftText.trim() || sending || !authReady}>
-                    {sending ? c.submitting : c.submit}
-                  </Button>
-                )}
-              </div>
-              {authReady && !user && (
-                <div className="mt-2 flex justify-end">
-                  <Button variant="secondary" size="sm" onClick={openAuthModal}>{c.loginCta}</Button>
-                </div>
               )}
+              {card ? (
+                /* 设计稿的「发表评论」：32px 高、2px #dfe4ea 描边、底部 4px 同色实心阴影 */
+                <button
+                  type="button"
+                  onClick={() => void submit()}
+                  disabled={!draftText.trim() || sending || !authReady}
+                  className="inline-flex h-8 shrink-0 items-center gap-2 rounded-2xl border-2 border-[#dfe4ea] bg-white px-3 text-xs font-bold text-[#263329] shadow-[0_4px_0_0_#dfe4ea] transition-[transform,box-shadow,background-color] duration-100 hover:bg-surface-2 active:translate-y-[3px] active:shadow-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50"
+                >
+                  <span aria-hidden>💬</span>
+                  {sending ? c.submitting : c.submitCard}
+                </button>
+              ) : (
+                <Button size="md" onClick={() => void submit()} disabled={!draftText.trim() || sending || !authReady}>
+                  {sending ? c.submitting : c.submit}
+                </Button>
+              )}
+            </div>
+            {authReady && !user && (
+              <div className="mt-2 flex justify-end">
+                <Button variant="secondary" size="sm" onClick={openAuthModal}>{c.loginCta}</Button>
+              </div>
+            )}
           </div>
 
           {ownsDraft && formError && (
@@ -414,7 +500,7 @@ function CommentsPanel({ target, variant = 'default' }: { target: CommentTarget;
                     key={item.id}
                     comment={item}
                     mine={Boolean(user && user.id === item.author.id)}
-                    showScore={showScore}
+                    showVote={showVote}
                     onReply={startReply}
                     onDeleted={onDeleted}
                     onEdited={onEdited}
@@ -449,14 +535,14 @@ function CommentsPanel({ target, variant = 'default' }: { target: CommentTarget;
 function CommentItem({
   comment,
   mine,
-  showScore,
+  showVote,
   onReply,
   onDeleted,
   onEdited,
 }: {
   comment: GameComment
   mine: boolean
-  showScore: boolean
+  showVote: boolean
   onReply: (c: GameComment) => void
   onDeleted: (id: string) => void
   onEdited: (c: GameComment) => void
@@ -541,10 +627,15 @@ function CommentItem({
               {timeAgo(comment.createdAt)}
             </time>
             {comment.editedAt && <span className="text-dim">({c.edited})</span>}
-            {/* 作者给这款游戏打的分。是 join 出来的当前值，他改分这里会跟着变。
-                文章评论没有评分，score 为空，这块自然不画（见 CommentsPanel 的 showScore）。 */}
-            {showScore && FEATURES.ratings && comment.score != null && (
-              <Stars value={comment.score} size="sm" />
+            {/* 作者当前的好/差选择随投票变化；文章评论没有 vote，自然不显示。 */}
+            {showVote && FEATURES.ratings && comment.score != null && (
+              <span
+                className={comment.vote === 'good' || comment.score >= 4 ? 'text-[#25864a]' : 'text-[#d64b37]'}
+                title={comment.vote === 'good' || comment.score >= 4 ? t.ratings.good : t.ratings.bad}
+                aria-label={comment.vote === 'good' || comment.score >= 4 ? t.ratings.good : t.ratings.bad}
+              >
+                {comment.vote === 'good' || comment.score >= 4 ? '👍' : '👎'}
+              </span>
             )}
           </div>
 
@@ -602,6 +693,11 @@ function CommentItem({
           ) : (
             // whitespace-pre-wrap 保留用户打的换行；内容是纯文本渲染，不解析 Markdown / HTML
             <p className="mt-1 whitespace-pre-wrap break-words text-sm leading-relaxed">{comment.content}</p>
+          )}
+          {!editing && comment.tag && (
+            <span className="mt-1 inline-flex rounded-lg border border-[#dfe4ea] bg-[#f2f4f8] px-2 py-0.5 text-xs text-[#40485b]">
+              #{comment.tag}
+            </span>
           )}
 
           {!editing && (

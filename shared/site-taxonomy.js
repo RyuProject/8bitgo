@@ -67,6 +67,7 @@ export function isPlatformEnabledId(id) {
  * 它的详情页在前台是 404，绝不能被写进 sitemap。
  */
 export const GENRE_IDS = Object.freeze([
-  'action', 'fighting', 'shooter', 'platformer', 'adventure', 'rpg',
-  'strategy', 'racing', 'sports', 'music', 'puzzle', 'card',
+  'action', 'adventure', 'beat-em-up', 'board', 'card', 'casino', 'casual', 'fighting', 'kids',
+  'music', 'platformer', 'puzzle', 'racing', 'rpg', 'shooter', 'simulation', 'sports', 'strategy',
+  'trivia', 'word',
 ])

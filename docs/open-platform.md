@@ -399,11 +399,13 @@ GET /api/open/v1/games/contra?lang=fr
   "year": 1987, "developer": "Konami", "players": 2, "multiplayer": true,
   "icon": "🎮",
   "cover": "https://assets.8bitgo.com/covers/contra.jpg",
-  "rating": 4.5, "rating_count": 9, "plays": 120,
+  "rating": 3.0, "rating_percent": 50, "rating_count": 10, "plays": 120,
   "added_at": "1987-02-20", "updated_at": "2026-02-01T00:00:00.000Z",
   "adult": false,
   "rom_langs": ["*", "ja"] }
 ```
+
+`rating` 为兼容字段，有投票时保留 1–5 的数值范围，没有投票时为 `0`；新版好评 / 差评投票请读取 `rating_percent`（0–100，无投票时为 `null`）。
 
 为什么不是「把八种语言一次全发出去」：库里的译文是**残缺的，而且残缺得不均匀** ——
 `title_i18n` 只有 `zh-Hant` 一个键（非中文界面刻意用原名），`description_i18n` 按需生成、

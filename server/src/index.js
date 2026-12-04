@@ -264,7 +264,7 @@ app.use('/api/games', gamesRouter)
 app.use('/api/posts', postsRouter)
 // 游戏评论：读公开、发表必须登录、后台可隐藏（见 routes/comments.js）
 app.use('/api/comments', commentsRouter)
-// 游戏评分：1~5 星，登录 1.0 / 匿名 0.5 权重（见 routes/ratings.js）
+// 游戏好评 / 差评投票与用户标签摘要（见 routes/ratings.js）
 app.use('/api/ratings', ratingsRouter)
 app.use('/api/collections', collectionsRouter)
 app.use('/api/me', meRouter)

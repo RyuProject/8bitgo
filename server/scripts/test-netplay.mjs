@@ -170,7 +170,11 @@ section('房主迁移')
   const state = Buffer.from('SAVESTATE-'.repeat(1000))
   let r = await fetch(`${API}/api/netplay/rooms/R2/state`, {
     method: 'POST',
-    headers: { 'x-netplay-token': host.token, 'content-type': 'application/octet-stream' },
+    headers: {
+      'x-netplay-token': host.token,
+      'x-netplay-state-revision': '7',
+      'content-type': 'application/octet-stream',
+    },
     body: state,
   })
   ok('房主能上传存档', r.ok && (await r.json()).bytes === state.length)
@@ -260,6 +264,21 @@ section('房主迁移')
   ok('旧 roomId 仍能查到，并给出 migratedTo', d.roomId === 'R2b' && d.migratedTo === 'R2b')
   r = await fetch(`${API}/api/netplay/rooms/R2/state`, { headers: { 'x-netplay-token': newHost.token } })
   ok('存档跟着转移到新房间', r.ok && Buffer.from(await r.arrayBuffer()).equals(state))
+
+  // 新房主的上传序号从 1 重新开始；房间迁移必须按写入者令牌换代，不能永远拒绝新房主的低序号。
+  const resumedState = Buffer.from('NEW-HOST-STATE')
+  r = await fetch(`${API}/api/netplay/rooms/R2b/state`, {
+    method: 'POST',
+    headers: {
+      'x-netplay-token': newHost.token,
+      'x-netplay-state-revision': '1',
+      'content-type': 'application/octet-stream',
+    },
+    body: resumedState,
+  })
+  ok('迁移后的新房主可从自己的第 1 版继续托管存档', r.ok)
+  r = await fetch(`${API}/api/netplay/rooms/R2b/state`, { headers: { 'x-netplay-token': newHost.token } })
+  ok('新房主的存档可以立即读取', r.ok && Buffer.from(await r.arrayBuffer()).equals(resumedState))
 
   const g3 = await connect()
   const [joinErr] = await join(g3, extra('u-g3', 'R2', '小刚'))

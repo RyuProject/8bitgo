@@ -680,7 +680,7 @@ const read = (p) => readFileSync(new URL(`../${p}`, import.meta.url), 'utf8')
   const visit = 'visit-0001'
   hub.noteStartupEvent(visit, undefined, 'detail_view')
   console.warn('[emulatorjs] 早于点击的告警')
-  hub.noteStartupEvent(visit, 'attempt-0001', 'start_click')
+  hub.noteStartupEvent(visit, 'attempt-0001', 'start_click', 0)
   hub.diagLog('stage', 'info', 'Descargando Núcleo del Juego')
   hub.diagLog('stage', 'info', 'Descargando Núcleo del Juego')
   hub.diagLog('ejs', 'warn', '[EJS Cache] get 超过 15 秒，本局停用缓存', 'https://8bitgo.com/emulatorjs/cores/fceumm-wasm.data?v=x')
@@ -709,6 +709,14 @@ const read = (p) => readFileSync(new URL(`../${p}`, import.meta.url), 'utf8')
   assert.equal(hub.scrubDiagnosticText('peer 203.0.113.9 mail a.b+c@example.co.uk'), 'peer [IP] mail [邮箱]', '浏览器上报前先去掉 IP 与邮箱')
   assert.equal(hub.scrubDiagnosticText('fn@cn.8bitgo.com/_cn/assets/chunk.js:11:42'), 'fn@cn.8bitgo.com/_cn/assets/chunk.js:11:42', '栈帧邮箱样式不能吞掉资源名')
   assert.ok(JSON.stringify(bundle).length <= 24_000)
+  // 阶段在 15 秒批次 flush 时才送出；诊断包要还原它原本发生的时间，而不是请求到达时间。
+  hub.noteStartupEvent(visit, 'attempt-0001', 'rom_load_start', 2_100)
+  hub.noteStartupEvent(visit, 'attempt-0001', 'core_warm_start', 2_250)
+  const timedBundle = hub.collectStartupDiagnostics('attempt-0001')
+  assert.deepEqual(timedBundle.timeline.slice(-2), [
+    { t: 2_100, e: 'rom_load_start' },
+    { t: 2_250, e: 'core_warm_start' },
+  ], '延迟送达的诊断时间线按原始 elapsedMs 排序')
   assert.equal(hub.collectStartupDiagnostics('unknown-attempt'), null, '没有这一局的记录就不发')
   assert.equal(hub.shortenUrl('data:text/plain,private-payload'), 'data:[内联]')
   assert.equal(hub.shortenUrl('file:///Users/player/private.rom'), 'file:[本地文件]')

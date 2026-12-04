@@ -15,17 +15,25 @@ import {
   DISABLE_WASM_SCRIPT,
   INPUT_PROBE_BINDING,
   INPUT_PROBE_EXPRESSION,
+  LONG_TASK_PROBE_SCRIPT,
   devToolsUrlOf,
   findChrome,
   MAME_CHD_TIMEOUT_MS,
+  NDS_TIMEOUT_MS,
   PRIVATE_START_EXPRESSION,
   PRIVATE_START_TIMEOUT_MS,
+  SMOKE_NETWORK_PROFILES,
   INPUT_CONFIRM_TIMEOUT_MS,
+  longTaskRecordsOf,
   sendSmokeInput,
   startSmokeGamePrivately,
+  smokeNetworkProfile,
   summarizeSmokeNetwork,
   startupDetailOf,
+  startupDiagnosticLines,
+  startupDiagnosticsOf,
   startupEventOf,
+  startupEventRecordsOf,
   startupEventsOf,
   timeoutForGame,
   verdictOf,
@@ -44,6 +52,15 @@ assert.deepEqual(
   ['runtime_ready', 'first_frame', 'game_playable'],
   '冒烟必须能从合并上报中识别运行时可玩状态',
 )
+assert.deepEqual(startupEventRecordsOf(JSON.stringify({ events: [
+  { event: 'rom_load_start', attemptId: 'a', elapsedMs: 2100 },
+  { event: 'core_warm_start', attemptId: 'a', elapsedMs: 2250 },
+  { event: 'core_load_start', attemptId: 'a' },
+] }), 15000), [
+  { event: 'rom_load_start', attemptId: 'a', elapsedMs: 2100 },
+  { event: 'core_warm_start', attemptId: 'a', elapsedMs: 2250 },
+  { event: 'core_load_start', attemptId: 'a', elapsedMs: 15000 },
+], '合并请求显示事件发生时间，不显示首帧后实际发送时间')
 assert.equal(startupEventOf(JSON.stringify({ events: [{ event: 'runtime_ready' }, { event: 'first_frame' }] })), 'runtime_ready')
 assert.deepEqual(startupEventsOf('not json'), [])
 assert.equal(startupEventOf('not json'), '')
@@ -56,8 +73,35 @@ assert.equal(
 )
 assert.equal(startupDetailOf(JSON.stringify({ detail: 'x'.repeat(200) })).length, 160, '详情沿用服务端 160 字符上限')
 assert.equal(startupDetailOf('not json'), '')
+const startupDiagnostics = startupDiagnosticsOf(JSON.stringify({ diagnostics: {
+  reason: '网络失败 https://rom.example/game.nds?token=secret 192.0.2.1',
+  timeline: [{ t: 10, e: 'rom_load_start' }],
+  logs: [{ t: 20, s: 'download', l: 'warn', m: '换线 https://rom.example/game.nds?token=secret' }],
+  resources: [{ n: 'rom.8bitgo.com/roms/pokemon.nds', d: 1500, tx: 1024, st: 206 }],
+} }))
+assert.equal(startupDiagnostics.logs[0].message, '换线 [URL]', '本机诊断日志再次脱敏 URL 与凭据')
+assert.deepEqual(startupDiagnostics.resources[0], {
+  resource: 'rom.8bitgo.com/[资源]', durationMs: 1500, transferredBytes: 1024, status: 206,
+}, '诊断资源保留线路和性能数据，不保留 ROM 文件名')
+assert.deepEqual(startupDiagnosticLines(startupDiagnostics), [
+  '阶段 +10ms rom_load_start',
+  '诊断 20ms download/warn 换线 [URL]',
+], '弱网成功局也输出已脱敏阶段和日志，方便定位首请求前的空档')
+assert.deepEqual(startupDiagnosticLines(null), [])
+assert.deepEqual(longTaskRecordsOf('[{"startTime":123.4,"duration":801.2},{"startTime":0,"duration":99},{"startTime":"x","duration":200}]'), [
+  { startTime: 123, duration: 801 },
+], '长任务采样只保留有限、至少 100ms 的时长，不带调用栈或页面内容')
+assert.deepEqual(longTaskRecordsOf('bad json'), [])
+assert.equal(startupDiagnosticsOf('not json'), null)
 assert.equal(INPUT_CONFIRM_TIMEOUT_MS, 3000)
 assert.equal(INPUT_PROBE_BINDING, '__8bgSmokeKeyProbe')
+assert.equal(smokeNetworkProfile('unknown'), null, '未配置的弱网档位不能静默套用另一种网络')
+assert.deepEqual(smokeNetworkProfile('mobile-3g'), {
+  network: { offline: false, latency: 250, downloadThroughput: 168_750, uploadThroughput: 64_000, connectionType: 'cellular3g' },
+  device: { width: 390, height: 844, deviceScaleFactor: 3, mobile: true },
+  touch: { enabled: true, maxTouchPoints: 5 },
+}, '弱网冒烟复现现场 1.35 Mbps / 250 ms，并启用移动视口与触控')
+assert.equal(Object.isFrozen(SMOKE_NETWORK_PROFILES['mobile-3g'].network), true, '共享的网络档位不可被测试逐页篡改')
 assert.match(INPUT_PROBE_EXPRESSION, /data-testid="emulator-stage"/)
 assert.match(INPUT_PROBE_EXPRESSION, /stage\.contains\(event\.target\)/, '方向键探针不能把页面其它区域的按键误当成游戏输入')
 assert.match(INPUT_PROBE_EXPRESSION, /event\.code !== 'KeyD'/, '冒烟必须观察当前默认键位，而非旧版方向键映射')
@@ -118,6 +162,10 @@ assert.equal(adultGateReason({ adult: true, allowed: true }), '')
 assert.equal(adultGateReason({ adult: false, allowed: false }), '')
 assert.equal(timeoutForGame({ arcadeMameDisks: [{ storedBytes: 40 * 1024 * 1024 }] }, 150_000), MAME_CHD_TIMEOUT_MS)
 assert.equal(timeoutForGame({ arcadeMameDisks: [{ storedBytes: 1 }] }, 150_000), 150_000)
+assert.equal(timeoutForGame({ platform: 'nds' }, 150_000), NDS_TIMEOUT_MS, 'NDS 整份下载与首帧观察窗需要更长预算')
+assert.equal(timeoutForGame({ platform: 'nds' }, 500_000), 500_000, '调用方已有更长预算时不能缩短')
+assert.equal(timeoutForGame({ platform: 'nds' }, 150_000, 90_000), 90_000, '手动短预算可用于快速诊断')
+assert.equal(timeoutForGame({ platform: 'gba' }, 150_000), 150_000, '小 ROM 平台继续使用普通预算')
 assert.deepEqual(
   summarizeSmokeNetwork([
     { url: 'https://rom.8bitgo.com/game.nds?token=secret', startedAt: 1000, durationMs: 8000, bytes: 2048 },
@@ -131,6 +179,14 @@ assert.deepEqual(
     { path: 'assets.8bitgo.com/core.data', status: 0, bytes: 8 * 1048576, durationMs: 200, error: '' },
   ],
   '失败冒烟要列出慢请求和失败请求，但不暴露查询参数',
+)
+assert.deepEqual(
+  summarizeSmokeNetwork([
+    { url: 'https://cn.8bitgo.com/_cn/assets/player.js', startedAt: 1000, durationMs: 1500, bytes: 120_000 },
+    { url: 'https://cn.8bitgo.com/_cn/assets/tiny.css', startedAt: 1000, durationMs: 300, bytes: 500 },
+  ], 10_000, 1000).map(({ path, durationMs }) => ({ path, durationMs })),
+  [{ path: 'cn.8bitgo.com/_cn/assets/player.js', durationMs: 1500 }],
+  '弱网冒烟应显示 1 秒以上的启动分块，帮助定位开局前无进度的空档',
 )
 assert.equal(await waitWithin(Promise.resolve('ok'), 1, '不应超时'), 'ok')
 await assert.rejects(waitWithin(new Promise(() => {}), 1, '测试超时'), /测试超时/)
@@ -147,6 +203,15 @@ assert.match(padKeys, /KeyD:\s*'0:right'/, '冒烟用的 D 键必须继续映射
 assert.match(src, /process\.env\.SMOKE_GAMES \|\| DEFAULT_SMOKE_GAMES/, '仍允许巡检或人工覆盖冒烟游戏')
 assert.match(src, /process\.env\.SMOKE_DISABLE_WASM === '1'/, '无 WebAssembly 能力测试必须显式开启')
 assert.match(src, /Page\.addScriptToEvaluateOnNewDocument/, '关闭 WebAssembly 的探针必须早于页面脚本运行')
+assert.match(src, /Network\.emulateNetworkConditions/, '弱网回归必须通过 Chrome 网络栈限速，而不是只延迟冒烟等待')
+assert.match(src, /Page\.setLifecycleEventsEnabled/, '弱网冒烟捕获 iframe / 页面导航阶段')
+assert.match(src, /frameMilestones\.slice\(-20\)/, '弱网诊断限制只保留最近的导航节点')
+assert.match(src, /settle\(\{ verdict, event: row\.event \}\)/, '批量事件处理使用当前行的事件名，不引用旧循环变量')
+assert.match(LONG_TASK_PROBE_SCRIPT, /PerformanceObserver/, '移动弱网冒烟记录页面主线程长任务')
+assert.doesNotMatch(LONG_TASK_PROBE_SCRIPT, /attribution|stack|scriptUrl/, '长任务采样不收集调用栈、脚本路径或页面内容')
+assert.match(src, /Emulation\.setDeviceMetricsOverride/, '移动端弱网回归必须使用真实移动视口布局')
+assert.match(src, /Emulation\.setTouchEmulationEnabled/, '移动端弱网回归必须开启触控能力')
+assert.match(src, /SMOKE_NETWORK_PROFILE/, '生产日常冒烟保持原网络，弱网只由显式环境变量或参数启用')
 const noWasmWindow = { WebAssembly: {} }
 new Function('globalThis', DISABLE_WASM_SCRIPT)(noWasmWindow)
 assert.equal(noWasmWindow.WebAssembly, undefined, '无 WebAssembly 冒烟必须确实让能力探针走纯 JS 退路')
@@ -163,12 +228,17 @@ assert.ok(
 )
 assert.match(PRIVATE_START_EXPRESSION, /aria-pressed/)
 assert.match(PRIVATE_START_EXPRESSION, /unsafe-toggle/)
+assert.ok(
+  PRIVATE_START_EXPRESSION.indexOf("dispatchEvent(new Pointer('pointerover'") < PRIVATE_START_EXPRESSION.indexOf('startButton.click()'),
+  '脚本化开局必须先触发实际 UI 使用的指针预热路径',
+)
 const runPrivateStart = new Function('window', 'document', `return ${PRIVATE_START_EXPRESSION}`)
 {
   const actions = []
   const start = {
     innerText: '▶\n开始游戏', disabled: false, title: '',
     hasAttribute: () => false, getAttribute: () => null,
+    dispatchEvent: (event) => actions.push(`pointer:${event.type}:${event.pointerType}`),
     click: () => actions.push('start'),
   }
   const live = {
@@ -178,12 +248,14 @@ const runPrivateStart = new Function('window', 'document', `return ${PRIVATE_STA
     getAttribute(name) { return name === 'aria-pressed' ? this.pressed : null },
     click() { actions.push('private'); this.pressed = 'false' },
   }
-  const window = {}
-  const document = { querySelectorAll: () => [start, live] }
+  const window = { navigator: { maxTouchPoints: 5 }, PointerEvent: class { constructor(type, init) { this.type = type; Object.assign(this, init) } } }
+  const document = { defaultView: window, querySelectorAll: () => [start, live] }
   assert.deepEqual(runPrivateStart(window, document), { state: 'waiting-private' })
   assert.deepEqual(actions, ['private'], '启用直播时首轮只能切到不公开，不能开局')
   assert.deepEqual(runPrivateStart(window, document), { state: 'started-private' })
-assert.deepEqual(actions, ['private', 'start'], '确认不公开后才能开始')
+  assert.deepEqual(actions, ['private', 'pointer:pointerover:touch', 'start'], '确认不公开后，触屏指针预热先于开局')
+  runPrivateStart(window, document)
+  assert.equal(actions.filter((action) => action.startsWith('pointer:')).length, 1, '预热指针事件只触发一次')
 }
 {
   let evaluations = 0

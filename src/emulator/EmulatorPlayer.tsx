@@ -3273,7 +3273,7 @@ export function EmulatorPlayer({
         startP2p(room.migratedTo)
         return
       }
-      if (room.awaitingHost && room.nextHostUserId && room.nextHostUserId === myIdRef.current && !claimTokenRef.current) {
+      if (room.awaitingHost && !room.claimed && room.nextHostUserId && room.nextHostUserId === myIdRef.current && !claimTokenRef.current) {
         stopped = true
         setNotice(t.player.takingOver)
         // 先认领再重挂引擎：重挂会断掉旧连接，不先认领的话服务器看到唯一的访客断了
@@ -3302,10 +3302,12 @@ export function EmulatorPlayer({
           : null
         if (claimRequest === request) claimRequest = null
         if (cancelled) return
-        if (room.hasState && !state) {
+        if (room.hasState && (!state || state.byteLength === 0)) {
           // 不能把「取存档失败」降级成空进度开新房；那会在几秒后上传初始状态，
-          // 覆盖服务端唯一留存的旧进度。认领会按服务端窗口过期，再轮给下一位。
+          // 覆盖服务端唯一留存的旧进度。清掉本地令牌后等服务端认领窗口结束，
+          // 不能趁窗口仍有效立刻重试下载大存档；窗口结束后才按新一轮候选重新接手。
           setNotice(t.player.takeoverStateFailed)
+          claimTokenRef.current = ''
           stopped = false
           return
         }
@@ -3446,6 +3448,9 @@ export function EmulatorPlayer({
           setHosting(false)
           setMatchBusy(false)
           roomTokenRef.current = ''
+          claimTokenRef.current = ''
+          migrateFromRef.current = ''
+          migrateToRef.current = ''
           setRoomChatToken('')
           setError(null)
           setNotice(message)

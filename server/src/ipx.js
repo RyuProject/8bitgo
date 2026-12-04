@@ -117,6 +117,107 @@ const MAX_TOTAL = 200
 // ws.send() 会把尚未写入 TCP 的数据一直留在进程内存；连接数和单帧上限本身挡不住
 // 慢客户端被快速广播灌满。每个接收端最多排 512 KiB，超过就单独断开落后的连接。
 const MAX_PEER_BUFFERED_BYTES = 512 * 1024
+// IPX 是公开的 UDP 式中继；合法帧也可能被恶意客户端无限速广播，出口背压挡不住入口 CPU / 带宽洪泛。
+// 2 MiB/s、2000 帧/s 对 DOS 游戏远高于正常用量；两秒突发额度吸收切网后的短时重传，持续超限才断开发送端。
+const DEFAULT_RATE_LIMIT = Object.freeze({
+  bytesPerSecond: 2 * 1024 * 1024,
+  packetsPerSecond: 2_000,
+  burstSeconds: 2,
+  violationLimit: 8,
+  violationWindowMs: 5_000,
+  bucketIdleMs: 60_000,
+  maxBuckets: 4_096,
+})
+// 单 IP 限速挡不住分布式来源；房间总量和进程总量按广播后的字节 / 接收数计费，避免一帧扇出成百上千次发送。
+// 直播式 200 名玩家、每人每秒 60 帧的量级约 12k 份输入；出站上限另按真实接收人数乘数约束。
+const DEFAULT_ROOM_RATE_LIMIT = Object.freeze({
+  bytesPerSecond: 16 * 1024 * 1024,
+  packetsPerSecond: 60_000,
+  burstSeconds: 1,
+  violationLimit: 8,
+  violationWindowMs: 5_000,
+  bucketIdleMs: 60_000,
+  maxBuckets: 4_096,
+})
+const DEFAULT_GLOBAL_RATE_LIMIT = Object.freeze({
+  bytesPerSecond: 64 * 1024 * 1024,
+  packetsPerSecond: 100_000,
+  burstSeconds: 1,
+  violationLimit: 8,
+  violationWindowMs: 5_000,
+  bucketIdleMs: 60_000,
+  maxBuckets: 1,
+})
+// 即使房间没有接收者，分布式来源仍会消耗解析 CPU；把所有入口合并成一份宽松的进程预算。
+const DEFAULT_GLOBAL_INGRESS_RATE_LIMIT = Object.freeze({
+  bytesPerSecond: 64 * 1024 * 1024,
+  packetsPerSecond: 100_000,
+  burstSeconds: 1,
+  violationLimit: 8,
+  violationWindowMs: 5_000,
+  bucketIdleMs: 60_000,
+  maxBuckets: 1,
+})
+
+function createIngressLimiter(options = {}) {
+  const positive = (value, fallback) => Number.isFinite(value) && value > 0 ? value : fallback
+  const bytesPerSecond = positive(options.bytesPerSecond, DEFAULT_RATE_LIMIT.bytesPerSecond)
+  const packetsPerSecond = positive(options.packetsPerSecond, DEFAULT_RATE_LIMIT.packetsPerSecond)
+  const burstSeconds = Math.min(10, positive(options.burstSeconds, DEFAULT_RATE_LIMIT.burstSeconds))
+  const violationLimit = Math.max(1, Math.floor(positive(options.violationLimit, DEFAULT_RATE_LIMIT.violationLimit)))
+  const violationWindowMs = positive(options.violationWindowMs, DEFAULT_RATE_LIMIT.violationWindowMs)
+  const bucketIdleMs = positive(options.bucketIdleMs, DEFAULT_RATE_LIMIT.bucketIdleMs)
+  const maxBuckets = Math.max(1, Math.floor(positive(options.maxBuckets, DEFAULT_RATE_LIMIT.maxBuckets)))
+  const buckets = new Map()
+
+  return {
+    consume(key, bytes, { packets = 1, closeOnLimit = true } = {}) {
+      const now = performance.now()
+      let bucket = buckets.get(key)
+      // 短时间断开重连不能重置额度；空闲桶过期，且 LRU 硬上限避免轮换来源地址撑大内存。
+      if (bucket && now - bucket.updatedAt > bucketIdleMs) {
+        buckets.delete(key)
+        bucket = undefined
+      }
+      if (!bucket) {
+        if (buckets.size >= maxBuckets) buckets.delete(buckets.keys().next().value)
+        bucket = {
+          byteTokens: bytesPerSecond * burstSeconds,
+          packetTokens: packetsPerSecond * burstSeconds,
+          updatedAt: now,
+          violationAt: now,
+          violations: 0,
+        }
+        buckets.set(key, bucket)
+      } else {
+        buckets.delete(key)
+        buckets.set(key, bucket)
+      }
+      const elapsed = Math.max(0, now - bucket.updatedAt) / 1000
+      bucket.byteTokens = Math.min(bytesPerSecond * burstSeconds, bucket.byteTokens + elapsed * bytesPerSecond)
+      bucket.packetTokens = Math.min(packetsPerSecond * burstSeconds, bucket.packetTokens + elapsed * packetsPerSecond)
+      bucket.updatedAt = now
+
+      if (now - bucket.violationAt > violationWindowMs) {
+        bucket.violationAt = now
+        bucket.violations = 0
+      }
+      if (bytes <= bucket.byteTokens && bucket.packetTokens >= packets) {
+        bucket.byteTokens -= bytes
+        bucket.packetTokens -= packets
+        return { allowed: true, close: false }
+      }
+      bucket.violations++
+      return { allowed: false, close: closeOnLimit && bucket.violations >= violationLimit }
+    },
+    refund(key, bytes, packets = 1) {
+      const bucket = buckets.get(key)
+      if (!bucket) return
+      bucket.byteTokens = Math.min(bytesPerSecond * burstSeconds, bucket.byteTokens + bytes)
+      bucket.packetTokens = Math.min(packetsPerSecond * burstSeconds, bucket.packetTokens + packets)
+    },
+  }
+}
 
 /** 每个 IP 当前挂着几条。close 时减回去 */
 const perIp = new Map()
@@ -180,7 +281,7 @@ function totalConnections() {
   return n
 }
 
-export function attachIpxToServer(httpServer, { publicHost = 'ipx', allowedOrigins = ['*'], heartbeatMs = HEARTBEAT_INTERVAL_MS } = {}) {
+export function attachIpxToServer(httpServer, { publicHost = 'ipx', allowedOrigins = ['*'], heartbeatMs = HEARTBEAT_INTERVAL_MS, rateLimit } = {}) {
   const wss = new WebSocketServer({ noServer: true, handleProtocols, maxPayload: MAX_PAYLOAD })
   wss.on('error', (e) => console.warn('[ipx] server error:', e.message))
 
@@ -196,13 +297,13 @@ export function attachIpxToServer(httpServer, { publicHost = 'ipx', allowedOrigi
     }
   })
 
-  wire(wss, `${publicHost}:${IPX_PORT}`, heartbeatMs)
+  wire(wss, `${publicHost}:${IPX_PORT}`, heartbeatMs, rateLimit)
   console.log(`[ipx] DOS 联机中继已启用（与主站同端口）：/ipx/<房间名>`)
   return wss
 }
 
 /** 独立端口模式：不打补丁、用原版 js-dos 时走这条 */
-export function attachIpx({ port = IPX_PORT, host = '127.0.0.1', allowedOrigins = ['*'], heartbeatMs = HEARTBEAT_INTERVAL_MS } = {}) {
+export function attachIpx({ port = IPX_PORT, host = '127.0.0.1', allowedOrigins = ['*'], heartbeatMs = HEARTBEAT_INTERVAL_MS, rateLimit } = {}) {
   const wss = new WebSocketServer({
     port,
     handleProtocols,
@@ -210,12 +311,27 @@ export function attachIpx({ port = IPX_PORT, host = '127.0.0.1', allowedOrigins 
     verifyClient: ({ req }, done) => done(originAllowed(req, allowedOrigins), 403, 'origin denied'),
   })
   wss.on('error', (e) => console.warn('[ipx] server error:', e.message))
-  wire(wss, `${host}:${port}`, heartbeatMs)
+  wire(wss, `${host}:${port}`, heartbeatMs, rateLimit)
   console.log(`[ipx] DOS 联机中继已启用：ws://…:${port}${IPX_PATH}<房间名>`)
   return wss
 }
 
-function wire(wss, serverAddress, heartbeatMs) {
+function wire(wss, serverAddress, heartbeatMs, rateLimitOptions) {
+  // 保留每 IP 入站上限，同时限制单房间与整个进程的扇出后出站量；只做单 IP 限速会被多来源轻易叠加绕过。
+  const ingressLimiter = createIngressLimiter(rateLimitOptions)
+  const roomEgressLimiter = createIngressLimiter(rateLimitOptions?.room || DEFAULT_ROOM_RATE_LIMIT)
+  const globalEgressLimiter = createIngressLimiter(rateLimitOptions?.global || DEFAULT_GLOBAL_RATE_LIMIT)
+  const globalIngressLimiter = createIngressLimiter(rateLimitOptions?.globalIngress || DEFAULT_GLOBAL_INGRESS_RATE_LIMIT)
+  const allowRelayFanout = (room, bytesPerRecipient, recipientCount) => {
+    if (recipientCount <= 0) return true
+    const forwardedBytes = bytesPerRecipient * recipientCount
+    const budget = { packets: recipientCount, closeOnLimit: false }
+    if (!roomEgressLimiter.consume(room, forwardedBytes, budget).allowed) return false
+    if (globalEgressLimiter.consume('__global__', forwardedBytes, budget).allowed) return true
+    // 全站超限时不应把未发送的数据也扣在该房间头上，否则影响另一个原因正常的房间。
+    roomEgressLimiter.refund(room, forwardedBytes, recipientCount)
+    return false
+  }
   const heartbeat = setInterval(() => {
     for (const clients of rooms.values()) {
       for (const peer of clients.values()) {
@@ -249,6 +365,8 @@ function wire(wss, serverAddress, heartbeatMs) {
     if (room.length > MAX_ROOM_NAME) return ws.close()
 
     const ip = ipOf(req)
+    // IP 解析缺失时退回内核给出的直连地址；它可能是反代，但仍比让连接绕过限速安全。
+    const rateKey = ip || req.socket?.remoteAddress || '__unknown__'
     if (totalConnections() >= MAX_TOTAL) return ws.close()
     if (ip && (perIp.get(ip) || 0) >= MAX_PER_IP) return ws.close()
 
@@ -265,6 +383,16 @@ function wire(wss, serverAddress, heartbeatMs) {
     ws.on('error', (e) => console.warn('[ipx] socket error:', e.message))
 
     ws.on('message', (data) => {
+      const size = Number.isSafeInteger(data?.length) ? data.length : 0
+      const budget = ingressLimiter.consume(rateKey, size)
+      if (!budget.allowed) {
+        // 丢掉短突发超额包以吸收重传；连续越界时只关发送端，不牵连同房玩家。
+        if (budget.close) ws.close(1008, 'IPX ingress rate limit exceeded')
+        return
+      }
+      // 单 IP 桶挡不住分布式来源；空房 / 单人房没有出站扇出，不能只靠出站预算保护解析 CPU。
+      // 全站过额只丢当前帧，不断开发送端，避免一人的洪水把同房或其它房间的健康连接一起踢掉。
+      if (!globalIngressLimiter.consume('__global__', size, { closeOnLimit: false }).allowed) return
       const buf = Buffer.isBuffer(data) ? data : Buffer.from(data)
       const header = parseHeader(buf)
       if (!header) return
@@ -274,16 +402,37 @@ function wire(wss, serverAddress, heartbeatMs) {
 
       // 注册：客户端问「我的地址是多少」
       if (header.dest.socket === 0x2 && header.dest.host === 0) {
+        // 注册响应同样计入真实发送字节和帧数，但超限只丢弃，不随机断开玩家。
+        if (!allowRelayFanout(room, HEADER_SIZE, 1)) return
         sendIpxFrame(ws, registrationReply(address, serverAddress))
         return
       }
 
       if (header.dest.host === 0xffffffff) {
+        const recipients = []
+        for (const peer of clients.values()) {
+          if (peer === ws || peer.readyState !== peer.OPEN) continue
+          if (peer.bufferedAmount + size > MAX_PEER_BUFFERED_BYTES) {
+            // 慢接收端本来就会被背压规则断开；先释放它，再按仍可发送的接收端计预算。
+            sendIpxFrame(peer, buf)
+            continue
+          }
+          recipients.push(peer)
+        }
+        // 广播成本按真实接收端计；只丢掉超预算的这帧，接收端队列或同房其它玩家不被牵连。
+        if (!allowRelayFanout(room, size, recipients.length)) return
         const packet = authenticatedPacket(buf, address)
-        for (const [, peer] of clients) if (peer !== ws) sendIpxFrame(peer, packet)
+        for (const peer of recipients) sendIpxFrame(peer, packet)
       } else {
         const peer = clients.get(partsToAddress(header.dest.host, header.dest.port))
-        if (peer) sendIpxFrame(peer, authenticatedPacket(buf, address))
+        if (peer?.readyState === peer.OPEN) {
+          if (peer.bufferedAmount + size > MAX_PEER_BUFFERED_BYTES) {
+            sendIpxFrame(peer, buf)
+            return
+          }
+          if (!allowRelayFanout(room, size, 1)) return
+          sendIpxFrame(peer, authenticatedPacket(buf, address))
+        }
       }
     })
 

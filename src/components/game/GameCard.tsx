@@ -6,7 +6,7 @@ import { genreMap } from '@/data/genres'
 import { cx, formatCount } from '@/lib/format'
 import { GameCover } from './GameCover'
 import { Badge, CoinBadge } from '@/components/ui/Badge'
-import { RatingText } from './StarRating'
+import { RatingText } from './RatingText'
 import { useLang } from '@/services/lang'
 import { useT } from '@/services/i18n'
 import { genreLabel, gameTitle } from '@/services/i18nData'
@@ -133,8 +133,8 @@ export const GameCard = memo(function GameCard({ game, className, coverRatio = '
           <span className="truncate">
             {platform.shortName} · {genreLabel(t, game.genres[0], genre?.name)}
           </span>
-          {/* 评分和游玩次数都是真实统计的，没有就什么都不显示 ——
-              挂一个「⭐ 0.0」或「🔥 0」既难看又会被读成「评价很差 / 没人玩」 */}
+          {/* 好评和游玩次数都是真实统计的，没有就什么都不显示 ——
+              挂一个「👍 0%」或「🔥 0」会被读成「没人给评价 / 没人玩」 */}
           <span className="flex shrink-0 items-center gap-1.5">
             <RatingText rating={game.rating} count={game.ratingCount} />
             {game.plays > 0 && <span>🔥 {formatCount(game.plays)}</span>}

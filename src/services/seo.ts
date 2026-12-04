@@ -24,7 +24,6 @@ import { getLang } from './lang'
 import { DEFAULT_LANG, HREFLANG, LANGUAGES, FALLBACK_LANG, localizedPath, stripLang, type Lang } from '@/config/languages'
 import { romUrlForKey } from './roms'
 import { developerSchemaType, splitDevelopers } from '@/lib/developers'
-import { FEATURES } from '@/config/features'
 
 const SITE_NAME = import.meta.env.VITE_SITE_NAME ?? '8BitGo'
 const SITE_URL = (import.meta.env.VITE_SITE_URL ?? '').replace(/\/+$/, '')
@@ -632,10 +631,6 @@ export interface GameSchemaInput {
   genres?: string[]
   year?: number
   developer?: string
-  /** 加权平均分（1~5）。0 = 还没人评过 */
-  rating?: number
-  /** 评分人数 */
-  ratingCount?: number
   /** 当前 URL 回退到其它语言正文时，结构化数据里的 URL 也必须跟 canonical 走。 */
   language?: Lang
   /** 实际已绑定的 ROM 语言槽；和页面正文语言分开表达，避免错误的语言归因。 */
@@ -644,21 +639,12 @@ export interface GameSchemaInput {
   multiplayer?: boolean
 }
 
-/**
- * 少于这么多人评分就不往 schema.org 里写 aggregateRating。
- *
- * 不是因为一两票的分数不真实 —— 它是真的。是因为「⭐ 5.0（1 条评价）」出现在
- * 搜索结果里，读者只会读成刷出来的，而 Google 对判定为操纵评分的站点的处理是
- * 取消**整站**的富媒体摘要资格。等样本够了再露面，代价小得多。
- */
-const MIN_RATINGS_FOR_SCHEMA = 5
-
 /** 各语言详情页描述的是同一款游戏，实体 ID 固定到默认语言路径，不跟当前 UI locale 变化。 */
 function gameEntityId(slug: string): string {
   return absoluteUrl(`/games/${encodeURIComponent(slug)}#game`)
 }
 
-/** 游戏详情页：VideoGame + 评分 */
+/** 游戏详情页：VideoGame。站内好评/差评票不映射成星级结构化评分。 */
 export function videoGameSchema(g: GameSchemaInput) {
   const schema: Record<string, unknown> = {
     '@context': 'https://schema.org',
@@ -683,32 +669,6 @@ export function videoGameSchema(g: GameSchemaInput) {
   if (g.year) schema.datePublished = String(g.year)
   const developers = splitDevelopers(g.developer)
   if (developers.length) schema.author = developers.map((name) => ({ '@type': developerSchemaType(name), name }))
-  /**
-   * 真实的聚合评分才输出。三道门都得过：功能开着、有人评过、样本够。
-   *
-   * ⚠️ 绝不能因为「有这个字段」就输出 —— 没人评分时 rating 是 0，
-   * 而 0 在 1~5 分制里根本不是合法评分。把它当成真实评分发出去就是虚假结构化数据，
-   * 代价是整站的富媒体摘要资格。
-   */
-  if (FEATURES.ratings && g.rating && g.rating > 0 && (g.ratingCount ?? 0) >= MIN_RATINGS_FOR_SCHEMA) {
-    schema.aggregateRating = {
-      '@type': 'AggregateRating',
-      ratingValue: g.rating.toFixed(1),
-      ratingCount: g.ratingCount,
-      bestRating: 5,
-      worstRating: 1,
-    }
-    /*
-      Google 不会为只有 VideoGame 类型的条目显示 Software App 富结果。这里是真正可在浏览器运行、
-      免费游玩的 WebApplication；达到评分门槛后才补齐必需的评分与 Offer，并同时标明 WebApplication。
-      评分人数不足时保留纯 VideoGame，避免发出不完整的软件应用数据。
-    */
-    schema['@type'] = ['VideoGame', 'WebApplication']
-    schema.applicationCategory = 'GameApplication'
-    // 浏览器里直接运行
-    schema.operatingSystem = 'Web Browser'
-    schema.offers = { '@type': 'Offer', price: '0', priceCurrency: 'USD', availability: 'https://schema.org/InStock' }
-  }
   return schema
 }
 

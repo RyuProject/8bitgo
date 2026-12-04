@@ -49,6 +49,7 @@ import { ICE_SERVERS, NETPLAY_URL, fetchIceConfig, gameIdFor, netplayUrlForFrame
 import { guardInputChannel } from '../netplayGuard'
 import { normalizeHostSync } from '../netplaySyncGuard'
 import { createNetplayStateUploadQueue, netplayStateFingerprint } from '../netplayStateUpload'
+import { restoreNetplayState } from '../netplayStateRestore'
 import { fetchRomIntegrityManifest, romBlobIntegrityManifest, romBlobIntegrityTag, romIntegrityKey, romIntegrityManifestForUrl, romIntegrityManifestTag, verifyRomBlob, verifyRomResponse } from '@/services/romIntegrity'
 import { extractZipEntryFromBlob, type ZipFileEntry } from '@/lib/unzip'
 import { prepareArcadeArchive } from '@/lib/arcadeArchive'
@@ -742,7 +743,7 @@ interface EjsGameManager {
   getFrameNum?: () => number
   toggleFastForward?: (on: number) => void
   setFastForwardRatio?: (ratio: number) => void
-  loadState: (state: Uint8Array) => void
+  loadState: (state: Uint8Array) => boolean
   /**
    * 让 RetroArch 往 /screenshot.png 写一张**核心原生像素**的截图。当前引擎返回 Promise（轮询那个文件，
    * 文件一直不出现就一直等）；更老的版本直接返回字节。见 handle.screenshot 为什么只拿它兜底。
@@ -3788,13 +3789,15 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
       syncGuarded.add(np)
     }
 
-    // 接手别人的房间：先把存档载进去，不然游戏会从开机画面重来
-    if (cfg.initialState && emu?.gameManager) {
-      try {
-        emu.gameManager.loadState(cfg.initialState)
-      } catch (e) {
-        // 载不进去也继续，大不了从头玩
-        console.warn('[netplay] 加载存档失败', e)
+    // 接手别人的房间：核心必须明确确认恢复成功；否则继续开房会把旧进度写回服务器。
+    if (cfg.initialState) {
+      const stateManager = emu?.gameManager
+      const restoreError = restoreNetplayState(stateManager, cfg.initialState)
+      if (restoreError) {
+        logEngine(`[netplay] ${restoreError}，已取消开房并保护服务器原进度`)
+        console.warn('[netplay] 接管存档未成功恢复；停止开房以保护原进度', restoreError)
+        failNetplay(rt.netplayStateRestoreFailed)
+        return
       }
     }
 

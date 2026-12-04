@@ -28,6 +28,8 @@ import {
   liveStreamGrant,
   liveStreamNudge,
   openLiveStream,
+  recordLiveStreamHeartbeat,
+  STREAM_RETRY_RESET_HEARTBEATS,
 } from '../src/services/liveStream.ts'
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url))
@@ -94,6 +96,19 @@ await check('拒绝原因归类：哪些退回 socket、哪些直接报错', () 
   assert.equal(new LiveStreamRefused('full', '').fallback, false)
   assert.equal(new LiveStreamRefused('adult', '').fallback, false)
   for (const c of ['p2p-room', 'unsupported', 'busy', 'network', 'timeout']) assert.equal(new LiveStreamRefused(c, '').fallback, true, c)
+})
+
+await check('短暂 welcome 不清重连退避；连续三次心跳才恢复，且状态计数有界', () => {
+  let state = { retryCount: 5, stableHeartbeats: 0 }
+  state = recordLiveStreamHeartbeat(state)
+  assert.deepEqual(state, { retryCount: 5, stableHeartbeats: 1 })
+  state = recordLiveStreamHeartbeat(state)
+  assert.deepEqual(state, { retryCount: 5, stableHeartbeats: 2 })
+  state = recordLiveStreamHeartbeat(state)
+  assert.deepEqual(state, { retryCount: 0, stableHeartbeats: STREAM_RETRY_RESET_HEARTBEATS })
+  state = recordLiveStreamHeartbeat(state)
+  assert.deepEqual(state, { retryCount: 0, stableHeartbeats: STREAM_RETRY_RESET_HEARTBEATS })
+  assert.deepEqual(recordLiveStreamHeartbeat({ retryCount: -3, stableHeartbeats: Number.NaN }), { retryCount: 0, stableHeartbeats: 1 })
 })
 
 await check('进房请求：POST、key 在请求体、登录令牌只走 Authorization 头（不进 URL）', async () => {
@@ -262,6 +277,58 @@ await check('静默看门狗：太久一个字节都没有就判死（中间设�
     performance.now = originalPerfNow
     globalThis.setInterval = originalSetInterval
     globalThis.clearInterval = originalClearInterval
+  }
+})
+
+await check('后台标签页暂停静默看门狗，回前台后重新给完整心跳窗口', async () => {
+  const ends = []
+  const originalDocument = Object.getOwnPropertyDescriptor(globalThis, 'document')
+  const originalPerfNow = performance.now
+  const originalSetInterval = globalThis.setInterval
+  const originalClearInterval = globalThis.clearInterval
+  const listeners = new Map()
+  const activeIntervals = new Set()
+  let tick
+  let nextInterval = 0
+  let monotonicNow = performance.now()
+  const testDocument = {
+    visibilityState: 'visible',
+    addEventListener: (type, listener) => listeners.set(type, listener),
+    removeEventListener: (type) => listeners.delete(type),
+  }
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: testDocument })
+  globalThis.setInterval = (fn) => { tick = fn; const id = ++nextInterval; activeIntervals.add(id); return id }
+  globalThis.clearInterval = (id) => activeIntervals.delete(id)
+  performance.now = () => monotonicNow
+  const s = streamResponse()
+  try {
+    const p = openLiveStream('r1', 'k', { onEvent() {}, onEnd: (reason) => ends.push(reason) }, {
+      fetchImpl: async () => s.response,
+      silenceMs: 3_000,
+    })
+    s.push(frame('welcome', WELCOME))
+    const conn = await p
+    assert.equal(activeIntervals.size, 1)
+    testDocument.visibilityState = 'hidden'
+    listeners.get('visibilitychange')()
+    assert.equal(activeIntervals.size, 0, '切后台时应停止静默计时器')
+    monotonicNow += 60_000
+    tick()
+    assert.deepEqual(ends, [], '后台停留时间不能触发静默断线')
+    testDocument.visibilityState = 'visible'
+    listeners.get('visibilitychange')()
+    assert.equal(activeIntervals.size, 1, '回前台后应恢复看门狗')
+    monotonicNow += 3_001
+    tick()
+    assert.deepEqual(ends, ['silent'], '前台恢复后若仍没有心跳，仍要判定连接静默')
+    assert.equal(listeners.size, 0, '静默收尾要移除前后台监听')
+    conn.close()
+  } finally {
+    performance.now = originalPerfNow
+    globalThis.setInterval = originalSetInterval
+    globalThis.clearInterval = originalClearInterval
+    if (originalDocument) Object.defineProperty(globalThis, 'document', originalDocument)
+    else delete globalThis.document
   }
 })
 
@@ -610,6 +677,18 @@ await check('liveview：旧代次使新 welcome 失效时，重连最终会再�
     /finally \{\s*streamConnecting = false[\s\S]*?if \(openedWithoutConnection && !switchingToSocket && !streamRetryTimer\) scheduleStreamReconnect\(\)/,
     '正常结束却没有建立新流时，应先释放连接锁再重试',
   )
+})
+
+await check('liveview：只在稳定心跳后清重连退避，welcome 本身不能清零', () => {
+  const welcomeStart = view.indexOf('onWelcome: (welcome, conn) =>')
+  const eventStart = view.indexOf('onEvent: (event, data) =>', welcomeStart)
+  const welcome = view.slice(welcomeStart, eventStart)
+  assert.match(welcome, /streamStableHeartbeats = 0/, '每条新流需要重新累计稳定心跳')
+  assert.doesNotMatch(welcome, /streamRetryCount\s*=\s*0/, '仅拿到 welcome 不代表网络稳定')
+  const pingStart = view.indexOf("case 'ping':")
+  const ping = view.slice(pingStart, view.indexOf('default:', pingStart))
+  assert.match(ping, /recordLiveStreamHeartbeat\(/, '心跳必须推进重试稳定计数')
+  assert.match(ping, /streamRetryCount = state\.retryCount/, '稳定心跳应把更新后的退避状态写回')
 })
 
 console.log(failed ? `\n${failed} 项失败（${passed} 项通过）` : `\n全部通过 ✅（${passed} 项）`)
