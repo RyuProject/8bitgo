@@ -179,7 +179,11 @@ export function sendJsnesMessage(ws, obj) {
   }
 }
 
-export function attachJsnesNetplay(httpServer, origins = ['*'], { heartbeatMs = HEARTBEAT_INTERVAL_MS, messageLimits = {} } = {}) {
+export function attachJsnesNetplay(httpServer, origins = ['*'], {
+  heartbeatMs = HEARTBEAT_INTERVAL_MS,
+  joinTimeoutMs = JOIN_TIMEOUT_MS,
+  messageLimits = {},
+} = {}) {
   // maxPayload：ws 默认 100 MiB，信令最大也就几 KB 的 SDP，给 64 KB 足够
   const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 })
   const perSocketByteRate = positiveLimit(messageLimits.perSocketBytesPerSecond, MESSAGE_BYTES_PER_SEC)
@@ -197,6 +201,9 @@ export function attachJsnesNetplay(httpServer, origins = ['*'], { heartbeatMs = 
   const intervalMs = Number.isSafeInteger(heartbeatMs) && heartbeatMs > 0
     ? Math.min(heartbeatMs, 120_000)
     : HEARTBEAT_INTERVAL_MS
+  const idleTimeoutMs = Number.isSafeInteger(joinTimeoutMs) && joinTimeoutMs > 0
+    ? Math.min(joinTimeoutMs, 120_000)
+    : JOIN_TIMEOUT_MS
   const heartbeat = setInterval(() => {
     for (const peer of wss.clients) {
       if (peer.readyState !== WebSocket.OPEN) continue
@@ -224,6 +231,20 @@ export function attachJsnesNetplay(httpServer, origins = ['*'], { heartbeatMs = 
    */
   const conns = new Map()
   const perIp = new Map()
+  const armJoinTimeout = (ws) => {
+    clearTimeout(ws.__8bgJsnesJoinTimer)
+    if (ws.readyState !== WebSocket.OPEN) return
+    ws.__8bgJsnesJoinTimer = setTimeout(() => {
+      ws.__8bgJsnesJoinTimer = null
+      // 房主离开后访客已经不在任何房间；不能因为原来的加入计时器已清，就无限占住连接名额。
+      if (!ws.roomId && ws.readyState === WebSocket.OPEN) ws.close(1008, 'room handshake timeout')
+    }, idleTimeoutMs)
+    ws.__8bgJsnesJoinTimer.unref?.()
+  }
+  const clearJoinTimeout = (ws) => {
+    clearTimeout(ws.__8bgJsnesJoinTimer)
+    ws.__8bgJsnesJoinTimer = null
+  }
 
   // 只接管 /jsnes-netplay 的 upgrade，其余（socket.io / IPX / SFS）一律放过
   httpServer.on('upgrade', (req, socket, head) => {
@@ -260,15 +281,9 @@ export function attachJsnesNetplay(httpServer, origins = ['*'], { heartbeatMs = 
     conns.set(ws.id, ws)
     const ip = clientIpFrom(req.socket?.remoteAddress, req.headers || {}) || 'unknown'
     perIp.set(ip, (perIp.get(ip) || 0) + 1)
-    let joinTimer = setTimeout(() => {
-      // 开着空连接不发 host / join 以前没有任何回收，会绕过 MAX_ROOMS 一直吃满 fd。
-      if (!ws.roomId) ws.close(1008, 'room handshake timeout')
-    }, JOIN_TIMEOUT_MS)
-    joinTimer.unref?.()
-    const joined = () => {
-      clearTimeout(joinTimer)
-      joinTimer = null
-    }
+    // 开着空连接不发 host / join 以前没有任何回收，会绕过 MAX_ROOMS 一直吃满 fd。
+    armJoinTimeout(ws)
+    const joined = () => clearJoinTimeout(ws)
 
     ws.on('message', (raw) => {
       // 任何异常都不能冒出 ws 的监听器：那里没人 catch，会直接变成 uncaughtException
@@ -364,12 +379,7 @@ export function attachJsnesNetplay(httpServer, origins = ['*'], { heartbeatMs = 
 
       if (msg.type === 'leave') {
         leave(ws)
-        if (!joinTimer) {
-          joinTimer = setTimeout(() => {
-            if (!ws.roomId) ws.close(1008, 'room handshake timeout')
-          }, JOIN_TIMEOUT_MS)
-          joinTimer.unref?.()
-        }
+        armJoinTimeout(ws)
         return
       }
     }
@@ -378,7 +388,7 @@ export function attachJsnesNetplay(httpServer, origins = ['*'], { heartbeatMs = 
     const onGone = () => {
       if (gone) return
       gone = true
-      clearTimeout(joinTimer)
+      clearJoinTimeout(ws)
       try {
         leave(ws)
       } catch (e) {
@@ -413,6 +423,7 @@ export function attachJsnesNetplay(httpServer, origins = ['*'], { heartbeatMs = 
         if (sock.roomId === roomId) {
           sock.roomId = null
           send(sock, { type: 'peer-left' })
+          armJoinTimeout(sock)
         }
       }
       return
