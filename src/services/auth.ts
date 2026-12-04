@@ -9,43 +9,37 @@
  */
 import { useEffect, useSyncExternalStore } from 'react'
 import type { PublicUser, User, UserRole, UserStatus } from '@/types'
-import { createLocalStore, randomId } from './localStore'
-import { api, ApiError, apiBase, apiEnabled, setToken, getToken } from './api'
+import { randomId } from './localStore'
+import { api, apiBase, apiEnabled, setToken, getToken } from './api'
 import { pushGuestRecent } from './recents'
 import { getT } from './i18n'
-import { checkAdultBirthDate, isAdultByBirthDate } from '../../shared/age.js'
+import { checkAdultBirthDate } from '../../shared/age.js'
+import {
+  PASSWORD_RESET_KEY,
+  WELCOME_COINS,
+  getCurrentUser,
+  readSessionId,
+  setCurrentUser,
+  showPendingPasswordResetNotice,
+  toPublic,
+  usersStore,
+  writeSessionId,
+} from './authSession'
 
-export const USERS_KEY = '8bitgo.users'
-export const SESSION_KEY = '8bitgo.session'
-export const SESSION_USER_KEY = '8bitgo.session.user'
-export const WELCOME_COINS = 100
-
-function isUser(x: unknown): x is User {
-  const u = x as User
-  return (
-    typeof u === 'object' &&
-    u !== null &&
-    typeof u.id === 'string' &&
-    typeof u.email === 'string' &&
-    typeof u.nickname === 'string' &&
-    typeof u.passwordHash === 'string' &&
-    Array.isArray(u.favorites)
-  )
-}
-
-export const usersStore = createLocalStore<User>({
-  key: USERS_KEY,
-  initial: [],
-  getId: (u) => u.id,
-  validate: isUser,
-})
-
-export function toPublic(u: User): PublicUser {
-  const { passwordHash: _h, salt: _s, ...rest } = u
-  // hasPassword 而不是哈希本身：界面只需要知道「要不要先问旧密码」
-  // adultVerified 按今天现算，和服务端 userRowToPublic 用的是同一份 shared/age.js
-  return { ...rest, hasPassword: Boolean(u.passwordHash), adultVerified: isAdultByBirthDate(u.birthDate) }
-}
+// 兼容现有页面和登录弹窗；首页外壳只从 authSession 导入登录态，账号操作因此可留在懒加载模块。
+export {
+  PASSWORD_RESET_KEY,
+  SESSION_KEY,
+  SESSION_USER_KEY,
+  USERS_KEY,
+  WELCOME_COINS,
+  getCurrentUser,
+  hydrateAuth,
+  toPublic,
+  useAuthReady,
+  useCurrentUser,
+  usersStore,
+} from './authSession'
 
 /* ---------------- 密码哈希（仅本地模式用） ---------------- */
 
@@ -61,218 +55,6 @@ function makeSalt(): string {
   return [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('')
 }
 
-/* ---------------- 当前用户 ---------------- */
-
-const listeners = new Set<() => void>()
-function notify() {
-  for (const l of listeners) l()
-}
-
-// API 模式下的当前用户缓存
-let apiUser: PublicUser | null = null
-let apiUserLoaded = false
-
-function readCachedApiUser(): PublicUser | null {
-  try {
-    const raw = localStorage.getItem(SESSION_USER_KEY)
-    return raw ? (JSON.parse(raw) as PublicUser) : null
-  } catch {
-    return null
-  }
-}
-
-function setCurrentUser(u: PublicUser | null) {
-  apiUser = u
-  apiUserLoaded = true
-  try {
-    if (u) localStorage.setItem(SESSION_USER_KEY, JSON.stringify(u))
-    else localStorage.removeItem(SESSION_USER_KEY)
-  } catch {
-    /* ignore */
-  }
-  notify()
-}
-
-// 本地模式：从 usersStore + session id 派生，保持引用稳定
-let localCache: { user: User | null; value: PublicUser | null } = { user: null, value: null }
-
-function readSessionId(): string | null {
-  try {
-    return localStorage.getItem(SESSION_KEY)
-  } catch {
-    return null
-  }
-}
-function writeSessionId(id: string | null) {
-  try {
-    if (id) localStorage.setItem(SESSION_KEY, id)
-    else localStorage.removeItem(SESSION_KEY)
-  } catch {
-    /* ignore */
-  }
-  notify()
-}
-
-export function getCurrentUser(): PublicUser | null {
-  if (apiEnabled()) {
-    if (!apiUserLoaded) {
-      apiUser = readCachedApiUser()
-      apiUserLoaded = true
-    }
-    return apiUser
-  }
-  const id = readSessionId()
-  const user = id ? (usersStore.find(id) ?? null) : null
-  if (!user || user.status === 'banned') {
-    localCache = { user: null, value: null }
-    return null
-  }
-  if (localCache.user !== user) localCache = { user, value: toPublic(user) }
-  return localCache.value
-}
-
-function subscribe(listener: () => void) {
-  listeners.add(listener)
-  const unsubUsers = usersStore.subscribe(listener)
-  const onStorage = (e: StorageEvent) => {
-    if (e.key === SESSION_KEY || e.key === USERS_KEY || e.key === SESSION_USER_KEY) {
-      if (apiEnabled()) {
-        apiUser = readCachedApiUser()
-        apiUserLoaded = true
-      }
-      listener()
-    }
-  }
-  window.addEventListener('storage', onStorage)
-  return () => {
-    listeners.delete(listener)
-    unsubUsers()
-    window.removeEventListener('storage', onStorage)
-  }
-}
-
-/**
- * 当前用户。
- *
- * 第三个参数是「服务端快照」：SSR 以及客户端 hydration 的首次渲染都用它。
- * 服务端不知道访客是谁（登录态在 localStorage / JWT 里），所以统一按未登录渲染；
- * hydration 完成后再切到真实登录态。这样服务端与客户端首帧的 HTML 完全一致，
- * 不会触发 React 的 hydration 不匹配警告。
- */
-export function useCurrentUser(): PublicUser | null {
-  return useSyncExternalStore(subscribe, getCurrentUser, () => null)
-}
-
-/**
- * 登录态是否已经确定下来。
- *
- * useCurrentUser 的服务端快照恒为 null（见上面注释），所以 hydration 的首帧
- * 一定拿到「未登录」。凡是「没登录就弹登录框 / 跳转」的页面都不能直接信这一帧，
- * 否则已登录用户打开 /me、/login 会先被弹一次登录框再被弹回去。
- * 这个标记在 hydrateAuth() 跑完（或确定不需要跑）之后才为 true。
- */
-let authReady = !apiEnabled()
-const readyListeners = new Set<() => void>()
-
-function setAuthReady() {
-  if (authReady) return
-  authReady = true
-  for (const l of readyListeners) l()
-}
-
-export function useAuthReady(): boolean {
-  return useSyncExternalStore(
-    (l) => {
-      readyListeners.add(l)
-      return () => readyListeners.delete(l)
-    },
-    () => authReady,
-    () => false,
-  )
-}
-
-/** 开机时用已存的 token 换取用户信息（API 模式）。 */
-export async function hydrateAuth(): Promise<void> {
-  if (!apiEnabled()) {
-    setAuthReady()
-    return
-  }
-  if (!getToken()) {
-    setCurrentUser(null)
-    setAuthReady()
-    return
-  }
-  showPendingPasswordResetNotice()
-  try {
-    const u = await api.get<PublicUser>('/api/auth/me')
-    setCurrentUser(u)
-  } catch (e) {
-    if (isSessionRejected(e)) {
-      setToken(null)
-      setCurrentUser(null)
-    } else {
-      /*
-        ⚠️ 以前任何错误都清令牌：断网、超时、部署时的 502，用户都会被当场登出、还得重新收验证码。
-        令牌本身没问题时留着它，界面继续用上次缓存的用户（8bitgo.session.user）；
-        等网络回来或过一会儿再问一次，真的失效了那次自然会拿到 401 再清。
-      */
-      scheduleAuthRetry()
-    }
-  } finally {
-    setAuthReady()
-  }
-}
-
-/**
- * 服务端明确拒绝了这张令牌：401（过期 / 被作废 / 用户不存在），或我们自己的 403（封禁）。
- * 403 只认带 JSON error 的 —— Cloudflare 的拦截页、反代的 403 是 HTML，不代表令牌坏了。
- */
-function isSessionRejected(e: unknown): boolean {
-  if (!(e instanceof ApiError)) return false
-  if (e.status === 401) return true
-  return e.status === 403 && typeof (e.data as { error?: unknown } | null)?.error === 'string'
-}
-
-/** 开机换用户信息失败后的重试：网络恢复立刻试，另外按 15s / 60s / 5min 退避，最多三次 */
-const AUTH_RETRY_DELAYS = [15_000, 60_000, 300_000]
-let authRetryCount = 0
-let authRetryTimer: ReturnType<typeof setTimeout> | null = null
-let authRetryOnline: (() => void) | null = null
-
-function scheduleAuthRetry() {
-  if (typeof window === 'undefined' || authRetryTimer || authRetryOnline) return
-  if (authRetryCount >= AUTH_RETRY_DELAYS.length) return
-  const delay = AUTH_RETRY_DELAYS[authRetryCount++]
-  const run = () => {
-    if (authRetryTimer) clearTimeout(authRetryTimer)
-    if (authRetryOnline) window.removeEventListener('online', authRetryOnline)
-    authRetryTimer = null
-    authRetryOnline = null
-    void retryHydrateAuth()
-  }
-  authRetryOnline = run
-  window.addEventListener('online', run)
-  authRetryTimer = setTimeout(run, delay)
-}
-
-async function retryHydrateAuth() {
-  // 期间用户可能已经退出或换了号：没令牌就不用再问
-  const token = getToken()
-  if (!token) return
-  try {
-    const u = await api.get<PublicUser>('/api/auth/me')
-    if (getToken() === token) setCurrentUser(u)
-  } catch (e) {
-    if (getToken() !== token) return
-    if (isSessionRejected(e)) {
-      setToken(null)
-      setCurrentUser(null)
-    } else {
-      scheduleAuthRetry()
-    }
-  }
-}
-
 /* ---------------- 「密码已被重置」提示 ---------------- */
 
 /**
@@ -283,8 +65,6 @@ async function retryHydrateAuth() {
  * 用 sessionStorage 中转：第三方登录的回调页拿到令牌后会整页跳回原页面，提示要在跳转之后显示。
  * 提示是一小块原生 DOM（全站没有通用 toast，登录流程又分散在好几个组件里）。
  */
-const PASSWORD_RESET_KEY = '8bitgo.auth.passwordReset'
-
 function notePasswordReset(r: { passwordReset?: unknown }) {
   if (r.passwordReset !== true) return
   try {
@@ -293,36 +73,6 @@ function notePasswordReset(r: { passwordReset?: unknown }) {
     /* 无痕 / 禁用存储：直接显示，不跨页 */
   }
   showPendingPasswordResetNotice(true)
-}
-
-function showPendingPasswordResetNotice(force = false) {
-  if (typeof document === 'undefined') return
-  let pending = force
-  try {
-    pending = pending || sessionStorage.getItem(PASSWORD_RESET_KEY) === '1'
-    sessionStorage.removeItem(PASSWORD_RESET_KEY)
-  } catch {
-    /* ignore */
-  }
-  if (!pending || document.getElementById('auth-password-reset-notice')) return
-  const box = document.createElement('div')
-  box.id = 'auth-password-reset-notice'
-  box.setAttribute('role', 'status')
-  box.style.cssText =
-    'position:fixed;left:50%;bottom:16px;transform:translateX(-50%);z-index:2147483000;' +
-    'max-width:min(480px,calc(100vw - 32px));display:flex;gap:12px;align-items:flex-start;' +
-    'padding:12px 14px;border-radius:12px;border:1px solid #ffc800;background:#1d1d24;color:#fff;' +
-    'font-size:14px;line-height:1.5;box-shadow:0 8px 24px rgba(0,0,0,.35)'
-  const text = document.createElement('span')
-  text.textContent = getT().auth.passwordResetNotice
-  const close = document.createElement('button')
-  close.type = 'button'
-  close.textContent = '×'
-  close.setAttribute('aria-label', getT().auth.passwordResetDismiss)
-  close.style.cssText = 'flex:none;background:none;border:0;color:inherit;font-size:20px;line-height:1;cursor:pointer'
-  close.onclick = () => box.remove()
-  box.append(text, close)
-  document.body.appendChild(box)
 }
 
 /**
@@ -964,7 +714,8 @@ export async function setBirthDate(birthDate: string): Promise<PublicUser> {
 export async function toggleFavorite(slug: string): Promise<boolean> {
   if (apiEnabled()) {
     const r = await api.post<{ favorited: boolean; favorites: string[] }>(`/api/me/favorites/${encodeURIComponent(slug)}`)
-    if (apiUser) setCurrentUser({ ...apiUser, favorites: r.favorites })
+    const user = getCurrentUser()
+    if (user) setCurrentUser({ ...user, favorites: r.favorites })
     return r.favorited
   }
   const user = requireLocalUser()
@@ -986,7 +737,8 @@ export async function recordRecent(slug: string): Promise<void> {
     if (!getToken()) return pushGuestRecent(slug)
     try {
       const r = await api.post<{ recent: string[] }>(`/api/me/recents/${encodeURIComponent(slug)}`)
-      if (apiUser) setCurrentUser({ ...apiUser, recent: r.recent })
+      const user = getCurrentUser()
+      if (user) setCurrentUser({ ...user, recent: r.recent })
     } catch {
       /* 静默 */
     }

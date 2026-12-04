@@ -40,9 +40,10 @@ interface Props {
  * 惰性图要等滚动才真正开始下载，首屏省这几个字节、换来一屏占位格，不划算。
  * 大盘列表（/games、平台页、类型页）共用这一个数，免得各写一份。
  */
-export const ABOVE_FOLD_CARDS = 8
-/** 游戏列表卡片在桌面最大约 254px；240px 档能覆盖常见 1x/2x 屏，避免按视口宽度误选 480px。 */
-export const GAME_CARD_IMAGE_SIZES = '240px'
+// 前 4 张覆盖手机首屏和桌面首行并立即加载；具体列表按实测 LCP 候选决定哪些封面提升优先级。
+export const ABOVE_FOLD_CARDS = 4
+/** 607px 以下页面容器仍是两列，卡宽为 50vw−24px；桌面最大约 254px，避免手机也按 240px 误选大图。 */
+export const GAME_CARD_IMAGE_SIZES = '(max-width: 607px) calc(50vw - 24px), 240px'
 
 /**
  * 游戏卡片（封面 + 标题 + 元信息）。
@@ -74,6 +75,7 @@ export const GameCard = memo(function GameCard({ game, className, coverRatio = '
   return (
     <Link
       to={`/games/${game.slug}`}
+      state={{ platformId: game.platform, adult: game.adult, runtime: game.runtime }}
       onMouseEnter={() => {
         if (videoMode === 'hover' && game.video && (typeof matchMedia !== 'function' || matchMedia('(hover: hover) and (pointer: fine)').matches)) {
           setPreviewActive(true)
@@ -98,11 +100,12 @@ export const GameCard = memo(function GameCard({ game, className, coverRatio = '
           showTitle={false}
           eager={eager}
           priority={priority}
+          quality={45}
           deferMedia={deferCover}
           videoMode={videoMode}
           videoPreviewActive={previewActive ? true : undefined}
-          // 首屏优先图和主动加载的卡片都提供真实槽宽，避免按 100vw 选到过大的封面档。
-          sizes={coverSizes ?? (priority || eager ? GAME_CARD_IMAGE_SIZES : undefined)}
+          // 懒加载也传真实槽宽：浏览器才能在响应候选里选实际卡片所需档位，不把半屏卡片按 100vw 误算。
+          sizes={coverSizes ?? GAME_CARD_IMAGE_SIZES}
         />
         {rank !== undefined && (
           <span className="text-pixel absolute right-2 top-2 rounded bg-black/60 px-1.5 py-1 text-[11px] text-coin backdrop-blur">

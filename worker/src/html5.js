@@ -40,8 +40,12 @@ function html5List(value) {
 
 export function html5Host(url, env) {
   // 固定公开域名即使漏配变量也必须进入只读处理；不能因此掉进通用 ROM 管理路由。
-  return [...HTML5_FIXED_HOSTS, ...html5List(env.HTML5_HOSTS)]
-    .map((h) => h.toLowerCase()).includes(url.hostname.toLowerCase())
+  const hostname = url.hostname.toLowerCase()
+  if (HTML5_FIXED_HOSTS.includes(hostname)) return true
+  const configured = String(env.HTML5_HOSTS || '').trim().toLowerCase()
+  if (!configured) return false
+  if (!configured.includes(',')) return configured === hostname
+  return configured.split(',').some((host) => host.trim() === hostname)
 }
 
 /** 与 R2 CORS 相同的匹配：精确来源，或 `https://*.example.com` 匹配任意层级子域（不含裸域）。 */

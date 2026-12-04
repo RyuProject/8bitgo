@@ -9,6 +9,7 @@ const collectionCard = read('src/components/game/CollectionCard.tsx')
 const collectionsPage = read('src/pages/CollectionsPage.tsx')
 const gamesPage = read('src/pages/GamesPage.tsx')
 const collectionPage = read('src/pages/CollectionPage.tsx')
+const sidebar = read('src/components/layout/Sidebar.tsx')
 
 assert.match(cover, /const coverSizes = sizes \|\| \(thumb \? '96px' : ''\)/,
   '封面缩略图要使用 96px 目标尺寸，已知卡片尺寸由调用方优先指定')
@@ -30,14 +31,15 @@ assert.match(cover, /const activePosterSrcSet = posterSrc === poster \? posterSr
 assert.match(cover, /srcSet=\{activePosterSrcSet \|\| undefined\}/)
 assert.match(cover, /sizes=\{activePosterSrcSet \? posterSizes : undefined\}/)
 assert.match(cover, /imageSrcSet: posterSrcSet, imageSizes: posterSizes/)
-assert.match(gameCard, /GAME_CARD_IMAGE_SIZES = '240px'/)
+assert.match(gameCard, /GAME_CARD_IMAGE_SIZES = '\(max-width: 607px\) calc\(50vw - 24px\), 240px'/)
 assert.match(gameCard, /eager=\{eager\}/)
-assert.match(gameCard, /priority=\{priority\}/)
+assert.match(gameCard, /priority=\{priority\}[\s\S]*quality=\{45\}/,
+  '列表封面统一用 45 档压缩，priority 仍由 GameCover 单独选择加载优先级')
 assert.match(gameCard, /deferMedia=\{deferCover\}/)
 assert.match(
   gameCard,
-  /sizes=\{coverSizes \?\? \(priority \|\| eager \? GAME_CARD_IMAGE_SIZES : undefined\)\}/,
-  '优先封面和主动加载的首屏卡使用卡片宽度，调用方传入的真实尺寸仍优先',
+  /sizes=\{coverSizes \?\? GAME_CARD_IMAGE_SIZES\}/,
+  '所有方卡包括懒加载卡都按真实尺寸选择封面，调用方传入的真实尺寸仍优先',
 )
 assert.match(detailSections, /new IntersectionObserver\(\(\[entry\]\) => \{[\s\S]*?setCoversReady\(true\)[\s\S]*?\}\)/)
 assert.match(detailSections, /GameCard key=\{g\.slug\} game=\{g\} showCoin=\{false\} deferCover=\{!coversReady\}/)
@@ -57,5 +59,7 @@ assert.match(
 assert.match(collectionCard, /priority=\{priority && i === 0\}/)
 assert.match(collectionCard, /eager=\{\(eager && !incoming\) \|\| swapped\}/)
 assert.match(collectionCard, /sizes="120px"/)
+assert.match(sidebar, /GameCover game=\{g\} ratio="landscape"[^\n]*sizes="56px" quality=\{60\} still/,
+  '侧栏最近游玩封面必须按 56px 展示宽度选图，并使用列表卡质量档')
 
 console.log('✅ 游戏列表和合集封面按真实展示尺寸加载，详情页相关推荐仅在进入视口后请求媒体')

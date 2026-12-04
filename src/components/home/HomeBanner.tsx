@@ -5,9 +5,9 @@ import { openAuthModal } from '@/services/authModal'
 import { PixelButton } from '@/components/ui/PixelButton'
 import { GameCover } from '@/components/game/GameCover'
 import { useGamesBySlugs } from '@/services/gameCache'
-import { coverSrcSet, gameMediaUrl } from '@/services/roms'
+import { coverSrcSet, gameMediaUrl } from '@/services/gameMedia'
 import { cx } from '@/lib/format'
-import { useCurrentUser } from '@/services/auth'
+import { useCurrentUser } from '@/services/authSession'
 import { FEATURES } from '@/config/features'
 import { useT, fmt } from '@/services/i18n'
 import { useLang } from '@/services/lang'
@@ -302,6 +302,7 @@ function Banner({ className, games }: { className?: string; games?: Game[] }) {
                 <div className={depth === 0 ? 'hero-toss animate-hero-toss' : undefined}>
                   <Link
                     to={`/games/${game.slug}`}
+                    state={{ platformId: game.platform, adult: game.adult, runtime: game.runtime }}
                     aria-label={fmt(t.home.heroPlay, { name: gameTitle(game, lang) })}
                     className="block overflow-hidden rounded-xl border border-black/10 shadow-xl shadow-black/25 outline-offset-4 transition-transform hover:scale-[1.04] focus-visible:outline-2 focus-visible:outline-brand"
                   >

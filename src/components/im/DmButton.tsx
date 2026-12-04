@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { cx } from '@/lib/format'
 import { useT } from '@/services/i18n'
-import { useAuthReady, useCurrentUser } from '@/services/auth'
+import { useAuthReady, useCurrentUser } from '@/services/authSession'
 import { requestImDm } from '@/services/imClient'
 import { requestImPanelLoad } from '@/services/im'
 import { userRoleAvatarClass } from '@/components/UserRole'

@@ -13,7 +13,7 @@
  */
 import { useSyncExternalStore } from 'react'
 import { fallbackAfterErrors } from './sseFallback'
-import { getCurrentUser } from './auth'
+import { getCurrentUser } from './authSession'
 import { getToken, TOKEN_CHANGED_EVENT } from './api'
 import { createRequestTimeout } from './requestTimeout'
 import { decodeNetplayStateBytes, MAX_NETPLAY_STATE_BYTES, readStreamWithLimit, selectNetplayStateUploadBody, streamNetplayStateBytes } from '@/emulator/netplayStateCompression'

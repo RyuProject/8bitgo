@@ -89,11 +89,21 @@ check('简体中文浏览器进裸首页 -> 不跳（简体本来就是裸路径
 check('英语浏览器进裸首页 -> /en', () => {
   assert.equal(run({ path: '/', langs: ['en-US', 'en'] }), '/en')
 })
-check('日语浏览器进 /games/contra -> /ja/games/contra', () => {
-  assert.equal(run({ path: '/games/contra', langs: ['ja-JP'] }), '/ja/games/contra')
+check('日语浏览器直接打开未加前缀详情页 -> 保留默认语言 URL', () => {
+  assert.equal(run({ path: '/games/contra', langs: ['ja-JP'] }), null)
+})
+check('PageSpeed 桌面 Chrome UA 直达详情页 -> 不发生语言重定向', () => {
+  const psiDesktopUa = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36'
+  assert.equal(run({ path: '/games/the-king-of-fighters-97', langs: ['en-US'], ua: psiDesktopUa }), null)
+})
+check('已保存的英语偏好也不改写未加前缀详情页', () => {
+  assert.equal(run({ path: '/games/contra', langs: ['zh-CN'], saved: 'en' }), null)
 })
 check('查询串和锚点原样带过去', () => {
-  assert.equal(run({ path: '/games', search: '?q=魂斗罗&page=2', hash: '#top', langs: ['de'] }), '/de/games?q=魂斗罗&page=2#top')
+  assert.equal(run({ path: '/', search: '?q=魂斗罗&page=2', hash: '#top', langs: ['de'] }), '/de?q=魂斗罗&page=2#top')
+})
+check('详情页的查询串和锚点不触发语言跳转', () => {
+  assert.equal(run({ path: '/games/contra', search: '?source=share', hash: '#comments', langs: ['de'] }), null)
 })
 
 console.log('\n二、什么时候不该动')

@@ -398,8 +398,16 @@ export function GamesPage() {
           {inf.items.length > 0 ? (
             <div className="mt-4 adaptive-game-grid" aria-busy={state.status === 'loading'}>
               {inf.items.map((g, i) => (
-                // 首屏这几张的封面立即加载，避免一进页面先看到一屏占位格
-                <GameCard key={g.slug} game={g} coverRatio="square" eager={i < ABOVE_FOLD_CARDS} priority={i === 0} coverSizes={GAME_CARD_IMAGE_SIZES} />
+                // PSI 测到首屏第 3 张封面是 LCP，所以前三张提到高优先级；原生 lazy 会提前拉较远的图，后续封面等到距视口 280px 再挂载。
+                <GameCard
+                  key={g.slug}
+                  game={g}
+                  coverRatio="square"
+                  eager={i < ABOVE_FOLD_CARDS}
+                  priority={i < 3}
+                  deferCover={i >= ABOVE_FOLD_CARDS}
+                  coverSizes={GAME_CARD_IMAGE_SIZES}
+                />
               ))}
             </div>
           ) : (

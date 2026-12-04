@@ -51,7 +51,9 @@ const SCAN_DIRS = ['assets', 'ruffle', 'jsdos', 'dolphin', 'play', 'ppsspp', 'em
 const MIN_SAVING = 0.05
 const MIN_APP_ASSET_BYTES = 1024
 const APP_ASSET_PATTERN = /^assets\/[^/]+-[A-Za-z0-9_-]{8,}\.(?:css|js)$/
+const CRITICAL_APP_ASSET_PATTERN = /^assets\/(?:index-[A-Za-z0-9_-]{8,}\.(?:css|js)|react-vendor-[A-Za-z0-9_-]{8,}\.js)$/
 const APP_ASSET_BROTLI_QUALITY = 6
+const CRITICAL_APP_ASSET_BROTLI_QUALITY = 11
 const RUNTIME_BROTLI_QUALITY = 11
 
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex')
@@ -59,8 +61,11 @@ const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex')
 const encodedByHashAndQuality = new Map()
 
 export function brotliQualityFor(rel) {
+  // 首屏入口 JS 和唯一的全站样式表每次访问都会下载；提高压缩档位能直接减轻首屏传输。
+  // 其余按需分块数量多，仍用 q6，避免把每次发版的压缩时间花在访客首屏不会取的文件上。
+  if (CRITICAL_APP_ASSET_PATTERN.test(rel)) return CRITICAL_APP_ASSET_BROTLI_QUALITY
   // 2026-11-28 用真实播放器分块测量：252KB JS 的 q11 约 1.2–2 秒、69.5KB；q6 约 11–31 毫秒、76KB。
-  // 页面脚本数量远多于模拟器大文件，q6 仅多约 6.5KB，却能避免每次发版长时间重压全部哈希分块。
+  // 页面脚本数量远多于模拟器大文件；只有实际首屏入口使用 q11，其余应用分块保持 q6。
   return APP_ASSET_PATTERN.test(rel) ? APP_ASSET_BROTLI_QUALITY : RUNTIME_BROTLI_QUALITY
 }
 
@@ -102,12 +107,13 @@ async function compressOne(path, base) {
   const data = readFileSync(path)
   const hash = sha256(data)
   const rel = relative(base, path).split('\\').join('/')
+  const quality = brotliQualityFor(rel)
   const sidecar = readSidecar(path)
-  // 切换应用分块档位时复用已验证的旧 .br；旧 q11 比新 q6 更小，逐个重写不会改善玩家下载。
-  if (sidecar?.sha256 === hash && sidecar.bytes === data.byteLength && existsSync(`${path}.br`)) {
+  // 旧压缩档高于目标档时可以复用；首屏入口从 q6 升到 q11 时必须重压，不能被旧旁注挡住。
+  if (sidecar?.sha256 === hash && sidecar.bytes === data.byteLength &&
+    sidecar.quality >= quality && existsSync(`${path}.br`)) {
     return { path, skipped: true }
   }
-  const quality = brotliQualityFor(rel)
   const cacheKey = `${quality}:${hash}`
   // 历代 PPSSPP 目录里的 wasm 大多逐字节相同：同一份内容只压一次（Brotli 11 每 18MB 要半分钟）
   if (!encodedByHashAndQuality.has(cacheKey)) {
@@ -176,6 +182,7 @@ function check(base) {
     present += 1
     const sidecar = readSidecar(path)
     if (!sidecar || sidecar.bytes !== data.byteLength || sidecar.sha256 !== sha256(data) ||
+      !Number.isInteger(sidecar.quality) || sidecar.quality < brotliQualityFor(rel) ||
       statSync(`${path}.br`).size !== sidecar.brBytes) {
       console.error(`✖ ${relative(base, path)}.br 与原文件不一致；先运行 node scripts/precompress-runtimes.mjs`)
       failed += 1

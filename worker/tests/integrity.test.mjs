@@ -10,6 +10,7 @@ const bytes = new TextEncoder().encode('verified ROM bytes')
 const blockBytes = 2 * 1024 * 1024
 const payload = () => ({ v: 1, alg: 'sha256', key, size: bytes.length, blockBytes, blocks: [hash(bytes)] })
 const endpoint = `/integrity?key=${encodeURIComponent(key)}`
+const objectGetCount = (bucket, objectKey) => bucket.calls.filter(call => call.method === 'get' && call.args.key === objectKey).length
 
 test('new ROM objects stay unavailable until an ETag-bound SHA-256 manifest is published', async () => {
   const env = environment()
@@ -36,6 +37,40 @@ test('new ROM objects stay unavailable until an ETag-bound SHA-256 manifest is p
   assert.equal(loaded.status, 200)
   assert.equal(loaded.headers.get('X-8BitGo-Integrity-Required'), 'sha256-v1')
   assert.deepEqual(new Uint8Array(await loaded.arrayBuffer()), bytes)
+})
+
+test('versioned integrity manifests reuse the edge cache without rereading the R2 sidecar', async () => {
+  const previous = globalThis.caches
+  const entries = new Map()
+  const waits = []
+  globalThis.caches = { default: {
+    async match(request) { return entries.get(String(request))?.clone() },
+    async put(request, response) { entries.set(String(request), response.clone()); await response.arrayBuffer() },
+  } }
+  const context = { waitUntil(promise) { waits.push(promise) } }
+  try {
+    const env = environment()
+    const object = env.ROMS.seed(key, bytes)
+    const body = { key, size: bytes.length, etag: object.httpEtag, manifest: payload() }
+    assert.equal((await worker.fetch(req(endpoint, 'POST', body, {}, true), env)).status, 200)
+    const sidecarKey = `_integrity/${hash(new TextEncoder().encode(`${key}\n${object.httpEtag}`))}.json`
+    const path = `${endpoint}&romv=${object.etag}`
+
+    const first = await worker.fetch(req(path), env, context)
+    assert.equal(first.headers.get('X-8BitGo-Edge-Cache'), 'MISS')
+    assert.equal(first.headers.get('X-8BitGo-Integrity-Object-Version'), object.etag)
+    const firstText = await first.text()
+    await Promise.all(waits)
+    assert.equal(objectGetCount(env.ROMS, sidecarKey), 1)
+
+    const second = await worker.fetch(req(path), env, context)
+    assert.equal(second.headers.get('X-8BitGo-Edge-Cache'), 'HIT')
+    assert.equal(await second.text(), firstText)
+    assert.equal(objectGetCount(env.ROMS, sidecarKey), 1, '不可变版本命中后不再从 R2 读取清单')
+  } finally {
+    if (previous === undefined) delete globalThis.caches
+    else globalThis.caches = previous
+  }
 })
 
 test('integrity publication requires admin auth, valid ROM keys, exact ETag and size', async () => {

@@ -16,6 +16,7 @@ const STRIP_HEADERS = new Set([
 const REDIRECTS = new Set([301, 302, 303, 307, 308])
 const HTML_LIMIT = 1024 * 1024
 const SCRIPT_LIMIT = 2 * 1024 * 1024
+const REWRITE_CACHE_TTL_SECONDS = 300
 class ProxyError extends Error {
   constructor(status, message) { super(message); this.status = status }
 }
@@ -255,7 +256,25 @@ async function decorateHtml(response, base, method) {
   if (!/<base\s/i.test(html)) html = html.replace(/<head([^>]*)>/i, `<head$1><base href="${base}/">`)
   return new Response(html, { status: response.status, headers })
 }
-async function handle(request, env) {
+function rewriteCacheCopy(response) {
+  const headers = new Headers(response.headers)
+  headers.set('Cache-Control', `public, max-age=0, s-maxage=${REWRITE_CACHE_TTL_SECONDS}`)
+  headers.delete('X-8BitGo-Rewrite-Cache')
+  return new Response(response.clone().body, { status: response.status, statusText: response.statusText, headers })
+}
+function rewriteCacheHit(response) {
+  const headers = new Headers(response.headers)
+  // 边缘缓存保存短期副本，浏览器仍按原有 no-cache 行为重验证。
+  headers.set('Cache-Control', 'no-cache')
+  headers.set('X-8BitGo-Rewrite-Cache', 'HIT')
+  return new Response(response.body, { status: response.status, statusText: response.statusText, headers })
+}
+function rewriteCacheMiss(response) {
+  const headers = new Headers(response.headers)
+  headers.set('X-8BitGo-Rewrite-Cache', 'MISS')
+  return new Response(response.body, { status: response.status, statusText: response.statusText, headers })
+}
+async function handle(request, env, context) {
   if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: { Allow: 'GET, HEAD, OPTIONS' } })
   if (!READ_METHODS.has(request.method)) return new Response('Method Not Allowed', { status: 405, headers: { Allow: 'GET, HEAD, OPTIONS', 'Cache-Control': 'no-store' } })
   const url = new URL(request.url)
@@ -272,9 +291,22 @@ async function handle(request, env) {
   const assetURL = new URL(url.origin)
   assetURL.pathname = path
   assetURL.search = url.search
-  const headers = new Headers(request.headers)
   const likelyHtml = path.endsWith('/') || /\.html?$/i.test(path) || !path.split('/').pop().includes('.')
   const rewriteGameLoader = Boolean(base && path === '/game.js')
+  const rewriteExpected = Boolean(base && (likelyHtml || rewriteGameLoader))
+  const rewriteCache = request.method === 'GET' && rewriteExpected && context?.waitUntil
+    ? globalThis.caches?.default
+    : null
+  const rewriteCacheKey = rewriteCache ? new Request(request.url, { method: 'GET' }) : null
+  if (rewriteCache) {
+    try {
+      const hit = await rewriteCache.match(rewriteCacheKey)
+      if (hit) return rewriteCacheHit(hit)
+    } catch (error) {
+      console.warn('[embed-rewrite-cache] match failed', error instanceof Error ? error.message : String(error))
+    }
+  }
+  const headers = new Headers(request.headers)
   if (base && (likelyHtml || rewriteGameLoader)) {
     for (const name of ['If-None-Match', 'If-Modified-Since', 'If-Match', 'If-Unmodified-Since', 'Range', 'If-Range']) headers.delete(name)
   }
@@ -286,14 +318,24 @@ async function handle(request, env) {
     response = await env.ASSETS.fetch(new Request(assetURL, { method: request.method }))
     type = response.headers.get('Content-Type') || ''
   }
-  if (type.toLowerCase().includes('text/html')) return decorateHtml(response, base, request.method)
-  if (rewriteGameLoader && /(?:java|ecma)script/i.test(type)) return rewriteGameScript(response, base, request.method)
-  return response
+  const sourceCacheControl = response.headers.get('Cache-Control') || ''
+  const sourceSafeToCache = response.status === 200 && !response.headers.has('Set-Cookie') &&
+    !response.headers.has('Vary') && !/\b(?:private|no-store)\b/i.test(sourceCacheControl)
+  let output = response
+  if (type.toLowerCase().includes('text/html')) output = await decorateHtml(response, base, request.method)
+  else if (rewriteGameLoader && /(?:java|ecma)script/i.test(type)) output = await rewriteGameScript(response, base, request.method)
+  if (rewriteCache && sourceSafeToCache && output.status === 200 && output.body) {
+    context.waitUntil(rewriteCache.put(rewriteCacheKey, rewriteCacheCopy(output)).catch((error) => {
+      console.warn('[embed-rewrite-cache] put failed', error instanceof Error ? error.message : String(error))
+    }))
+    return rewriteCacheMiss(output)
+  }
+  return output
 }
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, context) {
     let response
-    try { response = await handle(request, env) } catch (error) { response = errorResponse(error) }
+    try { response = await handle(request, env, context) } catch (error) { response = errorResponse(error) }
     if (request.method === 'HEAD' && response.body) {
       await cancelBody(response)
       return new Response(null, { status: response.status, headers: response.headers })

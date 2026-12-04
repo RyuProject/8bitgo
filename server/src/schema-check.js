@@ -105,6 +105,9 @@ export const EXPECTED_COLUMNS = [
  * 加新表的迁移时同步往这里补一条。
  */
 export const EXPECTED_TABLES = [
+  { table: 'game_rom_submissions', why: '用户 ROM 投稿队列；缺表时个人中心投稿与后台审核不可用' },
+  { table: 'game_rom_submission_files', why: '用户 ROM 投稿文件清单；缺表时暂存对象无法完成上传或审核' },
+  { table: 'game_rom_submission_reviews', why: '用户 ROM 审核留痕；缺表时管理员审核动作无法保存' },
   { table: 'platform_bios', why: '平台级 BIOS' },
   { table: 'game_plays', why: '游玩去重名单；缺了 POST /api/games/:slug/play 会 500，游玩数永远是 0' },
   { table: 'game_startup_events', why: '第一方启动漏斗；缺了详情页到首帧/首次操作的性能统计会全部 500' },

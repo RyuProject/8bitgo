@@ -12,8 +12,8 @@ import { fileURLToPath } from 'node:url'
 import { loadForRoute } from './content.js'
 import { CACHE } from './cache.js'
 import { HTML_CACHE_TAG, edgePurgeEnabled } from './edge-purge.js'
-import { earlyHintLinks, promoteSsrStylesheet, retargetCoverHints } from './early-hints.js'
-import { homePagePreloadTag, localePreloadTag } from './locale-preload.js'
+import { earlyHintLinks, preloadSsrStylesheet, promoteSsrStylesheet, retargetCoverHints } from './early-hints.js'
+import { localePreloadTag, routePagePreloadTag } from './locale-preload.js'
 import { coverBaseUrl, publicSiteUrl } from './site-urls.js'
 import { requestHostname } from './url-normalize.js'
 import { tvRenderPath } from '../../shared/tv-host.js'
@@ -294,15 +294,19 @@ export async function renderPage(req, res, next) {
     const templatePage = retargetCoverHints(getTemplate(), originOf(coverBaseUrl()), originOf(coverBase))
     const headPreloads = [
       localePreloadTag(templatePage, lang, CLIENT_DIR),
-      homePagePreloadTag(templatePage, data?.route === 'home' && !tvHost, CLIENT_DIR),
+      !notFound && routePagePreloadTag(templatePage, data?.route, pathname, tvHost, CLIENT_DIR),
     ].filter(Boolean).join('\n')
     let page = headPreloads
       ? injectOnce(templatePage, SSR_HEAD_MARKER, `${headPreloads}\n${SSR_HEAD_MARKER}`)
       : templatePage
-    // 8bitgo.com 上的大陆访客：JS / CSS / 字体也从 EdgeOne 取（cn-edge.js）；大陆入口本身已经同源。
+    // 大陆主域与 cn 子域统一使用 /_cn 资源路径：从主域跳到 cn 子域时，浏览器可复用已开始的 CSS / JS 请求。
     // 带 __assets=origin 的是兜底页在 EdgeOne 取不下来 chunk 后的重新载入：这次整页留在主站（shared/cover-cdn-hint.js）
     if (cnSite && req.assetsFromOrigin) page = retargetStaticToOrigin(page, publicSiteUrl())
-    else if (coverHint === 'cn' && !cnSite && !req.assetsFromOrigin) page = retargetStaticToCnEdge(page, cnEdgeOrigin(publicSiteUrl()))
+    else if (coverHint === 'cn' && !req.assetsFromOrigin) page = retargetStaticToCnEdge(page, cnEdgeOrigin(publicSiteUrl()))
+    // CN 页面选路后仍用同一条 /_cn URL，因此大陆边缘与主域兜底都能复用提前开始的 CSS 请求。
+    // 未知地域仍不预载：客户端可能换主机，SSR 尚无可复用的最终资源 URL。
+    const canPreloadSsrCss = !notFound && (cnSite || coverHint === 'cn' || coverHint === 'main' || Boolean(req.assetsFromOrigin))
+    page = preloadSsrStylesheet(page, canPreloadSsrCss)
     // Vite 默认把阻塞 CSS 放在 head 尾部；主域大陆变体没有可安全复用的 103，必须尽早发现样式。
     page = promoteSsrStylesheet(page)
     /*

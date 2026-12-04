@@ -29,7 +29,10 @@ J2ME game on 8bitgo.com in the fallback runtime):
   `name:descriptor` field keys, `getMediaTime` / `setMediaTime` / `getDuration()J`
   / `getContentType()`, `Manager.playTone(III)`, `RateControl` / `TempoControl`.
 - `src/jvm/natives/rms.ts`: spec `RecordStore.getRecord(int, byte[], int)`.
-- `src/jvm/natives/lcdui.ts`: `AlertType` object constants; GIF decoding.
+- `src/jvm/natives/lcdui.ts`: `AlertType` object constants; GIF decoding; a minimal
+  `Form` (string items, `deleteAll`, commands, soft-key labels) drawn by the runtime
+  itself (2026-12-03, The Sims 2 SMS screen). `src/platform/display.ts` shows it on
+  `setCurrent`. `Item` subclasses (TextField etc.) are still not implemented.
 - `src/player/detect.ts`: GIF images count when guessing the screen size.
 - `src/embed.ts`: an uncaught Java exception in the first 2 seconds is reported
   as a startup error instead of "ready".

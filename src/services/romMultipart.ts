@@ -26,8 +26,8 @@
  * 恢复时先用文件名、字节数、lastModified 和分片大小找回候选会话，再逐片核对完整分片摘要。
  * 只凭头 / 中 / 尾样本无法证明中间字节相同；漏掉逐片核验会把两版镜像静默拼成损坏对象。
  */
-import { encodeKey, explainRomStatus, getRomApi, getRomToken, guessUploadType, romUrlForKey } from './roms'
 import type { UploadProgress, UploadResult } from './roms'
+import { encodeKey, explainRomStatus, getRomApi, getRomToken, guessUploadType, romUrlForKey } from './roms'
 import { fingerprintRomPart, fingerprintRomUploadFile } from './romFingerprint'
 import { isIntegrityKey, type RomIntegrityManifestPayload } from './romIntegrityData'
 
@@ -89,6 +89,8 @@ export interface PendingUpload {
   partNumberInHeader?: boolean
   /** 新版 Worker 按 marker 校验每片字节数；旧 Worker / 旧会话没有该能力时保持兼容。 */
   partSizeEnforced?: boolean
+  /** 新版 Worker 签发的会话凭据：在保持 Bearer 鉴权的前提下避免每片都读一次 R2 marker。 */
+  partTicket?: string
   contentType?: string
   /** 只有浏览器已核对本地内容后才允许续传复用；无版本号按旧 v1 核验，清单路径使用 v2。 */
   parts: { partNumber: number; etag: string; contentHash?: string; contentHashVersion?: 1 | 2 }[]
@@ -111,6 +113,11 @@ function uploadApiOrigin(api: string): string {
   } catch {
     return api
   }
+}
+
+function validPartTicket(value: unknown): value is string {
+  return typeof value === 'string' && value.length <= 4096 &&
+    /^8bgpart1\.\d{9,11}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{43}$/.test(value)
 }
 
 /**
@@ -751,7 +758,12 @@ function resumableFor(key: string, file: Blob, ident: { fileName: string; lastMo
   if (found.parts.some((p) => !p || typeof p !== 'object' || !p.etag || !Number.isInteger(p.partNumber) || p.partNumber < 1 || p.partNumber > total)) return null
   if (new Set(found.parts.map((p) => p.partNumber)).size !== found.parts.length) return null
   // 本地样本指纹只负责找回会话；远端已完成片必须再按完整分片摘要逐片核验后才能复用。
-  return { ...found, partNumberInHeader: found.partNumberInHeader === true, partSizeEnforced: found.partSizeEnforced === true }
+  return {
+    ...found,
+    partNumberInHeader: found.partNumberInHeader === true,
+    partSizeEnforced: found.partSizeEnforced === true,
+    partTicket: validPartTicket(found.partTicket) ? found.partTicket : undefined,
+  }
 }
 
 /** 文件摘要本身不可中止，但等待者必须能在用户取消或上传失败时立即退出。 */
@@ -933,7 +945,7 @@ async function createUpload(ctx: Ctx, key: string, file: Blob, ident: { fileName
   const data = await withRetry(
     async () => {
       try {
-        return await askJson<{ uploadId: string; marker: string; requestSignature?: string; partNumberInHeader?: boolean; partSizeEnforced?: boolean }>(
+        return await askJson<{ uploadId: string; marker: string; requestSignature?: string; partNumberInHeader?: boolean; partSizeEnforced?: boolean; partTicket?: string; partTicketInHeader?: boolean }>(
           ctx,
           `${ctx.api}/${encodeKey(key)}?uploads`,
           {
@@ -988,6 +1000,9 @@ async function createUpload(ctx: Ctx, key: string, file: Blob, ident: { fileName
     // 老 Worker 没有能力标记，继续走查询参数，升级前后的客户端 / Worker 可以交错部署。
     partNumberInHeader: data.partNumberInHeader === true,
     partSizeEnforced: data.partSizeEnforced === true,
+    partTicket: data.partTicketInHeader === true && validPartTicket(data.partTicket)
+      ? data.partTicket
+      : undefined,
     contentType: file.type || guessUploadType(key),
     parts: [],
     updatedAt: Date.now(),
@@ -1034,6 +1049,9 @@ function putPart(
     xhr.setRequestHeader('Authorization', `Bearer ${ctx.token}`)
     xhr.setRequestHeader('Content-Type', 'application/octet-stream')
     if (partNumberInHeader) xhr.setRequestHeader('X-8BG-Part-Number', String(partNumber))
+    if (validPartTicket(state.partTicket)) {
+      xhr.setRequestHeader('X-8BG-Part-Ticket', state.partTicket)
+    }
 
     /**
      * 卡死检测。XHR 自带的 timeout 是「整片的总时长」，上行慢的时候会把正常的传输也判死；
@@ -1339,6 +1357,8 @@ async function abortUpload(ctx: Ctx, key: string, uploadId: string, marker: stri
  * 只有「这次上传已经作废」（uploadId 过期、分片对不上）才会清掉记录并 abort ——
  * 否则会卡在「续传 → 失败 → 续传」的死循环里。
  */
+export interface RomUploadCredential { api: string; token: string }
+
 export async function uploadRomMultipart(
   file: Blob,
   key: string,
@@ -1348,8 +1368,10 @@ export async function uploadRomMultipart(
   atomicIntegrityUpload = false,
   integrityPartFingerprint?: (start: number, size: number) => Promise<string>,
   integrityCapabilityTask?: Promise<boolean>,
+  credential?: RomUploadCredential,
 ): Promise<UploadResult> {
-  const ctx: Ctx = { api: getRomApi(), token: getRomToken() }
+  const ctx: Ctx = { api: credential?.api || getRomApi(), token: credential?.token || getRomToken() }
+  if (!ctx.api || !ctx.token) throw new Error('ROM Worker 上传凭据不可用')
   const partSize = PART_SIZE
   const total = Math.max(1, Math.ceil(file.size / partSize))
   if (total > MAX_PARTS) throw new Error(`文件太大：${total} 片超过 R2 的 10000 片上限`)

@@ -1,5 +1,5 @@
 import { Link, useLocation } from 'react-router-dom'
-import { useCurrentUser } from '@/services/auth'
+import { useCurrentUser } from '@/services/authSession'
 import { openAuthModal } from '@/services/authModal'
 import { useT } from '@/services/i18n'
 import { stripLang } from '@/config/languages'

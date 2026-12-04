@@ -12,6 +12,7 @@ import { arcadeCoreForRomData, supportsFbneoRomData } from '../src/emulator/arca
 import {
   emulatorJsDownloadPhase,
   isCriticalEmulatorJsDownload,
+  isHttpEmulatorJsRequest,
 } from '../src/emulator/emulatorjsDownload.ts'
 import { writeFsInjections } from '../src/emulator/fsInjection.ts'
 import { arcadeArchiveLayoutProblem, prepareArcadeArchive } from '../src/lib/arcadeArchive.ts'
@@ -51,6 +52,16 @@ await check('EmulatorJS 在 ROM 请求发出前报告阶段开始', () => {
   assert.ok(fetchAt >= 0 && fetchStart > fetchAt, '引擎 fetch 探针位置缺失')
   assert.match(emulatorjsAdapter.slice(fetchAt, fetchStart), /const phase = phaseOf\(url\)[\s\S]*phase === 'rom' && ctx\.live\(\)[\s\S]*ctx\.onRomLoadStart\?\.\(\)/,
     'ROM 计时必须早于原始 fetch，包含首字节等待')
+  assert.match(emulatorjsAdapter.slice(fetchAt, fetchStart), /reportRomNetworkStage\(url, 'start'\)/,
+    'EmulatorJS 自己下载的远端 ROM 必须计入网络请求开始')
+  const firstByteTap = emulatorjsAdapter.indexOf("reportRomNetworkStage(url, 'first-byte')", fetchStart)
+  const integrityCheck = emulatorjsAdapter.indexOf("if (res.headers.get('X-8BitGo-Integrity-Required') === 'sha256-v1')", fetchStart)
+  assert.ok(firstByteTap > fetchStart && firstByteTap < integrityCheck,
+    'ROM 首字节要在完整性校验读取原始流时计时，不能等校验结束后才误报')
+  assert.match(emulatorjsAdapter, /isHttpEmulatorJsRequest\(url, \[win\.document\.baseURI, ctx\.gameUrl\]\)/,
+    'srcdoc 的 null origin 应回退到文档或 ROM 基址，同时保留本机 blob 排除')
+  assert.match(emulatorjsAdapter, /if \(phase === 'rom'\) reportRomNetworkStage\(url, 'complete', responseUrl, romCacheStatusFromHeaders\(res\.headers\)\)/,
+    'EmulatorJS 必须等 ROM 响应流读完，并用最终响应头标记匿名线路与缓存类别')
 })
 
 await check('自动换核后的失败恢复会收到真实核心身份', () => {
@@ -64,6 +75,8 @@ await check('自动换核后的失败恢复会收到真实核心身份', () => {
 await check('核心遥测只报告 EdgeOne、同源或外部线路类别', () => {
   const origin = 'https://8bitgo.com'
   assert.equal(emulatorJsCoreRoute('/emulatorjs/cores/fbneo-wasm.data?v=abc', origin), 'same-origin')
+  assert.equal(emulatorJsCoreRoute('/emulatorjs/cores/fbneo-wasm.data?v=abc', origin, true), 'edge',
+    '大陆 DNS 直连 EdgeOne 时，本站同源核心也必须归到 EdgeOne')
   assert.equal(emulatorJsCoreRoute('https://cn.8bitgo.com/_cn/emulatorjs/cores/fbneo-wasm.data?v=abc', origin), 'edge')
   assert.equal(emulatorJsCoreRoute('https://cdn.example/cores/fbneo-wasm.data?v=abc', origin), 'remote')
   assert.equal(emulatorJsCoreRoute('http://[', origin), 'unknown')
@@ -220,6 +233,13 @@ await check('自托管核心下载失败会立即终止，不回落到已知损�
   assert.equal(isCriticalEmulatorJsDownload(game, game, bios), true)
   assert.equal(isCriticalEmulatorJsDownload(bios, game, bios), true)
   assert.equal(isCriticalEmulatorJsDownload('/socket.io/socket.io.js', game, bios), false)
+  const relativeGame = '/roms/gba/pokemon-sapphire.en.gba'
+  const preferredRomHost = 'https://rom.8bitgo.com/roms/gba/pokemon-sapphire.en.gba?romv=v1'
+  assert.equal(emulatorJsDownloadPhase(preferredRomHost, relativeGame), 'rom')
+  assert.equal(isCriticalEmulatorJsDownload(preferredRomHost, relativeGame), true)
+  assert.equal(emulatorJsDownloadPhase('https://rom.8bitgo.com/roms/gba/other-game.gba', relativeGame), 'assets')
+  assert.equal(isHttpEmulatorJsRequest(relativeGame, ['null', 'about:srcdoc', preferredRomHost]), true)
+  assert.equal(isHttpEmulatorJsRequest('blob:https://8bitgo.com/local-rom', ['about:srcdoc', preferredRomHost]), false)
 })
 
 await check('MAME 路径解析失败不会被误判为成功启动', async () => {

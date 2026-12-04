@@ -512,8 +512,11 @@ assert.match(adapter, /options\.onError\?\.\(rt\.flashInitFailed, 'runtime'\)/,
   '播放壳初始化失败必须标成运行时故障，不能误判成某一种语言 ROM 损坏')
 assert.match(adapter, /installRuffleCrashGuard\(win,/,
   'Ruffle 必须在 iframe 内接管 WASM RuntimeError / Rust panic，不能继续显示运行中黑屏')
-assert.doesNotMatch(adapter, /maxExecutionDuration|ruffleGameConfig/,
-  '提高脚本预算会延长黑屏等待，不能把超时配置留在 Ruffle')
+// 全站不放宽：只允许 ruffleExecutionLimitFor 的逐款表（《以撒》游玩中后台恢复后的追帧，见 test-ruffle-execution-limit.mjs）
+const adapterWithoutPerGameLimit = adapter.replace(/const RUFFLE_EXECUTION_LIMIT_SECONDS[\s\S]*?\n\}\nexport function ruffleExecutionLimitFor[\s\S]*?\n\}\n/, '')
+assert.doesNotMatch(adapterWithoutPerGameLimit, /maxExecutionDuration|ruffleGameConfig/,
+  '提高脚本预算会延长黑屏等待，不能把全站超时配置留在 Ruffle')
+assert.doesNotMatch(adapter, /'grindcraft':\s*\d/, 'GrindCraft 是死循环，不能靠放宽时限「修好」')
 assert.match(adapter, /cancelCrashGuard\(\)/, '换游戏时必须清掉旧 Ruffle 会话的致命异常监听')
 assert.match(gameDetail, /grindcraftHtml5Entry\(game\.slug\)/,
   '详情页必须按 slug 选择 GrindCraft 的 HTML5 入口')

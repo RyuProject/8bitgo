@@ -87,6 +87,7 @@ assert.match(statsSql, /GROUP BY size_band, upload_mode, region, device_class, n
 assert.match(statsSql, /ROW_NUMBER\(\) OVER/, '分组慢尾耗时和实测速度使用数据库窗口排名')
 const rankedProjection = statsSql.split('FROM rom_upload_metrics')[0]
 assert.match(rankedProjection, /\bconcurrency\b/, 'CTE 必须选出外层平均并发统计所需的列')
+assert.match(rankedProjection, /\berror_class\b/, 'CTE 必须选出外层失败分类统计所需的列')
 assert.match(statsSql, /CEIL\(success_count \* 0\.9\)/, 'P90 使用最近秩法且只计成功上传')
 assert.equal(stats.groups[0].attempts, 5)
 assert.equal(stats.groups[0].successRate, 0.8)

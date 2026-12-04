@@ -73,6 +73,9 @@ import { openConfigDiagnosis } from './open/config.js'
 import { wellKnownRouter } from './routes/well-known.js'
 import { diagRouter } from './routes/diag.js'
 import { submitGameRouter } from './routes/submit-game.js'
+import { gameSubmissionsRouter } from './routes/game-submissions.js'
+import { adminGameSubmissionsRouter } from './routes/admin-game-submissions.js'
+import { startGameSubmissionCleanup } from './game-submission-cleanup.js'
 import { tvRouter } from './routes/tv.js'
 import { mailProvider, submitMailProvider } from './mail.js'
 import { collectionSitemap, gameSitemap, postSitemap, sitemapIndex, taxonomySitemap } from './routes/sitemaps.js'
@@ -245,6 +248,7 @@ app.use('/api/open-device', openDeviceRouter)
 */
 app.use('/api/oauth', oauthRouter)
 app.use('/api/admin/open-apps', adminOpenAppsRouter)
+app.use('/api/admin/game-submissions', adminGameSubmissionsRouter)
 // 同理要排在 /api/admin 之前：adminRouter 里有 /:id 这类通配路由
 app.use('/api/admin/config', adminConfigRouter)
 // 必须排在 /api/admin 通用路由之前，避免被 adminRouter 的通配 id 吞掉。
@@ -268,6 +272,7 @@ app.use('/api/comments', commentsRouter)
 app.use('/api/ratings', ratingsRouter)
 app.use('/api/collections', collectionsRouter)
 app.use('/api/me', meRouter)
+app.use('/api/game-submissions', gameSubmissionsRouter)
 app.use('/api/users', usersRouter)
 app.use('/api/admin', adminRouter)
 app.use('/api/rooms', roomsRouter)
@@ -422,7 +427,7 @@ if (ssrAvailable()) {
     必须在 normalizeUrl 之前剥掉：否则任何一次 301（尾斜杠、www）都会把它写进 Location，
     参数就露到访客的地址栏里，还会让后续页面请求都带着它。
   */
-  app.use((req, _res, next) => {
+  app.use((req, res, next) => {
     const { url, value } = stripCoverCdnQuery(req.url)
     if (url !== req.url) {
       req.url = url
@@ -435,6 +440,19 @@ if (ssrAvailable()) {
       req.url = assets.url
       req.originalUrl = stripQueryParam(req.originalUrl, ASSETS_ORIGIN_QUERY).url
       req.assetsFromOrigin = assets.value === 'origin'
+    }
+    /*
+      Bingbot 与 YandexBot 最近反复请求 `/页面%3F&__cdn=cn`，源站因此把它当作带编码问号的
+      路径返回 404。公开 HTML 与 sitemap 没有生成这种链接，来源页日志也不可用；只修复这个
+      精确的内部缓存提示尾缀，避免把任意未知路径都宽泛重定向到有效页面。
+    */
+    const cut = req.url.indexOf('?')
+    const pathname = cut < 0 ? req.url : req.url.slice(0, cut)
+    const search = cut < 0 ? '' : req.url.slice(cut)
+    const malformedCoverHint = /%3f(?:&|%26)__cdn(?:=|%3d)cn$/i
+    if ((req.method === 'GET' || req.method === 'HEAD') && malformedCoverHint.test(pathname)) {
+      const target = pathname.replace(malformedCoverHint, '') || '/'
+      return res.set('Cache-Control', CACHE.meta).redirect(301, target + search)
     }
     next()
   })
@@ -825,6 +843,7 @@ httpServer.listen(PORT, () => {
   void startPspConversionQueue().catch((error) => console.error('[psp-convert] 队列启动失败：', error))
   // 与 PSP 一样，能力缺失只关闭这一条后台流水线，不能让公开站点跟着起不来。
   void startSockdriveConversionQueue().catch((error) => console.error('[sockdrive-convert] 队列启动失败：', error))
+  startGameSubmissionCleanup()
   const flashSaveError = flashSaveConfigurationError()
   if (flashSaveError) console.warn(`[flash-save] ${flashSaveError}：游戏仍可使用本地存档，在线槽未启用`)
   else console.log('[flash-save] Flash 游戏在线存档已启用')

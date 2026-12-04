@@ -734,6 +734,53 @@ for (const sample of uploadMetricRequests) {
 }
 console.log('✅ 正常的小文件上传仍可完成')
 
+xhrResponse = () => ({ status: 429, body: '' })
+await assert.rejects(uploadRom(small, 'roms/nes/demo.nes'), /HTTP 429/)
+xhrResponse = () => ({ status: 413, body: '' })
+await assert.rejects(uploadRom(small, 'roms/nes/demo.nes'), /请求体超限/)
+xhrResponse = () => ({ status: 200, body: JSON.stringify({ ok: true, key: 'roms/nes/demo.nes', size: 2 }) })
+await assert.rejects(uploadRom(small, 'roms/nes/demo.nes'), /对象大小不符/)
+const classifiedMetricDeadline = Date.now() + 15_000
+while (uploadMetricRequests.length < 6 && Date.now() < classifiedMetricDeadline) {
+  await new Promise((resolve) => setTimeout(resolve, 10))
+}
+assert.deepEqual(uploadMetricRequests.slice(3).map((sample) => sample.error), ['network', 'configuration', 'integrity'],
+  '已知 HTTP 限流、请求上限和对象长度校验错误必须进入可行动分类，不能混入 other')
+console.log('✅ 上传遥测区分 HTTP 限流、请求上限与对象长度校验失败')
+
+// 单发 PUT 的进展看门狗是已知可恢复的传输故障，不能在管理页指标里误报为 other。
+{
+  const originalNow = Date.now
+  const originalSetInterval = window.setInterval
+  let now = 100_000
+  let checkStall
+  Date.now = () => now
+  window.setInterval = (fn, ms) => {
+    if (ms === 5_000) checkStall = fn
+    return 12345
+  }
+  xhrNeverCompletes = true
+  try {
+    const metricCountBefore = uploadMetricRequests.length
+    const pending = uploadRom(small, 'roms/nes/stalled.nes')
+    for (let attempt = 0; attempt < 100 && !checkStall; attempt++) await new Promise((resolve) => setTimeout(resolve, 1))
+    assert.equal(typeof checkStall, 'function', 'ROM 单发上传应安装停滞看门狗')
+    now += 45_001
+    checkStall()
+    await assert.rejects(pending, /45 秒没有收到上传进度或服务器确认/)
+    const stalledMetricDeadline = originalNow() + 15_000
+    while (uploadMetricRequests.length < metricCountBefore + 1 && originalNow() < stalledMetricDeadline) {
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    }
+    assert.equal(uploadMetricRequests.at(-1)?.error, 'network', '上传停滞应计入 network，便于区分真实未知错误')
+  } finally {
+    xhrNeverCompletes = false
+    Date.now = originalNow
+    window.setInterval = originalSetInterval
+  }
+}
+console.log('✅ 单发 PUT 停滞会归入网络故障指标，不再误计 other')
+
 // 新 Worker 能力允许把摘要与 PUT 一起提交，避免上传成功后再多等一次完整性绑定请求。
 {
   const originalFetch = globalThis.fetch
@@ -1032,13 +1079,15 @@ console.log('✅ 残留列表翻完所有页；清理失败会报错')
   const partUrls = []
   const partNumbers = []
   const partMarkers = []
+  const partTickets = []
+  const partTicket = `8bgpart1.1798761600.eyJ4IjoxfQ.${'a'.repeat(43)}`
   globalThis.fetch = async (url, init) => {
     const target = String(url)
     if (target.endsWith('?uploads')) {
       const createBody = JSON.parse(init.body)
       assert.equal(createBody.size, file.size)
       assert.equal(createBody.partSize, PART_SIZE)
-      return Response.json({ uploadId: 'up-header', marker: '_uploads/header.marker', partNumberInHeader: true, partSizeEnforced: true })
+      return Response.json({ uploadId: 'up-header', marker: '_uploads/header.marker', partNumberInHeader: true, partSizeEnforced: true, partTicketInHeader: true, partTicket })
     }
     if (target.includes('uploadId=up-header') && init?.method === 'POST') {
       const parts = JSON.parse(init.body).parts
@@ -1051,14 +1100,16 @@ console.log('✅ 残留列表翻完所有页；清理失败会报错')
     partUrls.push(new URL(xhr.url).href)
     partNumbers.push(xhr.headers['x-8bg-part-number'])
     partMarkers.push(new URL(xhr.url).searchParams.get('marker'))
+    partTickets.push(xhr.headers['x-8bg-part-ticket'])
     return { status: 200, body: JSON.stringify({ etag: `header-${xhr.headers['x-8bg-part-number']}` }) }
   }
   assert.equal((await uploadRomMultipart(file, 'roms/ps2/stable-url.iso')).size, file.size)
   assert.equal(new Set(partUrls).size, 1, '所有分片共用 uploadId URL，不再把 partNumber 放入 query')
   assert.deepEqual(partNumbers.sort(), ['1', '2', '3', '4'])
   assert.deepEqual(partMarkers, Array(4).fill('_uploads/header.marker'), 'Worker 启用计划校验时每片都带同一会话 marker')
+  assert.deepEqual(partTickets, Array(4).fill(partTicket), '新 Worker 签发的凭据随每片发送，避免重复读取 R2 marker')
 }
-console.log('✅ 新 Worker 协商计划校验后，分片 URL 固定且每片携带 marker 与 partNumber 请求头')
+console.log('✅ 新 Worker 协商计划校验后，分片 URL 固定且每片携带 marker、partNumber 与签名凭据')
 
 // 大文件账本按最多四个已完成分片批量落盘，合并前仍完整保存所有 ETag。
 {

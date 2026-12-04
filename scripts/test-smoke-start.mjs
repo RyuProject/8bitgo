@@ -10,6 +10,7 @@ import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import {
   adultGateReason,
+  cacheStatusFromHeaders,
   CHROME_CANDIDATES,
   DEFAULT_SMOKE_GAMES,
   DISABLE_WASM_SCRIPT,
@@ -166,16 +167,20 @@ assert.equal(timeoutForGame({ platform: 'nds' }, 150_000), NDS_TIMEOUT_MS, 'NDS 
 assert.equal(timeoutForGame({ platform: 'nds' }, 500_000), 500_000, '调用方已有更长预算时不能缩短')
 assert.equal(timeoutForGame({ platform: 'nds' }, 150_000, 90_000), 90_000, '手动短预算可用于快速诊断')
 assert.equal(timeoutForGame({ platform: 'gba' }, 150_000), 150_000, '小 ROM 平台继续使用普通预算')
+assert.equal(cacheStatusFromHeaders({ 'CF-Cache-Status': 'HIT' }, 'cf-cache-status'), 'HIT')
+assert.equal(cacheStatusFromHeaders({ 'x-8bitgo-edge-cache': 'miss' }, 'X-8BitGo-Edge-Cache'), 'MISS')
+assert.equal(cacheStatusFromHeaders({ 'cf-cache-status': 'HIT; host=secret.example' }, 'cf-cache-status'), '',
+  '冒烟日志只保留固定缓存状态，不能把任意响应头值写进日志')
 assert.deepEqual(
   summarizeSmokeNetwork([
-    { url: 'https://rom.8bitgo.com/game.nds?token=secret', startedAt: 1000, durationMs: 8000, bytes: 2048 },
+    { url: 'https://rom.8bitgo.com/game.nds?token=secret', startedAt: 1000, durationMs: 8000, bytes: 2048, cfCacheStatus: 'HIT', edgeCacheStatus: 'MISS' },
     { url: 'https://assets.8bitgo.com/core.data?token=private', startedAt: 1000, durationMs: 200, bytes: 8 * 1048576 },
     { url: 'https://assets.8bitgo.com/bad.data?key=secret', startedAt: 1000, durationMs: 500, bytes: 0, error: 'net::ERR_FAILED' },
     { url: 'https://assets.8bitgo.com/tiny.css', startedAt: 1000, durationMs: 50, bytes: 100 },
   ], 10_000),
   [
     { path: 'assets.8bitgo.com/bad.data', status: 0, bytes: 0, durationMs: 500, error: 'net::ERR_FAILED' },
-    { path: 'rom.8bitgo.com/game.nds', status: 0, bytes: 2048, durationMs: 8000, error: '' },
+    { path: 'rom.8bitgo.com/game.nds', status: 0, bytes: 2048, durationMs: 8000, error: '', cfCacheStatus: 'HIT', edgeCacheStatus: 'MISS' },
     { path: 'assets.8bitgo.com/core.data', status: 0, bytes: 8 * 1048576, durationMs: 200, error: '' },
   ],
   '失败冒烟要列出慢请求和失败请求，但不暴露查询参数',

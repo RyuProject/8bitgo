@@ -72,14 +72,14 @@ assert.match(adapter, /const softwareWebglFallback = !webglAvailable/,
   '软件画面只在浏览器无法创建真实 WebGL 时启用')
 assert.match(adapter, /Canvas 2D context 已创建/,
   '诊断包能区分软件画面层是否成功创建')
-assert.match(adapter, /options\.platform === 'gba'\)/,
-  '只有 GBA mGBA 请求 Emscripten 所需的 WebGLRenderingContext 实例校验')
+assert.match(adapter, /Canvas 2D context 已创建`\)\n[\s\S]{0,400}?\}, true\)/,
+  'mGBA 与 FBNeo 的软件画面都要挂 WebGLRenderingContext 原型：两者 legacy glue 都无条件做 instanceof 校验')
 assert.match(softwareWebgl, /Object\.setPrototypeOf\(impl, webglPrototype\)/,
   'mGBA 伪上下文通过 legacy glue 的 instanceof 检查')
 assert.match(softwareWebgl, /hasOwnProperty\.call\(target, prop\)/,
   'mGBA 伪上下文不会误调原型链上的原生 WebGL 方法')
 assert.match(softwareWebgl, /webgl1InstanceCheck \? win\.WebGLRenderingContext\?\.prototype/,
-  'FBNeo 仍保持原有代理行为，只有 mGBA 挂接 WebGL1 原型')
+  '实例校验开关决定是否挂 WebGL1 原型')
 assert.match(player, /gbaWasmUnavailable: platform\.id === 'gba' && !webAssemblyAvailable\(\)/,
   '自动开局要把 WebAssembly 能力传给注册表')
 assert.match(player, /gbaModernSyntaxUnavailable: platform\.id === 'gba' && !modernRuntimeSyntaxSupported\(\)/,

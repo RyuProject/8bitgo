@@ -41,6 +41,7 @@ export function GameCardWide({ game, className, isNew, deferCover }: Props) {
   return (
     <Link
       to={`/games/${game.slug}`}
+      state={{ platformId: game.platform, adult: game.adult, runtime: game.runtime }}
       onMouseEnter={() => {
         if (game.video && (typeof matchMedia !== 'function' || matchMedia('(hover: hover) and (pointer: fine)').matches)) {
           setPreviewActive(true)

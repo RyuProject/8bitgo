@@ -200,7 +200,7 @@ loader.js 的 `import()` 失败，NES / SFC / GBA / 街机 / PS1 …… 所有 E
 6. **告警（2026-11-18）**：事故持续几个小时没人知道——聚集报警只发邮件，而生产上邮箱根本没配。现在统一发飞书机器人
    （`server/src/lark-notify.js`，webhook 在 `server/.env` 的 `ALERT_LARK_WEBHOOK`，不进 git）：玩家启动失败按特征聚集
    （`diag-alert.js`，邮件 / 飞书任一通道成功即算报出）、部署中止 / 自动回滚（`redeploy.sh`）、**每 15 分钟的公网开局巡检**
-   （`deploy/smoke-watch/`，systemd timer，走 `https://8bitgo.com` 真实路径，失败复核一次再报、持续故障 2 小时提醒一次、恢复再报）、
+   （`deploy/smoke-watch/`，systemd timer，走 `https://8bitgo.com` 与 `https://cn.8bitgo.com` 两条真实路径检查，主站 / EdgeOne 规范域分开核对；失败复核一次再报、持续故障 2 小时提醒一次、恢复再报）、
    看门狗重启 / 停手。shell 统一调 `server/scripts/notify-lark.mjs`（`--dedupe` 去重，发不出去永远不拖垮调用方）。
    部署与巡检共用 `/run/lock/8bitgo-deploy.lock`：部署中巡检跳过，巡检在跑时部署等它。生产机的 Chrome 是 Google 官方 `.deb`
    （snap 版的私有 `/tmp` 读不到 DevTools 端口）；`smoke-start.mjs` 退出前必须等 Chrome 退出并删掉 profile（以前每次留 76MB）。
@@ -214,6 +214,12 @@ loader.js 的 `import()` 失败，NES / SFC / GBA / 街机 / PS1 …… 所有 E
 **经过**：首页 SSR 曾用第一次出现的 `</head>` 字符串插入语言预载和 SEO meta。`public/edge-route-v5.js` 的注释里也有这个字面量，插入位置因此落进内联脚本注释；页面文本提取器把脚本后续源码显示在首页上。生产修复改为在 `index.html` 放唯一标记 `<!-- 8bitgo-ssr-head -->`，由 `server/src/ssr.js` 只替换这个标记，并把内联路由升到 v6。
 
 **规约**：SSR 头部内容必须通过模板专用标记注入，禁止按 `</head>` 搜索或替换；同步内联脚本源码不得含 `</head`。`npm run test:cover-cdn` 检查这两条以及标记唯一性、插入槽位顺序，并必须挂在 `prebuild` 上，保证部署改写 `dist/` 之前就失败关闭。`check-edge-route-inline.mjs` 的 postbuild 校验也必须保留，确保产物中的内联脚本与源文件一致，且唯一 SSR 槽位位于完整路由脚本之后、真实 `</head>` 之前。
+
+### 2.7.4 详情页直达地址不能再做客户端语言跳转（2026-11-29 PageSpeed）
+
+**经过**：PageSpeed 请求未加语言前缀的游戏详情页，浏览器语言脚本又把它跳到 `/en/...`，额外耗时约 361ms。之前只按 UA 里的 `Lighthouse` / `PageSpeed` 字样跳过测速；本次 PSI 桌面 UA 是普通 Chrome 标识，因此漏过。
+
+**规约**：裸首页 `/` 可以按用户保存的语言或浏览器偏好跳转；未加前缀的内容页本身就是默认语言 URL，必须原地渲染，语言偏好只在用户主动切换或访问裸首页时生效。`npm run test:lang` 必须挂在 `prebuild`，覆盖不同浏览器语言直达 `/games/:slug` 不发生页面跳转，防止部署回归。
 
 ### 2.8 街机靠**压缩包文件名**认游戏
 
@@ -401,7 +407,9 @@ EmulatorJS 把 ROM 写在文件系统根目录（`callMain(["/" + fileName])`）
   GBA 没有 WebAssembly，或浏览器不能解析 EmulatorJS 的现代语法时走 IodineGBA（需要管理员配置合法来源的 16 KiB BIOS）；仅缺 WebGL 且语法可用、有 WebAssembly 时用 mGBA HLE BIOS，
   避免仅因缺 WebGL 自动转到可能未配置 BIOS 的 IodineGBA。IodineGBA 自托管脚本必须保持 ES2015 语法，`test:browser-support` 验证真实产物，`test:gba-fallback` 验证选路；两项都挂在 `prebuild` 上。mGBA legacy 的 Emscripten GL 包装额外要求 context `instanceof WebGLRenderingContext`；
   普通 Proxy 会被它丢弃，收尾时触发 `deleteContext` 读取未建立的 `GLctx`。GBA 路径现在只给代理挂 `WebGLRenderingContext.prototype`，
-  同时阻止把该原型上的原生方法以伪 context 为接收者调用；FBNeo 保留原代理行为。
+  同时阻止把该原型上的原生方法以伪 context 为接收者调用。
+  ⚠️ 2026-12-03 起 FBNeo 也挂原型：`fbneo-legacy` / `fbneo-lowmem-legacy` 的 glue 与 mGBA 一样无条件做 `instanceof WebGLRenderingContext`，
+  只给 GBA 挂时 FBNeo 软件画面每次被丢成 null（大陆 Edge 116《三国战纪》等 9 次「Failed to initialize webgl … GLctx」）。
   WebGL2 仍返回不可用，因此应加载对应的 `*-legacy-wasm.data`；不把 MAME / FBA 核心改成 FBNeo，`mame-current`、其它核心和平台
   仍在 ROM / 核心下载前报 WebGL 环境错误。该兼容层只实现 RetroArch WebGL1 的基本纹理四边形，不支持离屏帧缓冲、自定义 shader 与顶点颜色；
   若扩展它，必须用禁用 WebGL 的真实目标核心验证首帧与输入。此次以自编 32 KiB GBA 测试程序在禁用 WebGL 的 Chromium 上实测到 mGBA `first_frame`；
@@ -4120,6 +4128,15 @@ EdgeOne 只能用境外（香港）节点。主站、ROM、Pages 子域都不受
   主域是 `image.8bitgo.com`，大陆加速域 `image-cn.8bitgo.com`（EdgeOne 回源主域）；`/cdn-cgi/image/` 缩放
   照样回源给 Cloudflare 做，但大陆域固定 `format=webp`：EdgeOne 缓存键不看 Accept，`format=auto` 会把
   第一个访客拿到的 AVIF 发给不认 AVIF 的浏览器。回归：`npm run test:cover-cdn`。
+- **封面变换额度（2026-12-03）**：免费版每月 5000 个唯一变换，按「源图 × 宽度」计（质量、format 不计），用尽后新变体报 `429 / Cf-Resized: err=9422`，
+  已缓存的变体照常返回，GameCover 失败时退回原图。2026-11 宽度方案当月改了三次（按槽宽算 → 六档 → 五档），每次全库重计一遍才耗光。两道防线：
+  - **WAF 规则**（8bitgo.com 区域 `http_request_firewall_custom`，描述以 `Image transforms` 开头，排在 baidu skip 规则**之前**）：`/cdn-cgi/image/` 只放行
+    `gameMedia.ts` 的宽度 × 质量 × format 与 `coverCdn.ts` 的 16px 测速，按路径前缀精确匹配，其余 403，外人刷宽度不再计额度。
+    改档位 / 质量 / 参数顺序要同一次更新规则：`node --experimental-strip-types --import ./scripts/helpers/ts-register.mjs scripts/cloudflare-image-transform-rule.mjs`
+    生成请求体（脚本头注释有 cf 命令）；`test:game-media` 核对站点生成的每个变换 URL 都在放行表里。
+  - **封面 `?v=` 版本**：R2 封面原地替换同一个 key，无版本 URL 只有 Worker 的 `s-maxage=600`，变换结果继承它，每 10 分钟丢一批；额度一用尽，几乎所有封面退回原图。
+    `gameMediaUrl` 给 `covers/` 拼 `?v=<key + updatedAt 指纹>`，Worker 按版本化策略给 30 天边缘缓存，变换跟着长缓存。版本取 `games.updated_at`：
+    游玩计数和按需翻译缓存的写入都显式 `updated_at = updated_at`，新增「非内容编辑」的 games 写路径也要这样，否则每次写入都让该游戏全部宽度重计额度。
 - **主站上的大陆访客整页送到 cn.8bitgo.com**（2026-11-20，`public/edge-route-v3.js` → 当前 `edge-route-v6.js`）：以前的 `edge-route-v2.js` 用两个 180ms 测速探针决定去留，
   从大陆直连实测探已连上的 8bitgo.com 要 1.0 秒、第一次连 cn.8bitgo.com（含握手）要 1.4～3.2 秒，两个探针永远超时、按规则留在原地 ——
   上线以来没把一个大陆访客送去 EdgeOne。同一时刻经 Cloudflare 美国节点：首页 HTML 2.4～4.2 秒（偶尔 60 秒无响应）、入口 JS 7.9 秒、
@@ -4776,6 +4793,30 @@ E32 头校验才运行它，否则运行 `<代号>`，不运行的那份不写 `
   手柄按键、本地存档都可用。加了空存档的绕法后（见 §2.40），全新一局写出 6176 字节存档、标题显示「Press 5 to start」、能进主菜单，存档被打进存档包。片头要按一下键才往下走。SIS 那条路还没有用真实安装包测过。
 - 回归：`npm run test:eka2l1-player`（包类型识别、存档包格式与安全校验、快照比较、键位、接线），另跑 `test:eka2l1-ngage-card`、
   `test:eka2l1-patches`、`eka2l1:check`。
+
+### 2.40.3 2026-12-03 启动故障复查：五个真 bug（错误诊断 / 启动超时）
+
+逐组读了生产 11-26～12-03 的失败 / 超时诊断包，修了这些（回归：`test:ejs-download`、`test:rom-integrity`、`test:dos-bundle`、
+`test:ruffle-runtime`、`test:gba-fallback`、`test:ejs-failure-reasons`、`test:j2me`）：
+
+- **引擎 XHR 兜底去取游戏页 HTML**：EJS 下载器在流读取失败 / 20 秒失速后按 `response.url` 用 XHR 重取，而我们 iframe 里的进度计数、
+  ROM 首字节观测、SHA-256 校验都 `new Response(stream)`，url 是空串，XHR 打开空串取到当前游戏页（150KB HTML），核心 / ROM / BIOS 一律报
+  「XHR fallback incomplete response … text/html」（#4445 #4519 #4534 #4592 #4593 #4603）。所有替换响应经 `preserveResponseUrl` 带回原地址；
+  **以后在 iframe 里包 Response 都要带上它**（`test-ejs-response-url.mjs` 守着）。
+- **引擎直取的小卡带 / BIOS 没有换线**：NES / GB / GBA 直链由引擎自己下，一条线路连接失败（香港 iOS 的 rom.8bitgo.com「Load failed」、
+  澳洲 Edge 的 cn-assets「Failed to fetch」）三次重试都打同一个域名。fetch 探针现在对开局必需文件的网络层失败（TypeError、GET、非取消）
+  按 `alternateRomUrls` 换同一对象的另一条线路；HTTP 错误不换；核心文件不走这条。
+- **完整性校验遇到 0 字节 / 截断响应直接整局失败**（加拿大 Firefox 161《拳皇 97》neogeo.zip 读出 0 字节，#4573）：声明长度一致或没有声明时，
+  缺的块按清单 Range 重取（ETag 钉住、逐块 SHA-256），声明长度不符仍拒绝。
+- **缓存里的核心缺 wasm**：2GB 安卓《铁拳 2》mame-current 每局 core_cache_hit 后 `/games/…/mame-current_libretro.wasm` 404。第一次清引擎缓存重下，
+  同会话再缺则停止自动重试（小内存报内存不足）。
+- **Win95 开始菜单晚弹被判失败**：《帝国时代 2》慢机器上 Explorer 忙，Ctrl+Esc 的菜单晚一两秒才出，旧逻辑 350ms 看一眼、两次就停。
+  现在每次按下后 3 秒内持续看，最多 4 次、之间退避；仍只在画面真的变了之后按 R。
+- 另外：引擎读预下载 ROM Blob 报「Failed to fetch non-http URL: blob:」也按 Blob 存储坏处理（改内存重试，#4563）；Ruffle GPU 后端 panic
+  （iPad Safari「Unable to create texture object」「wgpu Out of Memory」）记 `8bitgo.ruffle.gpuFailed.v1`，7 天内非 Stage3D 内容改 canvas；
+  《以撒》游玩中后台恢复后脚本超时，逐款把 Ruffle 时限放到 120 秒（全站仍 15 秒）；j2me-web 补最小 `Form`（《模拟人生 2》实测进到新游戏）。
+- 没修、证据不足：CS1.6 iOS 入口未加载（1 次）、KOF2003 单个 8MB 分片在 download.8bitgo.com 上 23KB/s 滴流 362 秒（旧构建，1 次）、
+  M3G 3D J2ME（不支持）。
 
 ## 3. 常用命令
 

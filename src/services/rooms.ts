@@ -11,7 +11,7 @@
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import { api } from './api'
 import { roomsEnabled } from './roomFlags'
-import { getCurrentUser } from './auth'
+import { getCurrentUser } from './authSession'
 import { randomId } from './localStore'
 import type { Presence } from './presence'
 import { NETPLAY_MAX_PLAYERS } from '../../shared/netplay-players.js'

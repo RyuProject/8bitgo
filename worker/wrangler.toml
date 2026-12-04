@@ -85,3 +85,9 @@ IMMUTABLE_CACHE_CONTROL = "public, max-age=31536000, s-maxage=31536000, immutabl
 [observability]
 enabled = true
 head_sampling_rate = 1
+redact_query_string = true
+
+[observability.logs]
+enabled = true
+invocation_logs = true
+head_sampling_rate = 1

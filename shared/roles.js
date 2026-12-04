@@ -42,6 +42,7 @@ export const ROLE_LABELS = {
  *   site:manage     ROM 存储、平台 BIOS、批量导入、数据导出这类站级操作
  *   collections:review 合集审核（下架 / 删除违规合集）
  *   apps:review     开放平台的应用审核（批上产、删减 scope、停用应用）
+ *   games:review    用户 ROM 投稿审核（只给管理员；批准不会自动公开 ROM）
  *
  * ⚠️ collections:review **故意只给 admin**（靠 admin: ABILITIES 自动获得），没给志愿者。
  * 产品上的约定是「作者本人能改，管理员只能删」—— 合集是署名的个人表达，
@@ -63,6 +64,7 @@ export const ABILITIES = [
   'site:manage',
   'collections:review',
   'apps:review',
+  'games:review',
 ]
 
 /** 角色 -> 权限点。admin 直接引用 ABILITIES，以后加权限点它自动跟着长 */

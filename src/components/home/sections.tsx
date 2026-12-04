@@ -19,7 +19,7 @@ import { cx, formatCount } from '@/lib/format'
 import { useLang } from '@/services/lang'
 import { useT, fmt } from '@/services/i18n'
 import { genreLabel, gameTitle } from '@/services/i18nData'
-import { romUrlForKey } from '@/services/roms'
+import { mediaAssetUrl } from '@/services/gameMedia'
 import { reportFriendLinkClick, type FriendLink } from '@/services/friendLinks'
 import type { Facets } from '@/services/pageData'
 import type { Translation } from '@/locales'
@@ -338,7 +338,7 @@ export function GenreGridSection({
             <ul className="space-y-1">
               {games.map((g) => (
                 <li key={g.slug}>
-                  <Link to={`/games/${g.slug}`} className="group flex items-center gap-3 rounded-xl p-1.5 transition hover:bg-black/[0.04]">
+                  <Link to={`/games/${g.slug}`} state={{ platformId: g.platform, adult: g.adult, runtime: g.runtime }} className="group flex items-center gap-3 rounded-xl p-1.5 transition hover:bg-black/[0.04]">
                     {/* 44px 的样例只取主图的 96px 变换响应，不下载 300px 原尺寸 */}
                     <GameCover
                       game={g}
@@ -490,7 +490,7 @@ function FriendLinkButton({ link }: { link: FriendLink }) {
   const [broken, setBroken] = useState(false)
   const lang = useLang()
   // 空串代表文字友链；先判空，避免资源根地址被误当成图片 URL。
-  const src = broken || !link.image ? '' : romUrlForKey(link.image)
+  const src = broken || !link.image ? '' : mediaAssetUrl(link.image)
   // 中文界面用中文站名；其它语言没有翻译源，退回域名，避免英文页出现中文品牌名
   const displayName = lang === 'zh-Hans' ? link.name : (hostOf(link.url) || link.name)
   return (

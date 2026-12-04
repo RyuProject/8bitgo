@@ -33,6 +33,7 @@ import { isTyping } from './hotkeyBridge'
 import { observeFrameDocs } from './frameDocs'
 import { installScrollGuard } from './scrollGuard'
 import { shouldCaptureMouse } from './mouseCapture'
+
 import { biosSetUrlSync, platformBiosUrlSync } from '@/services/platformBios'
 import { downloadBlob } from './recorder'
 import { PadDiagram } from './PadDiagram'
@@ -107,11 +108,10 @@ import {
 import { FEATURES } from '@/config/features'
 import { desktopScreenAspect, detailPageScreenAspect, liveStageStyle, mobileScreenAspect, stableLiveGeometry, stageHeightCap } from './screenAspect'
 import { recordPlay } from '@/services/store'
-import { newStartupId, recordStartupEvent, recordStartupEvents, shouldReportFallbackRoute, type StartupEvent, type StartupEventName } from '@/services/startupFunnel'
+import { newStartupId, recordStartupEvent, recordStartupEvents, shouldReportFallbackRoute, startupRomSizeBucket, type StartupEvent, type StartupEventName } from '@/services/startupFunnel'
 import { diagLog, registerDiagnosticSnapshot } from '@/services/startupDiagnostics'
 import { createStartupProgressTrace } from './startupProgressTrace'
 import { sameLiveControls, sameRuntimeCaps, sameRuntimeGeometry, sameRuntimeScreenLayout } from './playerRuntimeState'
-import { recordRecent } from '@/services/auth'
 import { openAuthModal } from '@/services/authModal'
 import { onMatchRequest } from '@/services/matchRequest'
 import { onIpxHostRequest } from '@/services/ipxRequest'
@@ -371,9 +371,11 @@ interface Props {
   gameSlug?: string
   /** 详情页生成的本次访问 id；本地 ROM 页不传，也就不会被算进线上游戏漏斗。 */
   startupVisitId?: string
-  /** 隔离播放器跨整页导航继承的那次点击；只供第一次 begin 消费，自动重试走 session 自己的值。 */
+  /** 轻量启动壳或隔离页跨导航继承的那次点击；只供第一次 begin 消费，自动重试走 session 自己的值。 */
   initialStartupAttemptId?: string
   initialStartupStartedAt?: number
+  /** 轻量壳已经创建真实点击时间；首次挂载时补记 start_click，后续阶段都从点击计时。 */
+  initialStartupClickPending?: boolean
   /** 该游戏支持的最大玩家数（决定房间容量）。> 1 时默认走联机 */
   maxPlayers?: number
   /**
@@ -684,6 +686,7 @@ export function EmulatorPlayer({
   startupVisitId,
   initialStartupAttemptId,
   initialStartupStartedAt,
+  initialStartupClickPending = false,
   maxPlayers = 2,
   fill = false,
   invite,
@@ -2188,13 +2191,14 @@ export function EmulatorPlayer({
       setNotice((current) => current === previousNdsPerformanceNotice ? null : current)
     }
     setP2pConnectionFailed(false)
-    if (!extra?.startupAttemptId && !inherited && runtime.id !== 'liveview' && startupVisitId) {
+    if (!extra?.startupAttemptId && (!inherited || initialStartupClickPending) && runtime.id !== 'liveview' && startupVisitId) {
       recordStartupEvent(gameSlugRef.current, {
         visitId: startupVisitId,
         attemptId: startupAttemptId,
         event: 'start_click',
         runtime: runtime.id,
         platform: targetPlatform,
+        // 轻量壳在真正点击时已保存 startedAt；模块到货后补记事件仍以真实点击为 0 点。
         elapsedMs: 0,
       })
     }
@@ -2229,6 +2233,7 @@ export function EmulatorPlayer({
     let romLoadStarted = false
     let romLoadCompleted = false
     let romLoadStreaming = false
+    let romLargestObservedObjectBytes = 0
     let romCacheHitReported = false
     let romUnpackStarted = false
     let romUnpackCompleted = false
@@ -2240,7 +2245,8 @@ export function EmulatorPlayer({
     let fallbackInteractionReported = false
     let fallbackOutcomeReported = false
     const batchedStartupPhases = new Set<StartupEventName>([
-      'rom_load_start', 'rom_load_complete', 'rom_cache_hit', 'rom_unpack_start', 'rom_unpack_complete',
+      'rom_load_start', 'rom_load_complete', 'rom_cache_hit',
+      'rom_network_start', 'rom_network_first_byte', 'rom_network_complete', 'rom_unpack_start', 'rom_unpack_complete',
       'core_warm_start', 'core_warm_first_byte', 'core_warm_complete', 'core_cache_hit',
       'core_load_start', 'core_load_first_byte', 'core_load_complete', 'runtime_ready',
       'fallback_first_frame', 'fallback_playable',
@@ -2410,7 +2416,13 @@ export function EmulatorPlayer({
       if (gameSlugRef.current && sessionCountsAsPlayed(session)) {
         recordPlay(gameSlugRef.current)
         // 从直播退出后自己开局，仍需补进「曾经玩过」；看直播本身不计数。
-        if (liveInviteRef.current) void recordRecent(gameSlugRef.current)
+        if (liveInviteRef.current) {
+          // 最近游玩写入不是开局前置条件；按需载入账号操作，避免每个模拟器平台都静态依赖整份 auth chunk。
+          const slug = gameSlugRef.current
+          void import('@/services/auth')
+            .then(({ recordRecent }) => recordRecent(slug))
+            .catch(() => {})
+        }
       }
     }
     armStartupWatchdog()
@@ -2684,9 +2696,13 @@ export function EmulatorPlayer({
       onProgress: (next) => {
         if (!isCurrent()) return
         noteStartupActivity()
+        if (next.phase === 'rom') {
+          const total = Number(next.total)
+          if (Number.isSafeInteger(total) && total > romLargestObservedObjectBytes) romLargestObservedObjectBytes = total
+        }
         if (next.phase === 'rom' && next.romCacheHit && !romCacheHitReported) {
           romCacheHitReported = true
-          reportStartup('rom_cache_hit')
+          reportStartup('rom_cache_hit', `rom-size:${startupRomSizeBucket(romLargestObservedObjectBytes)}`)
         }
         if (next.detail === 'rom-pack-unpack-start' && !romUnpackStarted) {
           romUnpackStarted = true
@@ -2724,6 +2740,14 @@ export function EmulatorPlayer({
         // accept() 会在真实进度跑满阶段时推进状态机；此处只负责记录开局漏斗事件。
       },
       onRomLoadStart: markRomLoadStarted,
+      onRomNetworkStage: (stage, route, cache) => {
+        if (stage === 'start') reportStartup('rom_network_start')
+        else if (stage === 'first-byte') reportStartup('rom_network_first_byte')
+        else reportStartup(
+          'rom_network_complete',
+          `rom-size:${startupRomSizeBucket(romLargestObservedObjectBytes)}|route:${route ?? 'unknown'}|cf-cache:${cache?.cloudflare ?? 'unknown'}|edge-cache:${cache?.worker ?? 'unknown'}|eo-cache:${cache?.edgeOne ?? 'unknown'}`,
+        )
+      },
       // EmulatorJS 的阶段文字变化 / 内部网络活动不会总带来新的字节进度；这些活动仍应刷新外层启动超时。
       onStartupActivity: () => {
         if (!isCurrent()) return
@@ -5394,8 +5418,12 @@ export function EmulatorPlayer({
                 2. 广告用 horizontal，理由见下面那一格。
               */}
               <div className="absolute inset-0 flex flex-col items-center overflow-x-hidden overflow-y-auto overscroll-contain px-6 py-3 text-center">
-                {/* ROM 探测结束会补上就绪提示和下载入口；固定实测所需的最小高度，避免 m-auto 把整组控件向上推。 */}
-              <div className={cx('m-auto flex w-full flex-col items-center gap-4', pagePresentation && 'min-h-48')}>
+                {/*
+                  手机端锁定这一组的外框高度：ROM 探测结束会补上就绪提示和下载入口，内容变高时若只设 min-height，
+                  m-auto 会重新居中并把整组控件往上推（PageSpeed 的 CLS 诊断实际命中这里）。溢出仍由外层舞台滚动容器承接；
+                  桌面端舞台本身有固定比例，保留 min-height 让较多的控制项完整展开。
+                */}
+              <div className={cx('m-auto flex w-full flex-col items-center gap-4', pagePresentation && 'h-48 sm:h-auto sm:min-h-48')}>
               {!engineReady ? (
                 <>
                   {pagePresentation && status === 'idle' && !joining && (stagePoster || displayTitle) && (
@@ -5935,7 +5963,12 @@ export function EmulatorPlayer({
           data-testid="emulator-toolbar"
           data-overlay={overlayBar ? (barHidden ? 'hidden' : 'shown') : undefined}
           className={cx(
-            // 窄屏 gap-1：320pt 上七道间隙省下 14px，正好是「一行」和「两行」的差别
+            /*
+              详情页手机端的 SSR 占位只留一行 57px；若仍在文档流里的工具栏折到第二行，会把弹幕栏和正文整块往下推。
+              只在这一路、且工具栏还在文档流时改为横向滚动；游戏运行后工具栏浮在画面上，继续允许换行以免裁掉弹出菜单。
+            */
+            pagePresentation && !playMode && !overlayBar && 'max-sm:flex-nowrap max-sm:overflow-x-auto max-sm:scrollbar-none',
+            // 其他播放器窄屏 gap-1：320pt 上七道间隙省下 14px，正好是「一行」和「两行」的差别
             'z-20 flex shrink-0 flex-wrap items-center gap-1 px-2 text-xs sm:gap-2 sm:px-3',
             overlayBar
               ? cx(

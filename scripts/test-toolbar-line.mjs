@@ -144,7 +144,7 @@ check('被截断的文字要留 title，鼠标悬停能看到全文', () => {
 
 console.log('\n二、工具栏本体')
 
-check('⭐ 保留 flex-wrap，不能图省事改成 nowrap', () => {
+check('⭐ 画面叠加工具栏保留换行；详情页单行策略限定在文档流', () => {
   /*
     只取工具栏自己那一段 className 表达式。
     ⚠️ 别拿 'overlayBar' 当结束锚点 —— 去注释之后第一处 overlayBar 是
@@ -152,8 +152,18 @@ check('⭐ 保留 flex-wrap，不能图省事改成 nowrap', () => {
   */
   const cls = bar.slice(bar.indexOf('className={cx('), bar.indexOf('onPointerEnter'))
   assert.ok(cls.length > 100, '切不出工具栏的 className')
-  assert.match(cls, /\bflex-wrap\b/, '工具栏的 flex-wrap 不见了')
-  assert.ok(!/\bflex-nowrap\b/.test(cls), 'nowrap 会让联机 + 直播 + 观众的徽章同时出现时横向溢出')
+  const overlayClasses = cls.match(/'z-20 flex shrink-0 flex-wrap[^']*'/)
+  assert.ok(overlayClasses, '画面叠加工具栏必须保留 flex-wrap 作为窄屏兜底')
+  assert.ok(!/\bflex-nowrap\b/.test(overlayClasses[0]), '画面叠加工具栏不能禁止换行，否则联机 + 直播 + 观众徽章会横向溢出')
+  const nowrapBranches = [...cls.matchAll(/\bflex-nowrap\b/g)]
+  if (nowrapBranches.length) {
+    assert.equal(nowrapBranches.length, 1, '横向滚动单行样式只允许出现于详情页文档流分支')
+    assert.match(
+      cls,
+      /pagePresentation\s*&&\s*!playMode\s*&&\s*!overlayBar\s*&&\s*'[^']*flex-nowrap/,
+      '详情页文档流的单行策略必须明确排除画面叠加状态',
+    )
+  }
 })
 
 check('⭐ 右侧控件组必须 shrink-0（里面有 select，表单控件会被压扁）', () => {

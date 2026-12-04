@@ -32,6 +32,7 @@ const AdminNotice = lazyNamed(() => import('@/admin/AdminNotice'), 'AdminNotice'
 const AdminRoms = lazyNamed(() => import('@/admin/AdminRoms'), 'AdminRoms')
 const AdminData = lazyNamed(() => import('@/admin/AdminData'), 'AdminData')
 const AdminOpenApps = lazyNamed(() => import('@/admin/AdminOpenApps'), 'AdminOpenApps')
+const AdminGameSubmissions = lazyNamed(() => import('@/admin/AdminGameSubmissions'), 'AdminGameSubmissions')
 const AdminConfig = lazyNamed(() => import('@/admin/AdminConfig'), 'AdminConfig')
 const AdminApps = lazyNamed(() => import('@/admin/AdminApps'), 'AdminApps')
 
@@ -143,6 +144,7 @@ export function AppRoutes() {
           <Route path="roms" element={<RouteChunk><AdminRoms /></RouteChunk>} />
           <Route path="data" element={<RouteChunk><AdminData /></RouteChunk>} />
           <Route path="open-apps" element={<RouteChunk><AdminOpenApps /></RouteChunk>} />
+          <Route path="game-submissions" element={<RouteChunk><AdminGameSubmissions /></RouteChunk>} />
           <Route path="apps" element={<RouteChunk><AdminApps /></RouteChunk>} />
           <Route path="config" element={<RouteChunk><AdminConfig /></RouteChunk>} />
         </Route>

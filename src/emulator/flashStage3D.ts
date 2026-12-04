@@ -109,18 +109,27 @@ export async function swfUsesStage3D(
 }
 
 export interface RuffleRendererPreference {
-  preferredRenderer?: 'webgpu'
+  preferredRenderer?: 'webgpu' | 'canvas'
   stage3D: boolean
 }
 
 /**
  * 给 Ruffle 的渲染后端偏好。只在浏览器暴露了 WebGPU 时才建议 webgpu；
  * 没有 navigator.gpu 时 Ruffle 默认就是 wgpu-webgl，不用多此一举（也省一次解压扫描）。
+ *
+ * `gpuFailed`：本浏览器最近出过 Ruffle GPU 后端崩溃（wgpu 建不出纹理 / 显存不足，见 ruffle.ts 的
+ * RUFFLE_GPU_FAILED_KEY）。非 Stage3D 内容改用 canvas 后端；Stage3D 离不开 GPU，照旧。
  */
 export async function ruffleRendererPreference(
   data: ArrayBuffer | Uint8Array,
   navigatorLike: { gpu?: unknown } | null | undefined,
+  gpuFailed = false,
 ): Promise<RuffleRendererPreference> {
+  if (gpuFailed) {
+    const stage3D = await swfUsesStage3D(data)
+    if (!stage3D) return { preferredRenderer: 'canvas', stage3D }
+    return navigatorLike?.gpu ? { preferredRenderer: 'webgpu', stage3D } : { stage3D }
+  }
   if (!navigatorLike || !navigatorLike.gpu) return { stage3D: false }
   const stage3D = await swfUsesStage3D(data)
   return stage3D ? { preferredRenderer: 'webgpu', stage3D } : { stage3D }

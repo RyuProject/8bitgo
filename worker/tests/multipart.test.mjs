@@ -54,6 +54,43 @@ test('planned multipart sessions enforce each part length before R2 accepts it',
     {parts,marker:s.marker,size},{},true),e)
   assert.equal(complete.status,200);assert.equal((await complete.json()).size,size)
 })
+test('multipart completion accepts shuffled parts without sorting the full payload',async()=>{
+  const e=environment();const s=await create(e,'roms/shuffled.bin',{size:3});const uploaded=[]
+  for(let partNumber=1;partNumber<=3;partNumber++){
+    const r=await worker.fetch(req(`/roms/shuffled.bin?uploadId=${s.uploadId}&partNumber=${partNumber}`,'PUT',String.fromCharCode(96+partNumber),{},true),e)
+    assert.equal(r.status,200);uploaded.push(await r.json())
+  }
+  const complete=await worker.fetch(req(`/roms/shuffled.bin?uploadId=${s.uploadId}`,'POST',{
+    parts:uploaded.reverse(),marker:s.marker,size:3,
+  },{},true),e)
+  assert.equal(complete.status,200)
+  assert.equal(new TextDecoder().decode(e.ROMS.objects.get('roms/shuffled.bin').data),'abc')
+})
+test('signed part ticket skips the per-part marker HEAD but preserves plan checks and fallback',async()=>{
+  const e=environment();const partSize=5*1024*1024;const size=partSize+1
+  const s=await create(e,'roms/ticket.bin',{size,partSize})
+  assert.equal(s.partTicketInHeader,true);assert.match(s.partTicket,/^8bgpart1\./)
+  const wrongUrl=`/roms/ticket.bin?uploadId=${s.uploadId}&partNumber=1&marker=${encodeURIComponent(s.marker)}`
+  const wrong=await worker.fetch(req(wrongUrl,'PUT','xx',{
+    'Content-Length':'2','X-8BG-Part-Ticket':s.partTicket,
+  },true),e)
+  assert.equal(wrong.status,400);assert.equal(count(e.ROMS,'head'),0);assert.equal(count(e.ROMS,'uploadPart'),0)
+  const url=`/roms/ticket.bin?uploadId=${s.uploadId}&partNumber=2&marker=${encodeURIComponent(s.marker)}`
+  const valid=await worker.fetch(req(url,'PUT','x',{
+    'Content-Length':'1','X-8BG-Part-Ticket':s.partTicket,
+  },true),e)
+  assert.equal(valid.status,200);assert.equal(count(e.ROMS,'head'),0,'有效凭据不读取 R2 marker')
+  const badTicketParts=s.partTicket.split('.')
+  badTicketParts[3]=`${badTicketParts[3][0]==='A'?'B':'A'}${badTicketParts[3].slice(1)}`
+  const badTicket=badTicketParts.join('.')
+  const fallback=await worker.fetch(req(url,'PUT','x',{
+    'Content-Length':'1','X-8BG-Part-Ticket':badTicket,
+  },true),e)
+  assert.equal(fallback.status,200);assert.equal(count(e.ROMS,'head'),1,'签名无效时回到 marker HEAD 兼容路径')
+  const outside=await worker.fetch(req(`/roms/ticket.bin?uploadId=${s.uploadId}&partNumber=3&marker=${encodeURIComponent(s.marker)}`,
+    'PUT','x',{'Content-Length':'1','X-8BG-Part-Ticket':s.partTicket},true),e)
+  assert.equal(outside.status,400);assert.equal(count(e.ROMS,'head'),2,'越界片号不得使用凭据绕过 marker 校验')
+})
 test('multipart completion rechecks the current total-size limit before consuming R2 parts',async()=>{
   const e=environment();const s=await create(e,'roms/limit.bin',{size:2*1024*1024})
   e.MAX_MULTIPART_UPLOAD_MB='1'
@@ -71,6 +108,28 @@ test('known-length part is streamed; Request.arrayBuffer is never called',async(
   const e=environment();const s=await create(e);const r=req('/roms/a?uploadId='+s.uploadId+'&partNumber=1','PUT','abc',{'Content-Length':'3'},true)
   r.arrayBuffer=()=>{throw Error('must not buffer known-length part')}
   assert.equal((await worker.fetch(r,e)).status,200);assert.equal(e.ROMS.stats.streamWrites,1)
+})
+test('known-length planned part stays streaming and FixedLengthStream enforces its byte count',async()=>{
+  const previous=globalThis.FixedLengthStream
+  globalThis.FixedLengthStream=class extends TransformStream {
+    constructor(expected) {
+      let seen=0
+      super({
+        transform(chunk,controller){seen+=chunk.byteLength;if(seen>expected)throw new RangeError('too many bytes');controller.enqueue(chunk)},
+        flush(){if(seen!==expected)throw new RangeError('too few bytes')},
+      })
+    }
+  }
+  try {
+    const e=environment();const size=5*1024*1024;const s=await create(e,'roms/stream-plan.bin',{size,partSize:size})
+    const r=await worker.fetch(req(`/roms/stream-plan.bin?uploadId=${s.uploadId}&partNumber=1&marker=${encodeURIComponent(s.marker)}`,
+      'PUT',new Uint8Array(size),{'Content-Length':String(size),'X-8BG-Part-Ticket':s.partTicket},true),e)
+    assert.equal(r.status,200);assert.equal(e.ROMS.uploads.get(s.uploadId).parts.get(1).data.length,size)
+    assert.equal(count(e.ROMS,'head'),0)
+  } finally {
+    if(previous===undefined)delete globalThis.FixedLengthStream
+    else globalThis.FixedLengthStream=previous
+  }
 })
 test('part number header keeps the per-part URL stable and completes the upload',async()=>{
   const e=environment();const s=await create(e)
@@ -96,11 +155,11 @@ test('part number header rejects invalid, conflicting and out-of-scope values',a
   const fallthrough=await worker.fetch(req('/roms/a','PUT','unsafe',{'X-8BG-Part-Number':'1'},true),e)
   assert.equal(fallthrough.status,400);assert.equal(e.ROMS.objects.has('roms/a'),false)
 })
-test('part number header is permitted by the CORS preflight response',async()=>{
+test('part number and signed ticket headers are permitted by the CORS preflight response',async()=>{
   const e=environment();const r=await worker.fetch(req('/roms/a?uploadId=up','OPTIONS',undefined,{
-    Origin:'https://8bitgo.com','Access-Control-Request-Method':'PUT','Access-Control-Request-Headers':'authorization,content-type,x-8bg-part-number',
+    Origin:'https://8bitgo.com','Access-Control-Request-Method':'PUT','Access-Control-Request-Headers':'authorization,content-type,x-8bg-part-number,x-8bg-part-ticket',
   }),e)
-  assert.equal(r.status,204);assert.match(r.headers.get('Access-Control-Allow-Headers'),/X-8BG-Part-Number/i)
+  assert.equal(r.status,204);assert.match(r.headers.get('Access-Control-Allow-Headers'),/X-8BG-Part-Number/i);assert.match(r.headers.get('Access-Control-Allow-Headers'),/X-8BG-Part-Ticket/i)
   assert.equal(r.headers.get('Access-Control-Max-Age'),'86400')
 })
 test('unknown-length part remains compatible via bounded fallback',async()=>{

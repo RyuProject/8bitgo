@@ -175,14 +175,14 @@ export async function chooseFasterRomRoute(
   */
   const now = options.now ?? (() => typeof performance !== 'undefined' ? performance.now() : Date.now())
   const startedAt = now()
-  const linked = () => {
-    const c = new AbortController()
-    if (options.signal?.aborted) c.abort()
-    else options.signal?.addEventListener('abort', () => c.abort(), { once: true })
-    return c
+  const primaryCtl = new AbortController()
+  const backupCtl = new AbortController()
+  const abortBoth = () => {
+    primaryCtl.abort()
+    backupCtl.abort()
   }
-  const primaryCtl = linked()
-  const backupCtl = linked()
+  if (options.signal?.aborted) abortBoth()
+  else options.signal?.addEventListener('abort', abortBoth, { once: true })
   let graceTimer: ReturnType<typeof setTimeout> | undefined
   const primaryRun = measureRoute(primary, { ...options, signal: primaryCtl.signal }).then((speed) => {
     if (speed > 0) backupCtl.abort()
@@ -201,6 +201,8 @@ export async function chooseFasterRomRoute(
     return backupSpeed > primarySpeed * FASTER_MARGIN ? 'backup' : 'primary'
   } finally {
     clearTimeout(graceTimer)
+    // 每次 ROM 探测速完就摘掉父级取消监听，避免长驻页面反复选路时保留控制器闭包。
+    options.signal?.removeEventListener('abort', abortBoth)
   }
 }
 

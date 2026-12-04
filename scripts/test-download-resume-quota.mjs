@@ -27,6 +27,8 @@ class Database {
   stores = new Map()
   quotaBytes
   sessionsGetAllReads = 0
+  resumePartsGetAllReads = 0
+  resumeLoadTransactions = 0
 
   constructor(quotaBytes) { this.quotaBytes = quotaBytes }
   get objectStoreNames() { return { contains: (name) => this.stores.has(name) } }
@@ -35,7 +37,11 @@ class Database {
     this.stores.set(name, store)
     return { createIndex: (index) => store.indexes.add(index) }
   }
-  transaction(names, mode) { return new Transaction(this, Array.isArray(names) ? names : [names], mode) }
+  transaction(names, mode) {
+    const stores = Array.isArray(names) ? names : [names]
+    if (mode === 'readonly' && stores.includes('sessions') && stores.includes('parts')) this.resumeLoadTransactions += 1
+    return new Transaction(this, stores, mode)
+  }
 }
 
 class Transaction {
@@ -130,6 +136,7 @@ class Index {
   constructor(transaction, store) { this.transaction = transaction; this.store = store }
   matching(query) { return [...this.store.records.values()].filter((record) => record.downloadKey === query) }
   getAll(query) {
+    this.transaction.db.resumePartsGetAllReads += 1
     const request = new Request()
     request.succeed(this.matching(query))
     return request
@@ -174,6 +181,18 @@ Object.defineProperty(globalThis, 'IDBKeyRange', { configurable: true, value: { 
 
 const { downloadResumeStore } = await import('../src/emulator/downloadResume.ts')
 assert.equal(await downloadResumeStore.load('warmup', 1024), null)
+assert.equal(database.resumeLoadTransactions, 1, '冷启动查询会话和分片应共用一次只读事务')
+assert.equal(database.resumePartsGetAllReads, 0, '不存在会话时不应扫描分片索引')
+await downloadResumeStore.put('read-roundtrip', 1024, 1024, 0, new Blob([new Uint8Array(1024)]))
+const restored = await downloadResumeStore.load('read-roundtrip', 1024)
+assert.equal(restored?.total, 1024, '有效会话应读取原总量')
+assert.equal(restored?.parts.get(0)?.size, 1024, '有效会话的首片应在同一事务中取回')
+assert.equal(database.resumeLoadTransactions, 2, '有效续传也只需一个只读事务')
+assert.equal(database.resumePartsGetAllReads, 1, '有效会话应只读取自己的分片索引')
+await downloadResumeStore.clear('read-roundtrip')
+await downloadResumeStore.put('invalid-roundtrip', 1024, 1024, 0, new Blob([new Uint8Array(1024)]))
+assert.equal(await downloadResumeStore.load('invalid-roundtrip', 512), null, '分片规格变化的旧会话应作废')
+assert.equal(database.resumePartsGetAllReads, 1, '无效会话不应读取分片索引')
 
 // 一局分成多个分片时，正常巡检只扫一次会话表，而不是每片都重复 getAll。
 for (let index = 0; index < 4; index += 1) {

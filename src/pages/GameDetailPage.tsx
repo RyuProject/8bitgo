@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react'
-import { useParams, useSearchParams } from 'react-router-dom'
+import { useLocation, useParams, useSearchParams } from 'react-router-dom'
 import { InternalLink } from '@/components/ui/InternalLink'
 import { recordRecent, toggleFavorite, useCurrentUser } from '@/services/auth'
 import { openAuthModal } from '@/services/authModal'
@@ -13,6 +13,7 @@ import { requestMatch } from '@/services/matchRequest'
 import { requestIpxHost } from '@/services/ipxRequest'
 import { usePageData, type GameData } from '@/services/pageData'
 import { platformMap, EXPERIMENTAL_PLATFORMS } from '@/data/platforms'
+import type { PlatformId } from '@/types'
 import { genreMap } from '@/data/genres'
 import { isPlatformEnabled } from '@/config/platforms'
 import { usePlatformBiosUrl, usePsxBiosUrl } from '@/services/platformBios'
@@ -23,7 +24,7 @@ import { useT, fmt } from '@/services/i18n'
 import { getLang } from '@/services/lang'
 import { dosExtrasName, gameDescription, gameSeoLanguagePlan, gameSeoTitle, gameTitle, genreLabel, needsTranslation, platformLabel } from '@/services/i18nData'
 import { DetailStagePlaceholder, EmulatorPlayer } from '@/emulator/PlayerChunk'
-import { stageHeightCap } from '@/emulator/screenAspect'
+import { mobileScreenAspect, stageHeightCap } from '@/emulator/screenAspect'
 import { IsolatedPlayCard } from '@/components/game/IsolatedPlayCard'
 import { GameCover } from '@/components/game/GameCover'
 import { GameAgeGuard } from '@/components/game/AgeGate'
@@ -65,6 +66,15 @@ import { builtinWebGameFor } from '../../shared/builtin-web-games.js'
 
 export function GameDetailPage() {
   const { slug = '' } = useParams<{ slug: string }>()
+  const location = useLocation()
+  const routeState = location.state && typeof location.state === 'object'
+    ? location.state as { platformId?: unknown; adult?: unknown; runtime?: unknown }
+    : null
+  // 列表链接提前把平台带进 history state，这样移动端详情占位直接使用真实画面比例。
+  const loadingPlatformId = typeof routeState?.platformId === 'string' &&
+    Object.prototype.hasOwnProperty.call(platformMap, routeState.platformId)
+    ? routeState.platformId as PlatformId
+    : undefined
   const [searchParams] = useSearchParams()
   // ?p2p= 是 P2P 邀请链接；?room= 是云端房间（付费通道）
   const invite = searchParams.get('p2p') ?? undefined
@@ -84,7 +94,7 @@ export function GameDetailPage() {
   const t = useT()
   // 详情页要的就是这一款游戏和它的相关推荐，由后端一次给全 ——
   // v1 是把整个游戏库拉进内存再 find(slug)，几千款时光是首屏就得下载整个目录
-  const state = usePageData<GameData>(`/games/${encodeURIComponent(slug)}`, undefined, 'game')
+  const state = usePageData<GameData>(`/games/${encodeURIComponent(slug)}`, undefined, 'game', { keepPreviousData: false })
   // data.game 为 null 表示后端确认没有这款游戏；undefined 是「还没拿到」，两者不能混为一谈
   const game = state.data?.game ?? undefined
   const related = state.data?.related ?? []
@@ -226,7 +236,7 @@ export function GameDetailPage() {
    * 这一款是不是「要整页跨源隔离才跑得起来」的游戏（登记表在 shared/isolated-embeds.js）。
    * 命中的话详情页不内嵌模拟器，改成显示一个跳 /play/<slug> 的入口。
    */
-  const isolatedEmbed = isolatedEmbedFor(game?.slug)
+  const isolatedEmbed = isolatedEmbedFor(game?.slug ?? slug)
   // 少数第三方 HTML5 游戏的账号登录只允许在顶层页面完成；它们从详情页直接开新标签，不挂 iframe。
   const externalLaunchUrl = game?.platform === 'html5'
     ? builtinWebGameFor(game.slug)?.externalLaunchUrl
@@ -246,6 +256,9 @@ export function GameDetailPage() {
     : game && isIsolatedRuntimePlatform(game.platform) ? game.platform : undefined
   const requiresIsolation = Boolean(isolatedEmbed) || requiresIsolatedRuntime
   const usesIsolatedLaunchCard = requiresIsolation && !isInlineIsolatedPlatform(game?.platform)
+  const loadingUsesFixedStage = routeState?.adult === true || Boolean(isolatedEmbed) ||
+    Boolean(loadingPlatformId && !isInlineIsolatedPlatform(loadingPlatformId) && isIsolatedRuntimePlatform(loadingPlatformId)) ||
+    (loadingPlatformId === 'arcade' && routeState?.runtime === 'play')
   /*
     AI 临时修补（后台「AI 修补」，shared/hotfix.js）：这款游戏在这个浏览器上有没有生效的退路。
     ready 之前把 ROM 当成「检查中」，开始按钮晚一点出现，也不让一局开到一半被换核心。
@@ -387,7 +400,7 @@ export function GameDetailPage() {
   // 数据是异步来的，游戏还没到手不代表它不存在，否则每次进详情页都会先闪一下 404
   if (!game) {
     if (state.status === 'error') return <LoadError message={state.error} onRetry={state.retry} />
-    if (state.status === 'loading') return <DetailSkeleton />
+    if (state.status === 'loading') return <DetailSkeleton platformId={loadingUsesFixedStage ? undefined : loadingPlatformId} />
     return <NotFoundPage message={t.game.notFoundMsg} />
   }
 
@@ -452,7 +465,7 @@ export function GameDetailPage() {
   const stagePoster = <GameCover game={game} ratio="square" showTitle={false} showBadge={false} still priority sizes="111px" className="h-full w-full" />
 
   return (
-    <div className="container-x py-6 sm:py-8 lg:pt-5">
+    <div className="container-x py-6 sm:py-8 lg:pt-[22px]">
       {/*
         ⚠️ 可见的面包屑在 2026-09-07 按站长要求去掉了（这一页的主角是播放器，
         顶上那行小字只是把画面往下推）。
@@ -467,6 +480,7 @@ export function GameDetailPage() {
       {/*
         2026-11 新版详情页（Figma「8BitGo 游戏页」）：
           · 普通游玩：播放器 + 弹幕栏一整行；下面左栏是资料与推荐，右栏 341px 放游玩数据、评分、评论、近期动态。
+            舞台和弹幕栏合计 621px；桌面行距补偿边框占用的 1px，让下方两栏仍从设计稿 y=728 开始。
             右栏固定 341px（设计稿值）只在 xl 以上分两栏 —— 1024 宽时侧边导航还占着 240px，
             分两栏左边只剩三百来像素，简介四格和卡片网格都排不开，所以 xl 以下上下排。
           · 看直播 / 联机玩家：照旧 12 列里的 8/4，右栏从播放器顶边开始（实时面板要和画面同屏）。
@@ -478,7 +492,7 @@ export function GameDetailPage() {
         data-game-detail-grid
         className={cx(
           'grid grid-cols-1',
-          twoColumn ? 'gap-8 lg:grid-cols-12' : 'gap-x-6 gap-y-5 xl:grid-cols-[minmax(0,1fr)_341px]',
+          twoColumn ? 'gap-8 lg:grid-cols-12' : 'gap-x-6 gap-y-5 xl:gap-y-[21px] xl:grid-cols-[minmax(0,1fr)_341px]',
         )}
       >
         <div className={cx('w-full min-w-0', twoColumn ? 'lg:col-span-8' : 'xl:col-span-2')}>
@@ -487,6 +501,11 @@ export function GameDetailPage() {
               {t.game.hotfixNotice[hotfix.notice]}
             </p>
           )}
+          {/*
+            设计稿里播放器比下面的资料栏向左多占 8px，右边缘仍与右栏对齐。
+            只扩展播放器和年龄门，避免改变正文列宽或让直播 / 联机布局错位。
+          */}
+          <div className={cx(!twoColumn && 'xl:-ml-2 xl:w-[calc(100%+8px)]')}>
           <GameAgeGuard
                 /*
                   门卫拦下来时画的也是个 16:9 的框，得和播放器一样宽 ——
@@ -639,6 +658,7 @@ export function GameDetailPage() {
                 />
                 )}
           </GameAgeGuard>
+          </div>
 
           {/*
             实验性平台的提示，紧贴在播放器下面。
@@ -792,9 +812,9 @@ export function GameDetailPage() {
 
             <ContributorsSection />
             <GuidesSection gameTitle={localizedTitle} />
-            <RelatedGamesSection key={game.slug} related={related} />
+            <RelatedGamesSection key={`related:${game.slug}`} related={related} />
             {/* 换一款游戏时整块重挂：滚动触发的取数要按新游戏重新等一次「滚到附近」 */}
-            <GameCollectionsSection key={game.slug} gameSlug={game.slug} />
+            <GameCollectionsSection key={`collections:${game.slug}`} gameSlug={game.slug} />
 
             {/* 常见问题：可见问答补足玩家信息，FAQPage 只描述实际显示的内容；
                 Google 目前不向普通游戏站展示 FAQ 富结果，不把它当作排名或摘要保证。
@@ -1034,7 +1054,7 @@ function GameDescription({
   }, [description, expanded])
 
   return (
-    <div>
+    <div className={cx(!expanded && 'relative')}>
       {/*
        * 这里只做 CSS 视觉裁切，不截短字符串、也不条件渲染正文。
        * 因此 SSR HTML、meta description 和结构化数据里始终保留完整简介，搜索引擎可以正常抓取。
@@ -1047,16 +1067,28 @@ function GameDescription({
       >
         {description}
       </p>
+      {/* 折叠态按钮叠在截断末行上、不参与文档流，避免测量完成后推开下方内容。 */}
       {canToggle && (
-        <button
-          type="button"
-          className="mt-2 rounded-sm text-sm font-semibold text-brand-hover underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/60 focus-visible:ring-offset-2 focus-visible:ring-offset-bg"
-          aria-expanded={expanded}
-          aria-controls={descriptionId}
-          onClick={() => setExpanded((value) => !value)}
-        >
-          {expanded ? showLess : showMore}
-        </button>
+        <div className={cx(!expanded && 'absolute bottom-0 right-0')}>
+          {!expanded && (
+            <span
+              aria-hidden
+              className="pointer-events-none absolute inset-y-0 right-full w-6 bg-gradient-to-l from-white to-transparent"
+            />
+          )}
+          <button
+            type="button"
+            className={cx(
+              'rounded-sm text-sm font-semibold text-brand-hover underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/60 focus-visible:ring-offset-2 focus-visible:ring-offset-bg',
+              expanded ? 'mt-2' : 'relative bg-white pl-1',
+            )}
+            aria-expanded={expanded}
+            aria-controls={descriptionId}
+            onClick={() => setExpanded((value) => !value)}
+          >
+            {expanded ? showLess : showMore}
+          </button>
+        </div>
       )}
     </div>
   )
@@ -1076,18 +1108,21 @@ function plainText(source: string): string {
  * 取数期间的占位。
  * 布局和真实页面对齐（播放器 + 弹幕栏整行，下面左栏资料、右栏 341px 卡片），数据到位时不会整页跳一下。
  */
-function DetailSkeleton() {
+function DetailSkeleton({ platformId }: { platformId?: PlatformId }) {
+  const mobileAspect = platformId ? mobileScreenAspect(platformId) : 'aspect-video'
   return (
-    <div className="container-x py-6 sm:py-8 lg:pt-5" aria-busy="true">
+    <div className="container-x py-6 sm:py-8 lg:pt-[22px]" aria-busy="true">
       {/*
-        和真页面同一套版位：播放器整行**铺满内容列**、桌面 2:1、高度到视口就停（同 stageHeightCap），
+        和真页面同一套版位：播放器整行**铺满内容列**、桌面外框 1144×564、高度到视口就停（同 stageHeightCap），
         下面紧贴一条和弹幕栏等高的占位；资料区与右栏在 xl 以上分两栏。
         骨架和正文错位的话数据一到整页跳一下。骨架不会进沉浸模式，所以只要非沉浸那一档。
       */}
-      <div className="grid grid-cols-1 gap-x-6 gap-y-5 xl:grid-cols-[minmax(0,1fr)_341px]">
+      <div className="grid grid-cols-1 gap-x-6 gap-y-5 xl:gap-y-[21px] xl:grid-cols-[minmax(0,1fr)_341px]">
         <div className="w-full xl:col-span-2">
-          <SkeletonBlock className="aspect-video rounded-t-2xl border border-line sm:aspect-[2/1] lg:max-h-[calc(100dvh-10rem)]" />
-          <div className="h-[57px] rounded-b-2xl border border-t-0 border-[#dce3e8] bg-[#fcfcfc]" />
+          <div className="xl:-ml-2 xl:w-[calc(100%+8px)]">
+            <SkeletonBlock className={cx(mobileAspect, 'rounded-t-2xl border border-line sm:aspect-[2/1] xl:aspect-[286/141] lg:max-h-[calc(100dvh-10rem)]')} />
+            <div className="h-[57px] rounded-b-2xl border border-t-0 border-[#dce3e8] bg-[#fcfcfc]" />
+          </div>
         </div>
         <div className="min-w-0 space-y-7">
           <div>

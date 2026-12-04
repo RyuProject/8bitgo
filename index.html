@@ -2,6 +2,8 @@
 <html lang="zh-Hans">
   <head>
     <meta charset="UTF-8" />
+    <!-- SSR 仅在确定不会跨主机选路时，把最终地区版本的 CSS 预载提前到同步脚本之前。 -->
+    <!-- 8bitgo-ssr-critical-css-preload -->
     <!--
       站标是一个 10×12 的像素「8」（public/favicon.svg 里一格一个 <rect>）。
       两份是同一张图，分工不同：
@@ -294,7 +296,9 @@
           if (/lighthouse|pagespeed|page speed|ptst|gtmetrix/i.test(ua)) return
 
           var target = path + location.search + location.hash
-          if (CODES.indexOf(seg) < 0) {
+          // 只在裸首页应用浏览器语言偏好；未加前缀的内容页就是默认语言 URL，
+          // 直接打开详情页时不要先加载一页再由客户端跳到另一条 URL。
+          if (CODES.indexOf(seg) < 0 && path === '/') {
             var pick = null
 
             // 用户显式选过的语言最优先

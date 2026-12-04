@@ -30,6 +30,7 @@ const STORAGE_KEY = '8bitgo.cover-cdn.v1'
 const CACHE_TTL_MS = 6 * 60 * 60 * 1000
 const RETRY_COOLDOWN_MS = 60 * 1000
 const PROBE_TIMEOUT_MS = 2500
+const TRANSFORM_RESUME_AT = Date.parse(import.meta.env?.VITE_COVER_TRANSFORM_RESUME_AT || '')
 
 const subscribers = new Set<() => void>()
 let selection: StoredChoice | null = null
@@ -96,6 +97,11 @@ const FAILURE_WINDOW_MS = 15_000
 const failedBases = new Set<string>()
 const recentFailures = new Map<string, { url: string; at: number }[]>()
 
+/** 月度免费额度用完时暂停生成新变换；到期后随访客页加载自动恢复。 */
+export function coverTransformationsAllowed(): boolean {
+  return !Number.isFinite(TRANSFORM_RESUME_AT) || Date.now() >= TRANSFORM_RESUME_AT
+}
+
 export function reportCoverCdnFailure(url: string, candidates: string[]): void {
   if (!url) return
   const base = candidates.find((candidate) => url.startsWith(`${candidate}/`))
@@ -115,6 +121,9 @@ export function subscribeCoverCdn(listener: () => void): () => void {
   return () => subscribers.delete(listener)
 }
 
+/** 测速变换参数；Cloudflare WAF 规则按字面放行它（见 gameMedia.ts 的 COVER_WIDTH_BUCKETS 注释）。 */
+export const COVER_CDN_PROBE_OPTIONS = 'width=16,quality=30'
+
 /** 产生小体积测速 URL；正式封面源不变，只把变换宽度压到 16px。 */
 export function coverCdnProbeUrl(
   base: string,
@@ -125,7 +134,7 @@ export function coverCdnProbeUrl(
   const encodedKey = key.replace(/^\/+/, '').split('/').map(encodeURIComponent).join('/')
   if (!transformEnabled) return `${base}/${encodedKey}`
   const format = base === cnBase ? 'webp' : 'auto'
-  return `${base}/cdn-cgi/image/width=16,quality=30,format=${format},fit=scale-down/${encodedKey}`
+  return `${base}/cdn-cgi/image/${COVER_CDN_PROBE_OPTIONS},format=${format},fit=scale-down/${encodedKey}`
 }
 
 function probeImage(url: string): Promise<number> {

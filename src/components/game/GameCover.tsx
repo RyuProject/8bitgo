@@ -11,11 +11,11 @@ import {
   coverThumbKey,
   gameMediaUrl,
   gameVideoFallbackUrl,
-  romUrlForKey,
+  mediaAssetUrl,
   startCoverCdnSelection,
   subscribeCoverCdnSelection,
   reportCoverLoadFailure,
-} from '@/services/roms'
+} from '@/services/gameMedia'
 import { cx } from '@/lib/format'
 import { whenIdle } from '@/lib/idle'
 import { allowsSpeculativePlayerPreload, type NetworkHint } from '@/emulator/preloadPolicy'
@@ -51,6 +51,8 @@ interface Props {
    * 视频故意不跟随这个开关预取：触屏设备把 MP4 当首屏资源时，一张卡就能吃掉数 MB。
    */
   priority?: boolean
+  /** 列表缩略图可用更轻的压缩档；详情大图仍保留默认画质。 */
+  quality?: 45 | 60 | 75
   /** 游戏卡片使用 hover；非卡片封面保留原有的视口自动预览。 */
   videoMode?: 'hover' | 'visible'
   /** 可选的卡片级悬停状态，使指针移到标题区域时预览仍继续播放。 */
@@ -335,6 +337,7 @@ export function GameCover({
   reserveBottomRight = false,
   titleRight,
   priority = false,
+  quality = 75,
   videoMode = 'visible',
   videoPreviewActive,
   still = false,
@@ -397,10 +400,10 @@ export function GameCover({
   }, [game.cover, videoSrc, mediaDeferred])
   // 标准封面小图直接从主图变换；AVIF 暂不能走 CDN 变换，只复用历史缩略图。
   const legacyAvifThumbKey = thumb && game.cover && /\.avif$/i.test(game.cover) ? coverThumbKey(game.cover) : ''
-  const legacyAvifThumbSrc = legacyAvifThumbKey ? romUrlForKey(legacyAvifThumbKey) : ''
+  const legacyAvifThumbSrc = legacyAvifThumbKey ? mediaAssetUrl(legacyAvifThumbKey) : ''
   const coverSizes = sizes || (thumb ? '96px' : '')
-  // PSI 实测首屏 LCP 封面仍有 6 KiB 可省；只降低优先图质量，后续封面保留 75。
-  const coverQuality = priority ? 45 : 75
+  // PSI 列表图审计提示多张封面还能省字节；卡片使用 60 档，优先图仍用 45，详情大图保留 75。
+  const coverQuality = priority ? 45 : quality
   // 只有 AVIF 需要沿用旧 -96 对象；其它格式只发一个 96px 主图变换请求。
   const [legacyThumbFailed, setLegacyThumbFailed] = useState(false)
   useEffect(() => setLegacyThumbFailed(false), [legacyAvifThumbSrc])

@@ -172,7 +172,7 @@ ok('加速入口发 socket.io 浏览器客户端（带 CORS / CORP / ETag，只�
 const ssr = readFileSync(new URL('../src/ssr.js', import.meta.url), 'utf8')
 assert.match(ssr, /if \(cnSite && req\.assetsFromOrigin\) page = retargetStaticToOrigin\(page, publicSiteUrl\(\)\)/, '大陆入口收到 __assets=origin 时，从主站加载静态图且保留当前页 sessionStorage')
 assert.match(ssr, /const cacheControl = cnSite && req\.assetsFromOrigin\s*\? CACHE\.none/, '大陆入口主站资源退路不缓存 HTML，避免边缘忽略查询参数时串给正常访客')
-assert.match(ssr, /else if \(coverHint === 'cn' && !cnSite && !req\.assetsFromOrigin\) page = retargetStaticToCnEdge/, '8bitgo.com 的大陆访客继续走 EdgeOne，origin 退路仍不改写')
+assert.match(ssr, /else if \(coverHint === 'cn' && !req\.assetsFromOrigin\) page = retargetStaticToCnEdge/, '大陆主域与 CN 子域共用 EdgeOne URL，origin 退路仍不改写')
 const api = readFileSync(new URL('../../src/services/api.ts', import.meta.url), 'utf8')
 assert.match(api, /SAME_ORIGIN && method === 'GET' && !admin && !hasAuth \? cnEdgeApiBase\(\)/, '只有只读、非后台、未带认证信息的请求走加速入口')
 assert.match(api, /markCnEdgeApiFailed\(\)/)

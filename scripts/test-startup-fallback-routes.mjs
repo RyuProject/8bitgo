@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { shouldReportFallbackRoute, startupEventDedupeKey } from '../src/services/startupFunnel.ts'
+import { shouldReportFallbackRoute, startupEventDedupeKey, startupRomSizeBucket } from '../src/services/startupFunnel.ts'
 
 const base = {
   visitId: '12345678-abcd-4321-abcd-123456789012',
@@ -34,5 +34,12 @@ assert.equal(
   startupEventDedupeKey('contra', { ...base, event: 'fallback_failed', detail: '另一条说明' }),
   '结果事件继续按事件类型去重，只有路线事件带版本内容',
 )
+
+assert.equal(startupRomSizeBucket(0), 'unknown', '无大小不能伪装成 ROM 下载样本')
+assert.equal(startupRomSizeBucket(8 * 1024 * 1024), 'le8MiB', '8 MiB 边界归入小对象档')
+assert.equal(startupRomSizeBucket(8 * 1024 * 1024 + 1), '8to64MiB', '超过 8 MiB 后进入中对象档')
+assert.equal(startupRomSizeBucket(64 * 1024 * 1024), '8to64MiB', '64 MiB 边界保留在中对象档')
+assert.equal(startupRomSizeBucket(64 * 1024 * 1024 + 1), 'gt64MiB', '大于 64 MiB 才进入大对象档')
+assert.equal(startupRomSizeBucket(Number.POSITIVE_INFINITY), 'unknown', '非法大小不得生成额外分桶')
 
 console.log('✅ 启动兜底路线增量上报测试通过')

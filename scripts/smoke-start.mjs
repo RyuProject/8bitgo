@@ -360,7 +360,17 @@ export function timeoutForGame(game, fallback, override = null) {
   return minimum
 }
 
-/** 失败或弱网冒烟只输出慢 / 大 / 异常请求；过滤 URL 查询串，避免日志带出临时凭据。 */
+const CACHE_STATUSES = new Set(['HIT', 'MISS', 'BYPASS', 'EXPIRED', 'REVALIDATED', 'STALE', 'UPDATING', 'DYNAMIC', 'NONE'])
+
+/** 失败诊断只认缓存状态枚举，拒绝把任意响应头内容写进生产日志。 */
+export function cacheStatusFromHeaders(headers, name) {
+  if (!headers || typeof headers !== 'object') return ''
+  const key = Object.keys(headers).find((item) => item.toLowerCase() === String(name).toLowerCase())
+  const value = String(key ? headers[key] : '').trim().toUpperCase()
+  return CACHE_STATUSES.has(value) ? value : ''
+}
+
+/** 失败或弱网冒烟只输出慢 / 大 / 异常请求；过滤查询串并约束缓存状态，避免日志泄露凭据。 */
 export function summarizeSmokeNetwork(requests, now = Date.now(), minimumDurationMs = 5000) {
   return requests
     .map((request) => {
@@ -375,6 +385,8 @@ export function summarizeSmokeNetwork(requests, now = Date.now(), minimumDuratio
         bytes: Math.max(0, Math.round(request.bytes || 0)),
         durationMs: Math.max(0, Math.round(request.durationMs ?? (now - request.startedAt))),
         error: request.error || '',
+        ...(request.cfCacheStatus ? { cfCacheStatus: request.cfCacheStatus } : {}),
+        ...(request.edgeCacheStatus ? { edgeCacheStatus: request.edgeCacheStatus } : {}),
       }
     })
     .filter((request) => request.error || request.durationMs >= minimumDurationMs || request.bytes >= 5 * 1048576)
@@ -607,7 +619,12 @@ async function smokeOne(cdp, slug) {
       networkRequests.set(requestId, { url: request.url, startedAt: Date.now(), status: 0, bytes: 0, error: '' })
     } else if (msg.method === 'Network.responseReceived') {
       const item = networkRequests.get(msg.params.requestId)
-      if (item) item.status = Number(msg.params.response?.status) || 0
+      if (item) {
+        item.status = Number(msg.params.response?.status) || 0
+        const headers = msg.params.response?.headers
+        item.cfCacheStatus = cacheStatusFromHeaders(headers, 'cf-cache-status')
+        item.edgeCacheStatus = cacheStatusFromHeaders(headers, 'x-8bitgo-edge-cache')
+      }
     } else if (msg.method === 'Network.loadingFinished') {
       const item = networkRequests.get(msg.params.requestId)
       if (item) {
@@ -824,7 +841,8 @@ async function main() {
           }
         }
         for (const request of r.network ?? []) {
-          const details = [request.status ? `HTTP ${request.status}` : '', request.bytes ? `${(request.bytes / 1048576).toFixed(1)} MiB` : '', `${(request.durationMs / 1000).toFixed(1)} 秒`, request.error].filter(Boolean).join('；')
+          const cache = [request.edgeCacheStatus ? `Edge ${request.edgeCacheStatus}` : '', request.cfCacheStatus ? `CF ${request.cfCacheStatus}` : ''].filter(Boolean).join(' / ')
+          const details = [request.status ? `HTTP ${request.status}` : '', request.bytes ? `${(request.bytes / 1048576).toFixed(1)} MiB` : '', `${(request.durationMs / 1000).toFixed(1)} 秒`, cache, request.error].filter(Boolean).join('；')
           console.error(`    请求：${request.path}（${details}）`)
         }
       }

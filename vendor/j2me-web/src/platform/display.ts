@@ -78,6 +78,9 @@ export class DisplayService {
     if (next && this.isCanvas(next)) {
       this.callLater(next, 'showNotify()V', []);
       this.requestRepaint();
+    } else if (next && this.jvm.isInstance(next, 'javax/microedition/lcdui/Form')) {
+      // 8BitGo：Form 由 lcdui 原生实现自己画（见 formClass），不走 Canvas 的 paint 队列
+      this.callLater(next, 'showNotify()V', []);
     } else if (next) {
       this.platform.config.log('warn', `Screen-based UI (${next.cls.name}) is not supported yet`);
     }

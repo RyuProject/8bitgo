@@ -12,7 +12,7 @@ import path from 'node:path'
 import { createContext, runInContext } from 'node:vm'
 import { CACHE } from '../server/src/cache.js'
 import { earlyHintLinks, retargetCoverHints } from '../server/src/early-hints.js'
-import { homePagePreloadTag, localePreloadTag } from '../server/src/locale-preload.js'
+import { homePagePreloadTag, localePreloadTag, routePagePreloadTag } from '../server/src/locale-preload.js'
 import { retargetStaticToCnEdge, retargetStaticToOrigin } from '../shared/cover-cdn-hint.js'
 
 const read = (relative) => readFileSync(new URL(`../${relative}`, import.meta.url), 'utf8')
@@ -58,7 +58,7 @@ check('首页首屏后的重型栏目跳过离屏绘制并预留高度', () => {
   assert.doesNotMatch(picked, /home-deferred-section/, '精选首卡是移动端 LCP，必须保持立即绘制')
 })
 
-check('游戏库和专题只把首张 LCP 封面提升到高优先级，首页延后加载下方栏目封面', () => {
+check('游戏库提升实测 LCP 候选封面，专题仍只提升首图，首页延后加载下方栏目封面', () => {
   const card = read('src/components/game/GameCard.tsx')
   const wideCard = read('src/components/game/GameCardWide.tsx')
   const games = read('src/pages/GamesPage.tsx')
@@ -70,11 +70,11 @@ check('游戏库和专题只把首张 LCP 封面提升到高优先级，首页�
   const rankCard = read('src/components/game/GameRankCard.tsx')
   assert.match(card, /priority\?: boolean/, '普通游戏卡没有 LCP 优先级入口')
   assert.match(card, /<GameCover[^>]+priority=\{priority\}/, '普通游戏卡没有把优先级传给封面')
-  assert.match(card, /sizes=\{coverSizes \?\? \(priority \|\| eager \? GAME_CARD_IMAGE_SIZES : undefined\)\}/, '首屏方卡应按实际卡宽选择封面档，不能默认按 100vw 下载')
+  assert.match(card, /sizes=\{coverSizes \?\? GAME_CARD_IMAGE_SIZES\}/, '首屏与懒加载方卡都应按实际卡宽选择封面档，不能把半屏卡片按 100vw 下载')
   assert.match(card, /deferMedia=\{deferCover\}/, '普通游戏卡没有把延迟挂载策略传给封面')
   assert.doesNotMatch(wideCard, /priority=\{priority\}/, '首页下方宽卡不争抢首屏图片优先级')
   assert.match(wideCard, /deferMedia=\{deferCover\}/, '首页宽卡没有把延迟挂载策略传给封面')
-  assert.match(games, /priority=\{i === 0\}/, '游戏库没有只提升首张封面')
+  assert.match(games, /priority=\{i < 3\}/, '游戏库没有提升 PageSpeed 实测为 LCP 的首屏第 3 张封面')
   assert.match(collections, /priority=\{i === 0\}/, '平台、类型与 ROM 语言专题没有只提升首张封面')
   assert.match(home, /<GameCard key=\{g\.slug\} game=\{g\} priority=\{i === 0\} eager=\{i === 0\} deferCover=\{i !== 0\}/, '首页只立即加载首张 LCP 封面，其余封面接近视口后再挂载')
   assert.match(homeBanner, /sourceMedia=\{HERO_STACK_QUERY\}/, '桌面 Hero 封面没有按桌面断点选源，移动端会下载隐藏图片')
@@ -97,17 +97,22 @@ check('游戏库和专题只把首张 LCP 封面提升到高优先级，首页�
   assert.match(cover, /sizes=\{activePosterSrcSet \? posterSizes : undefined\}/, '视频 poster 必须按真实卡片宽度选择图片档位')
   assert.match(cover, /loading=\{priority \? 'eager' : 'lazy'\}/, '非首屏视频 poster 必须参与原生懒加载')
   assert.match(cover, /fallbackPoster/, '图片转换失败时视频 poster 必须退回源图')
-  assert.match(read('src/services/roms.ts'), /const COVER_WIDTH_SCALES = \[2 \/ 3, 1, 4 \/ 3, 2\]/, '封面宽度必须从实际 sizes 与密度倍率生成，不能维护固定像素表')
-  assert.match(read('src/services/roms.ts'), /const COVER_WIDTH_BUCKETS = \[96, 160, 240, 320, 480\]/, '自动生成的卡片宽度必须归并到有限共享档，避免每种尺寸都产生独立变换')
-  assert.match(read('src/services/roms.ts'), /const MAX_COVER_WIDTH = COVER_WIDTH_BUCKETS\[COVER_WIDTH_BUCKETS\.length - 1\]/, '最大变换尺寸必须有明确上限，避免产生超大派生图')
-  assert.match(read('src/services/roms.ts'), /function coverWidthBucket\(width: number\): number/, '共享宽度归并必须保留比当前展示目标更大的候选')
+  const media = read('src/services/gameMedia.ts')
+  assert.match(media, /const COVER_WIDTH_SCALES = \[1, 1\.6, 2\]/, '封面变体限制为三档并覆盖常见像素密度')
+  assert.match(media, /coverTransformationsAllowed\(\)/, '月度额度恢复前必须避免请求失败的图片变换')
+  assert.match(media, /const COVER_WIDTH_BUCKETS = \[96, 160, 240, 320, 480\]/, '封面变换最多使用五个共享宽度档')
+  assert.match(media, /const MAX_COVER_WIDTH = COVER_WIDTH_BUCKETS\[COVER_WIDTH_BUCKETS\.length - 1\]/, '最大变换尺寸必须有明确上限，避免产生超大派生图')
+  assert.match(media, /function coverWidthBucket\(width: number\): number/, '共享宽度归并必须保留比当前展示目标更大的候选')
+  assert.match(media, /const boundedWidth = coverWidthBucket\(Math.max\(1, Math.ceil\(width\)\)\)/, '直接宽度调用也必须归并到共享档，不能增加新变体')
   assert.match(cover, /const coverSizes = sizes \|\| \(thumb \? '96px' : ''\)/, '缺失缩略图回退到主图时也必须按小尺寸选择变换候选')
   assert.match(cover, /thumb && !transformFailed \? coverImageUrl\(coverSrc, 96\)/, '标准缩略图必须直接缩放主图，避免加载额外 -96 对象')
   assert.match(cover, /const srcSet = !thumb && !useLegacyAvifThumb && !transformFailed/, '96px 小图不能再下载多余的高分辨率候选')
   assert.match(cover, /transformFallbackAvailable = !useLegacyAvifThumb && !transformFailed && \(Boolean\(srcSet\) \|\| imgSrc !== coverSrc\)/, '单档小图的 CDN 变换失败时也必须退回原图')
   assert.match(cover, /else if \(transformFallbackAvailable\) setTransformFailed\(true\)/, '变换失败回退不能依赖 srcset 是否存在')
-  assert.match(read('src/services/roms.ts'), /function transformedCoverUrl[\s\S]*width=\$\{boundedWidth\},quality=\$\{quality\},format=\$\{format\},fit=scale-down/, 'poster 转换必须限制最大宽度并保留质量策略和不放大策略')
-  assert.match(cover, /const coverQuality = priority \? 45 : 75/, '仅首屏 LCP 优先封面使用 PSI 验证过的更高压缩率')
+  assert.match(media, /function transformedCoverUrl[\s\S]*width=\$\{boundedWidth\},quality=\$\{quality\},format=\$\{format\},fit=scale-down/, 'poster 转换必须限制最大宽度并保留质量策略和不放大策略')
+  assert.match(cover, /quality = 75/, '详情页封面保留默认画质')
+  assert.match(cover, /const coverQuality = priority \? 45 : quality/, '首屏 LCP 优先封面继续使用更高压缩率')
+  assert.match(card, /quality=\{45\}/, '游戏列表缩略图与首屏封面共用轻量压缩档减少图片传输')
 })
 
 check('ROM 语言数量使用足够对比度的继承色', () => {
@@ -402,9 +407,84 @@ check('SSR 只在普通首页预载首页模块图，避免入口执行后的懒
   }
 
   const ssr = read('server/src/ssr.js')
-  assert.match(ssr, /homePagePreloadTag\(templatePage, data\?\.route === 'home' && !tvHost, CLIENT_DIR\)/,
-    '只为真正的首页 SSR 生成预载，不影响 TV 根页')
-  assert.match(ssr, /filter\(Boolean\)\.join\('\\n'\)/, '语言与首页两个预载走统一的 head 注入槽')
+  assert.match(ssr, /routePagePreloadTag\(templatePage, data\?\.route, pathname, tvHost, CLIENT_DIR\)/,
+    'SSR 由路由预载函数区分首页与 TV 根页')
+  assert.match(ssr, /filter\(Boolean\)\.join\('\\n'\)/, '语言与页面模块预载走统一的 head 注入槽')
+})
+
+check('SSR 按当前路由并行预载懒加载页面模块', () => {
+  const clientDir = mkdtempSync(path.join(tmpdir(), '8bitgo-route-preload-'))
+  try {
+    mkdirSync(path.join(clientDir, 'assets'))
+    writeFileSync(path.join(clientDir, 'assets', 'integrity-ABCD1234.json'), JSON.stringify({
+      v: 2,
+      alg: 'sha256',
+      entry: 'index-ABCD1234.js',
+      files: {
+        'GamesPage-QWER5678.js': 'sha256',
+        'GameDetailPage-ASDF1234.js': 'sha256',
+        'TvPage-ZXCV5678.js': 'sha256',
+        'HomePage-HOME1234.js': 'sha256',
+        'PostPage-POST1234.js': 'sha256',
+        'EmbedPage-EMBD1234.js': 'sha256',
+      },
+      imports: {
+        'GamesPage-QWER5678.js': [],
+        'GameDetailPage-ASDF1234.js': [],
+        'TvPage-ZXCV5678.js': [],
+        'HomePage-HOME1234.js': [],
+        'PostPage-POST1234.js': [],
+        'EmbedPage-EMBD1234.js': [],
+      },
+    }))
+    const template = '<script type="module" crossorigin src="/assets/index-ABCD1234.js"></script>'
+    assert.equal(
+      routePagePreloadTag(template, 'games', '/en/games', false, clientDir),
+      '<link rel="modulepreload" crossorigin data-8bitgo-route-preload="true" href="/assets/GamesPage-QWER5678.js">',
+    )
+    assert.equal(
+      routePagePreloadTag(template, 'game', '/en/games/kof-97', false, clientDir),
+      '<link rel="modulepreload" crossorigin data-8bitgo-route-preload="true" href="/assets/GameDetailPage-ASDF1234.js">',
+    )
+    assert.equal(
+      routePagePreloadTag(template, 'other', '/en/blog/a-post', false, clientDir),
+      '<link rel="modulepreload" crossorigin data-8bitgo-route-preload="true" href="/assets/PostPage-POST1234.js">',
+      '数据接口标为 other 的 SSR 页面仍按路径预载其对应模块',
+    )
+    assert.equal(
+      routePagePreloadTag(template, 'blog', '/en/blog/a-post', false, clientDir),
+      '<link rel="modulepreload" crossorigin data-8bitgo-route-preload="true" href="/assets/PostPage-POST1234.js">',
+      '博客详情路径优先于共享的 blog 数据路由',
+    )
+    assert.equal(
+      routePagePreloadTag(template, 'game', '/en/play/psp/kof-97', false, clientDir),
+      '<link rel="modulepreload" crossorigin data-8bitgo-route-preload="true" href="/assets/EmbedPage-EMBD1234.js">',
+      '独立播放器路径优先于共享的 game 数据路由',
+    )
+    assert.equal(
+      routePagePreloadTag(template, 'home', '/en/', true, clientDir),
+      '<link rel="modulepreload" crossorigin data-8bitgo-route-preload="true" href="/assets/TvPage-ZXCV5678.js">',
+      'TV 根页必须预载 TV 页面，不能误拉首页模块',
+    )
+    assert.equal(
+      routePagePreloadTag(template, 'other', '/en/admin/roms', false, clientDir),
+      '',
+      '后台路径没有前台懒加载页面预载',
+    )
+    assert.match(
+      retargetStaticToCnEdge(routePagePreloadTag(template, 'games', '/en/games', false, clientDir), 'https://cn.8bitgo.com'),
+      /href="https:\/\/cn\.8bitgo\.com\/_cn\/assets\/GamesPage-QWER5678\.js"/,
+      '大陆静态资源切换时预载必须跟着走 EdgeOne',
+    )
+  } finally {
+    rmSync(clientDir, { recursive: true, force: true })
+  }
+
+  const ssr = read('server/src/ssr.js')
+  assert.match(ssr, /routePagePreloadTag\(templatePage, data\?\.route, pathname, tvHost, CLIENT_DIR\)/,
+    'SSR 按页面数据与路由选择唯一的当前页面模块')
+  assert.match(ssr, /!notFound\s*&&\s*routePagePreloadTag\(/,
+    '404 页面不预载无用的正文模块')
 })
 
 check('大陆入口：封面 preconnect / dns-prefetch 换成 EdgeOne 封面域，其余不动', () => {

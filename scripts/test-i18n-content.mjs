@@ -168,6 +168,14 @@ try {
   assert.equal(needsTranslation(manuallyLocalized, 'fr'), false, '已有人工简介时不再显示自动翻译入口')
   assert.deepEqual(gameSeoLanguagePlan(manuallyLocalized, 'fr').contentLanguages, ['zh-Hans', 'zh-Hant', 'en', 'fr'])
 
+  const romBoundTranslations = {
+    ...manuallyLocalized,
+    roms: { en: 'en.gba', fr: 'fr.gba', 'zh-Hans': 'zh.gba' },
+    descriptionLocalized: { ...manuallyLocalized.descriptionLocalized, de: 'Deutscher Text', es: 'Texto español' },
+  }
+  assert.deepEqual(gameSeoLanguagePlan(romBoundTranslations, 'fr').contentLanguages, ['zh-Hans', 'en', 'fr'], '有译文但没有对应 ROM 的语言不能进入 hreflang')
+  assert.equal(gameSeoLanguagePlan(romBoundTranslations, 'de').canonicalLanguage, 'en', '缺少德文 ROM 时详情页 canonical 回退到英语版本')
+
   const titleOnly = {
     description: '中文正文',
     descriptionEn: 'English body',
@@ -253,7 +261,7 @@ try {
     canonicalLanguage: 'en',
   })
   assert.equal(postSeoLanguagePlan(post, 'fr').canonicalLanguage, 'zh-Hans', '半翻译文章仍回退中文 canonical')
-  ok('SEO 语言声明：只列完整正文，缺译文 canonical 到实际回退版本')
+  ok('SEO 语言声明：只列有正文和对应 ROM 的版本，canonical 回退到可抓取版本')
 } catch (e) {
   bad('SEO 语言声明', e)
 }

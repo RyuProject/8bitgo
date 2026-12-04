@@ -1012,7 +1012,10 @@ export async function writeDescriptionTranslation(slug, lang, text, sourceGuard 
        COALESCE(description_i18n, JSON_OBJECT()),
        ?,
        CAST(? AS JSON)
-     ) WHERE slug = ?${sourceGuard ? ' AND COALESCE(description, \'\') = ? AND COALESCE(description_en, \'\') = ?' : ''}`,
+     ),
+       -- 译文缓存不是内容编辑：保留 updated_at，封面 ?v= 版本（gameMedia.ts）才不会被访客翻译刷新
+       updated_at = updated_at
+     WHERE slug = ?${sourceGuard ? ' AND COALESCE(description, \'\') = ? AND COALESCE(description_en, \'\') = ?' : ''}`,
     sourceGuard
       ? [jsonMemberPath(lang), JSON.stringify(safeText), slug, String(sourceGuard.description ?? ''), String(sourceGuard.descriptionEn ?? '')]
       : [jsonMemberPath(lang), JSON.stringify(safeText), slug],
@@ -1112,7 +1115,10 @@ export async function writeTitleTranslation(slug, lang, text) {
        COALESCE(title_i18n, JSON_OBJECT()),
        ?,
        CAST(? AS JSON)
-     ) WHERE slug = ?`,
+     ),
+       -- 译文缓存不是内容编辑：保留 updated_at，封面 ?v= 版本（gameMedia.ts）才不会被访客翻译刷新
+       updated_at = updated_at
+     WHERE slug = ?`,
     [jsonMemberPath(lang), JSON.stringify(safeText), slug],
   )
   return r.affectedRows > 0

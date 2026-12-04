@@ -29,6 +29,7 @@ const TABS: { to: string; label: string; end?: boolean; need: Ability; group: st
   { to: '/admin/apps', label: '应用', need: 'content:edit', group: '内容管理' },
   { to: '/admin/comments', label: '评论', need: 'comments:review', group: '内容管理' },
   { to: '/admin/open-apps', label: '开放平台', need: 'apps:review', group: '内容管理' },
+  { to: '/admin/game-submissions', label: 'ROM 投稿', need: 'games:review', group: '内容管理' },
   { to: '/admin/users', label: '用户', need: 'users:manage', group: '运营管理' },
   { to: '/admin/friend-links', label: '友情链接', need: 'content:edit', group: '运营管理' },
   /*

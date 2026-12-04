@@ -82,13 +82,16 @@ function StartupBreakdown({ title, rows }: { title: string; rows: StartupGroup[]
               <th className="pb-2 text-right font-medium text-live">&gt;20s</th>
               <th className="pb-2 text-right font-medium">可玩总时长</th>
               <th className="pb-2 text-right font-medium" title="点击开始到 download_complete 的耗时；非 HTML5 代表 ROM / 启动资源到手，HTML5 代表 iframe 文档加载">开始→资源完成</th>
-              <th className="pb-2 text-right font-medium" title="从缓存、文件或网络读取开始到 ROM 完整获取确认；包含缓存读取与 8BG 解包，不是纯网络耗时；流式光盘不按整盘下载统计">ROM 获取 / 准备</th>
+              <th className="pb-2 text-right font-medium" title="从缓存、文件或网络读取开始到 ROM 完整获取确认；包含缓存读取与 8BG 解包，不是纯网络耗时；流式光盘不按整盘下载统计。悬停可看最近秩 P50/P90">ROM 获取 / 准备</th>
               <th className="pb-2 text-right font-medium" title="播放器明确标记为本机缓存完成的 ROM 次数；不统计浏览器 HTTP 缓存">ROM 本机缓存命中</th>
-              <th className="pb-2 text-right font-medium" title="8BG ROM 开始解密/解压到成功完成；失败或中断不进入均值">8BG 解包</th>
-              <th className="pb-2 text-right font-medium" title="EmulatorJS 核心预热开始到响应首块字节；引擎 IndexedDB 命中单独计数">核心首字节</th>
+              <th className="pb-2 text-right font-medium" title="真实 ROM 网络请求开始到下载完成，包含重试与线路切换；未发网络请求的本机缓存命中不计。悬停可看最近秩 P50/P90">ROM 网络下载</th>
+              <th className="pb-2 text-right font-medium" title="首次真实 ROM 网络请求到首块数据到达；悬停可看最近秩 P50/P90，可与完整下载时长区分响应等待和正文耗时">ROM 首字节</th>
+              <th className="pb-2 text-right font-medium" title="同一次启动中首字节到 ROM 下载器取回完整内容的配对耗时，包含后续重试与分片组装；悬停可看最近秩 P50/P90">ROM 首字节后</th>
+              <th className="pb-2 text-right font-medium" title="8BG ROM 开始解密/解压到成功完成；失败或中断不进入均值。悬停可看最近秩 P50/P90">8BG 解包</th>
+              <th className="pb-2 text-right font-medium" title="EmulatorJS 核心预热开始到响应首块字节；引擎 IndexedDB 命中单独计数，悬停可看最近秩 P50/P90">核心首字节</th>
               <th className="pb-2 text-right font-medium" title="EmulatorJS 核心预热开始到整份核心进入 HTTP 缓存；引擎 IndexedDB 命中单独计数">核心预热</th>
               <th className="pb-2 text-right font-medium" title="模拟器实际请求核心数据文件到读完；可能命中浏览器 HTTP 缓存，不等于纯网络下载时间">核心实际读取</th>
-              <th className="pb-2 text-right font-medium" title="模拟器实际核心请求开始到首块数据交给引擎；可能命中浏览器 HTTP 缓存">核心读取首字节</th>
+              <th className="pb-2 text-right font-medium" title="模拟器实际核心请求开始到首块数据交给引擎；可能命中浏览器 HTTP 缓存，悬停可看最近秩 P50/P90">核心读取首字节</th>
               <th className="pb-2 text-right font-medium" title="本次启动命中 EmulatorJS IndexedDB 核心缓存的次数">核心库命中</th>
               <th className="pb-2 text-right font-medium" title="核心预热文件与模拟器实际请求文件相同 / 可配对的启动数；只统计新版本遥测">预热命中 / 对照</th>
               <th className="pb-2 text-right font-medium" title="download_complete 到 first_frame 的耗时">资源完成→首帧</th>
@@ -112,13 +115,16 @@ function StartupBreakdown({ title, rows }: { title: string; rows: StartupGroup[]
                 <td className="py-2 text-right tabular-nums text-live">{row.slowStarts}</td>
                 <td className="py-2 text-right tabular-nums text-muted">{startupTime(row.avgPlayableMs)}</td>
                 <StartupPhaseCell ms={row.avgResourceMs} samples={row.resourceSamples} />
-                <StartupPhaseCell ms={row.avgRomLoadMs} samples={row.romLoadSamples} />
+                <StartupPhaseCell ms={row.avgRomLoadMs} samples={row.romLoadSamples} p50Ms={row.romLoadP50Ms} p90Ms={row.romLoadP90Ms} />
                 <td className="py-2 text-right tabular-nums" title="播放器明确标记为本机缓存完成的 ROM 次数；不统计浏览器 HTTP 缓存">{row.romCacheHits}</td>
-                <StartupPhaseCell ms={row.avgRomUnpackMs} samples={row.romUnpackSamples} />
-                <StartupPhaseCell ms={row.avgCoreFirstByteMs} samples={row.coreFirstByteSamples} />
-                <StartupPhaseCell ms={row.avgCoreWarmMs} samples={row.coreWarmSamples} />
-                <StartupPhaseCell ms={row.avgCoreLoadMs} samples={row.coreLoadSamples} />
-                <StartupPhaseCell ms={row.avgCoreLoadFirstByteMs} samples={row.coreLoadFirstByteSamples} />
+                <StartupPhaseCell ms={row.avgRomNetworkTransferMs} samples={row.romNetworkTransferSamples} p50Ms={row.romNetworkTransferP50Ms} p90Ms={row.romNetworkTransferP90Ms} />
+                <StartupPhaseCell ms={row.avgRomNetworkFirstByteMs} samples={row.romNetworkFirstByteSamples} p50Ms={row.romNetworkFirstByteP50Ms} p90Ms={row.romNetworkFirstByteP90Ms} />
+                <StartupPhaseCell ms={row.avgRomNetworkBodyMs} samples={row.romNetworkBodySamples} p50Ms={row.romNetworkBodyP50Ms} p90Ms={row.romNetworkBodyP90Ms} />
+                <StartupPhaseCell ms={row.avgRomUnpackMs} samples={row.romUnpackSamples} p50Ms={row.romUnpackP50Ms} p90Ms={row.romUnpackP90Ms} />
+                <StartupPhaseCell ms={row.avgCoreFirstByteMs} samples={row.coreFirstByteSamples} p50Ms={row.coreFirstByteP50Ms} p90Ms={row.coreFirstByteP90Ms} />
+                <StartupPhaseCell ms={row.avgCoreWarmMs} samples={row.coreWarmSamples} p50Ms={row.coreWarmP50Ms} p90Ms={row.coreWarmP90Ms} />
+                <StartupPhaseCell ms={row.avgCoreLoadMs} samples={row.coreLoadSamples} p50Ms={row.coreLoadP50Ms} p90Ms={row.coreLoadP90Ms} />
+                <StartupPhaseCell ms={row.avgCoreLoadFirstByteMs} samples={row.coreLoadFirstByteSamples} p50Ms={row.coreLoadFirstByteP50Ms} p90Ms={row.coreLoadFirstByteP90Ms} />
                 <td className="py-2 text-right tabular-nums" title="命中 EmulatorJS IndexedDB 核心缓存的启动次数">{row.coreCacheHits}</td>
                 <td
                   className="py-2 text-right tabular-nums"
@@ -132,7 +138,7 @@ function StartupBreakdown({ title, rows }: { title: string; rows: StartupGroup[]
               </tr>
             ))}
             {!rows.length && (
-              <tr><td colSpan={20} className="py-5 text-center text-sm text-muted">还没有启动数据</td></tr>
+              <tr><td colSpan={23} className="py-5 text-center text-sm text-muted">还没有启动数据</td></tr>
             )}
           </tbody>
         </table>
@@ -217,11 +223,121 @@ function CoreRouteBreakdown({ rows }: { rows: StartupStats['coreRoutes'] }) {
   )
 }
 
-function StartupPhaseCell({ ms, samples }: { ms: number | null; samples: number }) {
+function RomNetworkSizeBreakdown({ rows }: { rows: StartupStats['romNetworkSizes'] }) {
+  const sizeLabel = (bucket: StartupStats['romNetworkSizes'][number]['sizeBucket']) => ({
+    le8MiB: '≤8 MiB',
+    '8to64MiB': '8–64 MiB',
+    gt64MiB: '>64 MiB',
+    unknown: '未知',
+  }[bucket])
+  const routeLabel = (route: StartupStats['romNetworkSizes'][number]['route']) => ({
+    download: '下载优选域',
+    mirror: '大陆镜像',
+    primary: '主域',
+    'same-origin': '本站同源',
+    external: '外部来源',
+    mixed: '多线路分片',
+    unknown: '未知 / 旧数据',
+  }[route])
+  const cacheLabel = (status: StartupStats['romNetworkSizes'][number]['cloudflareCache']) => ({
+    hit: '命中',
+    miss: '未命中',
+    other: '其他',
+    mixed: '混合',
+    partial: '部分可见',
+    unknown: '未知 / 旧数据',
+  }[status])
   return (
-    <td className="py-2 text-right tabular-nums" title={`${samples} 个有效阶段样本`}>
+    <Card title="ROM 网络耗时与线路">
+      <p className="mb-3 text-xs text-muted">只记录 ROM 大小粗档、匿名线路类别和固定缓存状态，不含精确字节数、URL 或域名。多线路分片按参与线路单独标出；小于 20 个样本时不显示分位数。</p>
+      <div className="overflow-x-auto">
+        <table className="w-full min-w-[72rem] text-sm">
+          <thead className="text-left text-xs text-muted">
+            <tr>
+              <th className="pb-2 font-medium">国家</th>
+              <th className="pb-2 font-medium">ROM 对象大小</th>
+              <th className="pb-2 font-medium">实际线路</th>
+              <th className="pb-2 font-medium">边缘缓存状态</th>
+              <th className="pb-2 text-right font-medium">请求→完整</th>
+              <th className="pb-2 text-right font-medium">请求→首字节</th>
+              <th className="pb-2 text-right font-medium">首字节→完整</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-line">
+            {rows.map((row) => (
+              <tr key={`${row.country}:${row.sizeBucket}:${row.route}:${row.cloudflareCache}:${row.workerCache}:${row.edgeOneCache}`}>
+                <td className="py-2">{row.country}</td>
+                <td className="py-2">{sizeLabel(row.sizeBucket)}</td>
+                <td className="py-2">{routeLabel(row.route)}</td>
+                <td className="py-2">CF {cacheLabel(row.cloudflareCache)} · Worker {cacheLabel(row.workerCache)} · EdgeOne {cacheLabel(row.edgeOneCache)}</td>
+                <StartupPhaseCell ms={row.avgNetworkMs} samples={row.networkSamples} p50Ms={row.networkP50Ms} p90Ms={row.networkP90Ms} />
+                <StartupPhaseCell ms={row.avgFirstByteMs} samples={row.firstByteSamples} p50Ms={row.firstByteP50Ms} p90Ms={row.firstByteP90Ms} />
+                <StartupPhaseCell ms={row.avgAfterFirstByteMs} samples={row.afterFirstByteSamples} p50Ms={row.afterFirstByteP50Ms} p90Ms={row.afterFirstByteP90Ms} />
+              </tr>
+            ))}
+            {!rows.length && <tr><td colSpan={7} className="py-5 text-center text-sm text-muted">新客户端积累 ROM 网络线路数据后会显示对照</td></tr>}
+          </tbody>
+        </table>
+      </div>
+    </Card>
+  )
+}
+
+function RomCacheSizeBreakdown({ rows }: { rows: StartupStats['romCacheSizes'] }) {
+  const sizeLabel = (bucket: StartupStats['romCacheSizes'][number]['sizeBucket']) => ({
+    le8MiB: '≤8 MiB',
+    '8to64MiB': '8–64 MiB',
+    gt64MiB: '>64 MiB',
+    unknown: '未知 / 旧数据',
+  }[bucket])
+  return (
+    <Card title="ROM 本机缓存准备耗时">
+      <p className="mb-3 text-xs text-muted">从 ROM 阶段开始到缓存读取、校验和运行时准备完成；不代表纯磁盘读取速度。少于 20 个样本时不显示分位数。</p>
+      <div className="overflow-x-auto">
+        <table className="w-full min-w-[36rem] text-sm">
+          <thead className="text-left text-xs text-muted">
+            <tr>
+              <th className="pb-2 font-medium">国家</th>
+              <th className="pb-2 font-medium">ROM 对象大小</th>
+              <th className="pb-2 text-right font-medium">读取与准备</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-line">
+            {rows.map((row) => (
+              <tr key={`${row.country}:${row.sizeBucket}`}>
+                <td className="py-2">{row.country}</td>
+                <td className="py-2">{sizeLabel(row.sizeBucket)}</td>
+                <StartupPhaseCell ms={row.avgPrepareMs} samples={row.samples} p50Ms={row.prepareP50Ms} p90Ms={row.prepareP90Ms} />
+              </tr>
+            ))}
+            {!rows.length && <tr><td colSpan={3} className="py-5 text-center text-sm text-muted">新客户端积累本机缓存样本后会显示</td></tr>}
+          </tbody>
+        </table>
+      </div>
+    </Card>
+  )
+}
+
+function StartupPhaseCell({
+  ms,
+  samples,
+  p50Ms,
+  p90Ms,
+}: {
+  ms: number | null
+  samples: number
+  p50Ms?: number | null
+  p90Ms?: number | null
+}) {
+  const showQuantiles = samples >= 20 && p50Ms != null && p90Ms != null
+  return (
+    <td
+      className="py-2 text-right tabular-nums"
+      title={`${samples} 个有效阶段样本${showQuantiles ? `；最近秩 P50 ${startupTime(p50Ms ?? null)}，P90 ${startupTime(p90Ms ?? null)}` : samples < 20 ? '；少于 20 个样本时不展示分位数' : ''}`}
+    >
       <div>{startupTime(ms)}</div>
-      <div className="text-[10px] text-muted">n={samples}</div>
+      <div className="text-[10px] text-muted">n={samples}{showQuantiles ? ' · P50/P90' : ''}</div>
+      {showQuantiles && <div className="text-[10px] text-muted whitespace-nowrap">{startupTime(p50Ms ?? null)} / {startupTime(p90Ms ?? null)}</div>}
     </td>
   )
 }
@@ -477,7 +593,7 @@ export function AdminOverview() {
             sub={`平均可玩 ${startupTime(startup?.summary.avgPlayableMs ?? null)}`}
           />
         </div>
-        <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3 xl:grid-cols-11">
+        <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-5 2xl:grid-cols-8">
           <Stat
             label="点击开始 → 资源完成"
             value={startupTime(startup?.summary.avgResourceMs ?? null)}
@@ -492,6 +608,26 @@ export function AdminOverview() {
             label="ROM 本机缓存命中"
             value={startup?.summary.romCacheHits ?? 0}
             sub="仅统计播放器明确标记的本机缓存；不包含浏览器 HTTP 缓存"
+          />
+          <Stat
+            label="ROM 缓存查询"
+            value={startupTime(startup?.summary.avgRomCacheLookupMs ?? null)}
+            sub={`${startup?.summary.romCacheLookupSamples ?? 0} 个未命中样本；从 ROM 读取开始到网络请求发出`}
+          />
+          <Stat
+            label="ROM 缓存命中准备"
+            value={startupTime(startup?.summary.avgRomCacheHitMs ?? null)}
+            sub={`${startup?.summary.romCacheHitSamples ?? 0} 个命中样本；包含本地读取与校验`}
+          />
+          <Stat
+            label="ROM 网络首字节"
+            value={startupTime(startup?.summary.avgRomNetworkFirstByteMs ?? null)}
+            sub={`${startup?.summary.romNetworkFirstByteSamples ?? 0} 个样本；从首个真实请求到首个网络数据块`}
+          />
+          <Stat
+            label="ROM 网络传输"
+            value={startupTime(startup?.summary.avgRomNetworkTransferMs ?? null)}
+            sub={`${startup?.summary.romNetworkTransferSamples ?? 0} 个完整样本；包括重试与切线`}
           />
           <Stat
             label="8BG 解包"
@@ -544,6 +680,8 @@ export function AdminOverview() {
 
       <FallbackRouteBreakdown rows={startup?.fallbackRoutes ?? []} />
       <CoreRouteBreakdown rows={startup?.coreRoutes ?? []} />
+      <RomNetworkSizeBreakdown rows={startup?.romNetworkSizes ?? []} />
+      <RomCacheSizeBreakdown rows={startup?.romCacheSizes ?? []} />
 
       <section className="space-y-3">
         <div className="flex flex-wrap items-end justify-between gap-3">

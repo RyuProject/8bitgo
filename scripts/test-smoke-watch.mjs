@@ -62,9 +62,14 @@ function setup() {
   `)
   writeFileSync(join(repo, 'scripts/smoke-seo-crawl.mjs'), `
     import { appendFileSync } from 'node:fs'
-    appendFileSync(${JSON.stringify(join(dir, 'seo-runs'))}, 'run\\n')
-    console.log(Number(process.env.FAKE_SEO_SMOKE_RC ?? 0) === 0 ? '✔ robots.txt / sitemap' : '✖ sitemap HTTP 500')
-    process.exit(Number(process.env.FAKE_SEO_SMOKE_RC ?? 0))
+    const args = process.argv.slice(2)
+    const base = args[args.indexOf('--base') + 1] ?? ''
+    const canonicalIndex = args.indexOf('--canonical-origin')
+    const edge = base.includes('cn.8bitgo.com')
+    appendFileSync(${JSON.stringify(join(dir, 'seo-runs'))}, JSON.stringify({ base, canonical: canonicalIndex >= 0 ? args[canonicalIndex + 1] : '' }) + '\\n')
+    const code = Number(process.env[edge ? 'FAKE_EDGE_SEO_SMOKE_RC' : 'FAKE_SEO_SMOKE_RC'] ?? 0)
+    console.log(code === 0 ? '✔ robots.txt / sitemap' : '✖ sitemap HTTP 500')
+    process.exit(code)
   `)
   // 假通知：记下参数；--dedupe 冷却与 --clear 按真脚本的语义模拟
   writeFileSync(join(repo, 'server/scripts/notify-lark.mjs'), `
@@ -94,6 +99,7 @@ function setup() {
         TMPDIR: join(dir, 'tmp'),
         DEPLOY_LOCK_FILE: join(dir, 'deploy.lock'),
         SMOKE_WATCH_RECHECK_SEC: '0',
+        SMOKE_WATCH_EDGE_BASE: '',
         ...extra,
       },
     })
@@ -103,8 +109,8 @@ function setup() {
     rmSync(join(dir, 'notify.log'), { force: true })
     const status = (() => { try { return readFileSync(join(dir, 'watch/status'), 'utf8').trim() } catch { return '' } })()
     const seoStatus = (() => { try { return readFileSync(join(dir, 'watch/seo-status'), 'utf8').trim() } catch { return '' } })()
-    const seoRuns = (() => { try { return readFileSync(join(dir, 'seo-runs'), 'utf8').trim().split('\n').length } catch { return 0 } })()
-    return { notes, status, seoStatus, seoRuns, left: readFileSync(join(dir, 'seq'), 'utf8') }
+    const seoRequests = (() => { try { return readFileSync(join(dir, 'seo-runs'), 'utf8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line)) } catch { return [] } })()
+    return { notes, status, seoStatus, seoRuns: seoRequests.length, seoRequests, left: readFileSync(join(dir, 'seq'), 'utf8') }
   }
   return { dir, run }
 }
@@ -172,6 +178,21 @@ try {
   assert.equal(r.left, '1,1', '部署中不能跑冒烟')
   assert.equal(r.seoRuns, 10, '部署中不能跑 SEO 抓取检查')
   assert.deepEqual(r.notes, [])
+
+  // 配置大陆边缘入口时也要检查；规范域名仍指向主站，边缘失败共用 SEO 抓取告警。
+  r = run('0', {
+    SMOKE_WATCH_EDGE_BASE: 'https://cn.8bitgo.com',
+    SMOKE_WATCH_CANONICAL_ORIGIN: 'https://8bitgo.com',
+    FAKE_EDGE_SEO_SMOKE_RC: '1',
+  })
+  assert.equal(r.seoStatus, 'down')
+  assert.equal(r.seoRuns, 12, '主站与 EdgeOne 都应分别巡检')
+  assert.deepEqual(r.seoRequests.slice(-2), [
+    { base: 'https://8bitgo.com', canonical: '' },
+    { base: 'https://cn.8bitgo.com', canonical: 'https://8bitgo.com' },
+  ], 'EdgeOne 抓取必须保持主站为 sitemap 和 canonical 源')
+  assert.equal(r.notes.length, 1)
+  assert.match(r.notes[0].text, /EdgeOne https:\/\/cn\.8bitgo\.com/)
 } finally {
   rmSync(dir, { recursive: true, force: true })
 }

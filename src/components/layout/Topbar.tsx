@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { Link, useLocation } from 'react-router-dom'
 import { cx } from '@/lib/format'
 import { Button } from '@/components/ui/Button'
-import { useCurrentUser } from '@/services/auth'
+import { useCurrentUser } from '@/services/authSession'
 import { useShell } from './ShellContext'
 import { useT, fmt } from '@/services/i18n'
 import { Logo } from './Logo'
@@ -40,7 +40,8 @@ export function Topbar() {
 
   return (
     <header className="sticky top-0 z-30 bg-white backdrop-blur-xl">
-      <div className="flex h-16 items-center gap-3 px-4 sm:px-6 lg:px-8">
+      {/* 桌面顶栏左右留 24px，与设计稿的搜索框、下载入口及播放器左边缘对齐。 */}
+      <div className="flex h-16 items-center gap-3 px-4 sm:px-6">
         {/* 移动端：菜单 + Logo */}
         <button
           type="button"

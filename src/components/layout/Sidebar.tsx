@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { cx } from '@/lib/format'
-import { useCurrentUser } from '@/services/auth'
+import { useCurrentUser } from '@/services/authSession'
 import { openAuthModal } from '@/services/authModal'
 import { useShell } from './ShellContext'
 import { LanguageSwitcher } from './LanguageSwitcher'
@@ -13,7 +13,7 @@ import { SocialIcon } from './SocialIcon'
 import { FEATURES } from '@/config/features'
 import { useIdleImport } from '@/components/ui/useIdleImport'
 import { api, apiEnabled } from '@/services/api'
-import { useCurrentUser as useUser } from '@/services/auth'
+import { useCurrentUser as useUser } from '@/services/authSession'
 import { useGamesBySlugs } from '@/services/gameCache'
 import { useGuestRecents } from '@/services/recents'
 import { platformMap } from '@/data/platforms'
@@ -289,6 +289,7 @@ function LaterBox({ collapsed }: { collapsed: boolean }) {
           <li key={g.slug}>
             <Link
               to={`/games/${g.slug}`}
+              state={{ platformId: g.platform, adult: g.adult, runtime: g.runtime }}
               onClick={() => setMobileOpen(false)}
               className="flex h-9 items-center gap-2.5 rounded-lg px-3 text-sm text-muted transition hover:bg-black/5 hover:text-fg"
             >
@@ -348,6 +349,7 @@ function PlayedBox({ collapsed }: { collapsed: boolean }) {
           <li key={g.slug}>
             <Link
               to={`/games/${g.slug}`}
+              state={{ platformId: g.platform, adult: g.adult, runtime: g.runtime }}
               onClick={() => setMobileOpen(false)}
               title={gameTitle(g, lang)}
               className="flex items-center gap-2.5 rounded-lg px-2 py-1.5 transition hover:bg-black/5"
@@ -357,7 +359,11 @@ function PlayedBox({ collapsed }: { collapsed: boolean }) {
                   56×42 的最近游玩缩略图没有播放视频的价值。尤其当前游戏会出现在这里，
                   若继续预加载同一份 MP4，就会在 28MB 街机 ROM 开局时制造无关竞争。
                 */}
-                <GameCover game={g} ratio="landscape" showTitle={false} showBadge={false} iconSize="sm" still />
+                {/*
+                  这个位置固定是 56px 宽；不传尺寸提示时浏览器会按 100vw 选 160px 档，
+                  对侧栏小图多下不少字节。60 档在这里与普通列表卡一致，足够清晰。
+                */}
+                <GameCover game={g} ratio="landscape" showTitle={false} showBadge={false} iconSize="sm" sizes="56px" quality={60} still />
               </span>
               <span className="min-w-0 flex-1">
                 <span className="block truncate text-xs font-semibold">{gameTitle(g, lang)}</span>

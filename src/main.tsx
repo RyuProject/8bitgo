@@ -4,7 +4,7 @@ import './index.css'
 import { installTranslatorDomGuard } from '@/services/translatorDomGuard'
 import App from './App.tsx'
 import { apiEnabled } from '@/services/api'
-import { hydrateAuth } from '@/services/auth'
+import { hydrateAuth } from '@/services/authSession'
 import { syncHtmlLang } from '@/services/lang'
 import { initClarity } from '@/services/clarity'
 

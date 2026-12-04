@@ -662,6 +662,98 @@ const alertClass: NativeClassDef = {
   },
 };
 
+/**
+ * Form —— 8BitGo：《模拟人生 2》等国产 J2ME 游戏的短信计费 / 说明页在类初始化时就 `new Form(String)`，
+ * 类缺失时 SimsApp 构造直接 NoClassDefFoundError（2026-12-01 微信 Android 现场 #4550 / #4551）。
+ * 只实现这些游戏实际用到的子集：字符串条目、清空、命令与监听器；显示时画标题、正文与左右软键标签，
+ * 软键照常回调 commandAction（DisplayService.postKey 已按命令分派）。Item 类条目（TextField 等）未实现。
+ */
+interface FormPeer extends DisplayablePeer {
+  items: string[];
+}
+
+function formPeer(obj: JObject): FormPeer {
+  const p = peer(obj) as FormPeer;
+  p.items ??= [];
+  return p;
+}
+
+function paintForm(obj: JObject, g: JObject): void {
+  const f = formPeer(obj);
+  const p = gp(g);
+  const w = p.surface.width;
+  const h = p.surface.height;
+  p.setColor(0xffffff);
+  p.fillRect(0, 0, w, h);
+  p.setColor(0x000000);
+  const lineH = p.font.height + 2;
+  let y = 4;
+  if (f.title) {
+    drawTextWithDefaultFont(p, f.title, 4, y, w - 8, true);
+    y += lineH + 4;
+    p.fillRect(4, y - 2, w - 8, 1);
+  }
+  for (const text of f.items) {
+    if (y > h - lineH * 2) break;
+    drawTextWithDefaultFont(p, text, 4, y, w - 8, false);
+    const perLine = Math.max(1, Math.floor((w - 8) / Math.max(1, p.font.charWidth(0x4e00))));
+    y += lineH * Math.max(1, Math.ceil(text.length / perLine));
+  }
+  const left = commandForSoftKey(obj, KEY_SOFT_LEFT);
+  const right = commandForSoftKey(obj, KEY_SOFT_RIGHT);
+  const baseline = h - 2;
+  if (left?.n?.label) p.drawString(String(left.n.label), 2, baseline, 0x20 /* BOTTOM */ | 0x04 /* LEFT */);
+  if (right?.n?.label) p.drawString(String(right.n.label), w - 2, baseline, 0x20 /* BOTTOM */ | 0x08 /* RIGHT */);
+}
+
+function refreshForm(t: JThread, self: JObject): void {
+  const d = display(t);
+  if (d.current !== self) return;
+  paintForm(self, d.screenGraphics());
+  d.present();
+}
+
+const formClass: NativeClassDef = {
+  name: 'javax/microedition/lcdui/Form',
+  super: 'javax/microedition/lcdui/Screen',
+  methods: {
+    '<init>(Ljava/lang/String;)V': (_t, [self, title]) => {
+      formPeer(self).title = title ?? null;
+    },
+    'append(Ljava/lang/String;)I': (t, [self, text]) => {
+      if (text === null) throw t.jvm.npe();
+      const f = formPeer(self);
+      f.items.push(String(text));
+      refreshForm(t, self);
+      return f.items.length - 1;
+    },
+    'delete(I)V': (t, [self, index]) => {
+      const f = formPeer(self);
+      if (index < 0 || index >= f.items.length) throw t.jvm.throwable('java/lang/IndexOutOfBoundsException', String(index));
+      f.items.splice(index, 1);
+      refreshForm(t, self);
+    },
+    'deleteAll()V': (t, [self]) => {
+      formPeer(self).items = [];
+      refreshForm(t, self);
+    },
+    'size()I': (_t, [self]) => formPeer(self).items.length,
+    'addCommand(Ljavax/microedition/lcdui/Command;)V': (t, [self, cmd]) => {
+      if (cmd === null) throw t.jvm.npe();
+      const f = formPeer(self);
+      if (!f.commands.includes(cmd)) f.commands.push(cmd);
+      refreshForm(t, self);
+    },
+    'setTitle(Ljava/lang/String;)V': (t, [self, title]) => {
+      formPeer(self).title = title ?? null;
+      refreshForm(t, self);
+    },
+    'showNotify()V': (t, [self]) => refreshForm(t, self),
+    'hideNotify()V': noop,
+    'paint(Ljavax/microedition/lcdui/Graphics;)V': (_t, [self, g]) => paintForm(self, g),
+  },
+};
+
 const fontClass: NativeClassDef = {
   name: 'javax/microedition/lcdui/Font',
   fields: {
@@ -714,6 +806,7 @@ export const lcduiNatives: NativeClassDef[] = [
   fontClass,
   alertTypeClass,
   alertClass,
+  formClass,
 ];
 
 export { JArray };

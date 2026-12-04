@@ -121,6 +121,48 @@ test('HTML base injection drops stale length/encoding/validators and keeps isola
   for(const h of ['Content-Length','Content-Encoding','ETag','X-Frame-Options'])assert.equal(r.headers.get(h),null)
   assert.equal(r.headers.get('Cross-Origin-Opener-Policy'),'same-origin');assert.equal(r.headers.get('Cross-Origin-Embedder-Policy'),'require-corp')
 })
+test('rewritten HTML is cached per edge location to avoid repeating the bounded parse',async()=>{
+  const previous=globalThis.caches;const entries=new Map();const waits=[]
+  globalThis.caches={default:{
+    async match(request){return entries.get(String(request))?.clone()},
+    async put(request,response){entries.set(String(request),response.clone());await response.arrayBuffer()},
+  }}
+  try{
+    const e=env();let assetReads=0
+    e.ASSETS.fetch=async()=>{assetReads++;return new Response('<html><head></head><img src="/cover.png"></html>',{headers:{'Content-Type':'text/html'}})}
+    const context={waitUntil(promise){waits.push(promise)}}
+    const first=await worker.fetch(req('/embed/vc/'),e,context)
+    assert.equal(first.headers.get('X-8BitGo-Rewrite-Cache'),'MISS')
+    const html=await first.text();assert(html.includes('src="/embed/vc/cover.png"'))
+    await Promise.all(waits)
+    const second=await worker.fetch(req('/embed/vc/'),e,context)
+    assert.equal(second.headers.get('X-8BitGo-Rewrite-Cache'),'HIT')
+    assert.equal(second.headers.get('Cache-Control'),'no-cache')
+    assert.equal(await second.text(),html)
+    assert.equal(assetReads,1)
+  }finally{
+    if(previous===undefined)delete globalThis.caches;else globalThis.caches=previous
+  }
+})
+test('rewriter cache skips private, cookie-setting, or varied HTML responses',async()=>{
+  const previous=globalThis.caches;let puts=0
+  globalThis.caches={default:{async match(){return undefined},async put(){puts++}}}
+  try{
+    for(const headers of [
+      {'Content-Type':'text/html','Set-Cookie':'session=private'},
+      {'Content-Type':'text/html','Cache-Control':'private, max-age=60'},
+      {'Content-Type':'text/html',Vary:'Origin'},
+    ]){
+      const e=env();e.ASSETS.fetch=async()=>new Response('<head></head>',{headers})
+      const waits=[];const response=await worker.fetch(req('/embed/vc/'),e,{waitUntil(promise){waits.push(promise)}})
+      await Promise.all(waits)
+      assert.equal(response.headers.get('X-8BitGo-Rewrite-Cache'),null)
+    }
+    assert.equal(puts,0)
+  }finally{
+    if(previous===undefined)delete globalThis.caches;else globalThis.caches=previous
+  }
+})
 test('HTML root-relative media URLs stay under the same-origin Worker prefix',async()=>{
   const e=env();e.ASSETS.fetch=async()=>new Response('<head></head><video src="/intro.mp4"></video><script src="//cdn.test/app.js"></script><style>.wasted{background-image:url(https://cdn.dos.zone/vcsky/wasted.png)}</style>',{headers:{'Content-Type':'text/html'}})
   const html=await(await worker.fetch(req('/embed/vc/'),e)).text()

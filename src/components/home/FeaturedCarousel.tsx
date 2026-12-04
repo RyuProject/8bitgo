@@ -89,7 +89,7 @@ export function FeaturedCarousel() {
                       {g.description}
                     </p>
                     <div className="mt-6 flex flex-wrap items-center gap-3">
-                      <Button to={`/games/${g.slug}`} size="lg">
+                      <Button to={`/games/${g.slug}`} state={{ platformId: g.platform, adult: g.adult, runtime: g.runtime }} size="lg">
                         <span aria-hidden>▶</span> {t.home.playNow}
                       </Button>
                       <span className="text-sm text-white/70">{fmt(t.common.playsCount, { n: formatCount(g.plays) })}</span>

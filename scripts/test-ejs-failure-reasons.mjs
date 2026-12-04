@@ -12,6 +12,10 @@ import { readFileSync } from 'node:fs'
 import vm from 'node:vm'
 
 const adapter = readFileSync(new URL('../src/emulator/adapters/emulatorjs.ts', import.meta.url), 'utf8')
+assert.match(adapter, /const integrityTask = startIntegrityTask\(url\)\s*try\s*\{\s*res = await verifyRomResponse\(url, res, undefined, integrityTask\)/,
+  '必校验响应即使没有可用清单地址，也必须进入失败关闭的完整性校验器')
+assert.doesNotMatch(adapter, /if \(!integrityTask\) return res/,
+  '不能因为原始 URL 无清单 key 就把带必校验标记的响应直接交给引擎')
 const fnSource = (name) => {
   const start = adapter.indexOf(`function ${name}(`)
   assert.ok(start >= 0, `找不到 ${name}`)
@@ -250,7 +254,12 @@ console.log('✔ 启动失败原因：跨 realm 错误原文、内存不足、�
   assert.equal((adapter.match(/preparedRomBlob = (prepared|extracted)\.blob/g) ?? []).length, 5, '每处预下载 ROM 都要记下 Blob')
   // Chromium 走 Blob 回应时，NotReadableError 只在引擎的 non-http 那一行里：也要记 Blob 存储已坏、按运行时重试
   assert.ok(adapter.includes('const nativeBlobReadError = isNativeBlobReadMessage(`${line}\\n${recent}`)'))
-  assert.ok(adapter.includes('if (preparedRomBlob && !memoryRomOf(preparedRomBlob) && nativeBlobReadError) {'))
+  assert.ok(adapter.includes('if (preparedRomBlob && !memoryRomOf(preparedRomBlob) && (nativeBlobReadError || engineBlobFetchFailed)) {'))
+  // Chromium 有时把读不出的 Blob 报成「Failed to fetch non-http URL: blob:… TypeError: Failed to fetch」（#4563）
+  const blobFetchRe = /failed to fetch non-http url[^\n]*blob:/i
+  assert.ok(blobFetchRe.test('[error] [EJS Download] Failed to fetch non-http URL: blob:https://8bitgo.com/1 TypeError: Failed to fetch'))
+  assert.ok(!blobFetchRe.test('[error] Download error: Download failed: TypeError: Failed to fetch'), '普通网络失败不能当 Blob 坏')
+  assert.ok(adapter.includes('const engineBlobFetchFailed = /failed to fetch non-http url[^\\n]*blob:/i.test(`${line}\\n${recent}`)'))
   assert.ok(adapter.includes("markRomBlobStorageBroken('引擎读 ROM ')"))
   assert.ok(adapter.includes("return failLoad(fmt(rt.ejsEngineError, { msg: line }), 'runtime')"))
   console.log('✓ 预下载 ROM 由 Blob 直接交给引擎，其余请求放行')

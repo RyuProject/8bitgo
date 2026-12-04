@@ -54,6 +54,44 @@ import { warmRuffleCore } from '../prewarm'
 import { subscribeHttpWarmActivity } from '../httpWarm'
 import { diagLog, registerDiagnosticSnapshot, watchFramePerformance } from '@/services/startupDiagnostics'
 
+
+/**
+ * Ruffle 的 GPU 后端（wgpu）在部分设备上建不出纹理或报显存不足，Rust panic 后整局死掉
+ * （2026-11-29 大陆 iPad Safari 26《疯狂小人》3 / 4、《小小 9 号》诊断包 #4450～#4452：
+ * 「wgpu-hal gles … Unable to create texture object」「wgpu error: Out of Memory」）。
+ * 记下来，7 天内这个浏览器里的非 Stage3D 内容改走 canvas 后端（画质相同、只是 CPU 渲染）。
+ */
+export const RUFFLE_GPU_FAILED_KEY = '8bitgo.ruffle.gpuFailed.v1'
+const RUFFLE_GPU_FAILED_TTL_MS = 7 * 24 * 3600_000
+export function isRuffleGpuFailure(detail: string): boolean {
+  return /wgpu|Unable to create texture object|webgl.*context lost/i.test(detail)
+}
+function markRuffleGpuFailed(): void {
+  try { localStorage.setItem(RUFFLE_GPU_FAILED_KEY, String(Date.now())) } catch { /* 存不下就只救不了下一局 */ }
+}
+export function ruffleGpuFailedRecently(now = Date.now()): boolean {
+  try {
+    const at = Number(localStorage.getItem(RUFFLE_GPU_FAILED_KEY))
+    return Number.isFinite(at) && at > 0 && now - at >= 0 && now - at < RUFFLE_GPU_FAILED_TTL_MS
+  } catch { return false }
+}
+
+/**
+ * 逐款放宽 Ruffle 单段脚本时限（默认 15 秒，超了整个 AVM 被终止，游戏当场死掉）。
+ * 《以撒的结合》30 天内 3 次「A script in this movie has taken too long」全部发生在长时间游玩、且标签页
+ * 在后台停过 88～1123 秒之后（诊断包 #4566 / #4612 / #4613）。推测是回到前台后游戏按 getTimer 追帧，
+ * 一帧里跑完挂起期间的全部逻辑；慢机器 / 省电模式下超过 15 秒。根因未在本地复现，所以只给这一款加到 120 秒，
+ * 不改全站默认：真死循环的游戏（如旧 GrindCraft）放宽只会让玩家多等。
+ */
+const RUFFLE_EXECUTION_LIMIT_SECONDS: Readonly<Record<string, number>> = {
+  'the-binding-of-isaac-wrath-of-the-lamb': 120,
+}
+export function ruffleExecutionLimitFor(slug: string | undefined): { maxExecutionDuration?: number } {
+  const base = (slug || '').split('~')[0]
+  const seconds = RUFFLE_EXECUTION_LIMIT_SECONDS[base]
+  return seconds ? { maxExecutionDuration: seconds } : {}
+}
+
 export { RUFFLE_PATH } from '../paths'
 import { markRuffleEdgeFailed, RUFFLE_PATH, RUFFLE_VERSION, ruffleBase } from '../paths'
 import { installRuffleRuntimeIntegrity } from '../ruffleIntegrity'
@@ -521,7 +559,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     // 先验证 SWF，再允许 romLoader 写入缓存；历史坏缓存会被丢弃并从线路重新读取。
     validate: assertSwf,
     validateBlob: assertSwfBlob,
-  }, options.onRomLoadStart).then((loaded) => {
+  }, options.onRomLoadStart, options.onRomNetworkStage).then((loaded) => {
     swfInfo = `${kb(loaded.data.byteLength)}${loaded.fromCache ? '（本地缓存）' : ''}`
     diagLog('ruffle', 'info', `SWF 就绪 ${swfInfo} (+${Date.now() - mountedAt}ms)`)
     return loaded
@@ -733,6 +771,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
       if (destroyed) return
       runtimeFatalReported = true
       console.warn('[ruffle] 运行时发生致命异常：', detail)
+      if (isRuffleGpuFailure(detail)) markRuffleGpuFailed()
       setEnginePaused(true)
       options.onError?.(fmt(rt.flashLoadFailed, { msg: detail }), 'runtime')
     })
@@ -834,9 +873,10 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
             options.gameSlug,
             bundleBaseUrl,
           ),
-          ruffleRendererPreference(loaded.data, win.navigator).catch((): RuffleRendererPreference => ({ stage3D: false })),
+          ruffleRendererPreference(loaded.data, win.navigator, ruffleGpuFailedRecently()).catch((): RuffleRendererPreference => ({ stage3D: false })),
         ])
-        if (renderer.preferredRenderer) console.info(`[ruffle] Stage3D content: prefer ${renderer.preferredRenderer} renderer`)
+        if (renderer.preferredRenderer === 'canvas') console.info('[ruffle] 本浏览器最近 GPU 后端崩溃过，改用 canvas 渲染')
+        else if (renderer.preferredRenderer) console.info(`[ruffle] Stage3D content: prefer ${renderer.preferredRenderer} renderer`)
         /*
           Ruffle 的配置代码跑在 iframe realm，内部用 `instanceof RegExp` 判断规则类型。
           父页面创建的 RegExp 跨 realm 后会判断成 false，随后被当字符串调用 replace，整局直接
@@ -936,6 +976,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
           ...fontConfig(),
           // 只对 Stage3D 内容改；建 WebGPU 失败时 Ruffle 自己退回 wgpu-webgl
           ...(renderer.preferredRenderer ? { preferredRenderer: renderer.preferredRenderer } : {}),
+          ...ruffleExecutionLimitFor(options.gameSlug),
         }
         /*
           存档路径：Proxy 装上时按 ROM 地址推稳定名，并把旧文件名路径下的槽搬过来；

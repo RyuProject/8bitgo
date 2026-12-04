@@ -26,6 +26,8 @@
  *   3.（可选）在 src/config/emulators.ts 里把某个扩展名指过去
  */
 import type { ArcadeButtonCount, DosBackend, DosWindowsVersion, FlashControls, PlatformId } from '@/types'
+import type { RomRouteClass } from '@/services/romHostConfig'
+import type { RomCacheStatus } from '@/services/romCacheStatus'
 
 /** 已解析成 URL 的 MAME 游戏专属 CHD；对象 key 只该停在页面层，适配器不直接理解 R2 存储规则。 */
 export interface MameArcadeDiskSource {
@@ -226,6 +228,8 @@ export interface MountOptions {
    */
   debug?: boolean
   onProgress?: (progress: LoadProgress) => void
+  /** ROM 下载器回传真实请求阶段；不经进度条，避免本机续传字节冒充网络吞吐。 */
+  onRomNetworkStage?: (stage: 'start' | 'first-byte' | 'complete', route?: RomRouteClass, cache?: RomCacheStatus) => void
   /** ROM 的真实读取开始时回调；用于把缓存读取、线路探测和首字节等待计入阶段统计，不改变进度条。 */
   onRomLoadStart?: () => void
   /** 引擎内部仍在推进启动阶段时通知播放器，避免外层无进度看门狗误判卡死。 */
