@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # 8BitGo 定时巡检：用无头 Chrome 走公网真实路径（默认 https://8bitgo.com，经过 Cloudflare），
-# 把一款 NES、一款 CPS1 街机跑到可玩状态并确认方向键输入到达播放器，再检查 robots.txt / sitemap 抓取入口；失败就发飞书。
+# 把一款 NES、一款 CPS1 街机跑到可玩状态并确认方向键输入到达播放器；robots / sitemap 另查主站 Cloudflare 和大陆 EdgeOne。
 #
 # 为什么（2026-11-17 全站 EmulatorJS 事故）：所有 EmulatorJS 游戏打不开了几个小时，进程健康检查一直是 200，
 # 没有任何人被通知。玩家侧的启动失败聚集报警要等真有人来玩、还要诊断包能报上来；这条巡检不依赖玩家，
@@ -20,6 +20,8 @@ set -uo pipefail
 
 REPO_DIR="${REPO_DIR:-/var/www/8bitgo}"
 BASE_URL="${SMOKE_WATCH_BASE:-https://8bitgo.com}"
+EDGE_BASE_URL="${SMOKE_WATCH_EDGE_BASE-https://cn.8bitgo.com}"
+CANONICAL_ORIGIN="${SMOKE_WATCH_CANONICAL_ORIGIN:-https://8bitgo.com}"
 GAMES="${SMOKE_WATCH_GAMES:-super-mario-bros,cadillacs-and-dinosaurs}"
 STATE_DIR="${SMOKE_WATCH_STATE_DIR:-/var/lib/8bitgo/smoke-watch}"
 LOCK_FILE="${DEPLOY_LOCK_FILE:-/run/lock/8bitgo-deploy.lock}"
@@ -74,8 +76,21 @@ run_smoke() {
 }
 
 run_seo_smoke() {
-  # 搜索入口独立于播放器冒烟，Chrome 缺失时也继续检查。
-  ( cd "$REPO_DIR" && node scripts/smoke-seo-crawl.mjs --base "$BASE_URL" ) > "$SEO_RUN_OUT" 2>&1 9>&-
+  # 搜索入口独立于播放器冒烟；主站与 EdgeOne 用同一份 sitemap 内容分别走各自边缘路径。
+  (
+    cd "$REPO_DIR" || exit 2
+    node scripts/smoke-seo-crawl.mjs --base "$BASE_URL" > "$SEO_RUN_OUT" 2>&1
+    main_rc=$?
+    edge_rc=0
+    if [ -n "$EDGE_BASE_URL" ] && [ "$EDGE_BASE_URL" != "$BASE_URL" ]; then
+      printf '\n=== EdgeOne %s（规范站点 %s）===\n' "$EDGE_BASE_URL" "$CANONICAL_ORIGIN" >> "$SEO_RUN_OUT"
+      node scripts/smoke-seo-crawl.mjs --base "$EDGE_BASE_URL" --canonical-origin "$CANONICAL_ORIGIN" >> "$SEO_RUN_OUT" 2>&1
+      edge_rc=$?
+    fi
+    if [ "$main_rc" -gt 1 ] || [ "$edge_rc" -gt 1 ]; then exit 2; fi
+    if [ "$main_rc" -ne 0 ] || [ "$edge_rc" -ne 0 ]; then exit 1; fi
+    exit 0
+  ) 9>&-
 }
 
 run_smoke; rc=$?
@@ -119,13 +134,17 @@ $(tail -5 "$RUN_OUT" 2>/dev/null)
 esac
 
 seo_prev="$(cat "$STATE_DIR/seo-status" 2>/dev/null || echo ok)"
-seo_detail="$(grep -E '✔|✖' "$SEO_RUN_OUT" 2>/dev/null | head -10)"
+seo_failures="$(grep -F '✖' "$SEO_RUN_OUT" 2>/dev/null || true)"
+seo_detail="$(grep -E '^===|✔|✖' "$SEO_RUN_OUT" 2>/dev/null | tail -16)"
+if [ -n "$seo_failures" ]; then
+  seo_detail="$(printf '%s\n%s' "$seo_failures" "$seo_detail" | sed '/^[[:space:]]*$/d' | awk '!seen[$0]++')"
+fi
 case "$seo_rc" in
   0)
     echo ok > "$STATE_DIR/seo-status"
     log "搜索抓取入口通过：$(grep -c '✔' "$SEO_RUN_OUT" 2>/dev/null) 项"
     if [ "$seo_prev" = "down" ]; then
-      notify --title "✅ 已恢复：搜索抓取入口正常" --text "robots.txt、sitemap、首页与合集巡检（${BASE_URL}）重新通过：
+      notify --title "✅ 已恢复：搜索抓取入口正常" --text "robots.txt、sitemap、首页与合集巡检（主站 ${BASE_URL}；EdgeOne ${EDGE_BASE_URL:-未启用}）重新通过：
 ${seo_detail}"
       notify --clear seo-crawl-down
     fi
@@ -133,7 +152,7 @@ ${seo_detail}"
   1)
     echo down > "$STATE_DIR/seo-status"
     log "❌ 搜索抓取入口检查失败"
-    notify --dedupe seo-crawl-down --cooldown "$REMIND_SEC" --title "🔴 搜索抓取入口异常" --text "robots、sitemap、首页或合集详情的公网检查连续重试后仍失败；这不代表已验证的 Googlebot/Bingbot 状态，需要结合 CDN 日志判断：
+    notify --dedupe seo-crawl-down --cooldown "$REMIND_SEC" --title "🔴 搜索抓取入口异常" --text "主站或 EdgeOne 的 robots、sitemap、首页或合集详情公网检查连续重试后仍失败；这不代表已验证的 Googlebot/Bingbot 状态，需要结合 CDN 日志判断：
 ${seo_detail}
 
 巡检日志：${LOG}；最近一次输出：${SEO_RUN_OUT}"
