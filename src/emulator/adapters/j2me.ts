@@ -35,6 +35,7 @@ import { GP, hasGamepadApi, startGamepadBridge, type GamepadBridge } from '../ga
 import { assertJar } from '@/lib/romValidation'
 import { focusFrame, frameGamepads } from '../frameFocus'
 import { loadGameBytes } from '../romLoader'
+import { jarUsesM3g } from '../j2meM3g'
 import { isRomNetworkFailure } from '../loadProgress'
 import { isRomPackUrl } from '@/services/romPack'
 import { warmHttpCache } from '../httpWarm'
@@ -390,6 +391,42 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
   let fallbackActive = false
   let cheerpjConfirmedDown = false
   let jarName = ''
+  /**
+   * 这款 JAR 用不用 M3G（3D）：undefined = 还没查，true 时卡死也不换 j2me-web（它没有 M3G，换了必然失败），继续等 CheerpJ。
+   * 只在 45 秒卡死、正要换备用运行时那一刻才查；本地上传的 JAR 字节已在手里，直接用。
+   */
+  let jarM3g: boolean | undefined
+  let jarM3gCheck: Promise<void> | null = null
+  let jarBytesForScan: ArrayBuffer | null = null
+  const checkJarM3g = () => {
+    if (jarM3gCheck) return
+    jarM3gCheck = (async () => {
+      let result: boolean | null = null
+      try {
+        let buf = jarBytesForScan
+        if (!buf) {
+          const controller = new AbortController()
+          const timer = window.setTimeout(() => controller.abort(), 10_000)
+          try {
+            // j2me-web 换过去也要取这份 JAR；预热过的话直接命中 HTTP 缓存
+            const res = await fetch(`${J2ME_PATH}jar/${jarName}`, { signal: controller.signal })
+            const size = Number(res.headers.get('content-length') || 0)
+            if (res.ok && (!size || size <= 32 * 1024 * 1024)) buf = await res.arrayBuffer()
+            else void res.body?.cancel().catch(() => {})
+          } finally {
+            window.clearTimeout(timer)
+          }
+        }
+        if (buf) result = await jarUsesM3g(buf)
+      } catch {
+        result = null
+      }
+      jarBytesForScan = null
+      // 读不出来按原逻辑换备用运行时，不能当成「用到 M3G」把玩家留在一个卡死的 CheerpJ 上
+      jarM3g = result === true
+      if (jarM3g) diagLog('j2me', 'warn', `这款游戏用到 M3G（3D），备用运行时 j2me-web 跑不了，继续等 CheerpJ（最多 ${J2ME_STALL_TIMEOUT_MS / 1000} 秒无进展）`)
+    })()
+  }
   let fallbackTimer = 0
   /** 起不来的兜底计时器，销毁时要收掉 */
   let readyTimer = 0
@@ -808,6 +845,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
         const data = loaded.data
         // 后端还会独立再验一次；前端先验是为了不上传明显损坏的包，也能立刻给玩家准确提示。
         assertJar(data)
+        jarBytesForScan = data
         // ROM 已经完整读出并通过校验；后面的临时盘上传和 CheerpJ 启动属于站点运行设施。
         startupPhase = 'runtime'
         name = await uploadTempJar(data, loadAbort.signal)
@@ -888,9 +926,14 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
           seenResources = count
           stalledMs = 0
         }
-        const canFallback = !crossOrigin && Boolean(jarName)
+        const canFallback = !crossOrigin && Boolean(jarName) && jarM3g !== true
         const stallLimit = canFallback ? J2ME_FALLBACK_STALL_MS : J2ME_STALL_TIMEOUT_MS
         if (stalledMs < stallLimit && foregroundMs < J2ME_READY_HARD_CAP_MS) return
+        if (canFallback && jarM3g === undefined && foregroundMs < J2ME_READY_HARD_CAP_MS) {
+          // 换之前先确认备用运行时跑得了这款游戏；查的这几秒照常计时，查完下一跳再决定
+          checkJarM3g()
+          return
+        }
         stopReadyWatch()
         stopPoll()
         if (canFallback) {

@@ -43,7 +43,8 @@ import { installAudioTap, type AudioTap } from '../audioTap'
 import { getT, fmt } from '@/services/i18n'
 import { onCnSite } from '@/services/cnHost'
 import { alternateRomUrls, reachableRomAssetUrl } from '@/services/romHosts'
-import { recordRomRouteFailure } from '@/services/romRouteHealth'
+import { rankRomRoutes, recordRomRouteFailure, recordRomRouteTransfer, ROUTE_MIN_SAMPLE_BYTES } from '@/services/romRouteHealth'
+import { rescueSlowBody } from '../slowBodyRescue'
 import { classifyRomRoute } from '@/services/romHostConfig'
 import { romCacheStatusFromHeaders } from '@/services/romCacheStatus'
 import { getLang } from '@/services/lang'
@@ -1868,6 +1869,69 @@ function installNetTap(
     Response?: typeof Response
     TransformStream?: typeof TransformStream
   }
+  /**
+   * 正文持续滴流时，从同一对象的另一条线路用 Range 接着下（见 slowBodyRescue.ts，2026-11-30《拳皇 2003》neogeo.zip 23KB/s）。
+   * 只管引擎直取的整份 ROM / BIOS（GET、200、未压缩、有总长、没带 Range），核心与分片下载各有自己的机制。
+   */
+  const withSlowBodyRescue = (url: string, res: Response, init: RequestInit | undefined): Response => {
+    if (!res.body || res.status !== 200 || !critical(url) || !isHttpRequest(url)) return res
+    if ((init?.method || 'GET').toUpperCase() !== 'GET' || init?.body) return res
+    const requestHeaders = new Headers(init?.headers ?? undefined)
+    if (requestHeaders.has('range')) return res
+    if (res.headers.get('content-encoding')) return res
+    const total = Number(res.headers.get('content-length') || 0)
+    if (!Number.isSafeInteger(total) || total <= 0) return res
+    let absolute: string
+    try { absolute = new URL(url, win.document.baseURI).href } catch { return res }
+    const candidates = rankRomRoutes(alternateRomUrls(absolute))
+    if (!candidates.length) return res
+    const ReadableStreamCtor = (win as unknown as { ReadableStream?: typeof ReadableStream }).ReadableStream
+    if (typeof ReadableStreamCtor !== 'function') return res
+    const body = rescueSlowBody(res.body, {
+      total,
+      etag: res.headers.get('etag'),
+      ReadableStreamCtor,
+      onSlow: (loaded, elapsedMs) => {
+        try {
+          if (loaded >= ROUTE_MIN_SAMPLE_BYTES) recordRomRouteTransfer(absolute, loaded, elapsedMs)
+          else recordRomRouteFailure(absolute, 'stall')
+        } catch { /* 记分板只影响后续排序 */ }
+      },
+      onSwitch: (offset, elapsedMs) => {
+        diagLog('adapter', 'warn', `[download] ${safeHost(url)} ${Math.round(elapsedMs / 1000)} 秒只收到 ${offset} 字节，引擎直取改从备用线路接着下`)
+      },
+      openAlternate: async (offset, signal) => {
+        for (const candidate of candidates) {
+          if (!ctx.live() || signal.aborted || init?.signal?.aborted) return null
+          const controller = new AbortController()
+          const stop = () => controller.abort()
+          signal.addEventListener('abort', stop, { once: true })
+          init?.signal?.addEventListener('abort', stop, { once: true })
+          const timer = setTimeout(stop, 6_000)
+          try {
+            const alt = await origFetch!.call(win, candidate, {
+              cache: init?.cache,
+              credentials: init?.credentials,
+              mode: init?.mode,
+              headers: { Range: `bytes=${offset}-` },
+              signal: controller.signal,
+            })
+            if (alt.status === 206) return alt
+            void alt.body?.cancel().catch(() => {})
+          } catch {
+            try { recordRomRouteFailure(candidate, 'network') } catch { /* 同上 */ }
+          } finally {
+            clearTimeout(timer)
+            signal.removeEventListener('abort', stop)
+            init?.signal?.removeEventListener('abort', stop)
+          }
+        }
+        return null
+      },
+    })
+    return preserveResponseUrl(new (W.Response!)(body, { status: res.status, statusText: res.statusText, headers: res.headers }), res.url || absolute)
+  }
+
   if (typeof origFetch === 'function' && typeof W.Response === 'function' && typeof W.TransformStream === 'function') {
     win.fetch = async function (input: RequestInfo | URL, init?: RequestInit) {
       const url =
@@ -1897,6 +1961,9 @@ function installNetTap(
         if (critical(url)) ctx.onFailed(res.status, url, phaseOf(url))
         return res
       }
+      if (!coreDataKey) {
+        try { res = withSlowBodyRescue(url, res, init) } catch { /* 包不上就照常读原线路 */ }
+      }
       // 先在原始响应流上记首字节；必校验响应会先被校验器完整读取，放在后面的进度流里会误记成“首字节”。
       if (phase === 'rom' && isHttpRequest(url) && res.body) {
         try {
@@ -1913,6 +1980,30 @@ function installNetTap(
       }
       if (res.headers.get('X-8BitGo-Integrity-Required') === 'sha256-v1') {
         const integrityTask = startIntegrityTask(url)
+        /*
+          校验器要整份读完才把字节交给引擎；读的过程中也要给看门狗心跳、给条子真实进度。
+          2026-11-30《拳皇 2003》：neogeo.zip 以 23KB/s 读了两分钟，期间一个进度事件都没有，120 秒看门狗先判了超时。
+        */
+        if (res.body) {
+          try {
+            const verifyTotal = Number(res.headers.get('content-length') || 0) || undefined
+            let verifyLoaded = 0
+            const beating = res.body.pipeThrough(new W.TransformStream!<Uint8Array, Uint8Array>({
+              transform(chunk, controller) {
+                verifyLoaded += chunk.byteLength
+                if (ctx.live()) {
+                  ctx.onBeat()
+                  const known = verifyTotal !== undefined && verifyLoaded <= verifyTotal ? verifyTotal : undefined
+                  emit({ phase, loaded: verifyLoaded, total: known, ratio: known ? Math.min(verifyLoaded / known, 1) : undefined })
+                }
+                controller.enqueue(chunk)
+              },
+            }))
+            res = preserveResponseUrl(new W.Response!(beating, { status: res.status, statusText: res.statusText, headers: res.headers }), responseUrl)
+          } catch {
+            // 包不上只少一份进度，校验照常
+          }
+        }
         try {
           res = await verifyRomResponse(url, res, undefined, integrityTask)
           res = preserveResponseUrl(res, responseUrl)
