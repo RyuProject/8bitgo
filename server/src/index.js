@@ -268,7 +268,7 @@ app.use('/api/games', gamesRouter)
 app.use('/api/posts', postsRouter)
 // 游戏评论：读公开、发表必须登录、后台可隐藏（见 routes/comments.js）
 app.use('/api/comments', commentsRouter)
-// 游戏评分：1~5 星，登录 1.0 / 匿名 0.5 权重（见 routes/ratings.js）
+// 游戏好评 / 差评投票与用户标签摘要（见 routes/ratings.js）
 app.use('/api/ratings', ratingsRouter)
 app.use('/api/collections', collectionsRouter)
 app.use('/api/me', meRouter)
@@ -427,7 +427,7 @@ if (ssrAvailable()) {
     必须在 normalizeUrl 之前剥掉：否则任何一次 301（尾斜杠、www）都会把它写进 Location，
     参数就露到访客的地址栏里，还会让后续页面请求都带着它。
   */
-  app.use((req, _res, next) => {
+  app.use((req, res, next) => {
     const { url, value } = stripCoverCdnQuery(req.url)
     if (url !== req.url) {
       req.url = url
@@ -440,6 +440,19 @@ if (ssrAvailable()) {
       req.url = assets.url
       req.originalUrl = stripQueryParam(req.originalUrl, ASSETS_ORIGIN_QUERY).url
       req.assetsFromOrigin = assets.value === 'origin'
+    }
+    /*
+      Bingbot 与 YandexBot 最近反复请求 `/页面%3F&__cdn=cn`，源站因此把它当作带编码问号的
+      路径返回 404。公开 HTML 与 sitemap 没有生成这种链接，来源页日志也不可用；只修复这个
+      精确的内部缓存提示尾缀，避免把任意未知路径都宽泛重定向到有效页面。
+    */
+    const cut = req.url.indexOf('?')
+    const pathname = cut < 0 ? req.url : req.url.slice(0, cut)
+    const search = cut < 0 ? '' : req.url.slice(cut)
+    const malformedCoverHint = /%3f(?:&|%26)__cdn(?:=|%3d)cn$/i
+    if ((req.method === 'GET' || req.method === 'HEAD') && malformedCoverHint.test(pathname)) {
+      const target = pathname.replace(malformedCoverHint, '') || '/'
+      return res.set('Cache-Control', CACHE.meta).redirect(301, target + search)
     }
     next()
   })

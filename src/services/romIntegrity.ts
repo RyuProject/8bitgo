@@ -686,8 +686,12 @@ export async function verifyRomResponse(
     let bytes: Uint8Array<ArrayBuffer> = new Uint8Array(await response.arrayBuffer())
     // 2026-12-02 加拿大 Firefox 161 / Linux《拳皇 97》三局：neogeo.zip 的 200 响应读出 0 字节（缓存 / 浏览器侧，原因未证实）。
     // 长度对不上时按清单逐块 Range 重取同一 ETag 的对象，每块照样核 SHA-256，不再整局失败。
-    if (bytes.byteLength !== manifest.size) bytes = await refetchAllBlocks(rawUrl, manifest, signal)
-    await verifyRomBytes(rawUrl, bytes, manifest, signal)
+    if (bytes.byteLength !== manifest.size) {
+      // refetchAllBlocks 已逐块锁定 ETag 并校验 SHA-256，避免又把整份大 ROM 扫一遍。
+      bytes = await refetchAllBlocks(rawUrl, manifest, signal)
+    } else {
+      await verifyRomBytes(rawUrl, bytes, manifest, signal)
+    }
     return preserveResponseUrl(new Response(bytes, { status: 200, statusText: response.statusText, headers: response.headers }), response.url || rawUrl)
   }
 
@@ -702,12 +706,27 @@ export async function verifyRomResponse(
   let sourceDone = false
   let truncated = false
   const headers = new Headers(response.headers)
+  const isAbort = (error: unknown) => signal?.aborted ||
+    (typeof error === 'object' && error !== null && 'name' in error && error.name === 'AbortError')
   const stream = new ReadableStream<Uint8Array>({
     async pull(controller) {
       try {
         while (used < block.byteLength) {
           if (!pending || pendingOffset >= pending.byteLength) {
-            const next = await reader.read()
+            if (sourceDone) break
+            let next: ReadableStreamReadResult<Uint8Array>
+            try {
+              next = await reader.read()
+            } catch (error) {
+              if (isAbort(error)) throw error
+              // 正文读取途中断流时，已到达的半块不能交给核心；后续按 ETag 和块摘要逐块重取。
+              sourceDone = true
+              truncated = true
+              pending = null
+              pendingOffset = 0
+              void reader.cancel(error).catch(() => {})
+              break
+            }
             if (next.done) {
               sourceDone = true
               break
@@ -739,8 +758,14 @@ export async function verifyRomResponse(
               throw new RomIntegrityError('ROM / BIOS 响应含有清单之外的额外字节')
             }
             if (!sourceDone) {
-              const extra = await reader.read()
-              if (!extra.done) throw new RomIntegrityError('ROM / BIOS 响应超过清单声明长度')
+              try {
+                const extra = await reader.read()
+                if (!extra.done) throw new RomIntegrityError('ROM / BIOS 响应超过清单声明长度')
+              } catch (error) {
+                if (isAbort(error) || error instanceof RomIntegrityError) throw error
+                // 已收到并验证清单声明的全部字节；末尾探测断流不影响 ROM 内容。
+                sourceDone = true
+              }
             }
             controller.close()
             reader.releaseLock()

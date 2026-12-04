@@ -1370,10 +1370,10 @@ export function GameForm({
       /**
        * rating / ratingCount / plays 都不在表单里填，编辑时原样带回、新建时是 0。
        *
-       * plays 由后端在玩家真正开始游戏时累加；评分是 game_ratings 明细的聚合，
-       * 服务端在每次有人打分时按明细重算（见 server/src/ratings-repo.js）。
+       * plays 由后端在玩家真正开始游戏时累加；好评率是 game_ratings 明细的聚合，
+       * 服务端在每次有人投票时按明细重算（见 server/src/ratings-repo.js）。
        * ⚠️ 也就是说这两个字段发上去服务端根本不看（gameApiToRow 不映射它们），
-       * 想手动「调一下评分」是调不动的 —— 下一票一来就被算回真实值。
+       * 想手动「调一下好评率」是调不动的 —— 下一票一来就被算回真实值。
        */
       rating: Math.max(0, Number(form.rating) || 0),
       ratingCount: Math.max(0, Math.round(Number(form.ratingCount) || 0)),

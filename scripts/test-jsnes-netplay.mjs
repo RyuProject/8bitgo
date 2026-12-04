@@ -210,6 +210,23 @@ for (const [input, expected] of [[-3, 0], [2.9, 2], [99, 8], [Number.NaN, 2]]) {
   }
   globalThis.clearTimeout = (id) => timeouts.delete(id)
   try {
+    const neverOpens = new JsnesNetplay(baseOptions())
+    const neverOpensPromise = neverOpens.connect()
+    const neverOpensWs = FakeWebSocket.all.at(-1)
+    const connectDeadline = [...timeouts.entries()].find(([, timeout]) => timeout.delay === 15_000)
+    assert.ok(connectDeadline, '信令连接应有有限的建立期限')
+    timeouts.delete(connectDeadline[0])
+    connectDeadline[1].callback()
+    await assert.rejects(neverOpensPromise, /信令连接超时/)
+    assert.equal(neverOpensWs.readyState, 3, '建立超时必须关闭仍在 CONNECTING 的 WebSocket，释放底层连接名额')
+
+    const erroredBeforeOpen = new JsnesNetplay(baseOptions())
+    const erroredBeforeOpenPromise = erroredBeforeOpen.connect()
+    const erroredBeforeOpenWs = FakeWebSocket.all.at(-1)
+    erroredBeforeOpenWs.onerror()
+    await assert.rejects(erroredBeforeOpenPromise, /信令连接失败/)
+    assert.equal(erroredBeforeOpenWs.readyState, 3, '建连阶段的 error 事件也必须关闭底层 WebSocket')
+
     const peer = new JsnesNetplay(baseOptions())
     const connected = peer.connect()
     const ws = FakeWebSocket.all.at(-1)

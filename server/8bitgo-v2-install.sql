@@ -101,10 +101,8 @@ CREATE TABLE IF NOT EXISTS games (
   description_localized JSON    NULL,
   body_control  TINYINT(1)    NOT NULL DEFAULT 0,
   adult         TINYINT(1)    NOT NULL DEFAULT 0,
-  -- 评分聚合（见 game_ratings）。冗余在这里是为了让游戏库能直接按评分排序、
-  -- 卡片能直接显示星级，不必每次 join 一张会越来越大的明细表。
-  -- rating_sum = SUM(score*weight)，rating_weight = SUM(weight)，平均分 = 前者/后者。
-  -- rating_count 是**人数**，只用于展示（「128 人评分」），不参与算平均。
+  -- 好评聚合（见 game_ratings）：好评人数 / 总投票人数，供列表排序和卡片显示。
+  -- rating_count 保留旧列名以兼容已有游戏列表；匿名半权只用于反刷，不改展示比例。
   rating_sum    DECIMAL(12,1)   NOT NULL DEFAULT 0,
   rating_weight DECIMAL(12,1)   NOT NULL DEFAULT 0,
   rating_count  INT UNSIGNED    NOT NULL DEFAULT 0,
@@ -407,6 +405,7 @@ CREATE TABLE IF NOT EXISTS game_comments (
   user_id    VARCHAR(40)     NULL,
   parent_id  BIGINT UNSIGNED NULL,
   content    VARCHAR(2000)   NOT NULL,
+  game_tag   VARCHAR(24)     NULL,
   country    CHAR(2)         NOT NULL DEFAULT 'XX',
   client_request_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NULL,
   hidden     TINYINT(1)      NOT NULL DEFAULT 0,
@@ -415,6 +414,7 @@ CREATE TABLE IF NOT EXISTS game_comments (
   deleted_at TIMESTAMP(3)    NULL DEFAULT NULL,
   created_at TIMESTAMP(3)    NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   KEY idx_cmt_game_time (game_id, created_at DESC),
+  KEY idx_cmt_game_tag (game_id, game_tag, pending_review, hidden, deleted_at),
   KEY idx_cmt_post_time (post_id, created_at DESC),
   KEY idx_cmt_user_time (user_id, created_at DESC),
   KEY idx_cmt_parent (parent_id),
@@ -428,11 +428,9 @@ CREATE TABLE IF NOT EXISTS game_comments (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- ---------------------------------------------------------------------------
--- 游戏评分：1~5 星。登录用户权重 1.0，未登录 0.5
+-- 游戏评价：好评 / 差评二选一，每个身份一票
 --
--- 为什么权重不是「登录才算数」：绝大多数访客不会为了打个分去注册，全挡掉等于
--- 这个功能对大部分人不存在；但匿名票天然更容易被刷，也更不负责任，所以打对折。
--- 加权平均 = SUM(score * weight) / SUM(weight)，聚合值冗余在 games 表上（见那三列）。
+-- 匿名访客也能参与；好评率按票数计算。旧权重仅保留作历史诊断，不参与比例和排序。
 --
 -- 身份与去重（这是这张表最需要小心的地方）：
 --   登录用户  user_id 有值、anon_id 与 anon_ip 都是 NULL，靠 uniq_rating_user 保证一人一票
@@ -449,21 +447,22 @@ CREATE TABLE IF NOT EXISTS game_comments (
 CREATE TABLE IF NOT EXISTS game_ratings (
   id         BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
   game_id    BIGINT UNSIGNED NOT NULL,
-  -- 登录用户的 id；匿名评分为 NULL
+  -- 登录用户的 id；匿名投票为 NULL
   user_id    VARCHAR(40)     NULL,
-  -- 匿名身份：浏览器本地生成并长期保存的随机串。登录评分为 NULL
+  -- 匿名身份：浏览器本地生成并长期保存的随机串。登录投票为 NULL
   anon_id    CHAR(32)        NULL,
-  -- 匿名评分发起时的 IP。**登录评分必须为 NULL**，见上面的说明
+  -- 匿名投票发起时的 IP。**登录投票必须为 NULL**，见上面的说明
   anon_ip    VARCHAR(45)     NULL,
   score      TINYINT UNSIGNED NOT NULL,
+  vote       TINYINT UNSIGNED NOT NULL DEFAULT 0,
   -- 1.0 = 登录，0.5 = 匿名。存下来而不是每次按 user_id 现推：
-  -- 以后要调权重时，历史票据该按当时的规则还是新规则算是个产品决定，留出选择余地
+  -- 历史来源权重，仅用于诊断；页面比例和排序严格按投票人数计算
   weight     DECIMAL(2,1)    NOT NULL,
   -- 发表时的国家快照，和评论同源（CF-IPCountry）。用于事后分析刷分，不对外展示
   country    CHAR(2)         NOT NULL DEFAULT 'XX',
   created_at TIMESTAMP(3)    NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   updated_at TIMESTAMP(3)    NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
-  -- 一个登录用户对一款游戏只有一票（改分是 UPDATE 这一行）
+  -- 一个登录用户对一款游戏只有一票（改票是 UPDATE 这一行）
   UNIQUE KEY uniq_rating_user (game_id, user_id),
   -- 同一浏览器同理。登录行 anon_id 是 NULL，不受这条约束
   UNIQUE KEY uniq_rating_anon (game_id, anon_id),
@@ -473,7 +472,8 @@ CREATE TABLE IF NOT EXISTS game_ratings (
   KEY idx_rating_user_time (user_id, created_at DESC),
   CONSTRAINT fk_rating_game FOREIGN KEY (game_id) REFERENCES games(id) ON DELETE CASCADE,
   CONSTRAINT fk_rating_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
-  CONSTRAINT chk_rating_score CHECK (score BETWEEN 1 AND 5)
+  CONSTRAINT chk_rating_score CHECK (score BETWEEN 1 AND 5),
+  CONSTRAINT chk_rating_vote CHECK (vote IN (0, 1))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- ============================================================

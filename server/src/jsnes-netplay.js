@@ -41,8 +41,88 @@ const JOIN_TIMEOUT_MS = 15_000
 const HEARTBEAT_INTERVAL_MS = 30_000
 /** 单个连接每秒最多转发几条 signal，防刷 */
 const SIGNALS_PER_SEC = 60
+/** jsnes 只有一个数据通道；正常 offer / answer 远小于该值，保留余量处理多网卡候选。 */
+const MAX_SIGNAL_SDP_CHARS = 24 * 1024
+const MAX_SIGNAL_CANDIDATE_CHARS = 4 * 1024
+/** 除 signal 外也限制空消息 / ping 洪泛，避免只用信令条数上限绕过事件循环预算。 */
+const MESSAGE_BYTES_PER_SEC = 512 * 1024
+const MESSAGE_BYTES_BURST = 1024 * 1024
+const MESSAGES_PER_SEC = 120
+const MESSAGES_BURST = 240
+const GLOBAL_MESSAGE_BYTES_PER_SEC = 16 * 1024 * 1024
+const GLOBAL_MESSAGE_BYTES_BURST = 32 * 1024 * 1024
+const GLOBAL_MESSAGES_PER_SEC = 30_000
+const GLOBAL_MESSAGES_BURST = 60_000
 /** SDP / ICE 只需短时排队；不让掉线或极慢的浏览器把信令内存无限堆高。 */
 export const MAX_JSNES_BUFFERED_BYTES = 512 * 1024
+
+function positiveLimit(value, fallback) {
+  return Number.isFinite(value) && value > 0 ? Math.floor(value) : fallback
+}
+
+function messageBudget(bytesPerSecond, bytesBurst, messagesPerSecond, messagesBurst) {
+  const now = performance.now()
+  return {
+    byteRate: bytesPerSecond,
+    byteCapacity: bytesBurst,
+    messageRate: messagesPerSecond,
+    messageCapacity: messagesBurst,
+    bytes: bytesBurst,
+    messages: messagesBurst,
+    updatedAt: now,
+  }
+}
+
+function takeMessageBudget(bucket, bytes, now = performance.now()) {
+  const seconds = Math.max(0, now - bucket.updatedAt) / 1000
+  bucket.bytes = Math.min(bucket.byteCapacity, bucket.bytes + seconds * bucket.byteRate)
+  bucket.messages = Math.min(bucket.messageCapacity, bucket.messages + seconds * bucket.messageRate)
+  bucket.updatedAt = now
+  if (bytes > bucket.bytes || bucket.messages < 1) return false
+  bucket.bytes -= bytes
+  bucket.messages -= 1
+  return true
+}
+
+function refundMessageBudget(bucket, bytes) {
+  bucket.bytes = Math.min(bucket.byteCapacity, bucket.bytes + bytes)
+  bucket.messages = Math.min(bucket.messageCapacity, bucket.messages + 1)
+}
+
+function messageSize(raw) {
+  if (Number.isSafeInteger(raw?.length) && raw.length >= 0) return raw.length
+  return Buffer.byteLength(String(raw ?? ''), 'utf8')
+}
+
+function validSignalData(data, senderSeat) {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return false
+  const fields = Object.keys(data)
+  if (fields.length !== 1) return false
+
+  if (fields[0] === 'sdp') {
+    const sdp = data.sdp
+    if (!sdp || typeof sdp !== 'object' || Array.isArray(sdp)) return false
+    if (Object.keys(sdp).some((key) => key !== 'type' && key !== 'sdp')) return false
+    const expectedType = senderSeat === 0 ? 'offer' : 'answer'
+    return sdp.type === expectedType
+      && typeof sdp.sdp === 'string'
+      && sdp.sdp.length <= MAX_SIGNAL_SDP_CHARS
+      && /^v=0(?:\r?\n)/.test(sdp.sdp)
+  }
+
+  if (fields[0] === 'candidate') {
+    const candidate = data.candidate
+    if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) return false
+    if (Object.keys(candidate).some((key) => !['candidate', 'sdpMid', 'sdpMLineIndex', 'usernameFragment'].includes(key))) return false
+    if (typeof candidate.candidate !== 'string' || candidate.candidate.length > MAX_SIGNAL_CANDIDATE_CHARS) return false
+    if (candidate.sdpMid != null && (typeof candidate.sdpMid !== 'string' || candidate.sdpMid.length > 256)) return false
+    if (candidate.sdpMLineIndex != null && (!Number.isSafeInteger(candidate.sdpMLineIndex) || candidate.sdpMLineIndex < 0 || candidate.sdpMLineIndex > 255)) return false
+    if (candidate.usernameFragment != null && (typeof candidate.usernameFragment !== 'string' || candidate.usernameFragment.length > 256)) return false
+    return true
+  }
+
+  return false
+}
 
 function sameOrigin(req, origin) {
   try {
@@ -99,9 +179,18 @@ export function sendJsnesMessage(ws, obj) {
   }
 }
 
-export function attachJsnesNetplay(httpServer, origins = ['*'], { heartbeatMs = HEARTBEAT_INTERVAL_MS } = {}) {
+export function attachJsnesNetplay(httpServer, origins = ['*'], { heartbeatMs = HEARTBEAT_INTERVAL_MS, messageLimits = {} } = {}) {
   // maxPayload：ws 默认 100 MiB，信令最大也就几 KB 的 SDP，给 64 KB 足够
   const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 })
+  const perSocketByteRate = positiveLimit(messageLimits.perSocketBytesPerSecond, MESSAGE_BYTES_PER_SEC)
+  const perSocketByteBurst = positiveLimit(messageLimits.perSocketBytesBurst, MESSAGE_BYTES_BURST)
+  const perSocketMessageRate = positiveLimit(messageLimits.perSocketMessagesPerSecond, MESSAGES_PER_SEC)
+  const perSocketMessagesBurst = positiveLimit(messageLimits.perSocketMessagesBurst, MESSAGES_BURST)
+  const globalByteRate = positiveLimit(messageLimits.globalBytesPerSecond, GLOBAL_MESSAGE_BYTES_PER_SEC)
+  const globalByteBurst = positiveLimit(messageLimits.globalBytesBurst, GLOBAL_MESSAGE_BYTES_BURST)
+  const globalMessageRate = positiveLimit(messageLimits.globalMessagesPerSecond, GLOBAL_MESSAGES_PER_SEC)
+  const globalMessagesBurst = positiveLimit(messageLimits.globalMessagesBurst, GLOBAL_MESSAGES_BURST)
+  const globalMessageBudget = messageBudget(globalByteRate, globalByteBurst, globalMessageRate, globalMessagesBurst)
 
   // 客户端应用层心跳在后台冻结时可能停止；服务端主动 ping，既维持边缘 WebSocket 流量，
   // 也能在两轮内清掉已断网但没有 FIN 的 socket，避免它继续占房间 / 单 IP / 全站连接配额。
@@ -165,6 +254,7 @@ export function attachJsnesNetplay(httpServer, origins = ['*'], { heartbeatMs = 
     ws.roomId = null
     ws.sigWindow = 0
     ws.sigCount = 0
+    ws.messageBudget = messageBudget(perSocketByteRate, perSocketByteBurst, perSocketMessageRate, perSocketMessagesBurst)
     ws.__8bgJsnesAlive = true
     ws.on('pong', () => { ws.__8bgJsnesAlive = true })
     conns.set(ws.id, ws)
@@ -183,6 +273,14 @@ export function attachJsnesNetplay(httpServer, origins = ['*'], { heartbeatMs = 
     ws.on('message', (raw) => {
       // 任何异常都不能冒出 ws 的监听器：那里没人 catch，会直接变成 uncaughtException
       try {
+        const size = messageSize(raw)
+        const now = performance.now()
+        if (!takeMessageBudget(ws.messageBudget, size, now)) return
+        if (!takeMessageBudget(globalMessageBudget, size, now)) {
+          // 全站超额时不让某条连接吃掉自己的额度；丢弃本帧，健康会话可在令牌恢复后继续。
+          refundMessageBudget(ws.messageBudget, size)
+          return
+        }
         onMessage(raw)
       } catch (e) {
         console.warn('[jsnes-netplay] 处理消息失败：', e?.message || e)
@@ -244,15 +342,21 @@ export function attachJsnesNetplay(httpServer, origins = ['*'], { heartbeatMs = 
 
       if (msg.type === 'signal') {
         if (typeof msg.to !== 'string' || !msg.data || typeof msg.data !== 'object') return
-        const now = Date.now()
-        if (now - ws.sigWindow > 1000) {
+        const now = performance.now()
+        if (now - ws.sigWindow >= 1000) {
           ws.sigWindow = now
           ws.sigCount = 0
         }
         if (++ws.sigCount > SIGNALS_PER_SEC) return
         // 只转发给同一房间的对端，不能拿信令去骚扰任意连接
         const peer = conns.get(msg.to)
-        if (peer && ws.roomId && peer.roomId === ws.roomId) {
+        const room = ws.roomId ? rooms.get(ws.roomId) : null
+        const sender = room?.players.get(ws.id)
+        if (peer && sender && peer.roomId === ws.roomId) {
+          if (!validSignalData(msg.data, sender.seat)) {
+            send(ws, { type: 'error', reason: 'invalid WebRTC signal' })
+            return
+          }
           send(peer, { type: 'signal', from: ws.id, data: msg.data })
         }
         return

@@ -204,8 +204,8 @@ export class JsnesNetplay {
           this.fail(new Error(`信令连接初始化失败${error instanceof Error ? `：${error.message}` : ''}`), false)
         }
       }
-      this.connectTimer = window.setTimeout(() => this.rejectOpen(new Error('信令连接超时')), CONNECT_TIMEOUT_MS)
-      ws.onerror = () => this.rejectOpen(new Error('信令连接失败'))
+      this.connectTimer = window.setTimeout(() => this.failSignalConnection(new Error('信令连接超时')), CONNECT_TIMEOUT_MS)
+      ws.onerror = () => this.failSignalConnection(new Error('信令连接失败'))
       ws.onmessage = (e) => {
         try {
           this.onWs(JSON.parse(e.data as string) as WsSignal)
@@ -256,6 +256,16 @@ export class JsnesNetplay {
     this.openedReject?.(error)
     this.openedResolve = null
     this.openedReject = null
+  }
+
+  /** 建连失败时只拒绝 Promise 不会释放浏览器里的 CONNECTING WebSocket 和服务端名额。 */
+  private failSignalConnection(error: Error) {
+    if (this.openedReject) {
+      this.rejectOpen(error)
+      this.close()
+      return
+    }
+    this.fail(error, false)
   }
 
   private onWs(msg: WsSignal) {

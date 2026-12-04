@@ -8,7 +8,7 @@
 --      —— JSON 列建不了索引，「按类型筛选」以前只能把全库拉到浏览器再用 JS 过滤
 --   3. 日期用真实类型（DATE / TIMESTAMP），不再是 VARCHAR
 --   4. favorites / recents 对游戏加了外键，删游戏自动级联，不用再手动清孤儿行
---   5. 去掉 rating / rating_count（站内没有评分功能，留着只会被填成假数据）
+--   5. 保留投票聚合列；rating_sum / rating_weight 现在分别表示好评数 / 总票数
 --
 -- 刻意**没有**放进数据库的：平台表、类型表。
 --   它们是配置不是内容 —— platform.runtime / core 直接对应模拟器适配器，
@@ -71,10 +71,10 @@ CREATE TABLE IF NOT EXISTS games (
   body_control  TINYINT(1)    NOT NULL DEFAULT 0,
   -- 成人内容标记。前台据此在挂载模拟器之前要求输入出生日期并验证年满 18 岁。
   adult         TINYINT(1)    NOT NULL DEFAULT 0,
-  -- 评分聚合（见 game_ratings）。冗余在这里是为了让游戏库能直接按评分排序、
-  -- 卡片能直接显示星级，不必每次 join 一张会越来越大的明细表。
-  -- rating_sum = SUM(score*weight)，rating_weight = SUM(weight)，平均分 = 前者/后者。
-  -- rating_count 是**人数**，只用于展示（「128 人评分」），不参与算平均。
+  -- 好评聚合（见 game_ratings）。冗余在这里是为了让游戏库直接按好评率排序，
+  -- 卡片也不用每次 join 一张会越来越大的明细表。
+  -- rating_sum = 好评人数，rating_weight = 总投票人数；匿名半权只用于反刷，不改展示比例。
+  -- rating_count 也是总投票人数，保留旧列名以兼容已有游戏列表。
   rating_sum    DECIMAL(12,1)   NOT NULL DEFAULT 0,
   rating_weight DECIMAL(12,1)   NOT NULL DEFAULT 0,
   rating_count  INT UNSIGNED    NOT NULL DEFAULT 0,
@@ -838,6 +838,8 @@ CREATE TABLE IF NOT EXISTS game_comments (
   user_id    VARCHAR(40)     NULL,
   parent_id  BIGINT UNSIGNED NULL,
   content    VARCHAR(2000)   NOT NULL,
+  -- 玩家可给游戏评论附一个词语标签；文章评论必须为空
+  game_tag   VARCHAR(24)     NULL,
   country    CHAR(2)         NOT NULL DEFAULT 'XX',
   -- 同一次发表的弱网重试键；NULL 兼容旧客户端和后台导入
   client_request_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NULL,
@@ -850,6 +852,8 @@ CREATE TABLE IF NOT EXISTS game_comments (
   created_at TIMESTAMP(3)    NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   -- 前台：某款游戏 / 某篇文章的评论，最新在前
   KEY idx_cmt_game_time (game_id, created_at DESC),
+  -- 标签聚合只扫描当前游戏及标签状态，避免打开详情页时扫整张评论表
+  KEY idx_cmt_game_tag (game_id, game_tag, pending_review, hidden, deleted_at),
   KEY idx_cmt_post_time (post_id, created_at DESC),
   -- 后台：按用户查某个人发过什么
   KEY idx_cmt_user_time (user_id, created_at DESC),
@@ -865,11 +869,9 @@ CREATE TABLE IF NOT EXISTS game_comments (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- ---------------------------------------------------------------------------
--- 游戏评分：1~5 星。登录用户权重 1.0，未登录 0.5
+-- 游戏评价：好评 / 差评二选一，每个身份一票
 --
--- 为什么权重不是「登录才算数」：绝大多数访客不会为了打个分去注册，全挡掉等于
--- 这个功能对大部分人不存在；但匿名票天然更容易被刷，也更不负责任，所以打对折。
--- 加权平均 = SUM(score * weight) / SUM(weight)，聚合值冗余在 games 表上（见那三列）。
+-- 匿名访客也能参与；好评率按票数计算。旧权重仅保留作历史诊断，不参与比例和排序。
 --
 -- 身份与去重（这是这张表最需要小心的地方）：
 --   登录用户  user_id 有值、anon_id 与 anon_ip 都是 NULL，靠 uniq_rating_user 保证一人一票
@@ -886,21 +888,23 @@ CREATE TABLE IF NOT EXISTS game_comments (
 CREATE TABLE IF NOT EXISTS game_ratings (
   id         BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
   game_id    BIGINT UNSIGNED NOT NULL,
-  -- 登录用户的 id；匿名评分为 NULL
+  -- 登录用户的 id；匿名投票为 NULL
   user_id    VARCHAR(40)     NULL,
-  -- 匿名身份：浏览器本地生成并长期保存的随机串。登录评分为 NULL
+  -- 匿名身份：浏览器本地生成并长期保存的随机串。登录投票为 NULL
   anon_id    CHAR(32)        NULL,
-  -- 匿名评分发起时的 IP。**登录评分必须为 NULL**，见上面的说明
+  -- 匿名投票发起时的 IP。**登录投票必须为 NULL**，见上面的说明
   anon_ip    VARCHAR(45)     NULL,
   score      TINYINT UNSIGNED NOT NULL,
+  -- 0 = 差评，1 = 好评；score 保留为 1/5 供旧版客户端兼容
+  vote       TINYINT UNSIGNED NOT NULL DEFAULT 0,
   -- 1.0 = 登录，0.5 = 匿名。存下来而不是每次按 user_id 现推：
-  -- 以后要调权重时，历史票据该按当时的规则还是新规则算是个产品决定，留出选择余地
+  -- 历史来源权重，仅用于诊断；页面比例和排序严格按投票人数计算
   weight     DECIMAL(2,1)    NOT NULL,
   -- 发表时的国家快照，和评论同源（CF-IPCountry）。用于事后分析刷分，不对外展示
   country    CHAR(2)         NOT NULL DEFAULT 'XX',
   created_at TIMESTAMP(3)    NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   updated_at TIMESTAMP(3)    NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
-  -- 一个登录用户对一款游戏只有一票（改分是 UPDATE 这一行）
+  -- 一个登录用户对一款游戏只有一票（改票是 UPDATE 这一行）
   UNIQUE KEY uniq_rating_user (game_id, user_id),
   -- 同一浏览器同理。登录行 anon_id 是 NULL，不受这条约束
   UNIQUE KEY uniq_rating_anon (game_id, anon_id),
@@ -910,7 +914,8 @@ CREATE TABLE IF NOT EXISTS game_ratings (
   KEY idx_rating_user_time (user_id, created_at DESC),
   CONSTRAINT fk_rating_game FOREIGN KEY (game_id) REFERENCES games(id) ON DELETE CASCADE,
   CONSTRAINT fk_rating_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
-  CONSTRAINT chk_rating_score CHECK (score BETWEEN 1 AND 5)
+  CONSTRAINT chk_rating_score CHECK (score BETWEEN 1 AND 5),
+  CONSTRAINT chk_rating_vote CHECK (vote IN (0, 1))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- ---------------------------------------------------------------------------

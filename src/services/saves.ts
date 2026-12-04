@@ -184,12 +184,8 @@ function assertCloudOwner(owner: string | null | undefined): asserts owner is st
   if (!owner || currentCloudOwner() !== owner) throw new Error('cloud account changed during save request')
 }
 
-/**
- * 交给受管理 HTML5 游戏页的账号标签：只用来在游戏页那一侧给「上次同步的指纹」分账号，
- * 不是凭证。账号 id 做一次 FNV 摘要再给出去，游戏页拿不到原始 uid，更拿不到令牌。
- */
-export function cloudSaveAccountTag(): string | null {
-  const owner = currentCloudOwner()
+/** 只供本机缓存分账号；不是凭证，外部页面不应拿到原始 uid 或令牌。 */
+export function cloudSaveOwnerTag(owner: string | null | undefined): string | null {
   if (!owner) return null
   let h = 0x811c9dc5
   for (let i = 0; i < owner.length; i++) {
@@ -197,6 +193,11 @@ export function cloudSaveAccountTag(): string | null {
     h = Math.imul(h, 0x01000193)
   }
   return `a${(h >>> 0).toString(36)}-${owner.length.toString(36)}`
+}
+
+/** 交给受管理 HTML5 游戏页的账号标签：仅用于隔离「上次同步的指纹」。 */
+export function cloudSaveAccountTag(): string | null {
+  return cloudSaveOwnerTag(currentCloudOwner())
 }
 
 /** 云端待同步档只对原账号可见；普通“只存本地”的档仍然属于这台浏览器。 */
@@ -938,16 +939,17 @@ export async function recordAutoSaveConflict(
 export async function deleteSave(runtime: SaveRuntime, gameSlug: string, slot = 0): Promise<void> {
   const key = localKey(runtime, gameSlug, slot)
   const owner = currentCloudOwner()
-  // 先删云端：若另一台设备刚更新，服务端会拒绝这个过期删除；这时保留本地副本，
-  // 不能让玩家以为“已清空”却在下一次同步时把远端进度重新拉回来。
-  const removeCloudCopy = cloudSavesEnabled()
-  if (removeCloudCopy) await deleteCloudSave(runtime, gameSlug, slot)
-  if (!await idbDelete(key)) {
-    throw new Error(removeCloudCopy
-      ? '云端存档已删除，但本机副本没有删除成功；请刷新后检查本地存档'
-      : '本机存档没有删除成功；请刷新后重试')
-  }
-  if (owner) cloudRevisions.delete(revisionKey(key, owner))
+  return serializePush(key, async () => {
+    // 删除和自动存档共用队列：避免空基线的旧 PUT 在删除返回后才写入，复活已清空的云档。
+    const removeCloudCopy = cloudSavesEnabled()
+    if (removeCloudCopy) await deleteCloudSaveNow(runtime, gameSlug, slot, owner)
+    if (!await idbDelete(key)) {
+      throw new Error(removeCloudCopy
+        ? '云端存档已删除，但本机副本没有删除成功；请刷新后检查本地存档'
+        : '本机存档没有删除成功；请刷新后重试')
+    }
+    if (owner) cloudRevisions.delete(revisionKey(key, owner))
+  })
 }
 
 /**
@@ -963,8 +965,20 @@ export async function deleteCloudSave(
   slot = 0,
   expectedRevision?: string,
 ): Promise<void> {
-  if (!cloudSavesEnabled()) throw new Error('请先登录后再删除云端存档')
+  const key = localKey(runtime, gameSlug, slot)
   const owner = currentCloudOwner()
+  return serializePush(key, () => deleteCloudSaveNow(runtime, gameSlug, slot, owner, expectedRevision))
+}
+
+async function deleteCloudSaveNow(
+  runtime: SaveRuntime,
+  gameSlug: string,
+  slot: number,
+  expectedOwner: string | null,
+  expectedRevision?: string,
+): Promise<void> {
+  if (!cloudSavesEnabled()) throw new Error('请先登录后再删除云端存档')
+  const owner = expectedOwner
   assertCloudOwner(owner)
   const key = localKey(runtime, gameSlug, slot)
   const knownRevision = expectedRevision || cloudRevisions.get(revisionKey(key, owner))

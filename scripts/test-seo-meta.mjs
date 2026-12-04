@@ -289,12 +289,10 @@ check('目录数据加载失败时不把临时错误页留在搜索索引中', (
   assert.match(games, /noindex: Boolean\(q \|\| romLanguage \|\| state\.status === 'error'\)/, '游戏库错误态仍可索引')
 })
 
-check('达到真实评分门槛时，免费网页游戏同时标为 VideoGame 与 WebApplication', () => {
+check('好评/差评票不会伪装成星级结构化评分', () => {
   const seo = code('src/services/seo.ts')
-  assert.match(seo, /schema\[['"]@type['"]\]\s*=\s*\[\s*['"]VideoGame['"]\s*,\s*['"]WebApplication['"]\s*\]/, 'Google 不为仅有 VideoGame 类型的条目显示软件应用富结果')
-  assert.match(seo, /schema\.aggregateRating\s*=\s*\{/, '软件应用类型必须有真实聚合评分')
-  assert.match(seo, /schema\.offers\s*=\s*\{[^}]*price:\s*['"]0['"]/, '免费可玩的网页应用必须如实提供零价 Offer')
-  assert.match(seo, /ratingCount\s*\?\?\s*0\)\s*>=\s*MIN_RATINGS_FOR_SCHEMA/, '低样本评分不能进入结构化数据')
+  assert.match(seo, /'@type':\s*'VideoGame'/, '游戏详情必须保留 VideoGame 类型')
+  assert.doesNotMatch(seo, /aggregateRating|ratingValue|bestRating|worstRating/, '二元好评/差评不能冒充 1–5 星聚合评分')
 })
 
 check('本地化详情页的结构化实体保留页面可见的原名作为 alternateName', () => {

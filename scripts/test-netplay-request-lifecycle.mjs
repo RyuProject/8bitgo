@@ -2,13 +2,27 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { gzipSync } from 'node:zlib'
 import { createNetplayStateUploadQueue, netplayStateFingerprint } from '../src/emulator/netplayStateUpload.ts'
-import { decodeNetplayStateBytes, readStreamWithLimit, selectNetplayStateUploadBody } from '../src/emulator/netplayStateCompression.ts'
+import { decodeNetplayStateBytes, readStreamWithLimit, selectNetplayStateUploadBody, streamNetplayStateBytes } from '../src/emulator/netplayStateCompression.ts'
+import { restoreNetplayState } from '../src/emulator/netplayStateRestore.ts'
 import { createRequestTimeout, RequestTimeoutError, withRequestTimeout } from '../src/services/requestTimeout.ts'
 
 const wait = (ms = 0) => new Promise((resolve) => setTimeout(resolve, ms))
 const until = async (condition) => {
   for (let i = 0; i < 30 && !condition(); i++) await wait(0)
   assert.ok(condition(), '异步上传队列应在有限时间内推进')
+}
+
+// 只有 EmulatorJS 明确返回成功才允许接管；未抛异常的 false/undefined 也必须挡住。
+{
+  const state = new Uint8Array([1, 2, 3])
+  let received = null
+  assert.equal(restoreNetplayState({ loadState: (value) => { received = value; return true } }, state), null)
+  assert.equal(received, state, '接管必须把服务端还原的原始状态交给核心')
+  assert.match(restoreNetplayState({ loadState: () => false }, state), /未确认载入/, '核心拒绝存档时必须失败关闭')
+  assert.match(restoreNetplayState({ loadState: () => undefined }, state), /未确认载入/, '旧引擎丢弃返回值时也不能误报成功')
+  assert.match(restoreNetplayState({ loadState: () => { throw new Error('bad state') } }, state), /bad state/)
+  assert.match(restoreNetplayState({ loadState: () => true }, new Uint8Array()), /存档为空/)
+  assert.match(restoreNetplayState({}, state), /加载器不可用/)
 }
 
 // 一份上传未结束时只允许一个请求在途，多个新快照折叠成最新的一份。
@@ -87,7 +101,15 @@ assert.equal(collisionCalls.length, 2, '逐字节相同的快照仍跳过重复�
 // 网络响应和 gzip 展开均有大小上限，损坏 gzip 不能伪装成可读存档。
 const smallState = Uint8Array.from({ length: 4096 }, (_, i) => i % 251)
 const compressedState = new Uint8Array(gzipSync(smallState))
-assert.deepEqual(await decodeNetplayStateBytes(compressedState), smallState, '合法 gzip 存档可解压')
+const nativeBlob = globalThis.Blob
+try {
+  globalThis.Blob = undefined
+  assert.deepEqual(await readStreamWithLimit(streamNetplayStateBytes(smallState)), smallState, '字节流包装不依赖 Blob')
+  assert.deepEqual(await decodeNetplayStateBytes(compressedState), smallState, '合法 gzip 存档可不经 Blob 直接流式解压')
+} finally {
+  globalThis.Blob = nativeBlob
+}
+await assert.rejects(decodeNetplayStateBytes(new Uint8Array()), /empty netplay state/, '空响应不能伪装成有效接管存档')
 const selectedCompressedOne = selectNetplayStateUploadBody(smallState, new Blob([compressedState]))
 const selectedCompressedTwo = selectNetplayStateUploadBody(smallState, new Blob([compressedState]))
 assert.ok(selectedCompressedOne instanceof Blob && selectedCompressedTwo instanceof Blob, '确定性策略都选择压缩包')
@@ -203,7 +225,9 @@ assert.match(downloadStateBody, /decodeNetplayStateBytes/, '接管下载必须�
 assert.doesNotMatch(downloadStateBody, /res\.arrayBuffer\(\)/, '不能无上限地把网络响应一次性读进内存')
 const uploadStateStart = service.indexOf('export async function uploadState')
 const uploadStateEnd = service.indexOf('\nexport ', uploadStateStart + 1)
-assert.match(service.slice(uploadStateStart, uploadStateEnd), /x-netplay-state-revision/, '存档上传必须携带单调版本以防网络乱序覆盖')
+const uploadStateBody = service.slice(uploadStateStart, uploadStateEnd)
+assert.match(uploadStateBody, /x-netplay-state-revision/, '存档上传必须携带单调版本以防网络乱序覆盖')
+assert.match(uploadStateBody, /streamNetplayStateBytes\(state\)/, '大存档压缩必须直接使用原字节流，避免 Blob 整份复制')
 
 const pageData = readFileSync(new URL('../src/services/pageData.ts', import.meta.url), 'utf8')
 assert.match(pageData, /PAGE_DATA_TIMEOUT_MS = 20_000/, '页面数据必须有上限，不能让骨架屏永久等待')
@@ -218,12 +242,99 @@ assert.match(adapter, /createNetplayStateUploadQueue\(/, '房间存档上传使�
 assert.match(adapter, /uploadQueue\.submit\(fp, state, force\)/, '只在队列确认成功后记录上传指纹')
 assert.match(adapter, /createNetplayStateUploadQueue\(\(state, keepalive, revision\) =>/, '上传适配器必须把队列版本传入服务请求')
 assert.doesNotMatch(adapter, /lastFingerprint\s*=\s*fp/, '请求发出前不能把存档误记成已托管')
+const takeoverRestoreStart = adapter.indexOf('// 接手别人的房间：核心必须明确确认恢复成功')
+const takeoverRestoreEnd = adapter.indexOf('// 观众：', takeoverRestoreStart)
+const takeoverRestoreBody = adapter.slice(takeoverRestoreStart, takeoverRestoreEnd)
+assert.match(takeoverRestoreBody, /if \(cfg\.initialState\)/, '接手存档存在时必须执行恢复，而不是跳过')
+assert.match(takeoverRestoreBody, /restoreNetplayState\(stateManager, cfg\.initialState\)/, '接管必须走验证核心返回值的统一恢复路径')
+assert.match(takeoverRestoreBody, /if \(restoreError\)/, '空存档、缺少加载器或核心拒绝都必须停止接管')
+assert.match(takeoverRestoreBody, /failNetplay\(rt\.netplayStateRestoreFailed\)/, '存档加载失败必须告知玩家并停止开房')
+assert.equal((takeoverRestoreBody.match(/return/g) || []).length, 1, '任何恢复失败都必须在开房前返回')
+const ejsEngine = readFileSync(new URL('../public/emulatorjs/emulator.min.js', import.meta.url), 'utf8')
+assert.ok(ejsEngine.includes('this.functions.loadState("game.state",0);setTimeout(()=>{try{this.FS.unlink("game.state")}catch(t){}},5e3);return!!e'), 'EmulatorJS 必须将核心 retro_unserialize 成功位返回给适配器')
+const loadStateStart = ejsEngine.indexOf('loadState(t){try{this.FS.unlink("game.state")')
+const loadStateEnd = ejsEngine.indexOf('}screenshot()', loadStateStart)
+assert.ok(loadStateStart >= 0 && loadStateEnd > loadStateStart, '必须能从实际引擎产物中定位 GameManager.loadState')
+const loadStateMethod = ejsEngine.slice(loadStateStart, loadStateEnd + 1)
+const engineLoadState = new Function('setTimeout', `return ({${loadStateMethod}}).loadState`)(() => 1)
+for (const [coreResult, expected] of [[1, true], [0, false], [undefined, false]]) {
+  const manager = {
+    FS: { unlink() {}, writeFile() {} },
+    clearEJSResetTimer() {},
+    functions: { loadState: () => coreResult },
+  }
+  assert.equal(engineLoadState.call(manager, new Uint8Array([1])), expected, `核心读档返回 ${String(coreResult)} 时必须保留真实状态`)
+}
+
+// 输入帧只能留在房主当前帧附近；访客不消费 inputsData，收下房主回声只会永久涨内存。
+const dataMessageStart = ejsEngine.indexOf('dataMessage(t){')
+const dataMessageEnd = ejsEngine.indexOf('sendMessage(t){', dataMessageStart)
+assert.ok(dataMessageStart >= 0 && dataMessageEnd > dataMessageStart, '必须能定位实际引擎的 dataMessage')
+const engineDataMessage = new Function(`return ({${ejsEngine.slice(dataMessageStart, dataMessageEnd)}}).dataMessage`)()
+const sentAcks = []
+const guestInputs = []
+const guestManager = {
+  owner: false,
+  currentFrame: 100,
+  inputsData: {},
+  sendMessage: (message) => sentAcks.push(message),
+  emu: { gameManager: { functions: { simulateInput: (...input) => guestInputs.push(input) } } },
+}
+engineDataMessage.call(guestManager, { 'sync-control': [
+  { frame: 120, connected_input: [0, 1, 1] },
+  { frame: 1_000_000, connected_input: [0, 1, 0] },
+  { frame: 2_147_483_648, connected_input: [0, 1, 1] },
+  { frame: '120x', connected_input: [0, 1, 1] },
+] })
+assert.deepEqual(guestManager.inputsData, {}, '访客不能永久缓存自己不会消费的控制帧')
+assert.equal(guestInputs.length, 0, '访客只确认控制消息，不在本地核心重复执行')
+assert.deepEqual(sentAcks, [{ frameAck: 120 }, { frameAck: 1_000_000 }], '访客仍确认合法帧，非法整数帧被丢弃')
+
+const hostInputs = []
+const host = {
+  owner: true,
+  currentFrame: 100,
+  inputsData: {},
+  sendMessage: () => {},
+  emu: { gameManager: { functions: { simulateInput: (...input) => hostInputs.push(input) } } },
+}
+const attack = Array.from({ length: 2_000 }, (_, i) => ({
+  frame: i < 500 ? 50 : i < 1_000 ? 150 : i < 1_500 ? 220 : 2_147_483_647,
+  connected_input: [0, i % 64, i % 2],
+}))
+engineDataMessage.call(host, { 'sync-control': attack })
+const pendingFrames = Object.keys(host.inputsData).map(Number)
+assert.ok(pendingFrames.every((frame) => frame >= 100 && frame <= 220), '过期帧并入当前帧，超前帧不能越过两秒窗口')
+assert.ok(pendingFrames.length <= 121, 'pending 帧键始终有硬上限')
+assert.ok(Object.values(host.inputsData).every((queue) => queue.length <= 32), '每个待处理帧最多 32 条输入')
+assert.equal(hostInputs.length, 96, '伪造帧洪泛被帧窗与每帧上限截住')
+const channelQueueLogic = 'const i=this.currentFrame||0,n=this.inputsData[i]||(this.inputsData[i]=[]);if(n.length>=64)return;n.push({frame:i,connected_input:[e.player,e.index,e.value]}),this.emu.gameManager&&this.emu.gameManager.functions&&this.emu.gameManager.functions.simulateInput&&this.emu.gameManager.functions.simulateInput(e.player,e.index,e.value)'
+assert.ok(ejsEngine.includes(channelQueueLogic), 'DataChannel 在同一帧的输入积压也必须有上限')
+const channelHandler = new Function('e', channelQueueLogic)
+const channelInputs = []
+const channelTarget = {
+  currentFrame: 10,
+  inputsData: {},
+  emu: { gameManager: { functions: { simulateInput: (...input) => channelInputs.push(input) } } },
+}
+for (let i = 0; i < 200; i++) channelHandler.call(channelTarget, { player: 1, index: i % 64, value: i % 2 })
+assert.equal(channelTarget.inputsData[10].length, 64, 'DataChannel 队列冻结时每帧最多保留 64 条')
+assert.equal(channelInputs.length, 64, '超过帧队列上限的数据不再灌进核心')
 
 const player = readFileSync(new URL('../src/emulator/EmulatorPlayer.tsx', import.meta.url), 'utf8')
 assert.match(player, /if \(!claim\) \{[\s\S]{0,300}retryClaim\(\)/, '认领失败必须主动重查，不能依赖已消费的 SSE')
 assert.match(player, /downloadState\(roomId, claim, \{ signal: request\.signal \}\)/, 'effect 清理必须能取消存档下载')
-const missingState = player.indexOf('if (room.hasState && !state)')
+const missingState = player.indexOf('if (room.hasState && (!state || state.byteLength === 0))')
 const takeover = player.indexOf('startP2p(undefined, { from: roomId, state })', missingState)
 assert.ok(missingState >= 0 && takeover > missingState, '存档下载失败时不能用空进度启动接管')
+const claimFailureBody = player.slice(missingState, takeover)
+assert.match(claimFailureBody, /claimTokenRef\.current = ''/, '存档下载失败后必须清掉已过期的本地认领令牌')
+assert.match(player, /room\.awaitingHost && !room\.claimed[\s\S]{0,180}room\.nextHostUserId/, '只在服务端认领窗口关闭后才允许再次接手')
+const connectionFailedStart = player.indexOf('onConnectionFailed: (message) =>')
+const connectionFailedEnd = player.indexOf('onToken: (tk) =>', connectionFailedStart)
+const connectionFailedBody = player.slice(connectionFailedStart, connectionFailedEnd)
+for (const ref of ['claimTokenRef', 'migrateFromRef', 'migrateToRef']) {
+  assert.match(connectionFailedBody, new RegExp(`${ref}\\.current = ''`), `接管失败后必须清理旧的 ${ref}`)
+}
 
 console.log('✅ 联机存档上传队列、请求超时与接管生命周期通过')

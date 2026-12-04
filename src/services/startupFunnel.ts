@@ -109,7 +109,7 @@ export function recordStartupEvent(slug: string | undefined, payload: StartupEve
   const key = startupEventDedupeKey(slug, payload)
   if (sent.has(key)) return
   sent.add(key)
-  noteStartupEvent(payload.visitId, payload.attemptId, payload.event)
+  noteStartupEvent(payload.visitId, payload.attemptId, payload.event, payload.elapsedMs)
   if (DIAGNOSTIC_EVENTS.has(payload.event) && !payload.diagnostics) {
     const diagnostics = collectStartupDiagnostics(payload.attemptId, payload.detail, {
       resourcesSincePageStart: payload.runtime === 'page',
@@ -158,7 +158,7 @@ export function recordStartupEvents(slug: string | undefined, payloads: readonly
   for (const payload of batch) {
     const key = startupEventDedupeKey(slug, payload)
     sent.add(key)
-    noteStartupEvent(payload.visitId, payload.attemptId, payload.event)
+    noteStartupEvent(payload.visitId, payload.attemptId, payload.event, payload.elapsedMs)
   }
   void fetch(`${apiBase()}/api/games/${encodeURIComponent(slug)}/startup`, {
     method: 'POST',

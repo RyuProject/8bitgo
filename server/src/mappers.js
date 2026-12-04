@@ -712,14 +712,9 @@ export function gameRowToApi(r, rel = {}) {
     bodyControl: bool(r.body_control),
     adult: bool(r.adult),
     hidden: bool(r.hidden),
-    /**
-     * 评分。games 上那三列是 game_ratings 的聚合缓存（见 ratings-repo.js）。
-     * 平均分按权重算：SUM(score*weight) / SUM(weight)，登录票 1.0、匿名票 0.5。
-     * 一票都没有时给 0 —— 前端据此判断「还没人评过」，不画星星，
-     * 也**不能**输出到 schema.org 的 aggregateRating（0 分会被 Google 判为虚假富媒体摘要）。
-     */
+    /** 好评率缓存按好评人数 / 总票数计算；没有投票时为 0。 */
     rating: Number(r.rating_weight) > 0
-      ? Math.round((Number(r.rating_sum) / Number(r.rating_weight)) * 10) / 10
+      ? Math.round((Number(r.rating_sum) / Number(r.rating_weight)) * 1000) / 10
       : 0,
     ratingCount: Number(r.rating_count) || 0,
     requiresNetwork: r.requires_network == null ? null : bool(r.requires_network),
@@ -1157,13 +1152,11 @@ export function commentRowToApi(r, { admin = false } = {}) {
     deleted,
     editedAt: dateTimeIso(r.edited_at) || undefined,
     createdAt: dateTimeIso(r.created_at),
-    /**
-     * 作者给这款游戏打的分（1~5）。**不是评论的一部分**，是 join 出来的当前评分 ——
-     * 所以他改了分，历史评论上的星星会跟着变。这是有意的：星星表达的是
-     * 「这个人怎么看这款游戏」，而人的看法只有一个当下值，冻结在每条评论上
-     * 反而会出现同一个人的两条评论挂着两个不同分数。没评过分就不带这个字段。
-     */
+    /** 作者的当前二档投票由评分表 join 得出；保留数字字段以兼容已缓存的旧客户端。 */
     score: r.rating_score != null ? Number(r.rating_score) : undefined,
+    vote: r.rating_vote != null ? (Number(r.rating_vote) === 1 ? 'good' : 'bad') : undefined,
+    // 只在评论对当前查看者可见时回标签；待审/隐藏内容不能从元数据泄漏。
+    tag: readable && r.game_tag ? String(r.game_tag) : undefined,
     author: {
       id: r.user_id == null ? null : String(r.user_id),
       nickname: r.nickname ?? '',

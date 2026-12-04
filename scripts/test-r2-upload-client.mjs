@@ -724,7 +724,8 @@ while (uploadMetricRequests.length < 3 && Date.now() < metricDeadline) {
   await new Promise((resolve) => setTimeout(resolve, 10))
 }
 assert.equal(uploadMetricRequests.length, 3, 'ROM 单发成功与失败都应异步记录匿名性能样本')
-assert.deepEqual(uploadMetricRequests.map((sample) => sample.outcome), ['failure', 'failure', 'success'])
+// 三次发送分别由动态 import 与独立请求异步完成；网络到达顺序不属于接口保证。
+assert.deepEqual(uploadMetricRequests.map((sample) => sample.outcome).sort(), ['failure', 'failure', 'success'])
 assert.ok(uploadMetricRequests.every((sample) => sample.sizeBand === 'lt8m' && sample.mode === 'single'))
 for (const sample of uploadMetricRequests) {
   assert.equal(Object.hasOwn(sample, 'key'), false)

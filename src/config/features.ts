@@ -35,11 +35,11 @@ export interface Features {
    */
   comments: boolean
   /**
-   * 游戏评分：详情页的星级、卡片角标、游戏库的「按评分」排序、评论框里的打分。
+   * 游戏评价：详情页好评率、卡片角标、游戏库的「按好评率」排序、评论框里的好/差投票。
    *
    * 关掉时前台整块不渲染，接口仍然在（已有的评分不会丢）。
-   * 想上线把这里改成 true —— 前提是后端跑过 npm run migrate 建出 game_ratings 表
-   * 并给 games 补上 rating_sum / rating_weight / rating_count 三列。
+   * 想上线把这里改成 true —— 前提是后端跑过 npm run migrate 补齐 game_ratings.vote、
+   * game_comments.game_tag 和 games 的聚合列。
    */
   ratings: boolean
 }

@@ -62,9 +62,9 @@ const GAME = {
   description: '两个兵扫外星人。',
   description_en: 'Two commandos versus aliens.',
   description_i18n: { ja: 'エイリアンと戦う。' },
-  rating_sum: 45,
+  rating_sum: 5,
   rating_weight: 10,
-  rating_count: 9,
+  rating_count: 10,
   plays: 120,
   requires_network: 1,
   added_at: '1987-02-20',
@@ -416,7 +416,7 @@ app.use(openErrorMiddleware(() => 'https://8bitgo.com'))
 app.use((err, _req, res, _next) => {
   res.status(Number(err?.status) || 500).json({ error: '请求格式不正确' })
 })
-const server = app.listen(0)
+const server = app.listen(0, '127.0.0.1')
 await new Promise((r) => server.once('listening', r))
 const base = `http://127.0.0.1:${server.address().port}`
 

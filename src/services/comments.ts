@@ -67,21 +67,22 @@ export async function fetchCommentReplies(): Promise<CommentReplyNotice[]> {
 /**
  * 发表评论。
  *
- * **不带评分。** 打分只有一个入口 —— 详情页侧栏那张评分卡（GameRating）。
- * 作者已经打过的分会 join 出来显示在他每条评论的气泡上，但发评论这个动作
- * 本身绝不改动他的评分。
+ * **不带投票。** 好评/差评只有一个入口 —— 游戏评论框下的投票按钮。
+ * 作者的当前选择会 join 到评论响应，但发评论本身不会改动他的投票。
  */
 export async function postComment(
   target: CommentTarget,
   content: string,
   parentId?: string,
   clientRequestId?: string,
+  tag?: string,
 ): Promise<GameComment> {
   return api.post<GameComment>('/api/comments', {
     [target.kind === 'game' ? 'gameSlug' : 'postSlug']: target.slug,
     content,
     parentId,
     clientRequestId,
+    tag: target.kind === 'game' ? tag : undefined,
   })
 }
 

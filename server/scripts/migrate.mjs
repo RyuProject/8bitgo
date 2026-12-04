@@ -762,6 +762,7 @@ const patches = [
         user_id    VARCHAR(40)     NULL,
         parent_id  BIGINT UNSIGNED NULL,
         content    VARCHAR(2000)   NOT NULL,
+        game_tag   VARCHAR(24)     NULL,
         country    CHAR(2)         NOT NULL DEFAULT 'XX',
         client_request_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NULL,
         hidden     TINYINT(1)      NOT NULL DEFAULT 0,
@@ -770,6 +771,7 @@ const patches = [
         deleted_at TIMESTAMP(3)    NULL DEFAULT NULL,
         created_at TIMESTAMP(3)    NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
         KEY idx_cmt_game_time (game_id, created_at DESC),
+        KEY idx_cmt_game_tag (game_id, game_tag, pending_review, hidden, deleted_at),
         KEY idx_cmt_user_time (user_id, created_at DESC),
         KEY idx_cmt_parent (parent_id),
         KEY idx_cmt_hidden_time (hidden, created_at DESC),
@@ -871,7 +873,7 @@ const patches = [
         ADD COLUMN \`rating_count\`  INT UNSIGNED  NOT NULL DEFAULT 0`),
   },
   {
-    name: 'game_ratings（游戏评分：登录 1.0 分权重、匿名 0.5）',
+    name: 'game_ratings（游戏好评/差评投票）',
     // table: null —— 这条补丁自己就是建表，不能拿「表不存在」当跳过理由
     table: null,
     needed: async () => !(await hasTable('game_ratings')),
@@ -885,6 +887,7 @@ const patches = [
         anon_id    CHAR(32)        NULL,
         anon_ip    VARCHAR(45)     NULL,
         score      TINYINT UNSIGNED NOT NULL,
+        vote       TINYINT UNSIGNED NOT NULL DEFAULT 0,
         weight     DECIMAL(2,1)    NOT NULL,
         country    CHAR(2)         NOT NULL DEFAULT 'XX',
         created_at TIMESTAMP(3)    NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
@@ -896,7 +899,8 @@ const patches = [
         KEY idx_rating_user_time (user_id, created_at DESC),
         CONSTRAINT fk_rating_game FOREIGN KEY (game_id) REFERENCES games(id) ON DELETE CASCADE,
         CONSTRAINT fk_rating_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
-        CONSTRAINT chk_rating_score CHECK (score BETWEEN 1 AND 5)
+        CONSTRAINT chk_rating_score CHECK (score BETWEEN 1 AND 5),
+        CONSTRAINT chk_rating_vote CHECK (vote IN (0, 1))
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`),
   },
   {
@@ -1480,6 +1484,63 @@ const patches = [
       if (!(await hasIndex('game_comments', 'uq_cmt_client_request_id'))) {
         await conn.query('ALTER TABLE `game_comments` ADD UNIQUE INDEX `uq_cmt_client_request_id` (`client_request_id`)')
       }
+    },
+  },
+  {
+    name: 'game_comments.game_tag（玩家评论标签）',
+    table: 'game_comments',
+    needed: async () => !(await hasColumn('game_comments', 'game_tag')) || !(await hasIndex('game_comments', 'idx_cmt_game_tag')),
+    run: async () => {
+      if (!(await hasColumn('game_comments', 'game_tag'))) {
+        await conn.query('ALTER TABLE `game_comments` ADD COLUMN `game_tag` VARCHAR(24) NULL AFTER `content`')
+      }
+      if (!(await hasIndex('game_comments', 'idx_cmt_game_tag'))) {
+        await conn.query('ALTER TABLE `game_comments` ADD INDEX `idx_cmt_game_tag` (`game_id`, `game_tag`, `pending_review`, `hidden`, `deleted_at`)')
+      }
+    },
+  },
+  {
+    name: 'game_ratings.vote（好评/差评二档投票）',
+    table: 'game_ratings',
+    needed: async () => {
+      if (!(await hasColumn('game_ratings', 'vote'))) return true
+      const nullable = await one(
+        'SELECT IS_NULLABLE AS nullable FROM information_schema.COLUMNS WHERE table_schema = DATABASE() AND table_name = ? AND column_name = ?',
+        ['game_ratings', 'vote'],
+      )
+      if (nullable?.nullable === 'YES') return true
+      const invalid = await one(`SELECT COUNT(*) AS n FROM game_ratings
+        WHERE vote IS NULL OR vote NOT IN (0, 1) OR score NOT IN (1, 5)
+           OR (score = 5 AND vote <> 1) OR (score = 1 AND vote <> 0)`)
+      if (Number(invalid?.n ?? 0) > 0) return true
+      // 上次迁移若在回填缓存前中断，下次启动继续修复，不把旧加权平均误当成百分比。
+      const drift = await one(`SELECT COUNT(*) AS n FROM games g
+        WHERE g.rating_sum <> COALESCE((SELECT SUM(r.vote) FROM game_ratings r WHERE r.game_id = g.id), 0)
+           OR g.rating_weight <> COALESCE((SELECT COUNT(*) FROM game_ratings r WHERE r.game_id = g.id), 0)
+           OR g.rating_count <> COALESCE((SELECT COUNT(*) FROM game_ratings r WHERE r.game_id = g.id), 0)`)
+      return Number(drift?.n ?? 0) > 0
+    },
+    run: async () => {
+      // 旧版 4–5 星折成好评，其余折成差评；保留 score 列供部署窗口里的旧客户端读取。
+      if (!(await hasColumn('game_ratings', 'vote'))) {
+        await conn.query('ALTER TABLE `game_ratings` ADD COLUMN `vote` TINYINT UNSIGNED NULL AFTER `score`')
+      }
+      await conn.query(`UPDATE game_ratings SET vote = IF(score >= 4, 1, 0)
+        WHERE vote IS NULL OR vote NOT IN (0, 1) OR score NOT IN (1, 5)
+           OR (score = 5 AND vote <> 1) OR (score = 1 AND vote <> 0)`)
+      const nullable = await one(
+        'SELECT IS_NULLABLE AS nullable FROM information_schema.COLUMNS WHERE table_schema = DATABASE() AND table_name = ? AND column_name = ?',
+        ['game_ratings', 'vote'],
+      )
+      if (nullable?.nullable === 'YES') {
+        await conn.query('ALTER TABLE `game_ratings` MODIFY `vote` TINYINT UNSIGNED NOT NULL DEFAULT 0')
+      }
+      await conn.query('UPDATE `game_ratings` SET `score` = IF(`vote` = 1, 5, 1)')
+      // 列表缓存切换为好评人数 / 总票数，不能继续把匿名半权混进用户看到的比例。
+      await conn.query(`UPDATE games g SET
+        g.rating_sum = COALESCE((SELECT SUM(r.vote) FROM game_ratings r WHERE r.game_id = g.id), 0),
+        g.rating_weight = COALESCE((SELECT COUNT(*) FROM game_ratings r WHERE r.game_id = g.id), 0),
+        g.rating_count = COALESCE((SELECT COUNT(*) FROM game_ratings r WHERE r.game_id = g.id), 0)`)
     },
   },
   {

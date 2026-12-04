@@ -86,17 +86,25 @@ export interface ArcadeMameDisk {
 
 export type GenreId =
   | 'action'
-  | 'fighting'
-  | 'shooter'
-  | 'platformer'
   | 'adventure'
-  | 'rpg'
-  | 'strategy'
-  | 'racing'
-  | 'sports'
-  | 'music'
-  | 'puzzle'
+  | 'beat-em-up'
+  | 'board'
   | 'card'
+  | 'casino'
+  | 'casual'
+  | 'fighting'
+  | 'kids'
+  | 'music'
+  | 'platformer'
+  | 'puzzle'
+  | 'racing'
+  | 'rpg'
+  | 'shooter'
+  | 'simulation'
+  | 'sports'
+  | 'strategy'
+  | 'trivia'
+  | 'word'
 
 export interface Platform {
   id: PlatformId
@@ -174,16 +182,7 @@ export interface Game {
   genres: GenreId[]
   year: number
   developer: string
-  /**
-   * 评分（1~5 星）。由服务端按 game_ratings 聚合得出，登录票权重 1.0、匿名票 0.5，
-   * 平均分 = SUM(score×weight) / SUM(weight)，保留一位小数。
-   *
-   * ⚠️ 一票都没有时两个都是 0。0 分在 1~5 分制里不是一个合法评分，是「还没人评过」——
-   * 所以画星星和输出 schema.org 的 aggregateRating 之前都必须先判 ratingCount > 0，
-   * 把 0 当成真实评分发出去会被 Google 判为虚假富媒体摘要。
-   *
-   * ⚠️ 后台表单里也**不要**手填这两个字段：下一次有人评分时服务端会按明细重算，手填的值会被覆盖。
-   */
+  /** 好评率（0–100）。按好评票数 / 全部票数计算；没有票时为 0。 */
   rating: number
   ratingCount: number
   /** 玩过这款游戏的人数：玩家把游戏跑起来时由后端累加，同一个人只算一次（POST /api/games/:slug/play） */
@@ -568,13 +567,12 @@ export interface GameComment {
   /** 编辑过的时间；没编辑过就没有这个字段 */
   editedAt?: string
   createdAt: string
-  /**
-   * 作者给这款游戏打的分（1~5）。没评过分就没有这个字段。
-   *
-   * 这是 join 出来的**当前**评分，不是发表时的快照 —— 他改了分，
-   * 历史评论上的星星会跟着变。见服务端 routes/comments.js 的说明。
-   */
+  /** 作者当前给这款游戏的好/差票。 */
+  vote?: RatingVote
+  /** 兼容旧版评论响应的数字字段。 */
   score?: number
+  /** 用户为游戏评论添加的一个词语标签；文章评论不会有此字段。 */
+  tag?: string
   author: CommentAuthor
   quote?: CommentQuote
   /** 后台列表才有：这条评论挂在哪款游戏下 */
@@ -585,24 +583,33 @@ export interface GameComment {
   postTitle?: string
 }
 
-/** 一款游戏的评分汇总（GET /api/ratings?game=<slug>） */
+export type RatingVote = 'good' | 'bad'
+
+/** 一款游戏的好评/差评汇总（GET /api/ratings?game=<slug>） */
 export interface RatingSummary {
-  /** 加权平均分，保留一位小数。一票都没有时是 null（不是 0） */
+  /** 兼容旧版客户端的 1–5 均值；新界面使用 positivePercent。 */
   average: number | null
-  /** 评分人数，用于「N 人评分」 */
+  /** 好评与差评总票数。 */
   count: number
-  /** 权重合计（登录 1.0 + 匿名 0.5 之和）。展示用不到，调试对账时有用 */
+  /** 历史票来源权重合计，仅用于诊断；不参与展示比例或排序。 */
   weight: number
-  /** 1~5 星各有多少人，用来画分布柱 */
+  positiveCount: number
+  negativeCount: number
+  positivePercent: number | null
+  /** 兼容旧版客户端：1 为差评，5 为好评。 */
   distribution: Record<string, number>
-  /** 我这一票。没评过是 null */
+  /** 已公开的游戏评论标签及出现次数。 */
+  tags: Array<{ tag: string; count: number }>
+  /** 我这一票。没投过是 null */
   mine: MyRating | null
 }
 
 export interface MyRating {
+  vote: RatingVote
+  /** 兼容旧版客户端：1 为差评，5 为好评。 */
   score: number
   weight: number
-  /** true = 这票是匿名投的（权重 0.5）。登录后再投会顶掉它 */
+  /** true = 这票是匿名投的。登录后再投会顶掉匿名票 */
   anonymous: boolean
   updatedAt?: string | null
 }

@@ -180,6 +180,224 @@ console.log('\n\u2500\u2500 \u2b50 \u6162\u63a5\u6536\u7aef\u80cc\u538b \u2500\u
   ok(!sendIpxFrame(closedPeer, Buffer.alloc(1)), '\u5df2\u5173\u95ed\u8fde\u63a5\u4e0d\u518d\u53d1\u9001')
 }
 
+console.log('\n── 同一来源 IP 的入口速率上限 ──')
+{
+  const rateWss = attachIpx({
+    port: 0,
+    host: '127.0.0.1',
+    rateLimit: {
+      bytesPerSecond: 60,
+      packetsPerSecond: 100,
+      burstSeconds: 1,
+      violationLimit: 2,
+      violationWindowMs: 5_000,
+      bucketIdleMs: 5_000,
+    },
+  })
+  await new Promise((resolve) => rateWss.on('listening', resolve))
+  const ratePort = rateWss.address().port
+  const a = await open('/ipx/rate-limit', {}, ratePort)
+  const b = await open('/ipx/rate-limit', {}, ratePort)
+  const receiver = await open('/ipx/rate-limit', {}, ratePort)
+  let received = 0
+  receiver.ws.on('message', () => { received++ })
+  const frame = ipxPacket({ destHost: 0xffffffff })
+
+  // 本机测试的三条连接共享 60 字节突发额度；按单连接限速会错误地放过全部四包。
+  a.ws.send(frame)
+  b.ws.send(frame)
+  a.ws.send(frame)
+  b.ws.send(frame)
+  const closedOneSender = await waitFor(() => a.ws.readyState === WebSocket.CLOSED || b.ws.readyState === WebSocket.CLOSED)
+  await waitFor(() => received >= 2)
+  await new Promise((resolve) => setTimeout(resolve, 40))
+  const openSender = [a.ws, b.ws].find((ws) => ws.readyState === WebSocket.OPEN)
+  ok(closedOneSender && received === 2, `超额帧不广播，持续超限只关闭发送端（接收 ${received} 帧）`)
+  ok(Boolean(openSender) && receiver.ws.readyState === WebSocket.OPEN, '同 IP 的其它连接和同房接收端仍可用')
+
+  // 令牌桶会随时间补充，偶发突发不会永久封禁玩家。
+  await new Promise((resolve) => setTimeout(resolve, 1_050))
+  openSender?.send(frame)
+  await waitFor(() => received >= 3)
+  ok(received === 3, '速率回落后仍可继续转发正常游戏包')
+
+  a.ws.close()
+  b.ws.close()
+  receiver.ws.close()
+  await new Promise((resolve) => setTimeout(resolve, 80))
+
+  // 快速重连不能拿到一份新的满桶，否则超限客户端只需断线重连就能绕过总速率限制。
+  const reconnected = await open('/ipx/rate-limit', {}, ratePort)
+  const reconnectReceiver = await open('/ipx/rate-limit', {}, ratePort)
+  let reconnectReceived = 0
+  reconnectReceiver.ws.on('message', () => { reconnectReceived++ })
+  reconnected.ws.send(frame)
+  reconnected.ws.send(frame)
+  const reconnectWasLimited = await waitFor(() => reconnected.ws.readyState === WebSocket.CLOSED)
+  await new Promise((resolve) => setTimeout(resolve, 40))
+  ok(reconnectWasLimited && reconnectReceived === 1, '额度在短时间断线重连后保留，不能重连绕过限速')
+  reconnected.ws.close()
+  reconnectReceiver.ws.close()
+  await new Promise((resolve) => setTimeout(resolve, 80))
+  rateWss.close()
+}
+
+console.log('\n── 单 IP 包速率上限 ──')
+{
+  const packetWss = attachIpx({
+    port: 0,
+    host: '127.0.0.1',
+    rateLimit: {
+      bytesPerSecond: 1_024,
+      packetsPerSecond: 2,
+      burstSeconds: 1,
+      violationLimit: 2,
+    },
+  })
+  await new Promise((resolve) => packetWss.on('listening', resolve))
+  const packetPort = packetWss.address().port
+  const sender = await open('/ipx/packet-rate', {}, packetPort)
+  const receiver = await open('/ipx/packet-rate', {}, packetPort)
+  let received = 0
+  receiver.ws.on('message', () => { received++ })
+  const frame = ipxPacket({ destHost: 0xffffffff })
+  for (let index = 0; index < 4; index++) sender.ws.send(frame)
+  const closed = await waitFor(() => sender.ws.readyState === WebSocket.CLOSED)
+  await new Promise((resolve) => setTimeout(resolve, 40))
+  ok(closed && received === 2, `小包洪泛也受帧数速率限制（接收 ${received} 帧）`)
+  sender.ws.close()
+  receiver.ws.close()
+  await new Promise((resolve) => setTimeout(resolve, 60))
+  packetWss.close()
+}
+
+console.log('\n── 单房间与全站聚合预算 ──')
+{
+  const roomWss = attachIpx({
+    port: 0,
+    host: '127.0.0.1',
+    rateLimit: {
+      bytesPerSecond: 1_024,
+      packetsPerSecond: 100,
+      burstSeconds: 1,
+      // 一帧交给两个接收端，预算只能容纳这一帧的 60 字节 / 两次发送。
+      room: { bytesPerSecond: 60, packetsPerSecond: 2, burstSeconds: 1, violationLimit: 1 },
+    },
+  })
+  await new Promise((resolve) => roomWss.on('listening', resolve))
+  const roomPort = roomWss.address().port
+  const roomA = await open('/ipx/room-budget', {}, roomPort)
+  const roomB = await open('/ipx/room-budget', {}, roomPort)
+  const roomReceiver = await open('/ipx/room-budget', {}, roomPort)
+  let roomReceived = 0
+  roomReceiver.ws.on('message', () => { roomReceived++ })
+  const frame = ipxPacket({ destHost: 0xffffffff })
+  roomA.ws.send(frame)
+  roomB.ws.send(frame)
+  await waitFor(() => roomReceived >= 1)
+  await new Promise((resolve) => setTimeout(resolve, 40))
+  ok(roomReceived === 1, `房间按广播扇出后的字节和接收次数扣预算（转发 ${roomReceived} 帧）`)
+  ok(roomA.ws.readyState === WebSocket.OPEN && roomB.ws.readyState === WebSocket.OPEN,
+    '共享预算只丢超额帧，不会随机断开同房玩家')
+  await new Promise((resolve) => setTimeout(resolve, 1_050))
+  roomA.ws.send(frame)
+  await waitFor(() => roomReceived >= 2)
+  ok(roomReceived === 2, '房间预算补充后恢复转发')
+  roomA.ws.close()
+  roomB.ws.close()
+  roomReceiver.ws.close()
+  await new Promise((resolve) => setTimeout(resolve, 60))
+  roomWss.close()
+
+  const globalWss = attachIpx({
+    port: 0,
+    host: '127.0.0.1',
+    rateLimit: {
+      bytesPerSecond: 1_024,
+      packetsPerSecond: 100,
+      burstSeconds: 1,
+      global: { bytesPerSecond: 30, packetsPerSecond: 100, burstSeconds: 1, violationLimit: 1 },
+    },
+  })
+  await new Promise((resolve) => globalWss.on('listening', resolve))
+  const globalPort = globalWss.address().port
+  const senderA = await open('/ipx/room-a', {}, globalPort)
+  const receiverA = await open('/ipx/room-a', {}, globalPort)
+  const senderB = await open('/ipx/room-b', {}, globalPort)
+  const receiverB = await open('/ipx/room-b', {}, globalPort)
+  let globalReceived = 0
+  receiverA.ws.on('message', () => { globalReceived++ })
+  receiverB.ws.on('message', () => { globalReceived++ })
+  senderA.ws.send(frame)
+  senderB.ws.send(frame)
+  await waitFor(() => globalReceived >= 1)
+  await new Promise((resolve) => setTimeout(resolve, 40))
+  ok(globalReceived === 1, `不同房间也共享进程预算，不能靠开很多房绕过（转发 ${globalReceived} 帧）`)
+  ok(senderA.ws.readyState === WebSocket.OPEN && senderB.ws.readyState === WebSocket.OPEN,
+    '全站预算超限时丢帧而不是误踢普通玩家')
+  await new Promise((resolve) => setTimeout(resolve, 1_050))
+  senderA.ws.send(frame)
+  await waitFor(() => globalReceived >= 2)
+  ok(globalReceived === 2, '全站预算补充后恢复转发')
+  senderA.ws.close()
+  receiverA.ws.close()
+  senderB.ws.close()
+  receiverB.ws.close()
+  await new Promise((resolve) => setTimeout(resolve, 60))
+  globalWss.close()
+}
+
+console.log('\n── 进程级入站预算（无接收者时也计费）──')
+{
+  const ingressWss = attachIpx({
+    port: 0,
+    host: '127.0.0.1',
+    rateLimit: {
+      bytesPerSecond: 1_000_000,
+      packetsPerSecond: 100,
+      burstSeconds: 1,
+      violationLimit: 2,
+      globalIngress: {
+        bytesPerSecond: 60,
+        packetsPerSecond: 2,
+        burstSeconds: 1,
+        violationLimit: 1,
+      },
+      global: { bytesPerSecond: 1_000_000, packetsPerSecond: 100, burstSeconds: 1 },
+      room: { bytesPerSecond: 1_000_000, packetsPerSecond: 100, burstSeconds: 1 },
+    },
+  })
+  await new Promise((resolve) => ingressWss.on('listening', resolve))
+  const ingressPort = ingressWss.address().port
+  const silent = await open('/ipx/process-ingress-empty', {}, ingressPort)
+  const a = await open('/ipx/process-ingress-active', {}, ingressPort)
+  const aPeer = await open('/ipx/process-ingress-active', {}, ingressPort)
+  let received = 0
+  aPeer.ws.on('message', () => { received++ })
+  const frame = ipxPacket({ destHost: 0xffffffff })
+
+  // 空房的两份输入消耗了全站额度，不能用“没有接收者、没有出站”绕过进程预算。
+  silent.ws.send(frame)
+  silent.ws.send(frame)
+  // 另一个房间里正常玩家的帧因此暂时丢弃，但连接仍保持；等全局预算回补后恢复转发。
+  a.ws.send(frame)
+  await new Promise((resolve) => setTimeout(resolve, 80))
+  ok(received === 0, '没有出站接收者的房间仍消耗全站入站预算')
+  ok(silent.ws.readyState === WebSocket.OPEN && a.ws.readyState === WebSocket.OPEN && aPeer.ws.readyState === WebSocket.OPEN,
+    '进程级超额只丢帧，不误踢任何房间成员')
+
+  await new Promise((resolve) => setTimeout(resolve, 1_050))
+  a.ws.send(frame)
+  await waitFor(() => received === 1)
+  ok(received === 1, '进程入站预算恢复后，正常 IPX 转发自动恢复')
+
+  a.ws.close()
+  aPeer.ws.close()
+  silent.ws.close()
+  await new Promise((resolve) => setTimeout(resolve, 80))
+  ingressWss.close()
+}
+
 console.log('\n── 手机切网后的半开连接 ──')
 {
   const heartbeatWss = attachIpx({ port: 0, host: '127.0.0.1', heartbeatMs: 100 })

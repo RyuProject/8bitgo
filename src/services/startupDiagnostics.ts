@@ -458,21 +458,34 @@ function snapshotLines(sinceStart: number): DiagnosticLogLine[] {
 }
 
 /** 启动漏斗每个事件都过一遍这里：记这一局的时间线，点击开始时起算 */
-export function noteStartupEvent(visitId: string, attemptId: string | undefined, event: string): void {
+export function noteStartupEvent(
+  visitId: string,
+  attemptId: string | undefined,
+  event: string,
+  elapsedMs?: number,
+): void {
   if (typeof window === 'undefined') return
   // 详情页曝光就装好钩子：点击开始前几秒的页面报错也可能就是原因
   install()
   if (!attemptId) return
   const now = Date.now()
+  // 阶段事件会合并 15 秒再发。诊断包用发送时间盖章会把 ROM / 核心都记成同一时刻，
+  // 误导排查；优先用发出事件时已经记录的 elapsedMs，还原点击开始时刻与真实阶段顺序。
+  const reportedElapsed = Number(elapsedMs)
+  const validElapsed = Number.isFinite(reportedElapsed) && reportedElapsed >= 0
+    ? Math.min(Math.floor(reportedElapsed), 24 * 60 * 60_000)
+    : null
   let state = attempts.get(attemptId)
   if (!state) {
     const index = (visitStarts.get(visitId) ?? 0) + 1
     visitStarts.set(visitId, index)
-    state = { startedAt: now, index, timeline: [] }
+    state = { startedAt: validElapsed === null ? now : now - validElapsed, index, timeline: [] }
     attempts.set(attemptId, state)
     if (attempts.size > 20) attempts.delete(attempts.keys().next().value as string)
   }
-  if (state.timeline.length < 40) state.timeline.push({ at: now, e: event.slice(0, 24) })
+  if (state.timeline.length < 40) {
+    state.timeline.push({ at: validElapsed === null ? now : state.startedAt + validElapsed, e: event.slice(0, 24) })
+  }
 }
 
 function hiddenMsSince(start: number, now: number): number {
@@ -578,7 +591,10 @@ export function collectStartupDiagnostics(
       env: environment(start, now),
       attempt: { index: state.index, sinceStartMs: now - start },
       hotfixes: activeHotfixIds().slice(0, 8),
-      timeline: state.timeline.map(({ at, e }) => ({ t: at - start, e })),
+      timeline: state.timeline
+        .map(({ at, e }, order) => ({ t: at - start, e, order }))
+        .sort((a, b) => a.t - b.t || a.order - b.order)
+        .map(({ t, e }) => ({ t, e })),
       logs: logs.filter((line) => line.at >= start - 5000).slice(-(BUNDLE_LOG_MAX - Math.min(4, snapshotProviders.size)))
         .map(({ at, s, l, m }) => ({ t: at - start, s, l, m }))
         .concat(snapshotLines(now - start)),

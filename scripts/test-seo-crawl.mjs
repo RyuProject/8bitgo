@@ -155,6 +155,15 @@ test('crawl smoke validates every listed sitemap and samples indexable pages by 
   }
 })
 
+test('crawl smoke fetches through an edge alias while checking the canonical main-site URLs', async () => {
+  const edgeOrigin = 'https://cn.example.test'
+  const { fetchImpl, calls } = fakeFetch()
+  await runCrawlSmoke(edgeOrigin, fetchImpl, { canonicalOrigin: origin })
+  assert.ok(calls.length > 0)
+  assert.ok(calls.every(({ url }) => new URL(url).origin === edgeOrigin), '所有请求都必须走被检查的边缘主机')
+  assert.ok(calls.some(({ path }) => path === '/ja/games/pokemon-firered'))
+})
+
 test('crawl smoke retries one transient endpoint failure', async () => {
   const failures = new Map([['/sitemap.xml', 1]])
   const { fetchImpl, calls } = fakeFetch({ failures })
@@ -281,7 +290,7 @@ test('crawl smoke does not fetch off-site URLs listed in a sitemap', async () =>
     body: `<?xml version="1.0"?><urlset><url><loc>https://internal.example/ja/games/pokemon-firered</loc></url></urlset>`,
   }]])
   const { fetchImpl, calls } = fakeFetch({ overrides })
-  await assert.rejects(runCrawlSmoke(origin, fetchImpl), /含本站以外的页面 URL/)
+  await assert.rejects(runCrawlSmoke(origin, fetchImpl), /含规范站点以外的页面 URL/)
   assert.equal(calls.some(({ url }) => new URL(url).origin === 'https://internal.example'), false)
 })
 
@@ -291,6 +300,6 @@ test('crawl smoke does not follow off-site sitemap locations', async () => {
     body: `<?xml version="1.0"?><sitemapindex><sitemap><loc>${origin}/sitemap-static.xml</loc></sitemap><sitemap><loc>${origin}/sitemaps/games-zh-Hans.xml</loc></sitemap><sitemap><loc>https://internal.example/sitemaps/games-ja.xml</loc></sitemap></sitemapindex>`,
   }]])
   const { fetchImpl, calls } = fakeFetch({ overrides })
-  await assert.rejects(runCrawlSmoke(origin, fetchImpl), /必须是本站的标准路径/)
+  await assert.rejects(runCrawlSmoke(origin, fetchImpl), /必须是规范站点的标准路径/)
   assert.equal(calls.some(({ url }) => new URL(url).origin === 'https://internal.example'), false)
 })

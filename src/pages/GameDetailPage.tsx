@@ -375,8 +375,6 @@ export function GameDetailPage() {
               genres: game.genres.map((id) => genreLabel(t, id, genreMap[id]?.name ?? id)),
               year: game.year,
               developer: game.developer,
-              rating: game.rating,
-              ratingCount: game.ratingCount,
               language: seoLanguages?.canonicalLanguage,
               // URL 的语言由正文 canonical 决定；inLanguage 单独如实声明玩家可直接启动的 ROM 槽。
               // 两者不能混用，否则中文介绍 + 日文 ROM 会被错误地标成日文内容页。

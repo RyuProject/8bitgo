@@ -8,6 +8,7 @@ import { admitSse, sseWrite, SSE_HEARTBEAT_FRAME, SSE_HEARTBEAT_MS } from './sse
 import { resolveGameRoomPolicy } from './netplay-game-policy.js'
 import { NETPLAY_MAX_PLAYERS, normalizeGamePlayers } from '../../shared/netplay-players.js'
 import { guardSocketArgs } from './socket-guard.js'
+import { createSocketIoAdmission } from './socketIoAdmission.js'
 import { optionalUser, tokenVersionOf, verifyToken } from './auth.js'
 import { queryOne } from './db.js'
 import { envNumber, envNumberOrZero } from './resource-limits.js'
@@ -94,6 +95,13 @@ const gunzipState = (body) => new Promise((resolve, reject) => {
 })
 /** 同时存在的房间上限。信令是公开接口，不设上限的话开房就能把内存刷爆 */
 const MAX_ROOMS = envNumber('NETPLAY_MAX_ROOMS', 500, { max: 5_000 })
+/**
+ * /netplay 与 /live 共用 Socket.IO 引擎。房间上限不覆盖未入房的长连接；
+ * 默认 12,000 高于两类房间配置允许的约 10,600 个成员，并保留切网重连余量。
+ */
+const SOCKET_IO_MAX_CONNECTIONS = envNumber('SOCKET_IO_MAX_CONNECTIONS', 12_000, { max: 20_000 })
+/** 单 IP 64 是额外的抗滥用闸门，严格于房间配置的理论容量；共享出口可能因此受限，调高前需权衡资源风险。 */
+const SOCKET_IO_MAX_CONNECTIONS_PER_IP = envNumber('SOCKET_IO_MAX_CONNECTIONS_PER_IP', 64, { max: 1_024 })
 /** 单个连接每秒最多广播几条 data-message（聊天 / 暂停之类），防刷屏 */
 const MSG_PER_SEC = 20
 /** 正常按键 / 聊天消息远小于此值；限制扩展字段，避免房间广播放大大包流量。 */
@@ -114,15 +122,12 @@ const HOST_ONLY_KEYS = new Set(['pause', 'play', 'restart'])
 /**
  * 单条 data-message 里最多允许几条 sync-control。
  *
- * 引擎收到 sync-control 会 `this.inputsData[frame].push(...)`，而这张表**只在
- * 那一帧真的到来时**才 delete —— 帧号是发送方给的，随便填一个永远不会到的数，
- * 那条记录就永远留在房主的浏览器里。一条 128KB 的消息能塞进去几千条，
- * 20 条/秒，几分钟就能把房主的标签页撑爆：这是访客能对房主发起的远程 DoS，
- * 而且它长得跟正常按键同步一模一样，前面几道过滤全放行。
+ * 引擎收到 sync-control 会 `this.inputsData[frame].push(...)`，而这张表只在对应帧真的到来时清理。
+ * 客户端帧号不能直接当对象键：EmulatorJS 补丁将房主队列钳在当前帧至未来 120 帧，
+ * 每帧至多 32 条；访客不缓存自己不会消费的控制记录。服务端仍需按消息限量，
+ * 防止一个大包在到达核心前造成 CPU / 内存突发。
  *
  * 正常一帧的按键事件是个位数（一次按下 / 抬起就是一条），32 已经很宽裕。
- * ⚠️ 这只把速率压回正常水平，压不掉「表会一直长」这件事本身 ——
- * 那是引擎里的行为，要根治得改 EmulatorJS 的 dataMessage。
  */
 const MAX_SYNC_ENTRIES = 32
 /** 聊天正文和昵称的长度上限，和前端输入框对齐 */
@@ -164,8 +169,30 @@ const roomKey = (roomId) => `r:${roomId}`
 const SIGNALS_PER_SEC_GUEST = 40
 /** 房主要和每个成员各握一次手，接手换房主时十几个人同时重连，放宽 */
 const SIGNALS_PER_SEC_HOST = 300
+/** 信令不只限条数：每条允许 128 KiB 时，40 条/秒仍可把房主推到约 5 MiB/s 入站。 */
+const SIGNAL_BYTES_PER_SEC_GUEST = 64 * 1024
+const SIGNAL_BYTES_BURST_GUEST = 128 * 1024
+/** 房主需在多人同时加入时一次发多份 SDP，保留更大的首轮协商突发额度。 */
+const SIGNAL_BYTES_PER_SEC_HOST = 512 * 1024
+const SIGNAL_BYTES_BURST_HOST = 1024 * 1024
 /** requestRenegotiate 会让房主关掉并重建那条 PeerConnection（重新采集、重新协商），引擎自己最快 2.5 秒一次 */
 const RENEGOTIATE_PER_10S = 5
+
+/** 单调时钟令牌桶：固定窗口在秒边界能瞬间放行两倍消息，弱网突发也需要一个明确上限。 */
+function takeNetplayBudget(bucket, cost, ratePerSecond, burst, now) {
+  if (!bucket.initialized) {
+    bucket.tokens = burst
+    bucket.updatedAt = now
+    bucket.initialized = true
+  } else {
+    const elapsed = Math.max(0, now - bucket.updatedAt) / 1000
+    bucket.tokens = Math.min(burst, bucket.tokens + elapsed * ratePerSecond)
+    bucket.updatedAt = now
+  }
+  if (cost > bucket.tokens) return false
+  bucket.tokens -= cost
+  return true
+}
 /**
  * 存档托管的内存预算。单份最大 12MB × 500 个房间 = 6GB，够把一台小机器打挂。
  * 全局一个总量，每个 IP 一个小额度（一个人正常只开一间房）。超了回 507，前端静默跳过这一轮。
@@ -613,8 +640,8 @@ function pickExtra(extra, userid, sessionid) {
 }
 
 /**
- * 一条 sync-control 的形状对不对：connected_input 得是数组，帧号得是 0..2^31 的整数
- * （它会变成房主那边 inputsData 的 key；见 MAX_SYNC_ENTRIES 的说明）。
+ * 一条 sync-control 的形状对不对：connected_input 得是数组，帧号得是 0..2^31 的整数；
+ * EmulatorJS 会把输入帧钳进房主当前帧窗口，不能直接把客户端帧号作为对象键。
  */
 function validSync(e) {
   if (!Array.isArray(e?.connected_input) || e.connected_input.length !== 3) return false
@@ -686,8 +713,14 @@ export function attachNetplay(
   httpServer,
   app,
   origins = ['*'],
-  { resolveGamePolicy = resolveGameRoomPolicy, findUser = queryOne, inflateState = gunzipState } = {},
+  {
+    resolveGamePolicy = resolveGameRoomPolicy,
+    findUser = queryOne,
+    inflateState = gunzipState,
+    socketIoLimits = { maxConnections: SOCKET_IO_MAX_CONNECTIONS, maxPerIp: SOCKET_IO_MAX_CONNECTIONS_PER_IP },
+  } = {},
 ) {
+  const socketAdmission = createSocketIoAdmission(socketIoLimits)
   const io = new Server(httpServer, {
     // EmulatorJS 客户端用默认的 /socket.io 路径连接，并把 URL 里的 /netplay 当命名空间
     cors: {
@@ -714,7 +747,12 @@ export function attachNetplay(
      * 副作用：掉线判定也跟着变快（pingInterval + pingTimeout，45s → 30s），这是好事。
      */
     pingInterval: envNumber('SOCKET_PING_INTERVAL_MS', 10_000, { min: 1_000, max: 60_000 }),
+    // 在 Socket.IO /live 也共用的 Engine.IO 首次握手处限额，别等到命名空间回调才分配长期连接。
+    allowRequest: socketAdmission.allowRequest,
   })
+
+  io.engine.on('connection', socketAdmission.onConnection)
+  io.engine.on('connection_error', socketAdmission.onConnectionError)
 
   const nsp = io.of('/netplay')
   nspRef = nsp
@@ -939,10 +977,9 @@ export function attachNetplay(
     socket.on('disconnect', () => removeSocket(socket, nsp))
 
     // 纯转发：把握手信息送给指定的那个 socket，并告诉对方是谁发的
-    let sigWindow = 0
-    let sigCount = 0
-    let renegWindow = 0
-    let renegCount = 0
+    const signalCountBudget = { initialized: false, tokens: 0, updatedAt: 0 }
+    const signalBytesBudget = { initialized: false, tokens: 0, updatedAt: 0 }
+    const renegotiateBudget = { initialized: false, tokens: 0, updatedAt: 0 }
     socket.on('webrtc-signal', (data) => {
       if (!data || typeof data !== 'object' || Array.isArray(data)) return
       const target = str(data.target, 64)
@@ -961,19 +998,19 @@ export function attachNetplay(
        * 往房主身上灌几十 MB/s；requestRenegotiate 更狠，每一条都让房主关掉重建那条
        * PeerConnection、重新采集画面。
        */
-      const now = Date.now()
-      if (now - sigWindow > 1000) {
-        sigWindow = now
-        sigCount = 0
+      const now = performance.now()
+      const signalRate = isHost ? SIGNALS_PER_SEC_HOST : SIGNALS_PER_SEC_GUEST
+      if (!takeNetplayBudget(signalCountBudget, 1, signalRate, signalRate, now)) return
+      let signalBytes
+      try {
+        signalBytes = Buffer.byteLength(JSON.stringify(data), 'utf8')
+      } catch {
+        return
       }
-      if (++sigCount > (isHost ? SIGNALS_PER_SEC_HOST : SIGNALS_PER_SEC_GUEST)) return
-      if (data.requestRenegotiate) {
-        if (now - renegWindow > 10_000) {
-          renegWindow = now
-          renegCount = 0
-        }
-        if (++renegCount > RENEGOTIATE_PER_10S) return
-      }
+      const byteRate = isHost ? SIGNAL_BYTES_PER_SEC_HOST : SIGNAL_BYTES_PER_SEC_GUEST
+      const byteBurst = isHost ? SIGNAL_BYTES_BURST_HOST : SIGNAL_BYTES_BURST_GUEST
+      if (!takeNetplayBudget(signalBytesBudget, signalBytes, byteRate, byteBurst, now)) return
+      if (data.requestRenegotiate && !takeNetplayBudget(renegotiateBudget, 1, RENEGOTIATE_PER_10S / 10, RENEGOTIATE_PER_10S, now)) return
       nsp.to(target).emit('webrtc-signal', { ...data, sender: socket.id })
     })
 
@@ -1148,21 +1185,33 @@ export function attachNetplay(
   })
 
   /** 房主上传最新存档（只留一份）。房主掉线时交给新房主，让游戏能接着玩 */
+  const authorizeNetplayStateUpload = (req, res, next) => {
+    // 必须在 express.raw 读取二进制包体前校验令牌；否则匿名请求也能先占用 12 MiB 内存再收到 403。
+    const room = getRoom(req.params.roomId)
+    if (!room) return res.status(404).json({ error: 'room not found' })
+    const token = str(req.get('x-netplay-token'), 64)
+    const me = memberByToken(room, token)
+    if (!me || me.userid !== room.ownerUserId) return res.status(403).json({ error: 'not the host' })
+    const incomingRevision = parseNetplayStateRevision(req.get('x-netplay-state-revision'))
+    if (!incomingRevision.valid) return res.status(400).json({ error: 'invalid state revision' })
+    const writerDigest = tokenDigest(token)
+    if (isStaleNetplayStateRevision(room, writerDigest, incomingRevision)) {
+      return res.status(409).json({ error: 'stale state revision' })
+    }
+    res.locals.netplayStateUpload = { room, token, me, writerDigest, incomingRevision }
+    next()
+  }
+
   app.post(
     '/api/netplay/rooms/:roomId/state',
+    authorizeNetplayStateUpload,
     express.raw({ type: () => true, limit: MAX_STATE_BYTES }),
     async (req, res) => {
-      const room = getRoom(req.params.roomId)
-      if (!room) return res.status(404).json({ error: 'room not found' })
-      const token = str(req.get('x-netplay-token'), 64)
-      // 只认房间令牌。以前没带令牌时退回 userid —— 而 userid 随 users-updated 广播给
-      // 屋里每个人，等于任何访客都能覆盖房主的存档。前端早就拿得到令牌了，不再放行
-      const me = memberByToken(room, token)
-      if (!me || me.userid !== room.ownerUserId) return res.status(403).json({ error: 'not the host' })
-      const incomingRevision = parseNetplayStateRevision(req.get('x-netplay-state-revision'))
-      if (!incomingRevision.valid) return res.status(400).json({ error: 'invalid state revision' })
-      const writerDigest = tokenDigest(token)
+      const { room, token, me, writerDigest, incomingRevision } = res.locals.netplayStateUpload
       const staleRevision = () => isStaleNetplayStateRevision(room, writerDigest, incomingRevision)
+      // 包体可能在弱网上传很久；传完后先重验，避免解析期间房间已换主或令牌已撤销。
+      if (getRoom(req.params.roomId) !== room) return res.status(409).json({ error: 'room changed' })
+      if (memberByToken(room, token) !== me || me.userid !== room.ownerUserId) return res.status(403).json({ error: 'not the host' })
       if (staleRevision()) return res.status(409).json({ error: 'stale state revision' })
       if (!Buffer.isBuffer(req.body) || req.body.length === 0) return res.status(400).json({ error: 'empty state' })
       if (req.body[0] === 0x1f && req.body[1] === 0x8b) {

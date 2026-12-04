@@ -87,6 +87,8 @@ assert.ok(!buildGameMetadataTask({ ...taskInput, game: { ...taskInput.game, roms
 assert.ok(task.includes('只接受 high/medium') || task.includes('high/medium'), '任务说明要求可审核的高 / 中置信来源')
 const request = JSON.parse(task.split('机器规格与当前游戏信息：\n').at(-1))
 assert.equal(request.schema, GAME_METADATA_SCHEMA_ID)
+assert.ok(request.allowed.genres.some(({ id }) => id === 'beat-em-up'), '当前类型白名单随项目 taxonomy 生成')
+assert.ok(request.allowed.genres.some(({ id }) => id === 'simulation'), '新增类型也进入 AI 任务')
 assert.deepEqual(request.allowed.genres, taskInput.genres, 'AI 任务中的类型白名单必须与当前表单 taxonomy 完全一致')
 const extraGenre = { id: 'fixture-custom-genre', name: '测试临时分类' }
 const taskWithExtraGenre = buildGameMetadataTask({ ...taskInput, genres: [...taskInput.genres, extraGenre] }, options.requestId)
@@ -105,9 +107,11 @@ assert.deepEqual(parsed.metadata.developers, ['Game Freak', 'Creatures'])
 assert.equal(parsed.metadata.descriptions['zh-Hans'], '收集宝可梦并挑战关都地区的道馆。')
 assert.equal(parsed.evidence.length, 9)
 
+const dynamicTaxonomyGenre = parseGameMetadataResponse(JSON.stringify(fixture({ metadata: { genres: ['beat-em-up'] }, evidence: [{ field: 'genres', source: 'Official manual', url: 'https://example.org/genre', confidence: 'high' }] })), options)
+assert.deepEqual(dynamicTaxonomyGenre.metadata.genres, ['beat-em-up'], '当前新增类型可通过 AI 导入')
 const extraGenreId = 'fixture-custom-genre'
-const dynamicGenres = parseGameMetadataResponse(JSON.stringify(fixture({ metadata: { genres: [extraGenreId] }, evidence: [{ field: 'genres', source: 'Official manual', url: 'https://example.org/genre', confidence: 'high' }] })), { ...options, genreIds: [...options.genreIds, extraGenreId] })
-assert.deepEqual(dynamicGenres.metadata.genres, [extraGenreId], '请求中动态下发的新类型可通过 AI 导入')
+const dynamicExtraGenre = parseGameMetadataResponse(JSON.stringify(fixture({ metadata: { genres: [extraGenreId] }, evidence: [{ field: 'genres', source: 'Official manual', url: 'https://example.org/genre', confidence: 'high' }] })), { ...options, genreIds: [...options.genreIds, extraGenreId] })
+assert.deepEqual(dynamicExtraGenre.metadata.genres, [extraGenreId], '请求中动态下发的新类型可通过 AI 导入')
 
 const rejected = (payload, pattern, message) => {
   assert.throws(() => parseGameMetadataResponse(JSON.stringify(payload), options), pattern, message)

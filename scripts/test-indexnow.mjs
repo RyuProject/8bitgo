@@ -22,6 +22,7 @@ import {
   pickTaxonomyRows,
 } from '../server/src/routes/sitemaps.js'
 import { ENABLED_PLATFORM_IDS, GENRE_IDS } from '../shared/site-taxonomy.js'
+import { OPEN_GENRES } from '../server/src/open/taxonomy.js'
 import { assetPublicUrl, sitemapImagePublicUrl } from '../server/src/site-urls.js'
 
 let passed = 0
@@ -384,6 +385,20 @@ await check('shared 的类型 id 名单与前台 src/data/genres.ts 一致', asy
   const src = readFileSync(new URL('../src/data/genres.ts', import.meta.url), 'utf8')
   const fromUi = [...src.matchAll(/^\s*\{\s*id:\s*'([a-z0-9-]+)'/gm)].map((m) => m[1])
   assert.deepEqual(fromUi, [...GENRE_IDS])
+})
+
+await check('类型目录与 GGEMU 的 20 类一致，开放接口展示名同步', async () => {
+  const expected = [
+    'action', 'adventure', 'beat-em-up', 'board', 'card', 'casino', 'casual', 'fighting', 'kids',
+    'music', 'platformer', 'puzzle', 'racing', 'rpg', 'shooter', 'simulation', 'sports', 'strategy',
+    'trivia', 'word',
+  ]
+  assert.deepEqual([...GENRE_IDS], expected)
+
+  const src = readFileSync(new URL('../src/data/genres.ts', import.meta.url), 'utf8')
+  const uiGenres = [...src.matchAll(/^\s*\{\s*id:\s*'([a-z0-9-]+)'\s*,\s*name:\s*'([^']+)'/gm)]
+    .map(([, id, name]) => ({ id, name }))
+  assert.deepEqual(OPEN_GENRES, uiGenres)
 })
 
 await check('类型 sitemap 只聚合前台开放平台的游戏', async () => {

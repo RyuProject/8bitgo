@@ -74,7 +74,7 @@ app.use('/api/comments', commentsRouter)
 app.use('/api/ratings', ratingsRouter)
 app.use('/api/collections', collectionsRouter)
 app.use((err, _req, res, _next) => res.status(500).json({ error: String(err?.message || err) }))
-const server = app.listen(0)
+const server = app.listen(0, '127.0.0.1')
 await new Promise((resolve, reject) => {
   server.once('listening', resolve)
   server.once('error', reject)
@@ -91,7 +91,7 @@ try {
   r = await fetch(`${base}/api/ratings?game=tetris&anonId=${anonId}`)
   const body = await r.text()
   if (r.status === 200) {
-    assert.ok(overlaps(/GROUP BY score/, /FROM game_ratings WHERE game_id = \? AND/), '评分：汇总与我的分应并行')
+    assert.ok(overlaps(/GROUP BY vote/, /FROM game_ratings WHERE game_id = \? AND/), '投票汇总与我的票应并行')
   } else {
     throw new Error(`GET /api/ratings ${r.status}: ${body}`)
   }

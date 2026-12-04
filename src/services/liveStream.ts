@@ -164,6 +164,29 @@ export interface LiveStreamHandlers {
 export const STREAM_WELCOME_TIMEOUT_MS = 10_000
 /** 服务端每 10 秒一帧 ping；这么久一个字节都没有，连接多半被中间设备静默丢了 */
 export const STREAM_SILENCE_MS = 25_000
+/** 短暂收到 welcome 还不能证明弱网稳定，连续收到三次心跳才恢复最短重连间隔 */
+export const STREAM_RETRY_RESET_HEARTBEATS = 3
+
+export interface LiveStreamRetryState {
+  retryCount: number
+  stableHeartbeats: number
+}
+
+/**
+ * 记录一帧服务端心跳。反复「welcome 后马上断流」时保留退避，避免观众群同时高频重连；
+ * 收到连续三帧心跳后才把重试次数清零，让真正恢复稳定的连接回到最短重试间隔。
+ */
+export function recordLiveStreamHeartbeat(state: LiveStreamRetryState): LiveStreamRetryState {
+  const retryCount = Number.isFinite(state.retryCount) ? Math.max(0, Math.floor(state.retryCount)) : 0
+  const stableHeartbeats = Number.isFinite(state.stableHeartbeats)
+    ? Math.max(0, Math.floor(state.stableHeartbeats))
+    : 0
+  const nextStableHeartbeats = Math.min(STREAM_RETRY_RESET_HEARTBEATS, stableHeartbeats + 1)
+  return {
+    stableHeartbeats: nextStableHeartbeats,
+    retryCount: nextStableHeartbeats >= STREAM_RETRY_RESET_HEARTBEATS ? 0 : retryCount,
+  }
+}
 
 function parseJson(text: string): unknown {
   try {
