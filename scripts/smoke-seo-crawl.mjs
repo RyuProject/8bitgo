@@ -22,10 +22,15 @@ const SUPPORTED_HREFLANG = new Set(SITE_LANGUAGES.map(({ hreflang }) => hreflang
 function parseArgs(argv) {
   const args = [...argv]
   let baseUrl = process.env.SMOKE_WATCH_BASE || DEFAULT_BASE_URL
+  let canonicalOrigin = process.env.SMOKE_WATCH_CANONICAL_ORIGIN || ''
   while (args.length) {
     const arg = args.shift()
     if (arg === '--base') {
       baseUrl = args.shift() || ''
+      continue
+    }
+    if (arg === '--canonical-origin') {
+      canonicalOrigin = args.shift() || ''
       continue
     }
     throw new Error(`未知参数：${arg}`)
@@ -34,7 +39,11 @@ function parseArgs(argv) {
   if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password) {
     throw new Error('--base 必须是没有账号信息的 HTTP(S) 站点地址')
   }
-  return parsed.origin
+  const canonical = new URL(canonicalOrigin || parsed.origin)
+  if (!['http:', 'https:'].includes(canonical.protocol) || canonical.username || canonical.password || canonical.search || canonical.hash || canonical.pathname !== '/') {
+    throw new Error('--canonical-origin 必须是没有路径、查询或账号信息的 HTTP(S) 源站地址')
+  }
+  return { baseUrl: parsed.origin, canonicalOrigin: canonical.origin }
 }
 
 async function fetchText(fetchImpl, url) {
@@ -333,22 +342,28 @@ function homepageCollectionUrls(page, pageUrl, origin) {
   return [...found.values()].slice(0, HOMEPAGE_COLLECTION_SAMPLE_LIMIT)
 }
 
-export async function runCrawlSmoke(baseUrl, fetchImpl = fetch) {
+export async function runCrawlSmoke(baseUrl, fetchImpl = fetch, options = {}) {
   const origin = new URL(baseUrl).origin
+  const canonicalOrigin = new URL(options.canonicalOrigin || origin).origin
+  const fetchAtOrigin = (publicUrl) => {
+    const parsed = new URL(publicUrl)
+    return new URL(`${parsed.pathname}${parsed.search}`, origin).href
+  }
   const robotsUrl = new URL('/robots.txt', origin).href
   const indexUrl = new URL('/sitemap.xml', origin).href
   const robots = await fetchText(fetchImpl, robotsUrl)
   if (!robots.contentType.toLowerCase().includes('text/plain')) throw new Error(`/robots.txt Content-Type 异常：${robots.contentType || '缺失'}`)
   assertRobotsPolicy(robots.body)
-  if (!robots.body.includes(`Sitemap: ${indexUrl}`)) throw new Error(`/robots.txt 未声明 ${indexUrl}`)
+  const canonicalIndexUrl = new URL('/sitemap.xml', canonicalOrigin).href
+  if (!robots.body.includes(`Sitemap: ${canonicalIndexUrl}`)) throw new Error(`/robots.txt 未声明规范 sitemap ${canonicalIndexUrl}`)
   console.log('✔ /robots.txt：HTTP 200、纯文本且声明 sitemap')
 
   const index = await fetchText(fetchImpl, indexUrl)
   if (!index.contentType.toLowerCase().includes('xml')) throw new Error(`/sitemap.xml Content-Type 异常：${index.contentType || '缺失'}`)
   assertXmlDocument(index.body, 'sitemapindex', '/sitemap.xml')
   const locations = sitemapLocations(index.body)
-  const staticUrl = new URL('/sitemap-static.xml', origin).href
-  const gamesUrl = new URL('/sitemaps/games-zh-Hans.xml', origin).href
+  const staticUrl = new URL('/sitemap-static.xml', canonicalOrigin).href
+  const gamesUrl = new URL('/sitemaps/games-zh-Hans.xml', canonicalOrigin).href
   if (!locations.includes(staticUrl)) throw new Error('/sitemap.xml 未列出 sitemap-static.xml')
   if (!locations.includes(gamesUrl)) throw new Error('/sitemap.xml 未列出默认语言游戏 sitemap')
   console.log(`✔ /sitemap.xml：HTTP 200、XML 有效并列出 ${locations.length} 份子 sitemap`)
@@ -357,15 +372,15 @@ export async function runCrawlSmoke(baseUrl, fetchImpl = fetch) {
     let parsed
     try { parsed = new URL(location) } catch { throw new Error(`子 sitemap 地址无效：${location}`) }
     if (
-      parsed.origin !== origin || parsed.username || parsed.password || parsed.search || parsed.hash ||
+      parsed.origin !== canonicalOrigin || parsed.username || parsed.password || parsed.search || parsed.hash ||
       !/^\/(?:sitemap-static\.xml|sitemaps\/[A-Za-z-]+\.xml)$/.test(parsed.pathname)
     ) {
-      throw new Error(`子 sitemap 地址必须是本站的标准路径：${location}`)
+      throw new Error(`子 sitemap 地址必须是规范站点的标准路径：${location}`)
     }
   }
   if (new Set(locations).size !== locations.length) throw new Error('/sitemap.xml 重复列出子 sitemap')
 
-  const checks = locations.map((url) => [url, `/${new URL(url).pathname.slice(1)}`])
+  const checks = locations.map((url) => [fetchAtOrigin(url), `/${new URL(url).pathname.slice(1)}`])
   const sitemapResults = await mapInBatches(checks, SITEMAP_CONCURRENCY, async ([url, label]) => {
     const sitemap = await fetchText(fetchImpl, url)
     if (!sitemap.contentType.toLowerCase().includes('xml')) throw new Error(`${label} Content-Type 异常：${sitemap.contentType || '缺失'}`)
@@ -384,8 +399,8 @@ export async function runCrawlSmoke(baseUrl, fetchImpl = fetch) {
     for (const pageUrl of sitemap.entries) {
       let parsed
       try { parsed = new URL(pageUrl) } catch { throw new Error(`${sitemap.label} 含无效页面 URL：${pageUrl}`) }
-      if (parsed.origin !== origin || parsed.username || parsed.password || !['http:', 'https:'].includes(parsed.protocol)) {
-        throw new Error(`${sitemap.label} 含本站以外的页面 URL：${pageUrl}`)
+      if (parsed.origin !== canonicalOrigin || parsed.username || parsed.password || !['http:', 'https:'].includes(parsed.protocol)) {
+        throw new Error(`${sitemap.label} 含规范站点以外的页面 URL：${pageUrl}`)
       }
     }
     const isStaticSitemap = sitemap.pathname === '/sitemap-static.xml'
@@ -396,6 +411,7 @@ export async function runCrawlSmoke(baseUrl, fetchImpl = fetch) {
     for (const pageUrl of selected) {
       pageSamples.push({
         pageUrl,
+        fetchUrl: fetchAtOrigin(pageUrl),
         expectedLanguage: isStaticSitemap ? undefined : expectedLanguageForSitemap(sitemap.pathname, pageUrl),
         isGameSitemap,
       })
@@ -404,15 +420,15 @@ export async function runCrawlSmoke(baseUrl, fetchImpl = fetch) {
 
   // 首页通常也在静态 sitemap 中；放在 sitemap 样本之后，确保保留首页专属检查标记。
   pageSamples.push(
-    { pageUrl: new URL('/', origin).href, expectedLanguage: SITE_DEFAULT_LANGUAGE, isHomePage: true },
-    { pageUrl: new URL('/ja', origin).href, expectedLanguage: 'ja', isHomePage: true },
+    { pageUrl: new URL('/', canonicalOrigin).href, fetchUrl: new URL('/', origin).href, expectedLanguage: SITE_DEFAULT_LANGUAGE, isHomePage: true },
+    { pageUrl: new URL('/ja', canonicalOrigin).href, fetchUrl: new URL('/ja', origin).href, expectedLanguage: 'ja', isHomePage: true },
   )
 
-  const uniquePageSamples = [...new Map(pageSamples.map((sample) => [sample.pageUrl, sample])).values()]
+  const uniquePageSamples = [...new Map(pageSamples.map((sample) => [sample.fetchUrl, sample])).values()]
   const homeCollectionSamples = []
-  await mapInBatches(uniquePageSamples, PAGE_CONCURRENCY, async ({ pageUrl, expectedLanguage, isGameSitemap, isHomePage }) => {
+  await mapInBatches(uniquePageSamples, PAGE_CONCURRENCY, async ({ pageUrl, fetchUrl, expectedLanguage, isGameSitemap, isHomePage }) => {
     const label = new URL(pageUrl).pathname || '/'
-    const page = await fetchText(fetchImpl, pageUrl)
+    const page = await fetchText(fetchImpl, fetchUrl)
     if (!page.contentType.toLowerCase().includes('text/html')) {
       throw new Error(`${label} Content-Type 异常：${page.contentType || '缺失'}`)
     }
@@ -422,13 +438,13 @@ export async function runCrawlSmoke(baseUrl, fetchImpl = fetch) {
       assertGameHreflang(page.body, pageUrl, expectedLanguage, label)
     }
     console.log(`✔ ${label}：HTTP 200、SSR 标题/H1${isGameSitemap ? '/OG/Twitter/VideoGame.name 一致、hreflang 自指与 x-default' : ''}、canonical、语言与索引状态有效`)
-    if (isHomePage) homeCollectionSamples.push(...homepageCollectionUrls(page.body, pageUrl, origin))
+    if (isHomePage) homeCollectionSamples.push(...homepageCollectionUrls(page.body, pageUrl, canonicalOrigin))
   })
 
   const uniqueCollectionSamples = [...new Map(homeCollectionSamples.map((sample) => [sample.pageUrl, sample])).values()]
   await mapInBatches(uniqueCollectionSamples, PAGE_CONCURRENCY, async ({ pageUrl, expectedLanguage, expectedCanonicalUrl }) => {
     const label = new URL(pageUrl).pathname
-    const page = await fetchText(fetchImpl, pageUrl)
+    const page = await fetchText(fetchImpl, fetchAtOrigin(pageUrl))
     if (!page.contentType.toLowerCase().includes('text/html')) {
       throw new Error(`${label} Content-Type 异常：${page.contentType || '缺失'}`)
     }
@@ -439,7 +455,8 @@ export async function runCrawlSmoke(baseUrl, fetchImpl = fetch) {
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
-    await runCrawlSmoke(parseArgs(process.argv.slice(2)))
+    const { baseUrl, canonicalOrigin } = parseArgs(process.argv.slice(2))
+    await runCrawlSmoke(baseUrl, fetch, { canonicalOrigin })
   } catch (error) {
     console.error(`✖ 抓取入口检查失败：${error?.message || error}`)
     process.exitCode = 1

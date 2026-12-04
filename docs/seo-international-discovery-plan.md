@@ -1,6 +1,6 @@
 # 8BitGo 国际搜索与 AI 可发现性方案
 
-更新日期：2026-12-03
+更新日期：2026-12-04
 
 目标：让玩家用自己的语言、游戏名、平台、类型和版本信息找到真正能玩的游戏；让搜索引擎与 AI 抓取器能直接读懂页面、语言、可玩版本和实体关系。
 
@@ -8,7 +8,9 @@
 
 - **《1944（1943 改版）》无效标签清理（2026-12-03，生产已修正）**：生产 `1944-the-loop-master` 绑定简中、日文两份 NES ROM，旧 8 个标签只是 `against`、`backdrop`、`military`、`scrolling`、`set`、`shooter`、`vertically`、`war` 等分词残片。现将标签替换为 9 个完整的英文、简中、日文标题、`1943: The Battle of Midway`、NES 改版和纵向射击词组。写前按标题、简介、游玩量、更新时间、年份、开发者、平台、类型、人数、原标签与两份 ROM 路径逐项保护；PATCH 只改标签，写后 API 回读确认其它字段及 ROM 语言槽不变。公开 API 搜索以 `1943`、`纵向空战射击` 能找到该条目，旧碎片 `against`、`backdrop` 不再命中。简中、日文、英文详情 SSR 均 HTTP 200；标题、H1、OG title 和 `VideoGame.name` 分别使用「1944:征服世界」「1944（『1943』改造版）」和 `1944 (1943 Hack)`，各自 canonical 自指。简中、日文 sitemap 收录；英文页仍可访问，但因没有英语 ROM，不进入英语 sitemap。既有 ROM 审计显示当前文件摘要未匹配 ScreenScraper 所列的目录样本，因此本次标签只沿用本站已核实的《1943》改版说明，不把样本的年份或发行方推广到本站 ROM。[MAME 官方 NES《1943 - The Battle of Midway》目录记录](https://github.com/mamedev/mame/blob/master/hash/nes.xml#L132-L148)、[ScreenScraper NES ROM 目录与版本说明](https://www.screenscraper.fr/romsinfos.php?action=openclosezoneopen&alpha=Z&numpage=0&plateforme=3&zone=helpzone)。内容通过管理 API 即时上线，无需代码部署。
 
-### 2026-12-03 当前生产复核
+### 2026-12-04 当前生产复核
+
+- **大陆 EdgeOne 抓取入口补齐（2026-12-04，代码已验证、部署待执行）**：从当前工作环境以 `https://cn.8bitgo.com` 为抓取入口、`https://8bitgo.com` 为规范站点运行全量只读 SEO 巡检。大陆入口的 `robots.txt` 正确声明主站 sitemap；索引及 26 份子 sitemap 全部 HTTP 200 且 XML 可解析；抽样首页、八语言游戏 / 文章 / 分类页及 8 个首页推荐合集均通过 SSR、语言、标题、canonical 与 noindex 检查。日文《火红》页 title、H1 和 canonical 正确。早先巡检器把“抓取 host 必须等于 sitemap / canonical host”写死，导致 EdgeOne 入口被误报；现增加显式 `--canonical-origin` 并将每 15 分钟的 SEO 巡检扩展为分别检查 Cloudflare 主站与 EdgeOne，大陆页仍按主站 canonical 验证。定向爬虫巡检与通知回归通过；普通 UA 可读不能证明真实搜索爬虫的边缘分类、WAF 放行或索引状态，仍需服务商日志及站长平台数据。
 
 - **《Taiko Web》外站关闭后的索引退役（2026-12-03，生产已验收）**：外部入口 `cjdgrevival.com` 已显示网站关闭，因此没有把未经核实的第三方替代站冒充原游戏。生产仅将 `taiko-no-tatsujin-web` 设为隐藏，保留后台游戏资料及 8 个语言入口记录；全部 8 个语言详情页均返回 HTTP 404、`noindex,follow`，不输出 canonical 或 `VideoGame` 结构化数据；对应 8 份游戏 sitemap 均为 HTTP 200，目标 URL 计数为 0。Cloudflare 全站 HTML 标签缓存，以及 sitemap 索引、8 份游戏 sitemap、8 份分类 sitemap 的 17 个边缘 URL 均已清理；IndexNow 接收 96 个受影响详情与聚合 URL。百度推送被平台以 `over quota` 拒绝，额度恢复后再补交。仅改生产内容状态，无应用代码部署。来源：[Taiko Web 原站关闭页面](https://cjdgrevival.com/)。
 - **全游戏语言 SEO 内容覆盖复扫（2026-12-03，生产只读审计，部署后复跑）**：生产有 661 款公开游戏、1,309 个具备对应 ROM 的语言详情页；简中 296、繁中 36、英文 557、西语 109、法语 61、意大利语 50、德语 55、日语 145。部署后重新执行 `seo:coverage -- --todo --limit 12` 与 `--review --limit 12`，两个报告均为零待办；所有可玩语言页的标题与简介都有人工字段，各语言覆盖率均为 100%。另有 17 个公开合集，4 个达到索引门槛、13 个详情页 noindex 且仍从合集列表链接；后续结合站长工具与真实爬虫数据再评估列表入口，不据此改写用户合集。
@@ -590,13 +592,13 @@ Google 不使用 `meta keywords` 作为排名捷径。关键词应体现在准�
 1. 元数据缺口目前已完成本轮来源复核：`cat-mario-flash` 缺年份和开发者，`gold-miner-2-player` 与 `1944-the-loop-master` 缺开发者。开发者字段继续留空；出现能与本站文件匹配的 ROM 哈希、说明书或版权信息后再补，不把投稿人、档案来源、原作开发商或发行方写成改版作者。旧计划中的“8 款”已过期；Kartboard、Pokecatch、腾讯 Flash 小游戏和 Game Store Simulator 的已核实字段均已补齐。
 2. `/collections` 当前共 17 个公开合集，其中 13 个详情页 noindex，但它们仍可供玩家访问。Cloudflare 已能读取已验证搜索爬虫分类；目前没有证据显示合集目录消耗了显著抓取资源，因此暂时保留完整目录链接，后续结合 Search Console / Bing 的索引与点击数据再评估，不代作者改写合集描述。
 3. 生产 `seo:coverage -- --review` 当前报告无待办；新增或替换 ROM 后再复核对应语言的标题、简介和 ROM 绑定。
-4. 连接 Search Console / Bing Webmaster 的只读数据源，取近 3 个月按国家、查询词、落地页、语言和设备拆分的表现与索引状态；同时检查生成式 AI 表现报告是否可用，并继续从 Cloudflare 取真实爬虫状态码、从 EdgeOne 确认大陆边缘抓取情况。
+4. 连接 Search Console / Bing Webmaster 的只读数据源，取近 3 个月按国家、查询词、落地页、语言和设备拆分的表现与索引状态；同时检查生成式 AI 表现报告是否可用，并继续从 Cloudflare 取真实爬虫状态码、从 EdgeOne 服务商侧确认真实大陆爬虫分类与边缘结果。
 5. 更新 PSI 报告并用 Search Console 路由级 CWV 与真实页面布局位移记录定位 CLS；实验室 CLS=0 不能替代真实用户数据。
 6. 对 Googlebot、Bingbot、OAI-SearchBot 等搜索抓取与 GPTBot 等训练抓取分别核验 robots 意图、CDN/WAF 状态和站长偏好；搜索引用抓取与模型训练政策分开记录。Microsoft 从 2027-02-01 起按重新抓取结果执行新偏好；生产是否使用旧 `NoArchive` / `NoCache` 尚未核验，若使用且希望原有限制继续生效，按 2027-03-01 过渡截止日期处理。
 
 ## 尚需站长侧证据
 
-截至 2026-12-03，生产只读 `seo:coverage -- --todo --limit 12` 报告为 661 款公开游戏、1,309 个具备对应语言 ROM 的详情页，标题和简介覆盖均为 100%，无标题 / 简介待补项。`pokemon-firered` 的德、西、法、意、日、繁中六个生产 SSR 页面均与对应本地化标题匹配；《黄金矿工双人版》当前 SSR 与结构化数据为 2008 年、同屏本地双人，旧搜索结果摘要尚未同步，简中与英文规范 URL 已获 IndexNow 接收。另一条《Taiko Web》已从公开详情和 sitemap 退役。百度推送本轮返回 `over quota`。Cloudflare SQL 已提供真实 `Search Engine Crawler` 分类，最近 24 小时发现 Bingbot / YandexBot 请求畸形 `%3F&__cdn=cn` 路径，精准 301 已部署；部署后已验证两种爬虫均收到畸形路径 301 并访问规范 URL 获得 200。Cloudflare 抽样计数为加权估算，`clientRefererHost` 字段当前无读取权限，引用来源未知。Search Console、Bing Webmaster、百度搜索资源平台仍未连接，EdgeOne 大陆抓取表现尚未读取。生产 Nginx 使用默认访问日志格式，记录的是边缘代理地址与 User-Agent；其中 Nginx 侧 User-Agent 本身不能确认真实爬虫身份，但 Cloudflare 已验证分类可用于该地区请求分析。当前仍未验证实际收录量、重复 / 抓取失败 URL、查询词、生成式 AI 报告和真实爬虫的 WAF / EdgeOne 放行状态。
+截至 2026-12-04，生产只读 `seo:coverage -- --todo --limit 12` 报告为 661 款公开游戏、1,309 个具备对应语言 ROM 的详情页，标题和简介覆盖均为 100%，无标题 / 简介待补项。`pokemon-firered` 的德、西、法、意、日、繁中六个生产 SSR 页面均与对应本地化标题匹配；《黄金矿工双人版》当前 SSR 与结构化数据为 2008 年、同屏本地双人，旧搜索结果摘要尚未同步，简中与英文规范 URL 已获 IndexNow 接收。另一条《Taiko Web》已从公开详情和 sitemap 退役。百度推送本轮返回 `over quota`。Cloudflare SQL 已提供真实 `Search Engine Crawler` 分类，最近 24 小时发现 Bingbot / YandexBot 请求畸形 `%3F&__cdn=cn` 路径，精准 301 已部署；部署后已验证两种爬虫均收到畸形路径 301 并访问规范 URL 获得 200。Cloudflare 抽样计数为加权估算，`clientRefererHost` 字段当前无读取权限，引用来源未知。EdgeOne 公网别名路径已能读取 robots、26 份 sitemap 与抽样 SSR 页面，并由巡检器分别检查主站与大陆边缘；但供应商侧真实大陆爬虫分类 / WAF 状态尚未读取。Search Console、Bing Webmaster、百度搜索资源平台仍未连接。生产 Nginx 使用默认访问日志格式，记录的是边缘代理地址与 User-Agent；其中 Nginx 侧 User-Agent 本身不能确认真实爬虫身份，但 Cloudflare 已验证分类可用于该地区请求分析。当前仍未验证实际收录量、重复 / 抓取失败 URL、查询词、生成式 AI 报告和真实爬虫的 WAF 放行状态。
 
 要完成搜索效果审计，还需要最近 3 个月的 Search Console「效果」与「网页索引」导出、Sitemaps / URL Inspection 代表性结果，以及 Bing Webmaster 的 IndexNow / Site Explorer 状态；导出前移除账号、令牌和用户隐私信息。Cloudflare 侧的真实爬虫分类与状态码现在可以直接读取，不需要额外导出。
 
