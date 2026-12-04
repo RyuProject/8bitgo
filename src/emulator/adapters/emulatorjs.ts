@@ -26,7 +26,7 @@ import type { ArcadeButtonCount, PlatformId } from '@/types'
 import { arcadeButtonIdsFor, EJS_ARCADE_DEFAULT_CONTROLS, EJS_DEFAULT_CONTROLS, EJS_P2_KEYS } from '@/lib/keymapData'
 import type { Capability, CaptureSources, LoadPhase, LoadProgress, MameArcadeDiskSource, MountOptions, RuntimeHandle, StageMode } from '../types'
 import { canCreateWebgl, canCreateWebgl2 } from '../webglSupport'
-import { fetchBlobWithProgress, fetchWithProgress, isRomNetworkFailure, throttleProgress, withResumeTimeout } from '../loadProgress'
+import { cancelBlobChunkWarm, fetchBlobWithProgress, fetchWithProgress, isRomNetworkFailure, throttleProgress, withResumeTimeout } from '../loadProgress'
 import { emulatorJsDownloadPhase, isCriticalEmulatorJsDownload, isHttpEmulatorJsRequest } from '../emulatorjsDownload'
 import { downloadResumeStore, mameChdResumeStore } from '../downloadResume'
 import {
@@ -1313,6 +1313,9 @@ function fetchBiosBytes(
   return fetchWithProgress(url, {
     phase: 'assets',
     maxBytes: BIOS_MAX_BYTES,
+    // BIOS 最终也要整块交给核心；已知长度时直接写最终缓冲，避免分片后再复制。
+    preallocateKnownLength: true,
+    preallocateMaxBytes: BIOS_MAX_BYTES,
     signal,
     alternateUrls: alternateRomUrls(url),
     onProgress: (p) => {
@@ -1359,6 +1362,8 @@ function fetchMameDiskBytes(
   }
   const emit = throttleProgress(onProgress)
   const cacheKey = mameChdCacheKey(disk)
+  // 点击开局后先停悬停 Range，再查完整缓存；否则慢 IDB 查询期间预热仍可能抢先发网。
+  cancelBlobChunkWarm(cacheKey)
   /*
     校验后**仍返回 Blob**：以前这里立刻 blob.arrayBuffer() 变成 160MB 的 JS 内存，而此刻正是
     mame-current 解压 / 编译 242MB wasm 的内存峰值；这份字节还被 startGame 的闭包一直引用到关页。
@@ -5390,11 +5395,13 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
           // 和实际 fetch 事件用同一文件名作键，才能区分“预热了这个核心”和“碰巧是同平台”。
           coreKey: emulatorJsCoreDataFile(warmCore),
           onCoreWarmEvent: options.onCoreWarmEvent,
+          // 预热只是当前会话的并行工作；退出或切换游戏后不能继续占用带宽。
+          signal: prepareAbort.signal,
         })
         // BIOS 线路确认后再检查它自己的引擎缓存，避免探测结果反过来拖住 ROM 和核心的首个请求。
         void Promise.all([coreWarmTask, engineBiosUrlTask]).then(async ([, biosUrl]) => {
           if (destroyed || prepareAbort.signal.aborted || !/^https?:|^\//.test(biosUrl)) return
-          await warmEmulatorJsStart({ always: [], large: [biosUrl] }, { assumeUncached })
+          await warmEmulatorJsStart({ always: [], large: [biosUrl] }, { assumeUncached, signal: prepareAbort.signal })
         }).catch(() => {})
         const cachePurgeTask = purgePoisonedEngineCache()
         // 邀请局提前并行预取小型联机资源，首帧后开房会复用在途请求；单人局不发这些请求。

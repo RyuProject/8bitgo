@@ -17,7 +17,7 @@ import { canCreateWebgl, canCreateWebgl2 } from './webglSupport'
 import { modernRuntimeSyntaxSupported, runtimeNeedsModernBrowser, runtimeRunsWithoutWasm, webAssemblyAvailable } from './browserSupport'
 import { awayflForcedByUrl, useAwayflChoice } from './awayflPolicy'
 import { romArchiveRef } from '@/lib/romArchiveUrl'
-import { romUrlForKey } from '@/services/roms'
+import { romUrlForKey } from '@/services/romUrl'
 import { MAX_SAVE_BYTES, cloudSavesEnabled, getSaveTarget, prepareCloudSaveAutoSync, pushSave } from '@/services/saves'
 import { failoverSockdriveUrl, pinnedSockdriveUrl, routeRomAssetUrl } from '@/services/romHosts'
 import { coverCdnHint } from '@/services/cnHost'
@@ -793,11 +793,36 @@ export function EmulatorPlayer({
    * 这期间玩家又拖进另一个文件、或点了停止，旧的那次探测完成后不能再 begin() 把新会话顶掉。
    */
   const startSeqRef = useRef(0)
+  /** 指针离开时撤销尚未被开局接管的资源预热。 */
+  const speculativePrewarmRef = useRef<AbortController | null>(null)
+  /** 已由开局接手的预热在离页或卸载时也要随本局一起结束。 */
+  const promotedPrewarmRef = useRef<AbortController | null>(null)
   /**
    * 从玩家上传的包里认出来的 RomData（见 arcadeHack.ts）。
    * 入库游戏由后台配 arcadeRomData，「玩本地 ROM」这一路只能靠现场识别。
    */
   const [localRomData, setLocalRomData] = useState<string | undefined>(undefined)
+
+  const cancelSpeculativePrewarm = useCallback(() => {
+    const controller = speculativePrewarmRef.current
+    speculativePrewarmRef.current = null
+    controller?.abort()
+  }, [])
+  const promoteSpeculativePrewarm = useCallback(() => {
+    // 点击开始后让本局继续复用预热；离页 / 卸载仍会由对应清理器结束它。
+    const controller = speculativePrewarmRef.current
+    speculativePrewarmRef.current = null
+    if (promotedPrewarmRef.current && promotedPrewarmRef.current !== controller) {
+      promotedPrewarmRef.current.abort()
+    }
+    promotedPrewarmRef.current = controller
+  }, [])
+  useEffect(() => () => {
+    speculativePrewarmRef.current?.abort()
+    promotedPrewarmRef.current?.abort()
+    speculativePrewarmRef.current = null
+    promotedPrewarmRef.current = null
+  }, [])
 
   const t = useT()
   const awayflChoice = useAwayflChoice(platform.id, gameSlug)
@@ -805,6 +830,7 @@ export function EmulatorPlayer({
 
   /** 明文只在浏览器生成，继续让云端 ROM 对象保持 8BG 加密，不新增公开明文接口。 */
   const downloadCurrentRom = useCallback(async () => {
+    cancelSpeculativePrewarm()
     if (!romUrl || romDownloadBusyRef.current) return
     romDownloadBusyRef.current = true
     setRomDownloadBusy(true)
@@ -826,7 +852,7 @@ export function EmulatorPlayer({
       romDownloadBusyRef.current = false
       setRomDownloadBusy(false)
     }
-  }, [gameName, romUrl])
+  }, [cancelSpeculativePrewarm, gameName, romUrl])
 
   const initialActionHandledRef = useRef(false)
   useEffect(() => {
@@ -2042,6 +2068,8 @@ export function EmulatorPlayer({
       manualTriedCores?: string[]
       startupAttemptId?: string
       startedAt?: number
+      /** 初次点击已在按钮路径创建 attempt，用于把点击期核心预热配进同一条启动时间线。 */
+      recordStartClick?: boolean
     },
   ) => {
     failedLaunchRef.current = null
@@ -2191,7 +2219,7 @@ export function EmulatorPlayer({
       setNotice((current) => current === previousNdsPerformanceNotice ? null : current)
     }
     setP2pConnectionFailed(false)
-    if (!extra?.startupAttemptId && (!inherited || initialStartupClickPending) && runtime.id !== 'liveview' && startupVisitId) {
+    if ((!extra?.startupAttemptId || extra.recordStartClick) && (!inherited || initialStartupClickPending) && runtime.id !== 'liveview' && startupVisitId) {
       recordStartupEvent(gameSlugRef.current, {
         visitId: startupVisitId,
         attemptId: startupAttemptId,
@@ -2215,6 +2243,8 @@ export function EmulatorPlayer({
   useEffect(() => {
     const host = frameRef.current
     if (!session || !host) return
+    // 点击期预热和本局共享；会话重试、停止或卸载时撤掉父播放器持有的租约。
+    const sessionPrewarm = promotedPrewarmRef.current
     /**
      * 本次挂载对应的会话号。
      *
@@ -3214,6 +3244,10 @@ export function EmulatorPlayer({
       setGeometry(null)
       setScreenLayout(null)
       handle?.destroy()
+      if (sessionPrewarm && promotedPrewarmRef.current === sessionPrewarm) {
+        sessionPrewarm.abort()
+        promotedPrewarmRef.current = null
+      }
     }
   // 同一会话只会在适配器按 ROM CRC 确认专用核心后补写 coreOverride / saveSlug；
   // 这时不能拆掉正在启动的 iframe。真正换局仍会分配新 id 并重新挂载。
@@ -3839,7 +3873,11 @@ export function EmulatorPlayer({
   }
 
   const start = useCallback(
-    async (picked: File | null, confirmedPlatform = false) => {
+    async (
+      picked: File | null,
+      confirmedPlatform = false,
+      clickAttempt?: { startupAttemptId: string; startedAt: number },
+    ) => {
       // 自动播放等入口也可能在预检完成前触发；远端 NES ROM 必须等最终运行时选好再挂载。
       if (!picked && !engineReady) return
       // 玩家在语言探测失败后改选本地文件，说明他已经放弃那次自动重开；旧请求日后恢复
@@ -3883,7 +3921,11 @@ export function EmulatorPlayer({
           setError(fmt(t.player.noRuntime, { platform: platformLabel(t, platform.id, platform.name) }))
           return
         }
-        begin(romUrl, platform.id, pageRuntime)
+        begin(romUrl, platform.id, pageRuntime, clickAttempt ? {
+          startupAttemptId: clickAttempt.startupAttemptId,
+          startedAt: clickAttempt.startedAt,
+          recordStartClick: true,
+        } : undefined)
         return
       }
 
@@ -5022,11 +5064,38 @@ export function EmulatorPlayer({
   }
 
   /** 空闲态主按钮 */
-  const primaryAction = () => {
-    if (online) return startOnline()
-    if (status === 'error' && retryLastFailedLaunch()) return
-    if (romUrl) void start(null)
-    else inputRef.current?.click()
+  const primaryAction = (event: { detail: number }) => {
+    if (online) {
+      cancelSpeculativePrewarm()
+      return startOnline()
+    }
+    if (status === 'error') {
+      promoteSpeculativePrewarm()
+      if (retryLastFailedLaunch()) return
+    }
+    if (romUrl) {
+      promoteSpeculativePrewarm()
+      const hoverPrewarmAvailable = typeof window !== 'undefined' &&
+        typeof window.matchMedia === 'function' &&
+        window.matchMedia('(hover: hover) and (pointer: fine)').matches
+      const needsClickPrewarm = !hoverPrewarmAvailable || event.detail === 0
+      if (pageRuntime?.id === 'emulatorjs' && engineReady && needsClickPrewarm) {
+        const clickAttempt = { startupAttemptId: newStartupId(), startedAt: Date.now() }
+        let warmController = promotedPrewarmRef.current
+        if (!warmController || warmController.signal.aborted) {
+          warmController = new AbortController()
+          promotedPrewarmRef.current = warmController
+        }
+        // 先建立本局 attempt，再在同一点击任务里启动预热；两个请求异步并行，不挡住 ROM 开始下载。
+        void start(null, false, clickAttempt)
+        prewarmPrimaryAction(true, clickAttempt, warmController.signal)
+      } else {
+        void start(null)
+      }
+    } else {
+      cancelSpeculativePrewarm()
+      inputRef.current?.click()
+    }
   }
 
   /**
@@ -5034,7 +5103,13 @@ export function EmulatorPlayer({
    * hover 预热因此永远不触发。把意图监听放到外层；适配器和核心都等到玩家靠近开局入口才预取，
    * 不让只是浏览详情页的人先执行整份模拟器逻辑。开局路径仍会按需加载并复用在途模块。
    */
-  const prewarmPrimaryAction = (aggressive: boolean) => {
+  const prewarmPrimaryAction = (
+    aggressive: boolean,
+    clickAttempt?: { startupAttemptId: string; startedAt: number },
+    signal?: AbortSignal,
+  ) => {
+    // 播放中或失败界面不再接受“开始”悬停意图，避免重进按钮时另开一份投机下载。
+    if (status !== 'idle') return
     if (runtimeToPreload) void loadMountOf(runtimeToPreload.id).catch(() => {})
     if (online) return
     // 这两个独立运行时没有无 WebGL 后备；不为无法启动的局提前下载几十 MB 核心。
@@ -5053,25 +5128,61 @@ export function EmulatorPlayer({
       ? psxCoreForTransfer(platform.id, selectedCore, romUrl)
       : selectedCore
     // 预热只改善“已经靠近开局”的体验；把缓存与各引擎预热代码留到这个意图点，避免详情页空闲时下载。
-    void import('./prewarm').then(({ prewarmMameChdMediaOnHover, prewarmRuntime }) => {
-      prewarmRuntime(pageRuntime?.id, warmCore, aggressive)
+    const clickWarmEvents: StartupEvent[] = []
+    const clickWarmSlug = clickAttempt ? gameSlugRef.current : undefined
+    const clickWarmVisit = clickAttempt ? startupVisitId : undefined
+    void import('./prewarm').then(async ({ prewarmMameChdMediaOnHover, prewarmRuntime }) => {
+      const warmTask = prewarmRuntime(pageRuntime?.id, warmCore, aggressive, {
+        userInitiated: Boolean(clickAttempt),
+        waitForCoreWarm: Boolean(clickAttempt),
+        signal,
+        onEjsCoreWarmEvent: clickAttempt && clickWarmSlug && clickWarmVisit
+          ? (event, coreKey) => {
+              const eventName: StartupEventName = event === 'start'
+                ? 'core_warm_start'
+                : event === 'first-byte'
+                  ? 'core_warm_first_byte'
+                  : event === 'complete'
+                    ? 'core_warm_complete'
+                    : 'core_cache_hit'
+              clickWarmEvents.push({
+                visitId: clickWarmVisit,
+                attemptId: clickAttempt.startupAttemptId,
+                event: eventName,
+                runtime: 'emulatorjs',
+                platform: platform.id,
+                elapsedMs: Math.max(0, Date.now() - clickAttempt.startedAt),
+                detail: coreKey,
+              })
+            }
+          : undefined,
+      })
       if (aggressive && platform.id === 'arcade' && pageRuntime?.id === 'emulatorjs') {
         // 只在已经走到“开始游戏”这个明确意图点才碰媒体盘；列表浏览、触屏 focus 和成人门之前
         // 都不会提前下载。URL 来自已绑定的内容寻址对象，热区片可由正式开局安全续传。
         prewarmMameChdMediaOnHover((arcadeMameDisksRef.current ?? [])
           .map((disk) => ({ ...disk, url: romUrlForKey(disk.key) }))
-          .filter((disk) => Boolean(disk.url)))
+          .filter((disk) => Boolean(disk.url)), signal)
+      }
+      if (clickAttempt && clickWarmSlug) {
+        try {
+          await warmTask
+        } catch {
+          // 预热失败不能影响开局；已经采到的阶段仍可用于诊断。
+        } finally {
+          if (clickWarmEvents.length) recordStartupEvents(clickWarmSlug, clickWarmEvents)
+        }
       }
     }).catch(() => {})
     if (pageRuntime?.id === 'jsdos' && effectiveDosSystemUrl) {
       void import('./systemSource')
-        .then(({ prewarmSystemCache }) => prewarmSystemCache(effectiveDosSystemUrl))
+        .then(({ prewarmSystemCache }) => prewarmSystemCache(effectiveDosSystemUrl, signal))
         .catch(() => {})
     }
-    if (pageRuntime?.id === 'jsdos' && dosSockdriveUrl) {
+    if (pageRuntime?.id === 'jsdos' && dosSockdriveUrl && (aggressive || clickAttempt)) {
       // 不要为了 DOS 的悬停预热静态引入整份适配器；选中 js-dos 时适配器已并行预取。
       void import('./adapters/jsdos')
-        .then(({ prewarmSockdriveCache }) => prewarmSockdriveCache(dosSockdriveUrl, Boolean(effectiveDosSystemUrl)))
+        .then(({ prewarmSockdriveCache }) => prewarmSockdriveCache(dosSockdriveUrl, Boolean(effectiveDosSystemUrl), signal))
         .catch(() => {})
     }
   }
@@ -5532,7 +5643,13 @@ export function EmulatorPlayer({
                   )}
                   <span
                     className={cx('inline-flex flex-wrap items-center justify-center', pagePresentation ? 'gap-4' : 'gap-2')}
-                    onPointerEnter={() => prewarmPrimaryAction(true)}
+                    onPointerEnter={() => {
+                      if (!speculativePrewarmRef.current || speculativePrewarmRef.current.signal.aborted) {
+                        speculativePrewarmRef.current = new AbortController()
+                      }
+                      prewarmPrimaryAction(true, undefined, speculativePrewarmRef.current.signal)
+                    }}
+                    onPointerLeave={cancelSpeculativePrewarm}
                     onFocusCapture={() => prewarmPrimaryAction(false)}
                   >
                     <Button
@@ -5570,7 +5687,10 @@ export function EmulatorPlayer({
                         {onShare && (
                           <button
                             type="button"
-                            onClick={onShare}
+                            onClick={() => {
+                              cancelSpeculativePrewarm()
+                              onShare()
+                            }}
                             aria-label={t.game.share}
                             title={t.game.share}
                             className={cx(PAGE_ICON_BUTTON, !online && romUrl ? '-mr-px rounded-l-2xl' : 'rounded-2xl')}

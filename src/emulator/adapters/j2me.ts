@@ -211,11 +211,12 @@ import { CHEERPJ_ORIGIN, buildJ2meUrl, cheerpjLoaderMissing, cheerpjLoaderSrc, p
 /* ---------------- 玩家上传的临时 jar ---------------- */
 
 /** 把本地 jar 传到后端临时目录，返回服务器给的随机文件名 */
-async function uploadTempJar(data: ArrayBuffer): Promise<string> {
+async function uploadTempJar(data: ArrayBuffer, signal?: AbortSignal): Promise<string> {
   const res = await fetch(`${apiBase()}/api/j2me/upload`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/java-archive' },
     body: data,
+    signal,
   })
   const result = (await res.json().catch(() => null)) as { name?: string; error?: string } | null
   if (!res.ok || !result?.name) throw new Error(result?.error || `HTTP ${res.status}`)
@@ -307,12 +308,15 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     ? j2meEdgeBase(J2ME_PATH)
     : ''
   const edgeReady: Promise<boolean> = edgeBase ? registerJ2meEdgeWorker(J2ME_PATH) : Promise.resolve(false)
+  const warmAbort = new AbortController()
+  /** 下载 / 本地解包 / 临时上传都属于本局；玩家离开后立即停掉，避免白读、白传大 JAR。 */
+  const loadAbort = new AbortController()
   const warmUrl = (url: string) =>
     edgeBase && !url.endsWith('/worklet.js') ? `${edgeBase}${url.slice(J2ME_PATH.length)}` : url
-  const runtimeWarmup = Promise.all(j2meWarmTargets(J2ME_PATH).map((url) => warmHttpCache(warmUrl(url))))
+  const runtimeWarmup = Promise.all(j2meWarmTargets(J2ME_PATH).map((url) => warmHttpCache(warmUrl(url), warmAbort.signal)))
   const directName = !needsTempJar && typeof options.game === 'string' ? j2meFileName(options.game) : null
   const directJarWarmup = directName
-    ? warmHttpCache(warmUrl(`${J2ME_PATH}jar/${directName}`))
+    ? warmHttpCache(warmUrl(`${J2ME_PATH}jar/${directName}`), warmAbort.signal)
     : Promise.resolve()
   const touchControls = Boolean(
     (navigator.maxTouchPoints ?? 0) > 0 || window.matchMedia?.('(pointer: coarse)').matches,
@@ -767,9 +771,24 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
           这次 HEAD 同时让服务端把解好的 JAR 放进内存，CheerpJ 随后的 Range 直接命中。
         */
         options.onProgress?.({ phase: 'rom' })
-        const ok = await fetch(`${J2ME_PATH}jar/${packedName}`, { method: 'HEAD' })
-          .then((res) => res.ok)
-          .catch(() => false)
+        const probe = new AbortController()
+        const abortProbe = () => probe.abort(loadAbort.signal.reason)
+        loadAbort.signal.addEventListener('abort', abortProbe, { once: true })
+        let probeTimer: ReturnType<typeof setTimeout> | undefined
+        const ok = await Promise.race([
+          fetch(`${J2ME_PATH}jar/${packedName}`, { method: 'HEAD', signal: probe.signal })
+            .then((res) => res.ok)
+            .catch(() => false),
+          new Promise<false>((resolve) => {
+            probeTimer = window.setTimeout(() => {
+              probe.abort()
+              resolve(false)
+            }, 2_000)
+          }),
+        ]).finally(() => {
+          if (probeTimer !== undefined) window.clearTimeout(probeTimer)
+          loadAbort.signal.removeEventListener('abort', abortProbe)
+        })
         if (destroyed) return
         if (ok) {
           name = packedName
@@ -784,13 +803,14 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
         // 本地 jar 要先传到后端才能被 freej2me-web 取到。fetch 拿不到上传进度
         // （只有 XHR 的 upload.onprogress 有），所以这里只报阶段，UI 转不确定态。
         options.onProgress?.({ phase: 'rom' })
-        const loaded = await loadGameBytes(options.game, options.onProgress, undefined, undefined, options.onRomLoadStart, options.onRomNetworkStage)
+        const loaded = await loadGameBytes(options.game, options.onProgress, loadAbort.signal, undefined, options.onRomLoadStart, options.onRomNetworkStage)
+        if (destroyed || loadAbort.signal.aborted) return
         const data = loaded.data
         // 后端还会独立再验一次；前端先验是为了不上传明显损坏的包，也能立刻给玩家准确提示。
         assertJar(data)
         // ROM 已经完整读出并通过校验；后面的临时盘上传和 CheerpJ 启动属于站点运行设施。
         startupPhase = 'runtime'
-        name = await uploadTempJar(data)
+        name = await uploadTempJar(data, loadAbort.signal)
         if (destroyed) {
           // 上传期间已经被卸载了，直接把刚传上去的删掉
           releaseTempJar(name)
@@ -914,6 +934,8 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
 
   const destroy = () => {
     destroyed = true
+    warmAbort.abort()
+    loadAbort.abort()
     probeAbort.abort()
     stopReadyWatch()
     stopCdnSnapshot()

@@ -248,7 +248,7 @@ assert.match(paths, /PPSSPP_RUNTIME_GENERATION = 'v33'/, 'Cloudflare 忽略查�
 assert.match(paths, /PPSSPP_CORE_ASSET_GENERATION = 'v33'/, 'Range 胶水、核心和桥必须按同一实体代次发布')
 assert.match(paths, /PPSSPP_FRAME_REVISION = '4'/, 'PPSSPP 入口 HTML 必须有独立的浏览器缓存换代号')
 assert.match(adapter, /iframe\.src = ppssppFrameUrl\(\)/, 'PPSSPP iframe 必须使用可换代的入口地址')
-assert.match(prewarm, /warmHttpCache\(ppssppFrameUrl\(\)\)/, 'PSP 预热必须与 iframe 使用同一个入口地址')
+assert.match(prewarm, /warmHttpCache\(ppssppFrameUrl\(\), options\.signal\)/, 'PSP 预热必须与 iframe 使用同一个入口地址并接受悬停取消信号')
 assert.match(adapter, /MOUNT_TIMEOUT_MS = 300_000/, '大型 PSP 镜像冷启动不能被旧的 180 秒计时器误杀')
 assert.match(adapter, /const refreshPendingActivity = \(\) => \{[\s\S]*?if \(entry\.activityTimeoutMs\) armPendingTimeout/, '启动响应只应在可观测进度前进时续期')
 assert.match(adapter, /const read = \(\) => \{[\s\S]*?text !== lastStatusText[\s\S]*?refreshPendingActivity\(\)/, '桥的核心下载进度必须刷新启动空闲窗口')
@@ -408,7 +408,7 @@ assert.match(prewarm, /runtime === 'ppsspp'/, 'PSP 运行时没有接入统一�
 assert.match(prewarm, /ppssppFrameUrl\(\)/, 'PSP 入口预热没有复用真实 iframe 的缓存换代地址')
 assert.match(prewarm, /ppssppAsset\('PPSSPPSDL\.wasm'\)/, 'PSP 悬停没有预热 Wasm 核心')
 assert.match(prewarm, /ppssppAsset\('PPSSPPSDL\.data'\)/, 'PSP 悬停没有预热 data 包')
-assert.match(prewarm, /hasHoverIntent\(\) && allowsLargeHoverPrewarm\(\)/, 'PSP 大核心预热必须限制在真实桌面悬停和非省流网络')
+assert.match(prewarm, /hasHoverIntent\(\) && allowsLargePlayerPreload\(\)/, 'PSP 大核心预热必须限制在真实桌面悬停和非省流网络')
 
 const sdlAudioPatch = readFileSync(new URL('../vendor/ppsspp/patches/0002-sdl2-pthread-audio.patch', import.meta.url), 'utf8')
 assert.match(sdlAudioPatch, /this->spec\.freq = MAIN_THREAD_EM_ASM_INT/, 'SDL 采样率读取必须代理回主线程')

@@ -3,8 +3,8 @@ import { CHUNK_BYTES, fetchBlobWithProgress, fetchWithProgress, optionalManifest
 import { alternateRomUrls } from '@/services/romHosts'
 import { downloadResumeStore } from './downloadResume'
 import {
-  romCacheGetBoundedRecord, romCacheGetRecord, romCacheKey,
-  romCacheMarkIntegrityManifestVerified, romCachePut,
+  romCacheGetBoundedRecord, romCacheGetRecord, romCacheIntegrityIsFresh, romCacheKey,
+  romCacheMarkIntegrityVerified, romCachePut,
 } from './romCache'
 import type { RomCacheBlobRecord } from './romCache'
 import type { LoadProgress } from './types'
@@ -14,7 +14,9 @@ import { romArchiveRef } from '@/lib/romArchiveUrl'
 import { loadRemoteArchiveRom } from './remoteArchive'
 import { isRomPackBytes, prewarmRomPackDecoder, unpackRomPack } from '@/services/romPack'
 import { parseRomPackHeader } from '../../shared/rom-pack-format.js'
-import { fetchRomIntegrityManifest, romIntegrityManifestForUrl, verifyRomBytes } from '@/services/romIntegrity'
+import {
+  fetchRomIntegrityManifest, romIntegrityManifestForUrl, romIntegrityManifestTag, verifyRomBytes,
+} from '@/services/romIntegrity'
 import type { RomCacheStatus } from '@/services/romCacheStatus'
 import type { RomRouteClass } from '@/services/romHostConfig'
 
@@ -71,8 +73,28 @@ export interface LoadedGameBytes {
 }
 
 const BLOB_READ_TIMEOUT_MS = 30_000
-/** 普通小 ROM 可直接落入最终缓冲；无上限外链即使谎报长度，也最多预申请这一档内存。 */
+const SMALL_ROM_PREALLOCATE_BASE_BYTES = 16 * 1024 * 1024
 const SMALL_ROM_PREALLOCATE_MAX_BYTES = 32 * 1024 * 1024
+const LOW_MEMORY_ROM_PREALLOCATE_BYTES = 8 * 1024 * 1024
+
+function browserDeviceMemoryGb(): number | undefined {
+  if (typeof navigator === 'undefined') return undefined
+  const memory = (navigator as Navigator & { deviceMemory?: number }).deviceMemory
+  return typeof memory === 'number' && Number.isFinite(memory) && memory > 0 ? memory : undefined
+}
+
+/** Content-Length 只是提示，不得因宽松的平台 ROM 上限而提前申请数百 MiB 连续内存。 */
+export function romPreallocationLimitBytes(deviceMemoryGb = browserDeviceMemoryGb()): number {
+  if (deviceMemoryGb === undefined || !Number.isFinite(deviceMemoryGb) || deviceMemoryGb <= 0) {
+    return SMALL_ROM_PREALLOCATE_BASE_BYTES
+  }
+  if (deviceMemoryGb <= 2) return LOW_MEMORY_ROM_PREALLOCATE_BYTES
+  if (deviceMemoryGb >= 8) return SMALL_ROM_PREALLOCATE_MAX_BYTES
+  return SMALL_ROM_PREALLOCATE_BASE_BYTES
+}
+
+/** 低内存浏览器保留更小的连续缓冲；内存信息不可用时采用中间档。 */
+const SMALL_ROM_PREALLOCATE_DEVICE_LIMIT = romPreallocationLimitBytes()
 
 /** Blob.arrayBuffer 没有取消接口；FileReader 可在存储读取卡死时真正中止并放弃这一局。 */
 function readBlobArrayBuffer(blob: Blob, signal?: AbortSignal): Promise<ArrayBuffer> {
@@ -215,6 +237,8 @@ export async function loadGameBytes(
     const cachedBlob = boundedRecord?.value instanceof Blob ? boundedRecord.value : null
     let cachedIntegrityRequired = boundedRecord?.integrityRequired
     let cachedIntegrityManifest = boundedRecord?.integrityManifest
+    let cachedIntegrityTag = boundedRecord?.integrityTag
+    let cachedIntegrityCheckedAt = boundedRecord?.integrityCheckedAt
     let cachedIdentity: Pick<RomCacheBlobRecord, 'recordId' | 'storedAt'> | undefined = boundedRecord ?? undefined
     let cached: ArrayBuffer | null = boundedRecord?.value instanceof ArrayBuffer ? boundedRecord.value : null
     if (cachedBlob) {
@@ -231,6 +255,8 @@ export async function loadGameBytes(
       cached = record?.data ?? null
       cachedIntegrityRequired = record?.integrityRequired
       cachedIntegrityManifest = record?.integrityManifest
+      cachedIntegrityTag = record?.integrityTag
+      cachedIntegrityCheckedAt = record?.integrityCheckedAt
       cachedIdentity = record ?? undefined
     }
     if (cached) {
@@ -238,6 +264,7 @@ export async function loadGameBytes(
       if (signal?.aborted) throw new DOMException('已取消', 'AbortError')
       // 存进去之前校验过，这里再挡一次：万一是历史上写坏的记录，也不至于喂给模拟器。
       // 坏的那条要**扔掉再走网络**，不然自动重试还是撞上它，这台浏览器上这款游戏就永远起不来
+      let integrityRefresh: { tag: string; manifest: NonNullable<Awaited<ReturnType<typeof fetchRomIntegrityManifest>>>; repaired: boolean } | null = null
       try {
         assertSizeLimit(cached.byteLength, limits.maxBytes, '游戏文件')
         assertNotHtml(cached)
@@ -249,25 +276,25 @@ export async function loadGameBytes(
         }
         if (signal?.aborted) throw new DOMException('已取消', 'AbortError')
         if (integrity) {
-          const repaired = await verifyRomBytes(game, cached, integrity, signal)
-          // 修复块同时回写缓存；否则每次开局都会重新发现、重下同一块坏数据。
-          if (repaired) {
-            void romCachePut(cacheKey, cached, cachedIntegrityRequired, integrity).catch(() => {})
-          } else if (!savedManifest && cachedIdentity) {
-            // 旧缓存经过当前可信清单复验后，只更新元信息，不重写整份 ROM 字节。
-            void romCacheMarkIntegrityManifestVerified(cacheKey, integrity, cached.byteLength, cachedIdentity).catch(() => {})
+          const integrityTag = await romIntegrityManifestTag(integrity)
+          if (!romCacheIntegrityIsFresh({ integrityTag: cachedIntegrityTag, integrityCheckedAt: cachedIntegrityCheckedAt }, integrityTag)) {
+            // 校验凭据按清单内容和缓存记录绑定；七天内复用可免掉每次热启动的整盘 SHA-256。
+            const repaired = await verifyRomBytes(game, cached, integrity, signal)
+            integrityRefresh = { tag: integrityTag, manifest: integrity, repaired }
           }
         }
         if (isRomPackBytes(cached)) {
           const unpacked = await unpackIfNeeded(cached, limits, onProgress, signal)
           assertNotHtml(unpacked.data)
           limits.validate?.(unpacked.data)
+          persistCachedIntegrityRefresh()
           onProgress?.({ phase: 'rom', loaded: cached.byteLength, total: cached.byteLength, ratio: 1, cached: true, romCacheHit: true })
           void downloadResumeStore.clear(cacheKey).catch(() => {})
           if (unpacked.name) return { name: unpacked.name, data: unpacked.data, remoteUrl: game, fromCache: true }
         }
         assertSizeLimit(cached.byteLength, limits.maxUnpackedBytes, '游戏文件')
         limits.validate?.(cached)
+        persistCachedIntegrityRefresh()
         // 完整缓存验证通过后才报满格；坏缓存回源时不能让进度从 100% 倒退。
         onProgress?.({ phase: 'rom', loaded: cached.byteLength, total: cached.byteLength, ratio: 1, cached: true, romCacheHit: true })
         void downloadResumeStore.clear(cacheKey).catch(() => {})
@@ -278,6 +305,17 @@ export async function loadGameBytes(
         await romCacheDelete(cacheKey).catch(() => {})
         // 旧缓存对应的续传片也可能不可信；一并清掉，回源不能再拼出同一份坏内容。
         await downloadResumeStore.clear(cacheKey).catch(() => {})
+      }
+
+      function persistCachedIntegrityRefresh() {
+        if (!cacheKey || !integrityRefresh) return
+        const { tag, manifest, repaired } = integrityRefresh
+        if (repaired) {
+          // 格式与平台校验已通过才替换缓存，避免坏 ROM 的异步回写越过下方失效清理。
+          void romCachePut(cacheKey, cached!, cachedIntegrityRequired, manifest, tag).catch(() => {})
+        } else if (cachedIdentity) {
+          void romCacheMarkIntegrityVerified(cacheKey, tag, cached!.byteLength, cachedIdentity, manifest).catch(() => {})
+        }
       }
     }
   }
@@ -313,11 +351,14 @@ export async function loadGameBytes(
       : await fetchWithProgress(game, {
         phase: 'rom', onProgress: reportDownloadProgress, signal, check, maxBytes: limits.maxBytes,
         onNetworkStage: onRomNetworkStage,
+        routeHealth: true,
         onIntegrityRequired: noteIntegrityRequired,
         alternateUrls: alternateRomUrls(game),
-        // 已知长度的小 ROM 直接写最终缓冲；无上限下载封顶 32 MiB，未知/压缩长度仍沿用分块拼接。
+        // 只为小 ROM 直接写最终缓冲；即使平台上限很大，也按设备档位封顶，防止假 Content-Length 触发巨额申请。
         preallocateKnownLength: true,
-        preallocateMaxBytes: boundedMaxBytes ? limits.maxBytes : SMALL_ROM_PREALLOCATE_MAX_BYTES,
+        preallocateMaxBytes: boundedMaxBytes
+          ? Math.min(limits.maxBytes!, SMALL_ROM_PREALLOCATE_DEVICE_LIMIT)
+          : SMALL_ROM_PREALLOCATE_DEVICE_LIMIT,
       })
   assertSizeLimit(data.byteLength, limits.maxBytes, '游戏文件')
   assertNotHtml(data)
@@ -335,20 +376,29 @@ export async function loadGameBytes(
   if (!integrityRequired && verifiedIntegrityManifest && !downloadManifestForRom) {
     await verifyRomBytes(game, data, verifiedIntegrityManifest, signal)
   }
+  const integrityTagTask = cacheKey && verifiedIntegrityManifest
+    ? romIntegrityManifestTag(verifiedIntegrityManifest).catch(() => undefined)
+    : Promise.resolve(undefined)
   // fetchWithProgress / fetchBlobWithProgress 已在所有标记响应返回前校验；这里不再重复扫大 ROM。
+  const persistDownloadedRom = async () => {
+    if (!cacheKey) return
+    // 先等只针对小型清单的印记摘要，再同步发起 IDB 写入；ArrayBuffer 交给核心后可能会被转移。
+    const tag = await integrityTagTask
+    void romCachePut(cacheKey, data, integrityRequired, verifiedIntegrityManifest, tag).catch(() => {})
+  }
   if (isRomPackBytes(data)) {
     const unpacked = await unpackIfNeeded(data, limits, onProgress, signal)
     assertNotHtml(unpacked.data)
     limits.validate?.(unpacked.data)
     onProgress?.({ phase: 'rom', loaded: data.byteLength, total: data.byteLength, ratio: 1 })
     // 解密、解压、摘要都通过后才缓存密文；截断包不能因为一次失败被永久钉在浏览器里。
-    if (cacheKey) void romCachePut(cacheKey, data, integrityRequired, verifiedIntegrityManifest).catch(() => {})
+    await persistDownloadedRom()
     return { name: unpacked.name!, data: unpacked.data, remoteUrl: game }
   }
   assertSizeLimit(data.byteLength, limits.maxUnpackedBytes, '游戏文件')
   limits.validate?.(data)
   // 不 await：写几百 MB 要花时间，没理由让玩家在 100% 的进度条前面干等。
   // 失败（配额满、无痕模式）在 romCachePut 内部静默吞掉，这里不需要 catch 以外的处理。
-  if (cacheKey) void romCachePut(cacheKey, data, integrityRequired, verifiedIntegrityManifest).catch(() => {})
+  await persistDownloadedRom()
   return { name: fileNameFromUrl(game), data, remoteUrl: game }
 }

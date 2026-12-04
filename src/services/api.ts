@@ -110,6 +110,8 @@ interface ReqOptions {
   admin?: boolean
   signal?: AbortSignal
   timeoutMs?: number
+  /** 页面切换后仍允许浏览器发送小型请求体；调用方须确保正文小于浏览器 keepalive 上限。 */
+  keepalive?: boolean
 }
 
 /** 带上状态码与响应体的请求错误。调用方想细分处理时用 instanceof 判一下即可。 */
@@ -135,7 +137,7 @@ export class ApiTimeoutError extends Error {
 async function request<T>(
   method: string,
   path: string,
-  { body, admin = false, signal, timeoutMs = API_REQUEST_TIMEOUT_MS }: ReqOptions = {},
+  { body, admin = false, signal, timeoutMs = API_REQUEST_TIMEOUT_MS, keepalive = false }: ReqOptions = {},
   skipAdminToken = false,
 ): Promise<T> {
   const headers = {
@@ -165,6 +167,7 @@ async function request<T>(
         headers,
         body: body !== undefined ? JSON.stringify(body) : undefined,
         signal: requestSignal,
+        ...(keepalive ? { keepalive: true } : {}),
       }
       const response = await fetch(url, init)
       // 正文读取也放在时限里：fetch 只承诺响应头到了，res.text() 仍可能在半开连接上永远不结束。
@@ -240,8 +243,8 @@ async function request<T>(
 export const api = {
   get: <T>(path: string, admin = false, signal?: AbortSignal, timeoutMs?: number) =>
     request<T>('GET', path, { admin, signal, timeoutMs }),
-  post: <T>(path: string, body?: unknown, admin = false, timeoutMs?: number) =>
-    request<T>('POST', path, { body, admin, timeoutMs }),
+  post: <T>(path: string, body?: unknown, admin = false, timeoutMs?: number, keepalive = false) =>
+    request<T>('POST', path, { body, admin, timeoutMs, keepalive }),
   put: <T>(path: string, body?: unknown, admin = false, timeoutMs?: number) =>
     request<T>('PUT', path, { body, admin, timeoutMs }),
   patch: <T>(path: string, body?: unknown, admin = false, timeoutMs?: number) =>

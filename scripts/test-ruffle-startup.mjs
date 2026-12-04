@@ -121,10 +121,12 @@ try {
 console.log('── 适配器：挂载即预热、阶段进诊断包 ──')
 const adapter = read('src/emulator/adapters/ruffle.ts')
 const mountAt = adapter.indexOf('export function mount(')
-const warmCall = adapter.indexOf('void warmRuffleCore(ruffleRoot)')
+const warmCall = adapter.indexOf('void warmRuffleCore(ruffleRoot, aborter.signal)')
 assert.ok(warmCall > mountAt, '挂载时必须预热 Ruffle 核心')
 assert.ok(warmCall < adapter.indexOf("script.src = `${ruffleRoot}ruffle.js`"), '核心预热不能等到 ruffle.js 之后')
 assert.ok(warmCall < adapter.indexOf('const gameBytes = loadGameBytes('), '核心预热要和 SWF 下载同时开始')
+assert.ok(adapter.indexOf('const aborter = new AbortController()', mountAt) < warmCall,
+  'Ruffle 核心预热要共享本局生命周期，玩家离开后才能取消未完成下载')
 assert.match(adapter, /stopFramePerf = watchFramePerformance\(win\)/, 'iframe 里的核心下载必须进诊断包')
 assert.match(adapter, /registerDiagnosticSnapshot\(/, '打包时要给出卡在哪一步')
 for (const stage of ['播放壳就绪', '取 ruffle.js', 'ruffle.js 已加载', '等 SWF 与存档会话', 'Ruffle load()', '等元数据', '可以玩了']) {
@@ -133,6 +135,8 @@ for (const stage of ['播放壳就绪', '取 ruffle.js', 'ruffle.js 已加载', 
 const destroyAt = adapter.indexOf('    destroy() {')
 assert.ok(adapter.indexOf('stopFramePerf?.()', destroyAt) < adapter.indexOf('iframe.remove()', destroyAt),
   '销毁时必须先拍下 iframe 的网络记录再移除 iframe')
+assert.ok(adapter.indexOf('aborter.abort()', destroyAt) < adapter.indexOf('iframe.remove()', destroyAt),
+  '销毁时必须先取消 SWF 与核心预热，再移除播放器 iframe')
 assert.ok(adapter.indexOf('stopSnapshot()', destroyAt) > destroyAt, '销毁时必须注销现场快照')
 
 // 核心下载与 ruffle.js 挂死的看门狗处理

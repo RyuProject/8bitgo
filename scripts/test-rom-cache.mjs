@@ -30,6 +30,7 @@ function createFakeIdb() {
   let blobGetRequests = 0
   let openRequests = 0
   let closeRequests = 0
+  let failNextBlobGet = false
 
   // 值可能是 ArrayBuffer（卡带机 ROM）也可能是 Blob（光盘镜像），两种都要会数
   const sizeOf = (v) => (v instanceof Blob ? v.size : (v?.byteLength ?? 0))
@@ -66,8 +67,15 @@ function createFakeIdb() {
     }
     return {
       get: (key) => {
-        if (name === 'blobs') blobGetRequests++
-        return run(makeRequest(), (r) => { r.result = map().get(key) })
+        const fail = name === 'blobs' && failNextBlobGet
+        if (name === 'blobs') {
+          blobGetRequests++
+          failNextBlobGet = false
+        }
+        return run(makeRequest(), (r) => {
+          if (fail) throw new Error('simulated IndexedDB read failure')
+          r.result = map().get(key)
+        })
       },
       getAll: () => run(makeRequest(), (r) => { r.result = [...map().values()] }),
       getAllKeys: () => run(makeRequest(), (r) => { r.result = [...map().keys()] }),
@@ -149,6 +157,7 @@ function createFakeIdb() {
     setQuota: (v) => { reportedQuota = v },
     setHardLimit: (v) => { hardLimit = v },
     database: db,
+    failNextBlobGet: () => { failNextBlobGet = true },
     get openRequests() { return openRequests },
     get closeRequests() { return closeRequests },
     stores,
@@ -430,7 +439,7 @@ process.on('unhandledRejection', (e) => {
 
   /* --- 14. ROM 缓存保留 Worker 的必校验标记和已验证清单；旧缓存仍可识别为未知 --- */
   {
-    const { romCacheGetRecord, romCacheMarkIntegrityManifestVerified, romCachePut } = await freshCache()
+    const { romCacheGetRecord, romCacheMarkIntegrityVerified, romCachePut } = await freshCache()
     const key = url('integrity-required')
     await romCachePut(key, buf(128), true)
     assert.equal((await romCacheGetRecord(key))?.integrityRequired, true,
@@ -444,6 +453,7 @@ process.on('unhandledRejection', (e) => {
       blockBytes: 2 * 1024 * 1024,
       blocks: ['a'.repeat(64)],
     }
+    const verifiedTag = `sha256:${'b'.repeat(64)}`
     await romCachePut(key, buf(128), true, verifiedManifest)
     assert.deepEqual((await romCacheGetRecord(key))?.integrityManifest, verifiedManifest,
       '已通过下载器校验的清单应与缓存字节同事务持久化')
@@ -453,11 +463,13 @@ process.on('unhandledRejection', (e) => {
     assert.equal((await romCacheGetRecord(key))?.integrityManifest, undefined,
       '覆盖字节但未提供已验证清单时必须清除旧证明')
     const oldRecord = await romCacheGetRecord(key)
-    await romCacheMarkIntegrityManifestVerified(key, verifiedManifest, 128, oldRecord)
+    await romCacheMarkIntegrityVerified(key, verifiedTag, 128, oldRecord, verifiedManifest)
     assert.deepEqual((await romCacheGetRecord(key))?.integrityManifest, verifiedManifest,
       '旧缓存复验后应只更新对应记录的元数据')
+    assert.equal((await romCacheGetRecord(key))?.integrityTag, verifiedTag,
+      '旧缓存完整复验后应同时保存清单身份与校验印记')
     await romCachePut(key, buf(128), false)
-    await romCacheMarkIntegrityManifestVerified(key, verifiedManifest, 128, oldRecord)
+    await romCacheMarkIntegrityVerified(key, verifiedTag, 128, oldRecord, verifiedManifest)
     assert.equal((await romCacheGetRecord(key))?.integrityManifest, undefined,
       '迟到的旧代次校验不能给同键同尺寸的新字节背书')
     await romCachePut(key, buf(128))
@@ -537,6 +549,130 @@ process.on('unhandledRejection', (e) => {
     assert.equal(await romCacheGet(url('after-version-change')), null)
     assert.equal(fake.openRequests, 2, '旧连接关闭后下一次读取可以重新打开数据库')
     console.log('✓ IndexedDB 版本变化会释放旧连接并允许本页重新连接')
+  }
+
+  /* --- 18. IDB 读失败后短暂绕过缓存，冷却后自动恢复 --- */
+  {
+    const { romCacheGet, fake } = await freshCache()
+    fake.failNextBlobGet()
+    assert.equal(await romCacheGet(url('read-error')), null, 'IDB 请求失败按缓存未命中处理')
+    const failedReadCount = fake.blobGetRequests
+    assert.equal(await romCacheGet(url('same-page-retry')), null, '故障退避期间仍应直接回网络路径')
+    assert.equal(fake.blobGetRequests, failedReadCount, '退避期间不能重复碰坏连接')
+
+    tick(30_001)
+    assert.equal(await romCacheGet(url('after-cooldown')), null, '冷却结束后缓存读取应自动恢复')
+    assert.equal(fake.blobGetRequests, failedReadCount + 1, '恢复探测只在退避结束后进行')
+    assert.equal(await romCacheGet(url('normal-miss')), null, '正常未命中仍返回缓存未命中')
+    assert.equal(fake.blobGetRequests, failedReadCount + 2, '正常未命中不能再次打开退避')
+    console.log('✓ IDB 读故障按 30 秒冷却，正常未命中不触发退避并可自动恢复')
+  }
+
+  /* --- 19. 有大小上限的缓存读取遇到 IDB 错误也必须打开同一退避 --- */
+  {
+    const { romCacheGetBoundedRecord, fake } = await freshCache()
+    fake.failNextBlobGet()
+    assert.equal(await romCacheGetBoundedRecord(url('bounded-read-error'), 1024), null)
+    const failedReadCount = fake.blobGetRequests
+    assert.equal(await romCacheGetBoundedRecord(url('bounded-skip'), 1024), null)
+    assert.equal(fake.blobGetRequests, failedReadCount, '限额缓存路径不可绕过共享退避')
+    console.log('✓ 限额缓存读取共用 IndexedDB 退避')
+  }
+
+  /* --- 20. 打开 IndexedDB 超时后不再逐局等待，并在冷却后恢复 --- */
+  {
+    const fake = createFakeIdb()
+    let openRequests = 0
+    let shouldHang = true
+    globalThis.indexedDB = {
+      open() {
+        openRequests++
+        const req = {
+          onsuccess: null, onerror: null, onupgradeneeded: null, onblocked: null,
+          result: fake.database,
+        }
+        if (!shouldHang) setTimeout(() => { req.onupgradeneeded?.(); req.onsuccess?.() }, 0)
+        return req
+      },
+    }
+    Object.defineProperty(globalThis, 'navigator', { value: fake.navigator, configurable: true, writable: true })
+    const realSetTimeout = globalThis.setTimeout
+    globalThis.setTimeout = (callback, delay, ...args) =>
+      realSetTimeout(callback, delay === 5_000 ? 0 : delay, ...args)
+    const cache = await import(`${SOURCE}?${instance++}`)
+    try {
+      assert.equal(await cache.romCacheGet(url('open-timeout')), null, 'open 超时应回退到网络路径')
+      assert.equal(openRequests, 1)
+      assert.equal(await cache.romCacheGet(url('skip-during-open-backoff')), null)
+      assert.equal(openRequests, 1, '打开超时后不能每局再等一次')
+
+      tick(30_001)
+      shouldHang = false
+      assert.equal(await cache.romCacheGet(url('open-recovered')), null, '冷却后应重新打开缓存')
+      assert.equal(openRequests, 2, '冷却结束后自动恢复探测')
+    } finally {
+      globalThis.setTimeout = realSetTimeout
+    }
+    console.log('✓ IndexedDB 打开超时按 30 秒退避，冷却后自动重试')
+  }
+
+  /* --- 21. 轻量 ROM 热缓存复用短期完整性印记，过期后仍完整复验 --- */
+  {
+    const fake = createFakeIdb()
+    globalThis.indexedDB = fake.indexedDB
+    Object.defineProperty(globalThis, 'navigator', { value: fake.navigator, configurable: true, writable: true })
+    const oldLocation = globalThis.location
+    globalThis.location = { href: 'https://8bitgo.com/' }
+    const cache = await import(SOURCE)
+    const loaderUrl = pathToFileURL(path.resolve('src/emulator/romLoader.ts')).href
+    const { loadGameBytes } = await import(loaderUrl)
+    const { romIntegrityManifestTag } = await import('../src/services/romIntegrity.ts')
+    const key = 'roms/nes/cache-integrity.nes'
+    const url = `https://rom.8bitgo.com/${key}?romv=rom-loader-cache-v1`
+    const bytes = Uint8Array.from({ length: 8192 }, (_, index) => index % 251)
+    const etag = '"rom-loader-cache-v1"'
+    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))
+    const manifest = {
+      v: 1, alg: 'sha256', key, etag, size: bytes.byteLength,
+      blockBytes: 2 * 1024 * 1024,
+      blocks: [Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('')],
+    }
+    const tag = await romIntegrityManifestTag(manifest)
+    const cacheKey = cache.romCacheKey(url)
+    await cache.romCachePut(cacheKey, bytes.slice().buffer, true, manifest, tag)
+    // romCache 已持有打开的连接；禁用独立续传库，避免测试 mock 为此额外实现其复合索引。
+    globalThis.indexedDB = undefined
+
+    const originalDigest = crypto.subtle.digest.bind(crypto.subtle)
+    const digestLengths = []
+    crypto.subtle.digest = async (algorithm, data) => {
+      digestLengths.push(data.byteLength)
+      return originalDigest(algorithm, data)
+    }
+    try {
+      const hot = await loadGameBytes(url)
+      assert.deepEqual(new Uint8Array(hot.data), bytes, '热缓存必须交付原 ROM 字节')
+      assert.equal(digestLengths.includes(bytes.byteLength), false,
+        '同清单、同记录且一周内的热缓存不应再次哈希整份 ROM')
+
+      const meta = fake.stores.get('meta')
+      const staleMeta = meta.get(cacheKey)
+      staleMeta.integrityCheckedAt = clock - 8 * 24 * 60 * 60 * 1000
+      meta.set(cacheKey, staleMeta)
+      digestLengths.length = 0
+      const stale = await loadGameBytes(url)
+      assert.deepEqual(new Uint8Array(stale.data), bytes)
+      assert.ok(digestLengths.includes(bytes.byteLength), '超过一周的缓存仍必须按可信清单完整复验')
+
+      const refreshed = await cache.romCacheGetRecord(cacheKey)
+      assert.equal(refreshed.integrityTag, tag, '复验成功后应刷新缓存的清单印记')
+      assert.equal(refreshed.integrityCheckedAt, clock, '复验时间必须和当前缓存代次一起更新')
+    } finally {
+      crypto.subtle.digest = originalDigest
+      if (oldLocation === undefined) delete globalThis.location
+      else globalThis.location = oldLocation
+    }
+    console.log('✓ 轻量 ROM 热缓存复用七天内的 SHA-256 印记，过期后强制完整复验')
   }
 
   console.log('\n全部通过 ✅')

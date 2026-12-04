@@ -409,6 +409,9 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
           onProgress: options.onProgress,
           signal: requestController.signal,
           maxBytes: PLAY_ELF_MAX_BYTES,
+          // ELF 必须整块解析；有 Content-Length 时直接写最终缓冲，避免分片与整份副本同时驻留。
+          preallocateKnownLength: true,
+          preallocateMaxBytes: PLAY_ELF_MAX_BYTES,
           alternateUrls: alternateRomUrls(options.game),
           check: (res) => {
             if (/text\/html|application\/xhtml/i.test(res.headers.get('content-type') ?? '')) {

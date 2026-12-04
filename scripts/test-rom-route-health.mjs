@@ -675,6 +675,18 @@ await check('首段吞吐从响应头算起，握手和首字节不压低并发'
   assert.match(src, /startedAt = monotonicNow\(\)\n      validateResponse\(res, opts\.check\)/, '备用线路采样同一口径')
 })
 
+await check('尾部对冲的响应头换线会迁移并释放实际线路占用', async () => {
+  const src = readFileSync(new URL('../src/emulator/loadProgress.ts', import.meta.url), 'utf8')
+  const start = src.indexOf('  const runHedge = async (index: number, route: string) => {')
+  const end = src.indexOf('\n  let cursor = 0', start)
+  assert.ok(start >= 0 && end > start, '应找到尾部对冲调度器')
+  const runHedge = src.slice(start, end)
+  assert.match(runHedge, /let reservedRoute = route/, '每个对冲任务要记录当前占用线路')
+  assert.match(runHedge, /reservedRoute = moveRouteLoad\(reservedRoute, answer\.route\)/, '响应头竞速换线后要迁移占用')
+  assert.match(runHedge, /loadRoute\(reservedRoute, -1\)/, '收尾要释放实际服务线路')
+  assert.doesNotMatch(runHedge, /loadRoute\(route, -1\)/, '不能再释放旧线路并让实际线路显得空闲')
+})
+
 await check('首片 64 KiB 已显示慢速时就比较备用线路，不等并发估算样本', async () => {
   const chunk = 1 << 20
   const size = 4 * chunk
@@ -722,6 +734,56 @@ await check('首片 64 KiB 已显示慢速时就比较备用线路，不等并�
   expectExact(await readAll(blob), size)
   assert.equal(bytesAtProbe, 64 * 1024, `备用测速应在首个 64 KiB 慢样本后启动，实际 ${bytesAtProbe} 字节`)
   assert.ok(alternateCalls >= 2, '备用测速确认更快后，完整首片应从备用线路重取')
+})
+
+await check('首片虽高于绝对慢速线但明显落后历史备用线路时仍复测并以新样本确认', async () => {
+  const chunk = 1 << 20
+  const size = 4 * chunk
+  // 近 30 分钟的线路记录只触发“复测”；B 的本次 Range 仍须实际快于 A 才能接管。
+  health.recordRomRouteTransfer('https://b.test/x.zip?romv=1', 1_250_000, 1000)
+  let primaryAborted = false
+  let alternateCalls = 0
+  const fetchImpl = async (url, init) => {
+    const host = hostOf(url)
+    const match = /bytes=(\d+)-(\d+)/.exec(init.headers.Range)
+    const start = Number(match[1])
+    const end = Math.min(Number(match[2]), size - 1)
+    if (host === 'b.test') {
+      alternateCalls++
+      return rangeResponse(size, init.headers.Range, { signal: init.signal })
+    }
+    const bytes = bodyFor(start, end)
+    let at = 0
+    const body = new ReadableStream({
+      async pull(controller) {
+        if (at >= bytes.length) return controller.close()
+        try { await delay(100, init.signal) } catch (error) {
+          primaryAborted = error.name === 'AbortError'
+          throw error
+        }
+        const next = Math.min(bytes.length, at + 64 * 1024)
+        controller.enqueue(bytes.subarray(at, next))
+        at = next
+      },
+    })
+    return {
+      ok: true,
+      status: 206,
+      headers: headers({ 'content-range': `bytes ${start}-${end}/${size}`, 'content-length': String(end - start + 1) }),
+      body,
+    }
+  }
+  const blob = await fetchBlobWithProgress('https://a.test/relative-slow.zip?romv=1', {
+    fetchImpl,
+    chunkBytes: chunk,
+    routeHealth: true,
+    maxConcurrency: 1,
+    alternateUrls: ['https://b.test/relative-slow.zip?romv=1'],
+    networkHints: {},
+  })
+  expectExact(await readAll(blob), size)
+  assert.ok(alternateCalls >= 2, '历史备用速度应触发测速，确认后应从备用线路重取首片')
+  assert.equal(primaryAborted, true, '确认备用线路本次明显更快后应取消原首片')
 })
 
 await check('响应头已到但正文停滞时，短暂等待后改测同对象备用线路', async () => {

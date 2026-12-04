@@ -18,7 +18,6 @@ import { focusFrame } from '../frameFocus'
 import { canvasToBlob } from '../recorder'
 import { startGamepadInput } from '../gamepadInput'
 import { batteryHash, createBatterySync, type BatteryFs, type BatterySync } from '../batterySync'
-import { probeRom } from '@/services/roms'
 import { fmt, getT } from '@/services/i18n'
 import { diagLog, watchFramePerformance } from '@/services/startupDiagnostics'
 
@@ -280,7 +279,8 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     // 后续同一固件可命中 ROM IndexedDB 缓存并安全续传。探测失败仍沿原 URL 下载，不能让 HEAD 限制可玩性。
     const stableFirmwareUrl = romCacheKey(biosUrl)
       ? Promise.resolve(biosUrl)
-      : probeRom(biosUrl, 4_000, false, { signal: aborter.signal, retry: false })
+      : import('@/services/roms')
+          .then(({ probeRom }) => probeRom(biosUrl, 4_000, false, { signal: aborter.signal, retry: false }))
           .then((outcome) => romCacheKey(outcome.url) ? outcome.url : biosUrl)
           .catch(() => biosUrl)
     const firmwareLoad = stableFirmwareUrl.then((url) => loadGameBytes(

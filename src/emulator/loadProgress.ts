@@ -138,6 +138,8 @@ const ALTERNATE_ROUTE_MAX_PROBES = 2
 const SLOW_ROUTE_MIN_FILE_BYTES = 512 * 1024
 /** 和自适应并发的弱网档位保持一致；2G / 省流量设备不触发额外线路请求。 */
 const SLOW_ROUTE_MIN_MBPS = 3
+/** 已知备用线路快 25% 才触发新样本；历史分数只决定“是否复测”，不直接决定换线。 */
+const KNOWN_ALTERNATE_SLOW_SHARE = 0.75
 /**
  * 一个分片请求这么久还没回响应头，就在另一条线路上同时请求同一个 Range，谁的响应头先到用谁。
  * 2026-11-18《西游释厄传》曾遇到主线路建连卡 11.4 秒、备用线路 0.17 秒；2026-11-26 同一 ROM
@@ -287,6 +289,8 @@ export async function fetchWithProgress(
     onIntegrityRequired?: (required: boolean) => void
     /** 真实 ROM 请求阶段；不把本机续传读出的字节当成网络首字节。 */
     onNetworkStage?: (stage: 'start' | 'first-byte' | 'complete', route?: RomRouteClass, cache?: RomCacheStatus) => void
+    /** 小 ROM 的整包 GET 也可使用共享线路记分板；外站系统资源默认不参与。 */
+    routeHealth?: boolean
     /** 需要整块 ArrayBuffer 的调用方可设上限，防止未知长度的响应耗尽标签页内存。 */
     maxBytes?: number
     /** 已知 Content-Length 时直接写目标缓冲，适用于受限的大文件，避免“分片 + 整块”双份驻留。 */
@@ -326,7 +330,15 @@ export async function fetchWithProgress(
     reportNetworkStage('first-byte')
   }
   const stallMs = opts.stallMs ?? STALL_MS
-  const candidates = [url, ...new Set((opts.alternateUrls ?? []).filter((candidate) => candidate && candidate !== url))]
+  let candidates = [url, ...new Set((opts.alternateUrls ?? []).filter((candidate) => candidate && candidate !== url))]
+  const trackRouteHealth = opts.routeHealth === true && phase === 'rom'
+  if (trackRouteHealth && candidates.length > 1) {
+    const ranked = rankRomRoutes(candidates)
+    if (ranked[0] !== url) {
+      diagLog('download', 'info', `ROM 整包按线路记分板改走 ${romRouteOrigin(ranked[0])}`)
+      candidates = ranked
+    }
+  }
   const integrityTasks = new Map<string, ReturnType<typeof fetchRomIntegrityManifest>>()
   const integrityFor = (candidate: string) => {
     if (!romIntegrityKey(candidate)) return Promise.resolve(null)
@@ -344,11 +356,14 @@ export async function fetchWithProgress(
   for (let index = 0; index < candidates.length; index++) {
     const candidate = candidates[index]
     const guard = createStallGuard(opts.signal, stallMs)
+    let responseAt = 0
+    let firstBodyByteAt: number | undefined
     // 首字节也要有期限：连接建立不起来 / 服务端不回响应头，是和「传一半停住」不同的病。
     guard.touch()
     try {
       reportNetworkStart()
       let res = await fetch(candidate, { signal: guard.signal, ...(opts.cache ? { cache: opts.cache } : {}) })
+      responseAt = monotonicNow()
       validateResponse(res, opts.check)
       try { opts.onIntegrityRequired?.(res.headers.get('X-8BitGo-Integrity-Required') === 'sha256-v1') }
       catch { /* 旁路元信息不能改变 ROM 下载结果 */ }
@@ -370,17 +385,26 @@ export async function fetchWithProgress(
         if (Number.isFinite(opts.maxBytes) && total === undefined) {
           throw new Error('浏览器不支持安全流式下载，无法限制文件大小')
         }
+        firstBodyByteAt = monotonicNow()
         const buf = await res.arrayBuffer()
         if (buf.byteLength > (opts.maxBytes ?? Infinity)) throw new RangeError('文件过大，无法在浏览器内存中解包')
         if (total !== undefined && buf.byteLength !== total) {
           throw new Error(`下载不完整：应为 ${total} 字节，实际收到 ${buf.byteLength} 字节`)
         }
         if (buf.byteLength > 0) reportNetworkFirstByte()
+        if (trackRouteHealth) {
+          recordRomRouteTransfer(candidate, buf.byteLength, Math.max(1, monotonicNow() - (firstBodyByteAt ?? responseAt)))
+        }
         emit({ phase, loaded: buf.byteLength, total: buf.byteLength, ratio: 1 }, true)
         reportNetworkStage('complete', classifyRomRoute(res.url || candidate), romCacheStatusFromHeaders(res.headers))
+        if (trackRouteHealth && candidate !== url) rememberRomHostForUrl(candidate)
         return buf
       }
 
+      const noteNetworkByte = () => {
+        reportNetworkFirstByte()
+        firstBodyByteAt ??= monotonicNow()
+      }
       const { chunks, loaded, buffer } = await drain(
         res.body,
         phase,
@@ -390,11 +414,15 @@ export async function fetchWithProgress(
         guard.touch,
         opts.preallocateKnownLength,
         opts.preallocateMaxBytes,
-        reportNetworkFirstByte,
+        noteNetworkByte,
       )
+      if (trackRouteHealth) {
+        recordRomRouteTransfer(candidate, loaded, Math.max(1, monotonicNow() - (firstBodyByteAt ?? responseAt)))
+      }
       if (buffer) {
         emit({ phase, loaded, total: loaded, ratio: 1 }, true)
         reportNetworkStage('complete', classifyRomRoute(res.url || candidate), romCacheStatusFromHeaders(res.headers))
+        if (trackRouteHealth && candidate !== url) rememberRomHostForUrl(candidate)
         return buffer.buffer
       }
       const out = new Uint8Array(loaded)
@@ -405,6 +433,7 @@ export async function fetchWithProgress(
       }
       emit({ phase, loaded, total: loaded, ratio: 1 }, true)
       reportNetworkStage('complete', classifyRomRoute(res.url || candidate), romCacheStatusFromHeaders(res.headers))
+      if (trackRouteHealth && candidate !== url) rememberRomHostForUrl(candidate)
       return out.buffer
     } catch (error) {
       // 失败收尾：掐掉还挂着的响应体（校验失败 / 超上限后不再读），别让它在后台继续占连接。
@@ -413,6 +442,17 @@ export async function fetchWithProgress(
       let failure: unknown = error
       if (guard.stalled()) failure = markRomNetworkFailure(new Error(stallMessage(stallMs)))
       else if (isNetworkFetchError(failure) && NETWORK_FAILURE_TEXT.test(String((failure as Error).message))) markRomNetworkFailure(failure)
+      if (trackRouteHealth && !opts.signal?.aborted) {
+        if (guard.stalled()) recordRomRouteFailure(candidate, 'stall')
+        else {
+          const status = /^HTTP (\d{3})$/.exec(String((failure as Error | undefined)?.message ?? ''))
+          if (status && (Number(status[1]) >= 500 || Number(status[1]) === 429)) {
+            recordRomRouteFailure(candidate, 'server')
+          } else if (!status && isNetworkFetchError(failure)) {
+            recordRomRouteFailure(candidate, 'network')
+          }
+        }
+      }
       if (opts.signal?.aborted || failure instanceof RangeError || index === candidates.length - 1) throw failure
       const host = (value: string) => {
         try { return new URL(value, typeof location === 'undefined' ? 'https://8bitgo.invalid' : location.href).host }
@@ -447,7 +487,7 @@ async function drain(
 ): Promise<{ chunks: Uint8Array[]; loaded: number; buffer?: Uint8Array<ArrayBuffer> }> {
   const reader = body.getReader()
   const chunks: Uint8Array[] = []
-  const buffer = preallocateKnownLength && totalHint !== undefined && Number.isSafeInteger(totalHint) &&
+  let buffer = preallocateKnownLength && totalHint !== undefined && Number.isSafeInteger(totalHint) &&
       totalHint <= preallocateMaxBytes
     ? new Uint8Array(totalHint) as Uint8Array<ArrayBuffer>
     : undefined
@@ -465,12 +505,14 @@ async function drain(
         // 真实流量越过硬上限时不能把同一份畸形回包当瞬时网络错误反复重下。
         throw new RangeError('文件过大，无法在浏览器内存中解包')
       }
-      if (buffer) {
-        if (loaded + value.byteLength > buffer.byteLength) {
-          throw new Error(`下载长度超过 Content-Length：已知 ${buffer.byteLength} 字节`)
-        }
+      if (buffer && loaded + value.byteLength <= buffer.byteLength) {
         buffer.set(value, loaded)
       } else {
+        if (buffer) {
+          // 少报 Content-Length 时回到原有按实际字节收集的路径，不能丢尾块或误拒绝有效 ROM。
+          if (loaded > 0) chunks.push(buffer.slice(0, loaded))
+          buffer = undefined
+        }
         chunks.push(value)
       }
       loaded += value.byteLength
@@ -514,6 +556,8 @@ export interface BlobFetchOptions {
   onNetworkStage?: (stage: 'start' | 'first-byte' | 'complete', route?: RomRouteClass, cache?: RomCacheStatus) => void
   /** 只在完整网络响应 / 分片实际接纳后上报固定缓存枚举。 */
   onNetworkResponse?: (status: RomCacheStatus) => void
+  /** Range 线路请求真正发出时调用；只传固定线路类别，不把 URL 暴露给采集回调。 */
+  onNetworkAttempt?: (route: Exclude<RomRouteClass, 'mixed'>) => void
   /** 内部钩子：只记录最终进入 ROM 的完整响应 / 分片来源。 */
   onNetworkTransfer?: (url: string) => void
   signal?: AbortSignal
@@ -534,6 +578,8 @@ export interface BlobFetchOptions {
   stallMs?: number
   /** 下载前就限制响应总量；不能等完整 Blob 到手后才让格式校验发现异常大文件。 */
   maxBytes?: number
+  /** 不带 Range 读取单个完整响应；用于无版本外站对象，避免跨 Range 混合不同版本。 */
+  singleResponse?: boolean
   /**
    * 同一对象在另一条 CDN 线路上的地址（romHosts.ts 的 alternateRomUrl）。首段采样（普通 256 KiB、弱网提示下 128 KiB）吞吐低于 3Mbps
    * 且备用线路实测快 15%，或当前线路重试用尽时，整局改用这里；断点分片按 resumeKey 存，已下的片不重下。
@@ -641,6 +687,10 @@ export interface BlobChunkWarmOptions {
   fetchImpl?: typeof fetch
   resumeStore?: DownloadResumeStore
   cache?: RequestCache
+  /** 在可取消任务登记后执行；适合用慢速本地缓存检查决定是否还值得预热。 */
+  shouldWarm?: (signal: AbortSignal) => boolean | Promise<boolean>
+  /** 悬停等投机意图结束时撤销请求；同一内容键的其他使用者仍可继续。 */
+  signal?: AbortSignal
   /** 第一片可额外核验格式头；失败时整组临时片作废。 */
   checkPart?: (blob: Blob, index: number) => Promise<void> | void
   /** 覆盖预热网络停滞时限；仅供回归测试缩短等待。 */
@@ -650,6 +700,79 @@ export interface BlobChunkWarmOptions {
 /** 同一块 CHD 被快速进出 / 多个按钮事件触发时只保留一组热区请求。 */
 const blobChunkWarmTasks = new Map<string, Promise<void>>()
 const blobChunkWarmControllers = new Map<string, AbortController>()
+const blobChunkWarmUsers = new Map<string, { leases: number; permanent: boolean }>()
+
+/** 正式读取同一内容键时，在本地缓存查询 / Range 请求之前立即撤掉悬停热区预读。 */
+export function cancelBlobChunkWarm(resumeKey: string): void {
+  if (!resumeKey) return
+  const controller = blobChunkWarmControllers.get(resumeKey)
+  if (!controller) return
+  // 正式下载接管时立刻释放去重槽；旧任务迟到结束只会清理自己的控制器。
+  blobChunkWarmTasks.delete(resumeKey)
+  blobChunkWarmControllers.delete(resumeKey)
+  blobChunkWarmUsers.delete(resumeKey)
+  controller.abort()
+}
+
+/** 多个按钮/播放器可以共用同一组 CHD 热区片；离开其中一个意图不能打断另一个。 */
+function leaseBlobChunkWarm(key: string, task: Promise<void>, signal: AbortSignal): Promise<void> {
+  const users = blobChunkWarmUsers.get(key)
+  if (!users || signal.aborted) return Promise.resolve()
+  users.leases += 1
+  let released = false
+  let settled = false
+  return new Promise((resolve) => {
+    const release = () => {
+      if (released) return
+      released = true
+      signal.removeEventListener('abort', onAbort)
+      users.leases = Math.max(0, users.leases - 1)
+      if (!users.permanent && users.leases === 0 && blobChunkWarmTasks.get(key) === task) {
+        // 最后一位悬停使用者离开后停止网络，并允许下一次意图立即重试。
+        blobChunkWarmTasks.delete(key)
+        blobChunkWarmControllers.get(key)?.abort()
+      }
+    }
+    const finish = () => {
+      if (settled) return
+      settled = true
+      release()
+      resolve()
+    }
+    const onAbort = finish
+    signal.addEventListener('abort', onAbort, { once: true })
+    if (signal.aborted) finish()
+    else task.then(finish, finish)
+  })
+}
+
+/** 可取消地等预热前置检查；数据库挂起时开局点击仍须释放这条任务及同键槽位。 */
+function awaitBlobWarmCheck(
+  check: (signal: AbortSignal) => boolean | Promise<boolean>,
+  signal: AbortSignal,
+): Promise<boolean> {
+  if (signal.aborted) return Promise.resolve(false)
+  return new Promise((resolve, reject) => {
+    let settled = false
+    const cleanup = () => signal.removeEventListener('abort', onAbort)
+    const finish = (value: boolean) => {
+      if (settled) return
+      settled = true
+      cleanup()
+      resolve(value)
+    }
+    const fail = (error: unknown) => {
+      if (settled) return
+      settled = true
+      cleanup()
+      reject(error)
+    }
+    const onAbort = () => finish(false)
+    signal.addEventListener('abort', onAbort, { once: true })
+    Promise.resolve().then(() => check(signal)).then(finish, fail)
+    if (signal.aborted) onAbort()
+  })
+}
 
 /**
  * 把大文件最先会读到的少量 Range 片提前落进续传仓库。
@@ -666,20 +789,33 @@ export function prewarmBlobChunks(url: string, opts: BlobChunkWarmOptions): Prom
       !Number.isSafeInteger(chunkBytes) || chunkBytes <= 0 || !Number.isInteger(chunks) || chunks <= 0) {
     return Promise.resolve()
   }
+  if (opts.signal?.aborted) return Promise.resolve()
   const existing = blobChunkWarmTasks.get(key)
-  if (existing) return existing
+  if (existing) {
+    const users = blobChunkWarmUsers.get(key)
+    if (!opts.signal) {
+      if (users) users.permanent = true
+      return existing
+    }
+    return leaseBlobChunkWarm(key, existing, opts.signal)
+  }
 
   const warmController = new AbortController()
+  const users = { leases: 0, permanent: !opts.signal }
+  blobChunkWarmUsers.set(key, users)
   const task = (async () => {
     const store = opts.resumeStore ?? downloadResumeStore
     let snapshot: DownloadResumeSnapshot | null = null
     try {
+      // 先登记控制器再做可选缓存检查；点击开局时正式下载能中止等待中的预热，避免检查结束后又偷跑 Range。
+      if (opts.shouldWarm && !(await awaitBlobWarmCheck(opts.shouldWarm, warmController.signal))) return
+      if (warmController.signal.aborted) return
       const loaded = await withResumeTimeout(store.load(key, chunkBytes), RESUME_LOAD_TIMEOUT_MS)
-      if (loaded === RESUME_TIMED_OUT) return
+      if (loaded === RESUME_TIMED_OUT || warmController.signal.aborted) return
       snapshot = loaded
       if (snapshot && snapshot.total !== opts.expectedBytes) {
         const cleared = await withResumeTimeout(store.clear(key), RESUME_CLEAR_TIMEOUT_MS)
-        if (cleared === RESUME_TIMED_OUT) return
+        if (cleared === RESUME_TIMED_OUT || warmController.signal.aborted) return
         snapshot = null
       }
     } catch {
@@ -692,6 +828,7 @@ export function prewarmBlobChunks(url: string, opts: BlobChunkWarmOptions): Prom
     const wanted = Math.min(chunks, count)
     const fetcher = opts.fetchImpl ?? fetch
     for (let index = 0; index < wanted; index += 1) {
+      if (warmController.signal.aborted) return
       if (snapshot?.parts.has(index)) continue
       const start = index * chunkBytes
       const end = Math.min(opts.expectedBytes, start + chunkBytes) - 1
@@ -763,10 +900,12 @@ export function prewarmBlobChunks(url: string, opts: BlobChunkWarmOptions): Prom
   })().finally(() => {
     if (blobChunkWarmTasks.get(key) === task) blobChunkWarmTasks.delete(key)
     if (blobChunkWarmControllers.get(key) === warmController) blobChunkWarmControllers.delete(key)
+    if (blobChunkWarmUsers.get(key) === users) blobChunkWarmUsers.delete(key)
   })
   blobChunkWarmTasks.set(key, task)
   blobChunkWarmControllers.set(key, warmController)
-  return task
+  if (!opts.signal) return task
+  return leaseBlobChunkWarm(key, task, opts.signal)
 }
 
 /**
@@ -833,12 +972,16 @@ const RESUME_WRITE_BACKLOG = 2
  * 续传只是优化：等不到就本局放弃续传、改走内存，绝不能挡住开局。
  */
 const RESUME_LOAD_TIMEOUT_MS = 8_000
+/** 首个 Range 发出前只等短暂的续传索引查询；卡住的可选本地库不能挡住真正的网络下载。 */
+const RESUME_BOOTSTRAP_TIMEOUT_MS = 2_000
 const RESUME_PUT_TIMEOUT_MS = 15_000
 const RESUME_CLEAR_TIMEOUT_MS = 5_000
-const RESUME_WRITE_BACKPRESSURE_WAIT_MS = 500
-const RESUME_FINALIZE_WAIT_MS = 500
+/** 只在切换线路、需要避免旧续传写入覆盖新一轮时短等；正常开局不等可丢弃缓存。 */
+const RESUME_ROUTE_SWITCH_WAIT_MS = 500
 const RESUME_READ_CHECK_CONCURRENCY = 4
 export const RESUME_TIMED_OUT = Symbol('resume-timeout')
+// 续传存储一旦超时、写入积压或读出坏片，本页后续游戏不再反复探测同一个实例。
+const unavailableResumeStores = new WeakSet<DownloadResumeStore>()
 
 /** 探一个 Blob 的首尾字节能不能读出来；IDB 背后的文件丢了或损坏时会抛 NotReadableError。 */
 export async function blobReadable(blob: Blob): Promise<boolean> {
@@ -1003,7 +1146,7 @@ const isAbort = (e: unknown) => e instanceof DOMException && e.name === 'AbortEr
  */
 export async function fetchBlobWithProgress(url: string, opts: BlobFetchOptions = {}): Promise<Blob> {
   // 玩家已点击开局：停止同一内容键上仍未完成的悬停预读，避免和正式 Range 请求重复占网。
-  if (opts.resumeKey) blobChunkWarmControllers.get(opts.resumeKey)?.abort()
+  if (opts.resumeKey) cancelBlobChunkWarm(opts.resumeKey)
   const stallMs = opts.stallMs ?? STALL_MS
   const retries = opts.retries ?? CHUNK_RETRIES
   const phase = opts.phase ?? 'rom'
@@ -1011,6 +1154,7 @@ export async function fetchBlobWithProgress(url: string, opts: BlobFetchOptions 
   const networkRoutes = new Set<Exclude<RomRouteClass, 'mixed'>>()
   const networkCacheResponses: RomCacheStatus[] = []
   const reportNetworkRoute = (url: string) => networkRoutes.add(classifyRomRoute(url))
+  const reportNetworkAttempt = (route: Exclude<RomRouteClass, 'mixed'>) => networkRoutes.add(route)
   const reportNetworkStage = (stage: 'start' | 'first-byte' | 'complete', route?: RomRouteClass, cache?: RomCacheStatus) => {
     if (reportedNetworkStages.has(stage)) return
     reportedNetworkStages.add(stage)
@@ -1117,6 +1261,7 @@ export async function fetchBlobWithProgress(url: string, opts: BlobFetchOptions 
     ...opts,
     onNetworkStage: reportNetworkStage,
     onNetworkTransfer: reportNetworkRoute,
+    onNetworkAttempt: reportNetworkAttempt,
     onNetworkResponse: (status) => networkCacheResponses.push(status),
     check: checkIntegrity,
     verifyPart,
@@ -1284,8 +1429,15 @@ async function blobWithProgressGuarded(url: string, opts: GuardedFetchOptions, g
   const doFetch = opts.fetchImpl ?? fetch
   const emit = throttleProgress(opts.onProgress)
   const memoryLimit = Math.max(0, opts.inMemoryUpTo ?? 0)
-  const resumeKey = memoryLimit ? '' : opts.resumeKey ?? ''
-  let resumeStore: DownloadResumeStore | null = resumeKey ? (opts.resumeStore ?? downloadResumeStore) : null
+  const resumeKey = memoryLimit || opts.singleResponse ? '' : opts.resumeKey ?? ''
+  const selectedResumeStore = opts.resumeStore ?? downloadResumeStore
+  let resumeStore: DownloadResumeStore | null = resumeKey && !unavailableResumeStores.has(selectedResumeStore)
+    ? selectedResumeStore
+    : null
+  const disableResumeStore = () => {
+    if (resumeStore) unavailableResumeStores.add(resumeStore)
+    resumeStore = null
+  }
   let reportedLoaded = 0
   /** 这一份（按整份大小）要不要留在内存里。分片模式下 total 在建第一个分片之前就已确定。 */
   const keepInMemory = (size: number) => memoryLimit > 0 && size > 0 && size <= memoryLimit
@@ -1324,15 +1476,17 @@ async function blobWithProgressGuarded(url: string, opts: GuardedFetchOptions, g
   const loadResume = async (): Promise<DownloadResumeSnapshot | null> => {
     if (!resumeStore) return null
     try {
-      const snapshot = await withResumeTimeout(resumeStore.load(resumeKey, chunkBytes), RESUME_LOAD_TIMEOUT_MS)
+      // 续传索引读取发生在首个网络请求之前，故单独用较短预算；后续坏片可读性检查仍保留较长上限。
+      const snapshot = await withResumeTimeout(resumeStore.load(resumeKey, chunkBytes), RESUME_BOOTSTRAP_TIMEOUT_MS)
       if (snapshot === RESUME_TIMED_OUT) {
-        resumeStore = null
+        disableResumeStore()
+        diagLog('download', 'warn', 'ROM 续传索引读取超过 2 秒，本局跳过续传缓存并直接联网')
         return null
       }
       return snapshot
     } catch {
       // Safari 隐私模式和配额故障都可能让 IDB 抛错；本局直接退回内存下载。
-      resumeStore = null
+      disableResumeStore()
       return null
     }
   }
@@ -1343,29 +1497,24 @@ async function blobWithProgressGuarded(url: string, opts: GuardedFetchOptions, g
       // 这层必须等事务提交；上面的有界队列可以让网络继续跑，但最终清理前仍要知道写盘真的结束。
       const stored = await withResumeTimeout(resumeStore.put(resumeKey, total, chunkBytes, index, blob), RESUME_PUT_TIMEOUT_MS)
       // 超时那笔事务也许稍后才提交，留下一片孤儿；本局不再写也不再清，交给仓库的过期清理
-      if (stored === false || stored === RESUME_TIMED_OUT) resumeStore = null
+      if (stored === false || stored === RESUME_TIMED_OUT) disableResumeStore()
     } catch {
-      resumeStore = null
+      disableResumeStore()
     }
   }
 
   /*
-   * 下载与写盘做成有界流水线。旧实现每片都 await IndexedDB：网络已经空闲，下一片却要等闪存事务完成，
-   * 手机和低端 SSD 上会在每个 8MB 边界停一下。现在先把完整 Blob 放进本局 parts，再让最多两笔写盘
-   * 在后台追赶；磁盘若持续慢于网络，短暂背压后关闭本局续传写入，不让可丢弃缓存拖住下载。
+   * 下载与写盘做成有界流水线。ROM 本体已经留在 parts，续传只是可丢弃缓存；磁盘若追不上网络，
+   * 关闭本局后续写盘并继续下载，不能让可选缓存反过来拖慢玩家开局。
    */
   const pendingPartWrites = new Set<Promise<void>>()
   const queuePartSave = async (total: number, index: number, blob: Blob) => {
     if (!resumeStore) return
-    while (resumeStore && pendingPartWrites.size >= RESUME_WRITE_BACKLOG) {
-      const settled = await withResumeTimeout(Promise.race(pendingPartWrites), RESUME_WRITE_BACKPRESSURE_WAIT_MS)
-      if (settled === RESUME_TIMED_OUT) {
-        // 两笔续传写入都慢于网络；停止本局后续落盘，避免第三片起被坏存储卡住数十秒。
-        resumeStore = null
-        return
-      }
+    if (pendingPartWrites.size >= RESUME_WRITE_BACKLOG) {
+      // 两笔续传写入仍未完成；保留已成功写入的片，本局后续只走内存，不让网络等闪存。
+      disableResumeStore()
+      return
     }
-    if (!resumeStore) return
     let task: Promise<void>
     task = savePart(total, index, blob).finally(() => pendingPartWrites.delete(task))
     pendingPartWrites.add(task)
@@ -1373,11 +1522,11 @@ async function blobWithProgressGuarded(url: string, opts: GuardedFetchOptions, g
   const flushPartSaves = async () => {
     if (pendingPartWrites.size) await Promise.all(pendingPartWrites)
   }
-  const flushPartSavesBeforeReturn = async (): Promise<boolean> => {
-    const flushed = await withResumeTimeout(flushPartSaves(), RESUME_FINALIZE_WAIT_MS)
+  const flushPartSavesBeforeRouteSwitch = async (): Promise<boolean> => {
+    const flushed = await withResumeTimeout(flushPartSaves(), RESUME_ROUTE_SWITCH_WAIT_MS)
     if (flushed === RESUME_TIMED_OUT) {
-      // 完整 ROM 已在本局内存；慢写盘只会让续传变差，不能挡住开局或清掉迟到写入。
-      resumeStore = null
+      // 旧线路写盘没能及时结束；禁止新线路继续写同一键，避免迟到的旧片覆盖新一轮。
+      disableResumeStore()
       return false
     }
     return true
@@ -1428,6 +1577,7 @@ async function blobWithProgressGuarded(url: string, opts: GuardedFetchOptions, g
     let response: Response | undefined
     let loaded = 0
     try {
+      opts.onNetworkAttempt?.(classifyRomRoute(candidateUrl))
       const res = await doFetch(candidateUrl, {
         headers: { Range: `bytes=0-${candidateEnd}` }, signal: controller.signal,
         cache: opts.cache ?? 'default',
@@ -1470,21 +1620,33 @@ async function blobWithProgressGuarded(url: string, opts: GuardedFetchOptions, g
   }
 
   /** 服务器忽略 Range 时把 200 当整份读；已缓存的残片全部作废，不能混着拼。 */
-  const takeWhole = async (response: Response, routeUrl: string, cacheStatus?: RomCacheStatus): Promise<Blob> => {
+  const takeWhole = async (
+    response: Response,
+    routeUrl: string,
+    cacheStatus?: RomCacheStatus,
+    expectedLength?: number,
+  ): Promise<Blob> => {
     const res = opts.verifyWhole ? await opts.verifyWhole(response) : response
     const encoded = Boolean(res.headers.get('content-encoding'))
     const len = Number(res.headers.get('content-length'))
     const total = !encoded && Number.isFinite(len) && len > 0 ? len : undefined
     if (total !== undefined && total > maxBytes) throw new RangeError('ROM 文件超过浏览器下载上限')
+    if (expectedLength !== undefined && expectedLength > 0 && total !== undefined && total !== expectedLength) {
+      void res.body?.cancel().catch(() => {})
+      throw new Error(`整包长度与 Range 总长不一致：应为 ${expectedLength} 字节，响应声明 ${total} 字节`)
+    }
     if (!res.body) {
       const blob = await bodylessPart(res, total ?? 0)
       if (blob.size > maxBytes) throw new RangeError('ROM 文件超过浏览器下载上限')
       if (total !== undefined && blob.size !== total) {
         throw new Error(`下载不完整：应为 ${total} 字节，实际收到 ${blob.size} 字节`)
       }
+      if (expectedLength !== undefined && expectedLength > 0 && blob.size !== expectedLength) {
+        throw new Error(`整包实际长度与 Range 总长不一致：应为 ${expectedLength} 字节，实际收到 ${blob.size} 字节`)
+      }
       if (blob.size > 0) opts.onNetworkStage?.('first-byte')
       emitTotal(blob.size, blob.size, true)
-      if (await flushPartSavesBeforeReturn()) void clearResume()
+      if (pendingPartWrites.size === 0) void clearResume()
       const output = memoryRomOf(blob)
         ? keepInMemory(blob.size) ? blob : new Blob([await blob.arrayBuffer()], { type })
         : blob.type === type ? blob : new Blob([blob], { type })
@@ -1503,8 +1665,11 @@ async function blobWithProgressGuarded(url: string, opts: GuardedFetchOptions, g
       Infinity,
       () => opts.onNetworkStage?.('first-byte'),
     )
+    if (expectedLength !== undefined && expectedLength > 0 && loaded !== expectedLength) {
+      throw new Error(`整包实际长度与 Range 总长不一致：应为 ${expectedLength} 字节，实际收到 ${loaded} 字节`)
+    }
     emitTotal(loaded, loaded, true)
-    if (await flushPartSavesBeforeReturn()) void clearResume()
+    if (pendingPartWrites.size === 0) void clearResume()
     opts.onNetworkTransfer?.(routeUrl)
     if (cacheStatus) reportNetworkResponse(cacheStatus)
     return keepInMemory(loaded) ? memoryRomBlob(memoryParts(chunks), type) : new Blob(chunks as BlobPart[], { type })
@@ -1633,6 +1798,7 @@ async function blobWithProgressGuarded(url: string, opts: GuardedFetchOptions, g
     const sentAt = monotonicNow()
     const request = (target: string, laneSignal: AbortSignal) =>
       Promise.resolve().then(() => {
+        opts.onNetworkAttempt?.(classifyRomRoute(target))
         opts.onNetworkStage?.('start')
         return doFetch(target, { headers: { Range: `bytes=${start}-${end}` }, signal: laneSignal, cache })
       })
@@ -1645,6 +1811,15 @@ async function blobWithProgressGuarded(url: string, opts: GuardedFetchOptions, g
     const validateRangeResponse = (res: Response) => {
       try {
         validateResponse(res, opts.check)
+        if (res.status !== 200 && res.status !== 206) {
+          throw new Error(`Range 请求返回了不可用状态码 HTTP ${res.status}`)
+        }
+        if (res.status === 200 && expectedTotal !== undefined && !res.headers.get('content-encoding')) {
+          const length = Number(res.headers.get('content-length'))
+          if (Number.isSafeInteger(length) && length > 0 && length !== expectedTotal) {
+            throw new Error(`整包 Content-Length 与 Range 总长不一致：应为 ${expectedTotal} 字节，响应声明 ${length} 字节`)
+          }
+        }
         if (res.status === 206) assertContentRange(res, start, end, expectedTotal)
       } catch (error) {
         // 错误的 206 正文可能有数 MB；切备用线路时立即关掉，别让无效响应继续占连接和流量。
@@ -1793,7 +1968,7 @@ async function blobWithProgressGuarded(url: string, opts: GuardedFetchOptions, g
         console.warn('[download] 续传分片读不出来，作废并重新下载')
         valid = false
         await clearResume()
-        resumeStore = null
+        disableResumeStore()
       }
     }
     if (!valid || completed === 0) {
@@ -1825,6 +2000,9 @@ async function blobWithProgressGuarded(url: string, opts: GuardedFetchOptions, g
   let wholeResponse: Response | null = null
   let wholeResponseRoute = ''
   let wholeResponseCacheStatus: RomCacheStatus | undefined
+  let wholeResponseController: AbortController | null = null
+  let wholeResponseAbortListener: (() => void) | null = null
+  let initialRangeController: AbortController | null = null
   let fatalError: unknown
 
   const abortActive = (except = -1) => {
@@ -1832,6 +2010,49 @@ async function blobWithProgressGuarded(url: string, opts: GuardedFetchOptions, g
       if (index !== except) controller.abort()
     }
     for (const controller of hedgeControllers.values()) controller.abort()
+  }
+
+  const releaseWholeResponseAbortListener = () => {
+    if (wholeResponseAbortListener) guard.signal.removeEventListener('abort', wholeResponseAbortListener)
+    wholeResponseAbortListener = null
+    wholeResponseController = null
+  }
+
+  const cancelWholeResponse = () => {
+    wholeResponseController?.abort()
+    void wholeResponse?.body?.cancel().catch(() => {})
+    releaseWholeResponseAbortListener()
+  }
+
+  const takeAdoptedWholeResponse = async (): Promise<Blob> => {
+    const response = wholeResponse
+    if (!response) throw new Error('整包响应已丢失')
+    if (guard.signal.aborted) wholeResponseController?.abort()
+    try {
+      if (guard.signal.aborted) throw guard.signal.reason ?? new DOMException('已取消', 'AbortError')
+      return await takeWhole(response, wholeResponseRoute || url, wholeResponseCacheStatus, total)
+    } finally {
+      releaseWholeResponseAbortListener()
+    }
+  }
+
+  /** Range 源返回整包时保留这条响应流，取消其它分片，不能把整包丢掉后再重复下载。 */
+  const adoptWholeResponse = (response: Response, route: string, cacheStatus: RomCacheStatus, keep: AbortController) => {
+    if (wholeResponse) {
+      void response.body?.cancel().catch(() => {})
+      return
+    }
+    wholeResponse = response
+    wholeResponseRoute = route
+    wholeResponseCacheStatus = cacheStatus
+    wholeResponseController = keep
+    wholeResponseAbortListener = () => keep.abort()
+    if (guard.signal.aborted) wholeResponseAbortListener()
+    else guard.signal.addEventListener('abort', wholeResponseAbortListener, { once: true })
+    // 首片负责探测总长；若提前分片已拿到整包，不应再等那条慢首片读完才交给模拟器。
+    if (initialRangeController && initialRangeController !== keep) initialRangeController.abort()
+    for (const controller of activeControllers.values()) if (controller !== keep) controller.abort()
+    for (const controller of hedgeControllers.values()) if (controller !== keep) controller.abort()
   }
 
   let resumedIntegrityVerification: Promise<void> | null = null
@@ -1929,24 +2150,12 @@ async function blobWithProgressGuarded(url: string, opts: GuardedFetchOptions, g
         reservedRoute = moveRouteLoad(reservedRoute, answer.route)
         running.route = answer.route
         running.headersAt = answer.headersAt
-        if (early && res.status !== 206) {
-          // 提前分片不替首片做「服务器不认 Range」的决定：丢掉这条回应，交给池子按常规重下
-          void res.body?.cancel().catch(() => {})
-          return
-        }
         if (res.status !== 206) {
           /*
             CDN 若在下载途中突然不认 Range，只能采用一份完整 200，绝不能让其它并发请求的局部字节
             同时继续落盘。先停兄弟请求，等它们真正退出后再读完整响应，清理续传现场的顺序才可靠。
           */
-          if (!wholeResponse) {
-          wholeResponse = res
-          wholeResponseRoute = res.url || answer.route
-          wholeResponseCacheStatus = answer.cacheStatus
-          abortActive(index)
-          } else {
-            void res.body?.cancel().catch(() => {})
-          }
+          adoptWholeResponse(res, res.url || answer.route, answer.cacheStatus, controller)
           return
         }
         startResumedIntegrityVerification(res)
@@ -2059,6 +2268,20 @@ async function blobWithProgressGuarded(url: string, opts: GuardedFetchOptions, g
     return blob
   }
 
+  /* 无版本对象必须用单个 GET，不能将不同时间的 Range 响应拼成一份 ZIP。 */
+  if (opts.singleResponse && total === 0) {
+    const route = url
+    opts.onNetworkAttempt?.(classifyRomRoute(route))
+    opts.onNetworkStage?.('start')
+    const response = await doFetch(route, { signal: guard.signal, cache: opts.cache ?? 'default' })
+    validateResponse(response, opts.check)
+    if (response.status !== 200) {
+      void response.body?.cancel().catch(() => {})
+      throw new Error(`外站 ROM 必须返回完整文件（HTTP ${response.status}）`)
+    }
+    return takeWhole(response, response.url || route, romCacheStatusFromHeaders(response.headers))
+  }
+
   /* 没有续传现场时，第一个请求同时探测 Range 支持并取得整份大小。 */
   if (total === 0) {
     /*
@@ -2073,6 +2296,7 @@ async function blobWithProgressGuarded(url: string, opts: GuardedFetchOptions, g
       let firstRoute = failedFirstRoute ? pickRoute(failedFirstRoute) : url
       let firstHeadersAt = 0
       const firstRangeController = new AbortController()
+      initialRangeController = firstRangeController
       const abortFirstRangeFromGuard = () => firstRangeController.abort()
       if (guard.signal.aborted) firstRangeController.abort()
       else guard.signal.addEventListener('abort', abortFirstRangeFromGuard, { once: true })
@@ -2125,11 +2349,16 @@ async function blobWithProgressGuarded(url: string, opts: GuardedFetchOptions, g
           if (alternateProbeAttempts >= ALTERNATE_ROUTE_MAX_PROBES) return
           if (alternateProbeAttempts > 0 && routeSampleBytes - alternateProbeBytes < ALTERNATE_ROUTE_REPROBE_BYTES) return
           const routeSampleMbps = (routeSampleBytes * 8) / (Math.max(1, routeSampleElapsedMs) * 1000)
-          if (routeSampleMbps >= SLOW_ROUTE_MIN_MBPS) return
+          const knownAlternateMbps = ((romRouteRate(alternateRoute) ?? 0) * 8) / 1000
+          const belowKnownAlternate = knownAlternateMbps > 0 && routeSampleMbps < knownAlternateMbps * KNOWN_ALTERNATE_SLOW_SHARE
+          if (routeSampleMbps >= SLOW_ROUTE_MIN_MBPS && !belowKnownAlternate) return
           alternateProbeInFlight = true
           alternateProbeAttempts++
           alternateProbeBytes = routeSampleBytes
-          diagLog('download', 'info', `ROM 首段第 ${alternateProbeAttempts} 次测速 ${routeSampleBytes} 字节 / ${routeSampleElapsedMs.toFixed(0)}ms（${routeSampleMbps.toFixed(1)} Mbps，不含握手与首字节）：`, firstRoute)
+          const reason = routeSampleMbps < SLOW_ROUTE_MIN_MBPS
+            ? '当前低于 3 Mbps'
+            : `当前仅为备用线路近期 ${knownAlternateMbps.toFixed(1)} Mbps 的 ${(routeSampleMbps / knownAlternateMbps * 100).toFixed(0)}%`
+          diagLog('download', 'info', `ROM 首段第 ${alternateProbeAttempts} 次测速：${reason}；${routeSampleBytes} 字节 / ${routeSampleElapsedMs.toFixed(0)}ms（${routeSampleMbps.toFixed(1)} Mbps，不含握手与首字节）：`, firstRoute)
           // 备用测速与当前首片并行；不能在 drain 的进度回调里等待，否则主流也会停读。
           void measureAlternateRomRange(alternateRoute, firstTotal, alternateProbeController.signal).then((alternateMbps) => {
             if (alternateMbps !== null && alternateMbps > routeSampleMbps * 1.15) {
@@ -2216,7 +2445,7 @@ async function blobWithProgressGuarded(url: string, opts: GuardedFetchOptions, g
           // 首片测速证实切线更快时，中止首片旁路并等它们退出，避免旧线路的写盘晚于新一轮续传读取。
           abortActive()
           await Promise.all(earlyTasks.values())
-          await flushPartSavesBeforeReturn()
+          await flushPartSavesBeforeRouteSwitch()
           throw fasterAlternateError
         }
         // 卡死会在外层换一只新的 AbortController；这里不能拿已 abort 的 signal 空转。
@@ -2224,6 +2453,8 @@ async function blobWithProgressGuarded(url: string, opts: GuardedFetchOptions, g
         if (guard.stalled()) throw error
         if (error instanceof RangeError) throw error
         if (error instanceof RomIntegrityManifestUnavailableError) throw error
+        // 早期预取的完整响应已胜出；被它取消的首片只是节省流量的正常收尾。
+        if (wholeResponse && isAbort(error)) break
         if (isAbort(error) || opts.signal?.aborted) throw error
         // 响应头之前的失败 fetchRange 已经记过；之后的（读正文断流、5xx）在这里记
         if (firstHeadersAt) noteRouteFailure(firstRoute, error)
@@ -2236,9 +2467,16 @@ async function blobWithProgressGuarded(url: string, opts: GuardedFetchOptions, g
         alternateProbeController.abort()
         firstRangeController.abort()
         guard.signal.removeEventListener('abort', abortFirstRangeFromGuard)
+        if (initialRangeController === firstRangeController) initialRangeController = null
         loadRoute(reservedRoute, -1)
       }
     }
+  }
+
+  if (wholeResponse) {
+    // 已取消的早期分片可能正等在续传写入闸门；等它们退出后再清账本，避免迟到的缓存写入复活旧分片。
+    await Promise.allSettled(earlyTasks.values())
+    return takeAdoptedWholeResponse()
   }
 
   const concurrency = calibratedConcurrency || Math.min(
@@ -2301,7 +2539,8 @@ async function blobWithProgressGuarded(url: string, opts: GuardedFetchOptions, g
     if (guard.signal.aborted) controller.abort()
     else guard.signal.addEventListener('abort', abortFromGuard, { once: true })
     hedgeControllers.set(index, controller)
-    loadRoute(route, 1)
+    let reservedRoute = route
+    loadRoute(reservedRoute, 1)
     const slowRoute = runningParts.get(index)?.route ?? ''
     diagLog('download', 'info', `分片 ${index} 在 ${romRouteOrigin(slowRoute)} 上偏慢，同时从 ${romRouteOrigin(route)} 重下`)
     let served = route
@@ -2309,9 +2548,11 @@ async function blobWithProgressGuarded(url: string, opts: GuardedFetchOptions, g
     try {
       const answer = await fetchRange(route, start, end, opts.cache ?? 'default', controller.signal, false, total)
       served = answer.route
+      reservedRoute = moveRouteLoad(reservedRoute, answer.route)
       headersAt = answer.headersAt
       if (answer.res.status !== 206) {
-        void answer.res.body?.cancel().catch(() => {})
+        if (answer.res.status === 200) adoptWholeResponse(answer.res, answer.res.url || served, answer.cacheStatus, controller)
+        else void answer.res.body?.cancel().catch(() => {})
         return
       }
       startResumedIntegrityVerification(answer.res)
@@ -2327,7 +2568,7 @@ async function blobWithProgressGuarded(url: string, opts: GuardedFetchOptions, g
       if (headersAt) noteRouteFailure(served, error)
     } finally {
       clearInFlight(index, 'hedge')
-      loadRoute(route, -1)
+      loadRoute(reservedRoute, -1)
       guard.signal.removeEventListener('abort', abortFromGuard)
       if (hedgeControllers.get(index) === controller) hedgeControllers.delete(index)
     }
@@ -2376,17 +2617,18 @@ async function blobWithProgressGuarded(url: string, opts: GuardedFetchOptions, g
   // 整局失败时提前分片已被中止；等它们真正退出，免得之后还往 parts / 续传库里写
   if (earlyTasks.size) await Promise.all(earlyTasks.values())
   if (resumedIntegrityVerification) await resumedIntegrityVerification
-  if (fatalError !== undefined) throw fatalError
-  if (wholeResponse) return takeWhole(wholeResponse, wholeResponseRoute || url, wholeResponseCacheStatus)
+  if (fatalError !== undefined) {
+    cancelWholeResponse()
+    throw fatalError
+  }
+  if (wholeResponse) return takeAdoptedWholeResponse()
 
   let complete = parts as Blob[]
   if (opts.verifyCompletedParts) complete = await opts.verifyCompletedParts(complete, total)
-  // 续传只是缓存：最多再等 500ms 收尾，慢写盘时保留当前版本的片并先把完整 ROM 交给模拟器。
-  const resumeWritesFlushed = await flushPartSavesBeforeReturn()
-  // 100% 必须代表这份 ROM 已经能返回给引擎，不能先满格再等待尾部写盘。
+  // 临时续传缓存不参与开局判定；ROM 完整、校验完成后立即交给模拟器。
   emitTotal(total, total, true)
-  // 删除临时片放在后台；若写盘超时则保留它们，供相同的不可变版本安全续传。
-  if (resumeWritesFlushed) void clearResume()
+  // 所有写盘都已结束时清理临时片；仍在途的有效片留给下次开局复用，避免等待或与迟到写入竞态。
+  if (pendingPartWrites.size === 0) void clearResume()
   if (keepInMemory(total)) {
     // 各片本来就是独立的字节块，拼成一个替身只是换个索引，不复制
     function* completedMemoryParts(): IterableIterator<Uint8Array<ArrayBuffer>> {

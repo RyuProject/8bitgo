@@ -4,6 +4,7 @@
  * 既浪费流量也可能绕过访问时机。fetch 只填 HTTP 缓存，引擎稍后照常走自己的初始化。
  */
 import type { MameArcadeDiskSource, RuntimeId } from './types'
+import type { PlatformId } from '@/types'
 import {
   J2ME_PATH,
   JSDOS_PATH,
@@ -24,7 +25,7 @@ import {
 import { CHEERPJ_ORIGIN, j2meWarmTargets } from './j2meUrl'
 import { preconnectOrigin, warmHttpCache } from './httpWarm'
 import { allowsSpeculativePlayerPreload, type NetworkHint } from './preloadPolicy'
-import { ejsCachedUrls } from './ejsStartWarm'
+import { warmEmulatorJsStart, type EjsCoreWarmEvent } from './ejsStartWarm'
 import { supportsRuffleWasmExtensions } from './rufflePerformance'
 import { jspiEnabled } from './jspiFlag'
 import { PSX_CHD_ARCHIVE, PSX_CHD_CORE } from './psxChd'
@@ -57,11 +58,12 @@ function hasHoverIntent(): boolean {
  * 两个在途请求撞在一起，浏览器不一定会合并它们，最坏情况是同一份 3.4 MB 下两遍，
  * 比不预热更糟。等真开玩时的那份下载，交给 adapters/j2me.ts 里那处（那里提前量是几十秒）。
  */
-function prewarmJ2me() {
+function prewarmJ2me(aggressive: boolean, signal?: AbortSignal) {
   if (!J2ME_PATH) return
   preconnectOrigin(CHEERPJ_ORIGIN)
-  if (!hasHoverIntent()) return
-  for (const url of j2meWarmTargets(J2ME_PATH)) warmHttpCache(url)
+  // focus 可能只是键盘经过；大文件只跟随真实指针悬停，避免无撤销信号的焦点预热。
+  if (!aggressive || !hasHoverIntent()) return
+  for (const url of j2meWarmTargets(J2ME_PATH)) warmHttpCache(url, signal)
 }
 
 interface RuffleBootstrapManifest {
@@ -72,7 +74,7 @@ interface RuffleBootstrapManifest {
 }
 
 /** 弱网、较高 RTT 或省流量模式不为一次悬停预拉大核心；真正点击后仍正常下载。 */
-function allowsLargeHoverPrewarm(): boolean {
+function allowsLargePlayerPreload(): boolean {
   const connection = (navigator as Navigator & {
     connection?: NetworkHint
   }).connection
@@ -86,22 +88,14 @@ export interface RuffleCoreWarm {
   done: Promise<boolean>
 }
 
-let ruffleCoreWarm: { base: string; warm: Promise<RuffleCoreWarm> } | null = null
+let ruffleBootstrapWarm: { base: string; warm: Promise<string[] | null> } | null = null
 const RUFFLE_BOOTSTRAP_TIMEOUT_MS = 8_000
 
-/**
- * 把 Ruffle 这台浏览器真会选的那一套核心（core JS + 约 3.4MB br 的 wasm）送进 HTTP 缓存。
- *
- * ⚠️ 适配器在玩家**已经点了开始**时直接调用它（不看悬停 / 省流量，反正马上就要下）：
- * Ruffle 只在 `player.load()` 里才去取核心，而 load() 必须等 SWF 下完、解密完。
- * 不提前拉的话核心整段排在 SWF 之后串行下载（2026-11-11 大陆《森林冰火人》《Dad 'n Me》
- * 慢启动），弱网高 RTT 线路上 SWF 和核心本来可以各走一条连接并行。`warmHttpCache` 自带去重，
- * 悬停已拉过就不再发；正式请求与在途预热撞上时浏览器 HTTP 缓存会让后者等前者写完。
- */
-export function warmRuffleCore(base = ruffleBase()): Promise<RuffleCoreWarm> {
-  if (ruffleCoreWarm?.base === base) return ruffleCoreWarm.warm
-  const entry = { base, warm: Promise.resolve<RuffleCoreWarm>({ wasm: null, done: Promise.resolve(false) }) }
-  entry.warm = (async (): Promise<RuffleCoreWarm> => {
+/** 只合并小型清单读取；核心下载按每个实际意图单独领用可撤销的 HTTP 预热租约。 */
+function ruffleCoreFiles(base: string): Promise<string[] | null> {
+  if (ruffleBootstrapWarm?.base === base) return ruffleBootstrapWarm.warm
+  const entry = { base, warm: Promise.resolve<string[] | null>(null) }
+  entry.warm = (async () => {
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), RUFFLE_BOOTSTRAP_TIMEOUT_MS)
     try {
@@ -113,33 +107,122 @@ export function warmRuffleCore(base = ruffleBase()): Promise<RuffleCoreWarm> {
       if (!response.ok) throw new Error(`HTTP ${response.status}`)
       const manifest = await response.json() as RuffleBootstrapManifest
       const variant = supportsRuffleWasmExtensions() ? manifest.bootstrap?.modern : manifest.bootstrap?.fallback
-      // 文件名来自构建时校验过的同目录清单；这里再挡路径字符，避免外部 CDN 的畸形清单。
+      // 清单来自构建产物，但仍限制路径字符，避免异常配置把预热带出运行时目录。
       if (!Array.isArray(variant) || variant.length !== 2 || !variant.every((name) => /^[\w.-]+$/.test(name))) {
         throw new Error('bootstrap.json 格式不对')
       }
-      const done = Promise.all(variant.map((name) => warmHttpCache(`${base}${name}`))).then((results) => {
-        const succeeded = results.every(Boolean)
-        return succeeded
-      }).finally(() => {
-        // 只在途合并；浏览器可能淘汰已预热文件，下一局要重新通过 force-cache 核验。
-        if (ruffleCoreWarm === entry) ruffleCoreWarm = null
-      })
-      return { wasm: variant.find((name) => name.endsWith('.wasm')) ?? null, done }
+      return variant
     } catch {
-      // 预热失败不能影响正式启动；ruffle.js 仍会走自己的兼容选择与错误处理。允许下次再试。
-      if (ruffleCoreWarm === entry) ruffleCoreWarm = null
-      return { wasm: null, done: Promise.resolve(false) }
+      return null
     } finally {
       clearTimeout(timer)
+      if (ruffleBootstrapWarm === entry) ruffleBootstrapWarm = null
     }
   })()
-  ruffleCoreWarm = entry
+  ruffleBootstrapWarm = entry
   return entry.warm
 }
 
-function prewarmRuffleCore() {
-  if (!allowsLargeHoverPrewarm()) return
-  void warmRuffleCore()
+interface RuffleWarmTask {
+  base: string
+  controller: AbortController
+  promise: Promise<RuffleCoreWarm>
+  leases: number
+  permanent: boolean
+}
+
+const ruffleCoreWarm = new Map<string, RuffleWarmTask>()
+
+/**
+ * 把 Ruffle 这台浏览器真会选的那一套核心（core JS + 约 3.4MB br 的 wasm）送进 HTTP 缓存。
+ *
+ * ⚠️ 适配器在玩家**已经点了开始**时直接调用它（不看悬停 / 省流量，反正马上就要下）：
+ * Ruffle 只在 `player.load()` 里才去取核心，而 load() 必须等 SWF 下完、解密完。
+ * 不提前拉的话核心整段排在 SWF 之后串行下载（2026-11-11 大陆《森林冰火人》《Dad 'n Me》
+ * 慢启动），弱网高 RTT 线路上 SWF 和核心本来可以各走一条连接并行。`warmHttpCache` 自带去重，
+ * 悬停已拉过就不再发；正式请求与在途预热撞上时浏览器 HTTP 缓存会让后者等前者写完。
+ */
+export function warmRuffleCore(base = ruffleBase(), signal?: AbortSignal): Promise<RuffleCoreWarm> {
+  if (signal?.aborted) return Promise.resolve({ wasm: null, done: Promise.resolve(false) })
+  let task = ruffleCoreWarm.get(base)
+  if (!task) {
+    const created: RuffleWarmTask = {
+      base,
+      controller: new AbortController(),
+      promise: Promise.resolve({ wasm: null, done: Promise.resolve(false) }),
+      leases: 0,
+      permanent: !signal,
+    }
+    created.promise = (async () => {
+      const variant = await ruffleCoreFiles(base)
+      if (!variant || created.controller.signal.aborted) return { wasm: null, done: Promise.resolve(false) }
+      const done = Promise.all(variant.map((name) => warmHttpCache(`${base}${name}`, created.controller.signal)))
+        .then((results) => results.every(Boolean))
+      return { wasm: variant.find((name) => name.endsWith('.wasm')) ?? null, done }
+    })()
+    ruffleCoreWarm.set(base, created)
+    task = created
+    void created.promise.then(({ done }) => {
+      void done.finally(() => {
+        if (ruffleCoreWarm.get(base) === created) ruffleCoreWarm.delete(base)
+      })
+    }, () => {
+      if (ruffleCoreWarm.get(base) === created) ruffleCoreWarm.delete(base)
+    })
+  }
+  if (!signal) {
+    // 正式启动复用悬停请求时提升为必需任务，离开按钮不再中止它。
+    task.permanent = true
+    return task.promise
+  }
+  return leaseRuffleWarm(task, signal)
+}
+
+function leaseRuffleWarm(task: RuffleWarmTask, signal: AbortSignal): Promise<RuffleCoreWarm> {
+  task.leases++
+  let released = false
+  let delivered = false
+  let onAbort = () => {}
+  const release = () => {
+    if (released) return
+    released = true
+    signal.removeEventListener('abort', onAbort)
+    task.leases = Math.max(0, task.leases - 1)
+    if (!task.permanent && task.leases === 0 && ruffleCoreWarm.get(task.base) === task) {
+      ruffleCoreWarm.delete(task.base)
+      task.controller.abort()
+    }
+  }
+  return new Promise((resolve) => {
+    const fallback = (): RuffleCoreWarm => ({ wasm: null, done: Promise.resolve(false) })
+    const onSignalAbort = () => {
+      if (!delivered) resolve(fallback())
+      release()
+    }
+    onAbort = onSignalAbort
+    signal.addEventListener('abort', onAbort, { once: true })
+    if (signal.aborted) {
+      onSignalAbort()
+      return
+    }
+    task.promise.then((value) => {
+      if (signal.aborted) {
+        onSignalAbort()
+        return
+      }
+      delivered = true
+      resolve(value)
+      void value.done.then(release, release)
+    }, () => {
+      if (!delivered) resolve(fallback())
+      release()
+    })
+  })
+}
+
+function prewarmRuffleCore(signal?: AbortSignal) {
+  if (!allowsLargePlayerPreload()) return
+  void warmRuffleCore(ruffleBase(), signal)
 }
 
 /**
@@ -159,12 +242,12 @@ export function watchJsdosEdge(): void {
   watchRuntimeEdge({ kind: 'jsdos', edgePrefix: jsdosEdgePrefix(), originPath: JSDOS_PATH, currentBase: jsdosBase() })
 }
 
-function prewarmJsdos(core: string | null | undefined, aggressive: boolean) {
+function prewarmJsdos(core: string | null | undefined, aggressive: boolean, signal?: AbortSignal) {
   watchJsdosEdge()
-  warmHttpCache(`${jsdosBase()}js-dos.js`)
-  warmHttpCache(`${jsdosBase()}js-dos.css`)
-  if (!aggressive || !hasHoverIntent() || !allowsLargeHoverPrewarm()) return
-  warmJsdosCore(core)
+  warmHttpCache(`${jsdosBase()}js-dos.js`, signal)
+  warmHttpCache(`${jsdosBase()}js-dos.css`, signal)
+  if (!aggressive || !hasHoverIntent() || !allowsLargePlayerPreload()) return
+  warmJsdosCore(core, signal)
 }
 
 /**
@@ -175,36 +258,133 @@ function prewarmJsdos(core: string | null | undefined, aggressive: boolean) {
  * 会排在几十 MB 下载**之后**再串行下载、编译；触屏和键盘开局没有悬停，从来吃不到预热。
  * 这里与那两路下载并行，正式请求时直接命中缓存。`warmHttpCache` 自带去重，悬停已拉过就不再发。
  */
-export function warmJsdosCore(core: string | null | undefined) {
+export function warmJsdosCore(core: string | null | undefined, signal?: AbortSignal) {
   watchJsdosEdge()
   const emulatorRoot = `${jsdosBase()}emulators/`
   // 两个后端都先经过这层调度和 ZIP 文件系统；合计不足 300 KB，和核心并行拉最划算。
-  warmHttpCache(`${emulatorRoot}emulators.js`)
-  warmHttpCache(`${emulatorRoot}wlibzip.js`)
-  warmHttpCache(`${emulatorRoot}wlibzip.wasm`)
+  warmHttpCache(`${emulatorRoot}emulators.js`, signal)
+  warmHttpCache(`${emulatorRoot}wlibzip.js`, signal)
+  warmHttpCache(`${emulatorRoot}wlibzip.wasm`, signal)
 
   const stem = core === 'dosboxX'
     ? (jspiEnabled() ? 'wdosbox-x-jspi' : 'wdosbox-x')
     : 'wdosbox'
-  warmHttpCache(`${emulatorRoot}${stem}.js`)
-  warmHttpCache(`${emulatorRoot}${stem}.wasm`)
+  warmHttpCache(`${emulatorRoot}${stem}.js`, signal)
+  warmHttpCache(`${emulatorRoot}${stem}.wasm`, signal)
 }
 
-export function prewarmRuntime(runtime: RuntimeId | undefined, core?: string | null, aggressive = false) {
+export interface RuntimePrewarmOptions {
+  /** 明确点击开始；触屏没有 hover，但此时核心已是本局必需资源。 */
+  userInitiated?: boolean
+  /** 点击启动时等待核心预热结束，以准确记录同一开局的预热阶段。 */
+  waitForCoreWarm?: boolean
+  /** 桌面悬停意图离开时撤销投机预热；点击开局后不再中止。 */
+  signal?: AbortSignal
+  onEjsCoreWarmEvent?: (event: EjsCoreWarmEvent, coreKey: string) => void
+}
+
+export interface EjsExplicitStartPlan {
+  platform: PlatformId
+  runtime?: RuntimeId | null
+  platformRuntime?: RuntimeId | null
+  core?: string | null
+  platformCore?: string | null
+  arcadeRomData?: string
+  hasWebAssembly: boolean
+  modernSyntax: boolean
+  hasWebgl: boolean
+}
+
+const FBNEO_CORES = new Set(['fbneo', 'fbneo-lowmem', 'fbneo-wofcn'])
+let modernRuntimeSyntax: boolean | undefined
+
+/** 与玩家运行时相同的能力门槛；SyntaxError 才表示旧语法，CSP 的 EvalError 不误判。 */
+function supportsModernRuntimeSyntax(): boolean {
+  if (modernRuntimeSyntax !== undefined) return modernRuntimeSyntax
+  try {
+    new Function('class A{x=1};var o={a:{b:1}};return o.a?.b??new A().x')
+    modernRuntimeSyntax = true
+  } catch (error) {
+    modernRuntimeSyntax = !(error instanceof SyntaxError)
+  }
+  return modernRuntimeSyntax
+}
+
+/** 只在明确点击后探测一次 WebGL，并立即释放上下文。 */
+function canCreatePrewarmWebgl(): boolean {
+  try {
+    const canvas = document.createElement('canvas')
+    const gl = canvas.getContext('webgl2') || canvas.getContext('webgl')
+    if (!gl) return false
+    gl.getExtension('WEBGL_lose_context')?.loseContext()
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** 只为点击后确定会用到的核心预热；不猜 NES mapper、NDS 性能核或 PSX 内存 / 光盘变体。 */
+export function ejsCoreForExplicitStart(plan: EjsExplicitStartPlan): string | undefined {
+  const { platform, runtime, platformRuntime, hasWebAssembly, modernSyntax, hasWebgl } = plan
+  if ((runtime ?? platformRuntime) !== 'emulatorjs' || !plan.platformCore || !hasWebAssembly || !modernSyntax) return undefined
+  if (platform === 'nes' || platform === 'nds' || platform === 'psx') return undefined
+  if (!hasWebgl && platform !== 'arcade' && platform !== 'gba') return undefined
+
+  const requested = plan.core || plan.platformCore
+  const selected = emulatorJsCoreFileFor(requested)
+  if (platform === 'arcade') {
+    // RomData 若指向非 FBNeo 核心，轻量壳不猜它是游戏级还是 ROM 专属，交给播放器确认后再预热。
+    if (plan.arcadeRomData?.trim() && !FBNEO_CORES.has(selected)) return undefined
+    if (!hasWebgl && !FBNEO_CORES.has(selected)) return undefined
+  }
+  if (platform === 'gba' && !hasWebgl && selected !== 'mgba') return undefined
+  return selected
+}
+
+/** 点击发生在懒加载播放器之前时，先把本局可确定的 EJS 核心放入 HTTP 缓存。 */
+export function prewarmEjsCoreAfterExplicitStart(
+  plan: Omit<EjsExplicitStartPlan, 'hasWebAssembly' | 'modernSyntax' | 'hasWebgl'>,
+  onCoreWarmEvent?: (event: EjsCoreWarmEvent, coreKey: string) => void,
+  signal?: AbortSignal,
+): void | Promise<void> {
+  if (signal?.aborted) return
+  const basePlan = { ...plan, hasWebAssembly: true, modernSyntax: true, hasWebgl: true }
+  if (!ejsCoreForExplicitStart(basePlan)) return
+  const selectedCore = ejsCoreForExplicitStart({
+    ...plan,
+    hasWebAssembly: typeof WebAssembly === 'object' && WebAssembly !== null && typeof WebAssembly.instantiate === 'function',
+    modernSyntax: supportsModernRuntimeSyntax(),
+    hasWebgl: canCreatePrewarmWebgl(),
+  })
+  if (!selectedCore) return
+  return prewarmRuntime('emulatorjs', selectedCore, true, {
+    userInitiated: true,
+    waitForCoreWarm: true,
+    onEjsCoreWarmEvent: onCoreWarmEvent,
+    signal,
+  })
+}
+
+export function prewarmRuntime(
+  runtime: RuntimeId | undefined,
+  core?: string | null,
+  aggressive = false,
+  options: RuntimePrewarmOptions = {},
+): void | Promise<void> {
   if (runtime === 'j2me') {
-    prewarmJ2me()
+    prewarmJ2me(aggressive, options.signal)
     return
   }
   if (runtime === 'ruffle') {
-    warmHttpCache(`${ruffleBase()}ruffle.js`)
+    warmHttpCache(`${ruffleBase()}ruffle.js`, options.signal)
     // 只有真实指针悬停才预拉大核心；focus 在触屏上与点击同时发生，抢拉会有重复下载风险。
-    if (aggressive) void prewarmRuffleCore()
+    if (aggressive && hasHoverIntent()) void prewarmRuffleCore(options.signal)
     return
   }
   if (runtime === 'awayfl') {
     // 宿主页只会在真正走 AwayFL 时加载；悬停时并行预热 JS 引擎和 AVM 字体 / 内置类资源。
     if (aggressive) {
-      for (const file of ['host.html', 'host.js']) warmHttpCache(`${AWAYFL_HOST_PATH}${file}`)
+      for (const file of ['host.html', 'host.js']) warmHttpCache(`${AWAYFL_HOST_PATH}${file}`, options.signal)
       for (const file of [
         'runtime.js',
         'assets/fonts.swf',
@@ -212,7 +392,7 @@ export function prewarmRuntime(runtime: RuntimeId | undefined, core?: string | n
         'assets/builtins/builtin.abc',
         'assets/builtins/playerglobal.abcs',
         'assets/builtins/playerglobal.json',
-      ]) warmHttpCache(`${AWAYFL_PATH}${file}`)
+      ]) warmHttpCache(`${AWAYFL_PATH}${file}`, options.signal)
     }
     return
   }
@@ -220,16 +400,16 @@ export function prewarmRuntime(runtime: RuntimeId | undefined, core?: string | n
     // 入口与桥很小，键盘 focus（包括触屏点击同一刻）也可以安全预热。38MB 的 JS/WASM/data
     // 只在桌面真实悬停且不是省流/2G 时拉：这段提前量能把 PSP 冷启动下载移出点击关键路径，
     // 又不会让只是滚过手机详情页的访客付出大核心流量。
-    warmHttpCache(ppssppFrameUrl())
-    warmHttpCache(`${PPSSPP_RUNTIME_PATH}host.js`)
-    if (aggressive && hasHoverIntent() && allowsLargeHoverPrewarm()) {
-      warmHttpCache(ppssppAsset('PPSSPPSDL.js'))
-      warmHttpCache(ppssppAsset('PPSSPPSDL.wasm'))
-      warmHttpCache(ppssppAsset('PPSSPPSDL.data'))
-      warmHttpCache(`${PPSSPP_CORE_ASSET_PATH}audio-worklet.js`)
+    warmHttpCache(ppssppFrameUrl(), options.signal)
+    warmHttpCache(`${PPSSPP_RUNTIME_PATH}host.js`, options.signal)
+    if (aggressive && hasHoverIntent() && allowsLargePlayerPreload()) {
+      warmHttpCache(ppssppAsset('PPSSPPSDL.js'), options.signal)
+      warmHttpCache(ppssppAsset('PPSSPPSDL.wasm'), options.signal)
+      warmHttpCache(ppssppAsset('PPSSPPSDL.data'), options.signal)
+      warmHttpCache(`${PPSSPP_CORE_ASSET_PATH}audio-worklet.js`, options.signal)
       // 真正读盘在 pthread 建出的独立 Worker 上；悬停时先取这几 KB，可避免首块完成后
       // 再串行等一次脚本网络往返，触屏点击则不额外抢核心带宽。
-      warmHttpCache(`${PPSSPP_RUNTIME_PATH}range-prefetch-worker.js`)
+      warmHttpCache(`${PPSSPP_RUNTIME_PATH}range-prefetch-worker.js`, options.signal)
     }
     return
   }
@@ -237,42 +417,47 @@ export function prewarmRuntime(runtime: RuntimeId | undefined, core?: string | n
     // 和 PSP 同一套策略：播放页与胶水很小，可以随时预热；11MB wasm + 5MB data 只在桌面真实悬停、
     // 且不是省流 / 2G 时拉。运行目录按内容哈希命名、长期缓存，预热的就是点击后真正要用的那份。
     if (!EKA2L1_RUNTIME_DIR) return
-    warmHttpCache(`${EKA2L1_RUNTIME_DIR}play.html`)
-    warmHttpCache(`${EKA2L1_RUNTIME_DIR}js/boot.js`)
-    warmHttpCache(`${EKA2L1_RUNTIME_DIR}js/8bitgo-player.js`)
-    if (aggressive && hasHoverIntent() && allowsLargeHoverPrewarm()) {
-      warmHttpCache(`${EKA2L1_RUNTIME_DIR}eka2l1.js`)
+    warmHttpCache(`${EKA2L1_RUNTIME_DIR}play.html`, options.signal)
+    warmHttpCache(`${EKA2L1_RUNTIME_DIR}js/boot.js`, options.signal)
+    warmHttpCache(`${EKA2L1_RUNTIME_DIR}js/8bitgo-player.js`, options.signal)
+    if (aggressive && hasHoverIntent() && allowsLargePlayerPreload()) {
+      warmHttpCache(`${EKA2L1_RUNTIME_DIR}eka2l1.js`, options.signal)
       // boot.js 的 locateFile 给 wasm / data 带 ?v=<上游 build_id>，这里必须一字不差
-      warmHttpCache(`${EKA2L1_RUNTIME_DIR}eka2l1.wasm?v=${EKA2L1_UPSTREAM_BUILD_ID}`)
-      warmHttpCache(`${EKA2L1_RUNTIME_DIR}eka2l1.data?v=${EKA2L1_UPSTREAM_BUILD_ID}`)
+      warmHttpCache(`${EKA2L1_RUNTIME_DIR}eka2l1.wasm?v=${EKA2L1_UPSTREAM_BUILD_ID}`, options.signal)
+      warmHttpCache(`${EKA2L1_RUNTIME_DIR}eka2l1.data?v=${EKA2L1_UPSTREAM_BUILD_ID}`, options.signal)
     }
     return
   }
   if (runtime === 'jsdos') {
-    prewarmJsdos(core, aggressive)
+    prewarmJsdos(core, aggressive, options.signal)
     return
   }
   if (runtime !== 'emulatorjs') return
-  warmHttpCache(ejsRuntimeAsset('loader.js'))
+  warmHttpCache(ejsRuntimeAsset('loader.js'), options.signal)
   /*
     EJS_core 可以写平台别名，但公开目录只存在实际核心名；gb 必须预热 gambatte，不能请求 gb-wasm.data。
 
-    核心可以大到几十 MB（mame-current 约 35MB）。触摸设备的 onFocus 和点击是同一刻，
-    此时预拉会与 iframe 的正式下载撞车，浏览器不保证合并两个在途请求。所以只在
-    真实鼠标悬停且不是省流 / 2G 时预拉大核心；loader.js 很小，仍然无条件预热。
+    核心可以大到几十 MB（mame-current 约 35MB）。触屏 focus 与点击同刻，单纯 focus 不预拉；
+    真正点击后，用户已确认要玩，才在 ROM 开始下载时并行预热。正式请求复用同 URL 的在途
+    `warmHttpCache`，避免产生第二份核心下载。Save-Data / 2G / 慢网仍跳过提前预热。
   */
-  if (core && hasHoverIntent() && allowsLargeHoverPrewarm()) {
+  if (core && ((aggressive && hasHoverIntent()) || options.userInitiated) && allowsLargePlayerPreload()) {
     // 与播放器 EJS_paths 使用完全相同的版本化 URL，避免预热旧核心、正式启动又下载新核心。
     // 文件名必须是引擎真会选的那个变体（多数核心是 legacy 版），见 emulatorJsCoreDataFile。
     const file = emulatorJsCoreFileFor(core)
     const url = ejsCoreAsset(`cores/${file === PSX_CHD_CORE ? PSX_CHD_ARCHIVE : encodeURIComponent(emulatorJsCoreDataFile(file))}`)
     /*
       预热现在会把响应体真正读完（httpWarm.ts），不再是「只拉 1~2MB 就停」的假预热；
-      回访玩家的核心早就在引擎 IndexedDB 里，悬停一下就重下 37MB 是纯浪费 —— 和开局预热一样先查库。
+      回访玩家的核心早就在引擎 IndexedDB 里，意图点重复预热 37MB 是纯浪费 —— 先查库。
     */
-    void ejsCachedUrls([url]).then((cached) => {
-      if (!cached.has(url)) warmHttpCache(url)
-    }).catch(() => warmHttpCache(url))
+    const coreDataUrl = url
+    return warmEmulatorJsStart({ always: [], large: [coreDataUrl] }, {
+      coreDataUrl,
+      coreKey: emulatorJsCoreDataFile(file),
+      onCoreWarmEvent: options.onEjsCoreWarmEvent,
+      waitForCoreWarm: options.waitForCoreWarm,
+      signal: options.signal,
+    }).then(() => {}, () => {})
   }
 }
 
@@ -281,7 +466,8 @@ export function prewarmRuntime(runtime: RuntimeId | undefined, core?: string | n
  * 正式下载抢带宽；省流量 / 2G 也不为一次犹豫预取 8~16 MiB。媒体实际由完整下载挂进
  * MAME，所以这里仅填持久化热区，失败不会改变点击后的启动路径。
  */
-export function prewarmMameChdMediaOnHover(disks: readonly MameArcadeDiskSource[]): void {
-  if (!disks.length || !hasHoverIntent() || !allowsLargeHoverPrewarm()) return
-  prewarmMameChdMedia(disks)
+export function prewarmMameChdMediaOnHover(disks: readonly MameArcadeDiskSource[], signal?: AbortSignal): void {
+  if (signal?.aborted) return
+  if (!disks.length || !hasHoverIntent() || !allowsLargePlayerPreload()) return
+  prewarmMameChdMedia(disks, signal)
 }

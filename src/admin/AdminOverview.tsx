@@ -93,7 +93,8 @@ function StartupBreakdown({ title, rows }: { title: string; rows: StartupGroup[]
               <th className="pb-2 text-right font-medium" title="模拟器实际请求核心数据文件到读完；可能命中浏览器 HTTP 缓存，不等于纯网络下载时间">核心实际读取</th>
               <th className="pb-2 text-right font-medium" title="模拟器实际核心请求开始到首块数据交给引擎；可能命中浏览器 HTTP 缓存，悬停可看最近秩 P50/P90">核心读取首字节</th>
               <th className="pb-2 text-right font-medium" title="本次启动命中 EmulatorJS IndexedDB 核心缓存的次数">核心库命中</th>
-              <th className="pb-2 text-right font-medium" title="核心预热文件与模拟器实际请求文件相同 / 可配对的启动数；只统计新版本遥测">预热命中 / 对照</th>
+              <th className="pb-2 text-right font-medium" title="核心预热文件与模拟器实际请求文件相同 / 可配对的启动数；只统计新版本遥测">核心文件匹配 / 配对</th>
+              <th className="pb-2 text-right font-medium" title="只统计同一次开局、同一核心与同一运行时的配对样本；状态按核心实际加载开始时的事件时间判断">加载时预热状态</th>
               <th className="pb-2 text-right font-medium" title="download_complete 到 first_frame 的耗时">资源完成→首帧</th>
               <th className="pb-2 text-right font-medium" title="download_complete 到运行时 onReady 的耗时">资源完成→就绪</th>
               <th className="pb-2 text-right font-medium" title="first_frame 到 game_playable 的耗时">首帧→可玩</th>
@@ -132,13 +133,19 @@ function StartupBreakdown({ title, rows }: { title: string; rows: StartupGroup[]
                 >
                   {Math.max(0, row.coreWarmMatchSamples - row.coreWarmMismatches)} / {row.coreWarmMatchSamples}
                 </td>
+                <td
+                  className="py-2 text-right tabular-nums"
+                  title={`${row.coreWarmReadyAtLoadSamples} 次加载前已就绪；${row.coreWarmPendingAtLoadSamples} 次加载时仍在预热；${row.coreWarmLateAtLoadSamples} 次预热晚于实际加载`}
+                >
+                  {row.coreWarmReadyAtLoadSamples} / {row.coreWarmPendingAtLoadSamples} / {row.coreWarmLateAtLoadSamples}
+                </td>
                 <StartupPhaseCell ms={row.avgResourceToFirstFrameMs} samples={row.resourceToFirstFrameSamples} />
                 <StartupPhaseCell ms={row.avgResourceToRuntimeReadyMs} samples={row.resourceToRuntimeReadySamples} />
                 <StartupPhaseCell ms={row.avgFirstFrameToPlayableMs} samples={row.firstFrameToPlayableSamples} />
               </tr>
             ))}
             {!rows.length && (
-              <tr><td colSpan={23} className="py-5 text-center text-sm text-muted">还没有启动数据</td></tr>
+              <tr><td colSpan={24} className="py-5 text-center text-sm text-muted">还没有启动数据</td></tr>
             )}
           </tbody>
         </table>
@@ -249,14 +256,14 @@ function RomNetworkSizeBreakdown({ rows }: { rows: StartupStats['romNetworkSizes
   }[status])
   return (
     <Card title="ROM 网络耗时与线路">
-      <p className="mb-3 text-xs text-muted">只记录 ROM 大小粗档、匿名线路类别和固定缓存状态，不含精确字节数、URL 或域名。多线路分片按参与线路单独标出；小于 20 个样本时不显示分位数。</p>
+      <p className="mb-3 text-xs text-muted">只记录 ROM 大小粗档、匿名线路类别和固定缓存状态，不含精确字节数、URL 或域名。参与线路包括失败重试和对冲请求；缓存状态只来自最终接纳的响应。小于 20 个样本时不显示分位数。</p>
       <div className="overflow-x-auto">
         <table className="w-full min-w-[72rem] text-sm">
           <thead className="text-left text-xs text-muted">
             <tr>
               <th className="pb-2 font-medium">国家</th>
               <th className="pb-2 font-medium">ROM 对象大小</th>
-              <th className="pb-2 font-medium">实际线路</th>
+              <th className="pb-2 font-medium">参与线路</th>
               <th className="pb-2 font-medium">边缘缓存状态</th>
               <th className="pb-2 text-right font-medium">请求→完整</th>
               <th className="pb-2 text-right font-medium">请求→首字节</th>
@@ -642,7 +649,7 @@ export function AdminOverview() {
           <Stat
             label="EmulatorJS 核心预热"
             value={startupTime(startup?.summary.avgCoreWarmMs ?? null)}
-            sub={`${startup?.summary.coreWarmSamples ?? 0} 个预热样本；引擎库命中 ${startup?.summary.coreCacheHits ?? 0} 次；错核 ${startup?.summary.coreWarmMismatches ?? 0} / ${startup?.summary.coreWarmMatchSamples ?? 0} 个可配对样本`}
+            sub={`${startup?.summary.coreWarmSamples ?? 0} 个预热样本；加载前就绪 ${startup?.summary.coreWarmReadyAtLoadSamples ?? 0}，加载时仍在预热 ${startup?.summary.coreWarmPendingAtLoadSamples ?? 0}，晚于加载 ${startup?.summary.coreWarmLateAtLoadSamples ?? 0}；文件不匹配 ${startup?.summary.coreWarmMismatches ?? 0} / ${startup?.summary.coreWarmMatchSamples ?? 0}；引擎库命中 ${startup?.summary.coreCacheHits ?? 0} 次`}
           />
           <Stat
             label="核心实际读取"

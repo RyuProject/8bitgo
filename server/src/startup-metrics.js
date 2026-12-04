@@ -370,6 +370,9 @@ export function shapePhaseTiming(row = {}) {
     coreCacheHits: numeric(row, 'core_cache_hits'),
     coreWarmMatchSamples: numeric(row, 'core_warm_match_samples'),
     coreWarmMismatches: numeric(row, 'core_warm_mismatches'),
+    coreWarmReadyAtLoadSamples: numeric(row, 'core_warm_ready_at_load_samples'),
+    coreWarmPendingAtLoadSamples: numeric(row, 'core_warm_pending_at_load_samples'),
+    coreWarmLateAtLoadSamples: numeric(row, 'core_warm_late_at_load_samples'),
     avgResourceToRuntimeReadyMs: average('avg_resource_to_runtime_ready_ms'),
     resourceToRuntimeReadySamples: numeric(row, 'resource_to_runtime_ready_samples'),
   }
@@ -589,6 +592,7 @@ const PHASE_TIMING_QUERY = `
            MIN(CASE WHEN e.event = 'core_warm_start' THEN e.elapsed_ms END) AS core_warm_start_ms,
            MIN(CASE WHEN e.event = 'core_warm_first_byte' THEN e.elapsed_ms END) AS core_warm_first_byte_ms,
            MIN(CASE WHEN e.event = 'core_warm_complete' THEN e.elapsed_ms END) AS core_warm_complete_ms,
+           MIN(CASE WHEN e.event = 'core_cache_hit' THEN e.elapsed_ms END) AS core_cache_hit_ms,
            MIN(CASE WHEN e.event = 'core_load_start' THEN e.elapsed_ms END) AS core_load_start_ms,
            MIN(CASE WHEN e.event = 'core_load_first_byte' THEN e.elapsed_ms END) AS core_load_first_byte_ms,
            MIN(CASE WHEN e.event = 'core_load_complete' THEN e.elapsed_ms END) AS core_load_complete_ms,
@@ -625,6 +629,22 @@ const PHASE_TIMING_QUERY = `
                        'core_warm_first_byte', 'core_warm_complete', 'core_cache_hit',
                        'core_load_start', 'core_load_first_byte', 'core_load_complete', 'runtime_ready')
      GROUP BY e.game_id, e.visit_id, e.attempt_id
+  ), core_warm_pairs AS (
+    /* 只比较同一次开局、同一运行时、同一核心；文件名只在此查询内部用于配对。 */
+    SELECT game_id, country, core_load_start_runtime AS runtime,
+           CASE
+             WHEN (core_warm_complete_ms IS NOT NULL AND core_warm_complete_ms <= core_load_start_ms)
+               OR (core_cache_hit_ms IS NOT NULL AND core_cache_hit_ms <= core_load_start_ms)
+               THEN 'core_warm_ready_at_load'
+             WHEN COALESCE(core_warm_start_ms, core_cache_hit_ms) <= core_load_start_ms
+               THEN 'core_warm_pending_at_load'
+             ELSE 'core_warm_late_at_load'
+           END AS stage
+      FROM attempt_events
+     WHERE started_ms IS NOT NULL AND core_load_start_ms IS NOT NULL
+       AND core_warm_key IS NOT NULL AND core_load_key IS NOT NULL
+       AND core_warm_key = core_load_key
+       AND COALESCE(core_warm_start_runtime, core_cache_runtime) = core_load_start_runtime
   ), phase_samples AS (
     SELECT game_id, country, resource_runtime AS runtime, 'resource' AS stage,
            resource_ms - started_ms AS duration_ms
@@ -741,6 +761,9 @@ const PHASE_TIMING_QUERY = `
        AND core_warm_key IS NOT NULL AND COALESCE(core_load_key, core_resolved_key) IS NOT NULL
        AND COALESCE(core_warm_start_runtime, core_cache_runtime) =
            COALESCE(core_load_start_runtime, runtime_ready_runtime)
+    UNION ALL
+    SELECT game_id, country, runtime, stage, NULL AS duration_ms
+      FROM core_warm_pairs
   ), phase_quantile_samples AS (
     /* 只对能直接指导 ROM / 核心优化的九段算分位数，避免把所有阶段都送入排序窗口。 */
     SELECT 'summary' AS dimension, '' AS id, stage, duration_ms
@@ -813,6 +836,9 @@ const PHASE_TIMING_QUERY = `
          SUM(p.stage = 'core_cache_hit') AS core_cache_hits,
          SUM(p.stage = 'core_warm_match') AS core_warm_match_samples,
          SUM(p.stage = 'core_warm_match' AND p.duration_ms > 0) AS core_warm_mismatches,
+         SUM(p.stage = 'core_warm_ready_at_load') AS core_warm_ready_at_load_samples,
+         SUM(p.stage = 'core_warm_pending_at_load') AS core_warm_pending_at_load_samples,
+         SUM(p.stage = 'core_warm_late_at_load') AS core_warm_late_at_load_samples,
          AVG(CASE WHEN p.stage = 'resource_to_runtime_ready' THEN p.duration_ms END) AS avg_resource_to_runtime_ready_ms,
          SUM(p.stage = 'resource_to_runtime_ready') AS resource_to_runtime_ready_samples,
          AVG(CASE WHEN p.stage = 'rom_unpack' THEN p.duration_ms END) AS avg_rom_unpack_ms,
@@ -841,6 +867,7 @@ const PHASE_TIMING_QUERY = `
          AVG(CASE WHEN p.stage = 'core_load_first_byte' THEN p.duration_ms END), SUM(p.stage = 'core_load_first_byte'),
          SUM(p.stage = 'core_cache_hit'),
          SUM(p.stage = 'core_warm_match'), SUM(p.stage = 'core_warm_match' AND p.duration_ms > 0),
+         SUM(p.stage = 'core_warm_ready_at_load'), SUM(p.stage = 'core_warm_pending_at_load'), SUM(p.stage = 'core_warm_late_at_load'),
          AVG(CASE WHEN p.stage = 'resource_to_runtime_ready' THEN p.duration_ms END), SUM(p.stage = 'resource_to_runtime_ready'),
          AVG(CASE WHEN p.stage = 'rom_unpack' THEN p.duration_ms END), SUM(p.stage = 'rom_unpack'),
          AVG(CASE WHEN p.stage = 'rom_cache_lookup' THEN p.duration_ms END), SUM(p.stage = 'rom_cache_lookup'),
@@ -863,6 +890,7 @@ const PHASE_TIMING_QUERY = `
          AVG(CASE WHEN p.stage = 'core_load_first_byte' THEN p.duration_ms END), SUM(p.stage = 'core_load_first_byte'),
          SUM(p.stage = 'core_cache_hit'),
          SUM(p.stage = 'core_warm_match'), SUM(p.stage = 'core_warm_match' AND p.duration_ms > 0),
+         SUM(p.stage = 'core_warm_ready_at_load'), SUM(p.stage = 'core_warm_pending_at_load'), SUM(p.stage = 'core_warm_late_at_load'),
          AVG(CASE WHEN p.stage = 'resource_to_runtime_ready' THEN p.duration_ms END), SUM(p.stage = 'resource_to_runtime_ready'),
          AVG(CASE WHEN p.stage = 'rom_unpack' THEN p.duration_ms END), SUM(p.stage = 'rom_unpack'),
          AVG(CASE WHEN p.stage = 'rom_cache_lookup' THEN p.duration_ms END), SUM(p.stage = 'rom_cache_lookup'),
@@ -885,6 +913,7 @@ const PHASE_TIMING_QUERY = `
          AVG(CASE WHEN p.stage = 'core_load_first_byte' THEN p.duration_ms END), SUM(p.stage = 'core_load_first_byte'),
          SUM(p.stage = 'core_cache_hit'),
          SUM(p.stage = 'core_warm_match'), SUM(p.stage = 'core_warm_match' AND p.duration_ms > 0),
+         SUM(p.stage = 'core_warm_ready_at_load'), SUM(p.stage = 'core_warm_pending_at_load'), SUM(p.stage = 'core_warm_late_at_load'),
          AVG(CASE WHEN p.stage = 'resource_to_runtime_ready' THEN p.duration_ms END), SUM(p.stage = 'resource_to_runtime_ready'),
          AVG(CASE WHEN p.stage = 'rom_unpack' THEN p.duration_ms END), SUM(p.stage = 'rom_unpack'),
          AVG(CASE WHEN p.stage = 'rom_cache_lookup' THEN p.duration_ms END), SUM(p.stage = 'rom_cache_lookup'),

@@ -11,12 +11,12 @@
  * 界面上的确认弹窗留在这里而不是组件里：和 uploadGuards.ts 一个路数，
  * 上传相关的守卫集中在一处，组件只管画。
  */
-import { extractZipEntry } from '@/lib/unzip'
+import { extractZipEntryFromBlob } from '@/lib/unzip'
 import type { SwfBundleFile } from '@/lib/swfBundle'
 import { deleteRomObjectsExactly, listRomDir, uploadRom } from '@/services/roms'
 import { human } from './uploadGuards'
-import { flashCompatibilityIssue } from '@/emulator/flashCompatibility'
-import { assertSwf } from '@/lib/romValidation'
+import { flashCompatibilityIssueBlob } from '@/emulator/flashCompatibility'
+import { assertSwfBlob } from '@/lib/romValidation'
 import { trackUploadActivity } from '@/services/uploadActivity'
 import { BoundedUploadFailure, runBoundedUploadQueue, uploadWorkingMemoryBudgetBytes } from './boundedUploadQueue'
 
@@ -57,7 +57,7 @@ async function putOnce(blob: Blob, key: string, onPct: (p: number) => void) {
 /**
  * 整包上传。返回 null 表示管理员在确认弹窗里选了取消。
  *
- * @param zip   压缩包的完整内容（解压是逐个文件现解的，不会一次性把整包展开在内存里）
+ * @param zip   原始 ZIP Blob（只读目录与当前解压项，不把整包转成 ArrayBuffer）
  * @param files 上传计划里的文件（只传 include 为 true 的）
  * @param main  主 SWF 的相对路径
  * @param dir   包目录的对象 key 前缀，如 roms/flash/jyqx3
@@ -69,7 +69,7 @@ export async function uploadSwfBundle({
   dir,
   onProgress,
 }: {
-  zip: ArrayBuffer
+  zip: Blob
   files: SwfBundleFile[]
   main: string
   dir: string
@@ -85,10 +85,9 @@ export async function uploadSwfBundle({
     主文件被拦”的半成品目录；下一次排查时看见文件都在，反而更像 Ruffle 的问题。
   */
   const mainFile = picked.find((file) => file.path === main)!
-  const mainData = await extractZipEntry(zip, mainFile.entry)
-  const mainBuffer = new Uint8Array(mainData).buffer
-  assertSwf(mainBuffer)
-  const compatibilityIssue = await flashCompatibilityIssue(mainBuffer)
+  const mainBlob = await extractZipEntryFromBlob(zip, mainFile.entry, (stream) => new Response(stream).blob())
+  await assertSwfBlob(mainBlob)
+  const compatibilityIssue = await flashCompatibilityIssueBlob(mainBlob)
   if (compatibilityIssue) throw new Error(`${main}：${compatibilityIssue.message}；整包没有上传`)
 
   // 复用大文件分片上传的网络自适应规则：弱网 / 省流量 / 低内存设备自动收缩并发。
@@ -124,8 +123,7 @@ export async function uploadSwfBundle({
     try {
       await runBoundedUploadQueue(picked, preferred, async (f, _index, reportPercent) => {
         const key = keyOf(f.path)
-        const data = await extractZipEntry(zip, f.entry)
-        const blob = new Blob([data as BlobPart])
+        const blob = await extractZipEntryFromBlob(zip, f.entry, (stream) => new Response(stream).blob())
         await putOnce(blob, key, reportPercent)
       }, (progress) => onProgress?.(progress), workingMemoryBudget)
     } catch (error) {

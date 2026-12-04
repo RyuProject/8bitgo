@@ -63,6 +63,11 @@ function zip(name, body, method = 8, badCrc = false, declaredSize = body.length)
 }
 
 const rom = Buffer.from([0x4e, 0x45, 0x53, 0x1a, ...Array(12).fill(0)])
+assert.equal(
+  crc32(new Uint8Array([4, 5]), crc32(new Uint8Array([1, 2, 3]))),
+  crc32(new Uint8Array([1, 2, 3, 4, 5])),
+  'CRC-32 必须能按流分块延续',
+)
 let body = zip('folder/game.nes', rom)
 const requests = []
 globalThis.fetch = async (url, options) => {
@@ -121,6 +126,11 @@ const raw = body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength
 body = Buffer.from(appendZipEntries(raw, [{ name: 'other.nds', data: new Uint8Array(rom) }]))
 await assert.rejects(loadRemoteArchiveRom('https://files.example.com/hash.nds.zip#rom=auto&v=2'), /多个 \.nds/)
 await assert.rejects(loadRemoteArchiveRom('https://files.example.com/outer.zip#rom=auto&v=1'), /自动识别需要/)
+body = zip('folder/stored.nes', rom, 0)
+const storedUrl = 'https://files.example.com/outer.zip#rom=folder%2Fstored.nes&v=7'
+assert.deepEqual(Buffer.from(await (await loadRemoteArchiveRom(storedUrl)).blob.arrayBuffer()), rom, 'stored ZIP 成员也要流式校验 CRC')
+body = zip('folder/stored.nes', rom, 0, true)
+await assert.rejects(loadRemoteArchiveRom(storedUrl.replace('v=7', 'v=8')), /校验失败/)
 globalThis.fetch = async () => { throw new TypeError('Failed to fetch') }
 await assert.rejects(loadRemoteArchiveRom(`${base}&v=6`), /跨域 GET/)
 console.log('remote archive: 解包、CRC、坏缓存回源、缓存失效与大小限制通过')

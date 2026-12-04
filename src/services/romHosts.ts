@@ -17,19 +17,8 @@ import {
   romRouteOrigin,
   romRouteRate,
 } from './romRouteHealth'
-import { canonicalRomUrl, ENV_ROM_BASE, ENV_ROM_DOWNLOAD, ENV_ROM_MIRROR } from './romHostConfig'
-export { canonicalRomUrl, ENV_ROM_BASE, ENV_ROM_DOWNLOAD, ENV_ROM_MIRROR } from './romHostConfig'
-
-/** 将本站 R2 对象改写到下载优选域；外站和自定义存储地址保持原样。 */
-export function downloadRomUrl(url: string, base = ENV_ROM_BASE, mirror = ENV_ROM_MIRROR, download = ENV_ROM_DOWNLOAD): string {
-  if (!url || !download) return ''
-  for (const source of [base, mirror]) {
-    if (source && source !== download && url.startsWith(`${source}/`)) {
-      return `${download}${url.slice(source.length)}`
-    }
-  }
-  return ''
-}
+import { canonicalRomUrl, downloadRomUrl, ENV_ROM_BASE, ENV_ROM_DOWNLOAD, ENV_ROM_MIRROR } from './romHostConfig'
+export { canonicalRomUrl, downloadRomUrl, ENV_ROM_BASE, ENV_ROM_DOWNLOAD, ENV_ROM_MIRROR } from './romHostConfig'
 
 /** 按 ROM 类型选择测速与回退时的主域；明文保留下载优选域，8BG 密文回到基础域。 */
 export function primaryRomUrl(

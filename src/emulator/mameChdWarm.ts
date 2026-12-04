@@ -31,19 +31,26 @@ function usable(disk: MameArcadeDiskSource): boolean {
  * 只预读一个 CHD 的连续开头。首个 CHD map 紧接 v5 固定头，MAME 挂盘时首先需要这里；
  * 后面无论如何都由完整下载负责，不能猜“某段游戏关卡的数据”并浪费用户流量。
  */
-export async function prewarmMameChd(disk: MameArcadeDiskSource, budgetBytes = MAME_CHD_HOT_BYTES): Promise<void> {
-  if (!usable(disk) || !Number.isFinite(budgetBytes) || budgetBytes < CHUNK_BYTES) return
-  // 完整副本已在 ROM 缓存时，悬停不应再碰网络；点击后的完整性核验仍由适配器负责，
-  // 这里不为了预热多读一遍 160MB 字节。
+export async function prewarmMameChd(
+  disk: MameArcadeDiskSource,
+  budgetBytes = MAME_CHD_HOT_BYTES,
+  signal?: AbortSignal,
+): Promise<void> {
+  if (!usable(disk) || signal?.aborted || !Number.isFinite(budgetBytes) || budgetBytes < CHUNK_BYTES) return
+  // 完整副本已在 ROM 缓存时，悬停不应再碰网络；检查放进可取消的预热任务，避免点击
+  // 恰好撞上慢 IndexedDB 检查时，检查返回后又额外下载 16 MiB。
   const cacheKey = mameChdCacheKey(disk)
-  const cached = await romCacheGetBlob(cacheKey).catch(() => null)
-  if (cached?.size === disk.storedBytes) return
   const chunks = Math.min(Math.ceil(budgetBytes / CHUNK_BYTES), Math.ceil(disk.storedBytes / CHUNK_BYTES))
-  await prewarmBlobChunks(disk.url, {
+  return prewarmBlobChunks(disk.url, {
     resumeKey: cacheKey,
     expectedBytes: disk.storedBytes,
     chunks,
+    signal,
     resumeStore: mameChdResumeStore,
+    shouldWarm: async (signal) => {
+      const cached = await romCacheGetBlob(cacheKey).catch(() => null)
+      return !signal.aborted && cached?.size !== disk.storedBytes
+    },
     checkPart: async (part, index) => {
       // 不完整 / 错对象的第一片绝不能进入持久化续传池；以后正式下载读到它会出现
       // “总长度正确但 MAME 静默回菜单”的假象。完整 SHA-1 仍由 MAME 真正读盘时复核。
@@ -57,7 +64,8 @@ export async function prewarmMameChd(disk: MameArcadeDiskSource, budgetBytes = M
 }
 
 /** 把有限预算按 CHD 顺序切分，多盘游戏也不会因悬停偷下超过 16 MiB。 */
-export function prewarmMameChdMedia(disks: readonly MameArcadeDiskSource[]): void {
+export function prewarmMameChdMedia(disks: readonly MameArcadeDiskSource[], signal?: AbortSignal): void {
+  if (signal?.aborted) return
   const candidates = disks.filter(usable)
   let slots = Math.floor(MAME_CHD_HOT_BYTES / CHUNK_BYTES)
   for (let index = 0; index < candidates.length && slots > 0; index += 1) {
@@ -67,7 +75,7 @@ export function prewarmMameChdMedia(disks: readonly MameArcadeDiskSource[]): voi
     const chunks = Math.min(Math.ceil(disk.storedBytes / CHUNK_BYTES), Math.max(1, slots - reserve))
     slots -= chunks
     const budget = chunks * CHUNK_BYTES
-    void prewarmMameChd(disk, budget).catch(() => {
+    void prewarmMameChd(disk, budget, signal).catch(() => {
       // 预热失败只能回到正常点击下载，不能给玩家显示一条与开局无关的错误。
     })
   }

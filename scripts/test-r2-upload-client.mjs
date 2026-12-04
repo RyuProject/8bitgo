@@ -72,10 +72,10 @@ globalThis.XMLHttpRequest = class {
   abort() { this.onabort?.() }
 }
 
-const { uploadRom, deleteRomDir, deleteRomObjectsExactly, headRom, listRomObjects, MULTIPART_THRESHOLD } = await import('../src/services/roms.ts')
+const { uploadRom, deleteRomDir, deleteRomObjectsExactly, headRom, listRomObjects, MULTIPART_THRESHOLD, prewarmRomUploadIntegrityCapability } = await import('../src/services/roms.ts')
 const { adaptiveUploadConcurrency, preferredUploadConcurrency, warmUploadSampleBytes, PART_SIZE, uploadRomMultipart, listOrphanUploads, abortOrphanUpload, listPendingUploads, MultipartUploadGate, UploadTransferPool, askJson } = await import('../src/services/romMultipart.ts')
 const { fingerprintRomPart, fingerprintRomUploadFile } = await import('../src/services/romFingerprint.ts')
-const { createRomIntegrityWork } = await import('../src/services/romIntegrityData.ts')
+const { createRomIntegrityWork, ROM_INTEGRITY_BLOCK_BYTES } = await import('../src/services/romIntegrityData.ts')
 const { matchesRomPackSource, romPackWorkerConcurrency } = await import('../src/services/romPack.ts')
 const {
   clearPendingSockdriveCreation,
@@ -428,6 +428,21 @@ console.log('✅ 实际上传链路在首片完成前启动后续分片，并正
   const originalCreateState = localStorage.getItem('8bitgo.rom.multipart.create-request')
   const waiting = []
   const stages = []
+  let observedFailure = null
+  const hashAbort = new AbortController()
+  let integrityReads = 0
+  const slowIntegrityFile = {
+    size: file.size,
+    slice() {
+      return { arrayBuffer: () => {
+        integrityReads++
+        return new Promise(() => {})
+      } }
+    },
+  }
+  const integrityWork = createRomIntegrityWork(slowIntegrityFile, 'roms/ps2/failed-peak-sample.iso', hashAbort.signal)
+  assert.equal(integrityReads, Math.min(4, Math.ceil(file.size / ROM_INTEGRITY_BLOCK_BYTES)),
+    '上传开始时完整性清单应只启动四个有界摘要读取')
   try {
     localStorage.setItem('8bitgo.rom.api', 'https://failed-peak-worker.test')
     globalThis.fetch = async (url, init = {}) => {
@@ -458,9 +473,12 @@ console.log('✅ 实际上传链路在首片完成前启动后续分片，并正
       abort() { this.onabort?.() }
     }
     await assert.rejects(
-      uploadRomMultipart(file, 'roms/ps2/failed-peak-sample.iso', (_percent, stage) => { if (stage) stages.push(stage) }),
+      uploadRomMultipart(file, 'roms/ps2/failed-peak-sample.iso', (_percent, stage) => { if (stage) stages.push(stage) },
+        undefined, integrityWork.manifest, false, async () => '12'.repeat(16), undefined, undefined,
+        (error) => { observedFailure = error; hashAbort.abort(error) }),
       /401|Unauthorized|口令|授权|认证/i,
     )
+    await assert.rejects(integrityWork.manifest, (error) => error?.name === 'AbortError')
   } finally {
     globalThis.XMLHttpRequest = originalXHR
     globalThis.fetch = originalFetch
@@ -472,8 +490,66 @@ console.log('✅ 实际上传链路在首片完成前启动后续分片，并正
   }
   assert.equal(waiting.length, 2, '早期测速后应有两片同时进入上传')
   assert.equal(stages.at(-1)?.peakConcurrency, 2, '失败收尾快照仍应包含本次真实并发峰值')
+  assert.match(String(observedFailure), /Unauthorized/, '最终上传失败必须在恢复处理前通知上层取消并行摘要')
+  assert.equal(integrityReads, Math.min(4, Math.ceil(file.size / ROM_INTEGRITY_BLOCK_BYTES)),
+    '上传失败后，摘要工作池不能继续读取后续 ROM 块')
 }
-console.log('✅ 分片失败时也会补报真实并发峰值，不漏掉失败上传样本')
+console.log('✅ 分片失败时补报真实并发峰值，并在恢复处理前通知上层停止并行摘要')
+
+// Worker 能力探测失败后要先清空已创建的空会话；摘要应在这段远端清理等待前停止。
+{
+  const key = 'roms/ps2/capability-failure.iso'
+  const file = new Blob([new Uint8Array(PART_SIZE + 1)])
+  const originalFetch = globalThis.fetch
+  const originalApi = localStorage.getItem('8bitgo.rom.api')
+  const hashAbort = new AbortController()
+  let integrityReads = 0
+  const stalledHashFile = {
+    size: file.size,
+    slice() {
+      return { arrayBuffer: () => {
+        integrityReads++
+        return new Promise(() => {})
+      } }
+    },
+  }
+  const integrityWork = createRomIntegrityWork(stalledHashFile, key, hashAbort.signal)
+  let observedFailure = null
+  let deleteStarted = false
+  let releaseDelete
+  localStorage.setItem('8bitgo.rom.api', 'https://capability-failure-worker.test')
+  globalThis.fetch = async (url, init = {}) => {
+    const target = String(url)
+    if (target.endsWith('?uploads')) {
+      return Response.json({ uploadId: 'up-capability-failure', marker: '_uploads/capability-failure.marker' })
+    }
+    if (init.method === 'DELETE') {
+      deleteStarted = true
+      return new Promise((resolve) => { releaseDelete = () => resolve(Response.json({ ok: true })) })
+    }
+    throw new Error(`unexpected request: ${target} ${init.method || ''}`)
+  }
+  const task = uploadRomMultipart(
+    file, key, undefined, undefined, integrityWork.manifest, false, undefined,
+    Promise.reject(new Error('fixture capability failure')), undefined,
+    (error) => { observedFailure = error; hashAbort.abort(error) },
+  )
+  void task.catch(() => {})
+  try {
+    for (let attempt = 0; attempt < 100 && !observedFailure; attempt++) await new Promise((resolve) => setTimeout(resolve, 1))
+    assert.match(String(observedFailure), /fixture capability failure/)
+    assert.equal(deleteStarted, true, '能力失败应继续清理已创建的空 R2 会话')
+    await assert.rejects(integrityWork.manifest, (error) => error?.name === 'AbortError')
+    assert.equal(integrityReads, Math.min(4, Math.ceil(file.size / ROM_INTEGRITY_BLOCK_BYTES)),
+      '能力探测失败后不得在等待远端清理期间继续读取摘要块')
+  } finally {
+    releaseDelete?.()
+    await assert.rejects(task, /fixture capability failure/)
+    globalThis.fetch = originalFetch
+    localStorage.setItem('8bitgo.rom.api', originalApi || '')
+  }
+}
+console.log('✅ Worker 能力探测失败时先取消摘要，再清理空分片会话')
 
 // 分片上传把清单放进不可逆的 complete 请求；Worker 确认发布后客户端不再追加 POST。
 {
@@ -999,6 +1075,41 @@ console.log('✅ ROM 完整性能力不满足时会清理空会话并拒绝上�
   }
 }
 console.log('✅ 同一 ROM Worker 的并行上传共享能力探测，单个取消不会拖断其它上传')
+
+// 游戏表单打开时预探 Worker；用户选择、确认文件期间完成的同一探测应由实际上传复用。
+{
+  const originalFetch = globalThis.fetch
+  const originalApi = localStorage.getItem('8bitgo.rom.api')
+  const originalXhrResponse = xhrResponse
+  let pingCount = 0
+  try {
+    localStorage.setItem('8bitgo.rom.api', 'https://prewarmed-integrity-worker.test')
+    globalThis.fetch = async (url) => {
+      const target = String(url)
+      if (target.endsWith('/ping')) {
+        pingCount++
+        return Response.json({ features: { integrityManifest: true, integrityAtomicUpload: true } })
+      }
+      throw new Error(`unexpected request: ${target}`)
+    }
+    xhrResponse = (xhr, blob) => {
+      const key = decodeURIComponent(new URL(xhr.url).pathname.slice(1))
+      return { status: 200, body: JSON.stringify({
+        ok: true, key, size: blob.size, etag: 'prewarmed-etag', integrityPublished: true,
+      }) }
+    }
+    await prewarmRomUploadIntegrityCapability('https://prewarmed-integrity-worker.test')
+    const file = new File(['ready'], 'prewarmed.nes', { lastModified: 702 })
+    const result = await uploadRom(file, 'roms/nes/prewarmed.nes')
+    assert.equal(result.integrityPublished, true)
+    assert.equal(pingCount, 1, '实际上传应复用表单打开时已完成的能力探测')
+  } finally {
+    globalThis.fetch = originalFetch
+    xhrResponse = originalXhrResponse
+    localStorage.setItem('8bitgo.rom.api', originalApi || '')
+  }
+}
+console.log('✅ 管理员打开游戏表单时预热完整性能力，上传复用结果')
 
 // 多盘 CHD 低于分片阈值时也要响应同组取消，不能让单发 PUT 在后台继续占上行。
 {

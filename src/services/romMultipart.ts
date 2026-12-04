@@ -1358,6 +1358,7 @@ async function abortUpload(ctx: Ctx, key: string, uploadId: string, marker: stri
  * 否则会卡在「续传 → 失败 → 续传」的死循环里。
  */
 export interface RomUploadCredential { api: string; token: string }
+export type RomMultipartFailureObserver = (error: unknown) => void
 
 export async function uploadRomMultipart(
   file: Blob,
@@ -1369,9 +1370,15 @@ export async function uploadRomMultipart(
   integrityPartFingerprint?: (start: number, size: number) => Promise<string>,
   integrityCapabilityTask?: Promise<boolean>,
   credential?: RomUploadCredential,
+  onFailure?: RomMultipartFailureObserver,
 ): Promise<UploadResult> {
   const ctx: Ctx = { api: credential?.api || getRomApi(), token: credential?.token || getRomToken() }
   if (!ctx.api || !ctx.token) throw new Error('ROM Worker 上传凭据不可用')
+  const notifyFailureBeforeCleanup = (error: unknown) => {
+    // 旧 Worker 没有分片入口时要退回单发 PUT，完整性清单仍是它的必需输入。
+    if (error instanceof MultipartUnsupportedError) return
+    try { onFailure?.(error) } catch { /* 观察器只负责取消旁路工作，不能覆盖真实上传错误 */ }
+  }
   const partSize = PART_SIZE
   const total = Math.max(1, Math.ceil(file.size / partSize))
   if (total > MAX_PARTS) throw new Error(`文件太大：${total} 片超过 R2 的 10000 片上限`)
@@ -1397,7 +1404,14 @@ export async function uploadRomMultipart(
       updatedAt: Date.now(),
     })
   }
-  const state = resumedState ?? (await createUpload(ctx, key, file, ident, partSize, fingerprint ?? '', requestId, signal))
+  let state: PendingUpload
+  try {
+    state = resumedState ?? (await createUpload(ctx, key, file, ident, partSize, fingerprint ?? '', requestId, signal))
+  } catch (error) {
+    // 创建会话的有界重试耗尽后，也要停掉并行扫盘；调用方还可能要先处理失败提示。
+    notifyFailureBeforeCleanup(error)
+    throw error
+  }
   const previousParts = resumedState && fingerprint ? state.parts.slice() : []
   const previousPartNumbers = new Set(previousParts.map((part) => part.partNumber))
   let checkingParts: number | undefined = previousParts.length ? 0 : undefined
@@ -1429,6 +1443,7 @@ export async function uploadRomMultipart(
       // Worker 能力探测与创建空会话并行；门槛仍在第一片 ROM 上行之前，旧 Worker 不会收到游戏内容。
       atomicIntegrityUpload = await integrityCapabilityTask
     } catch (error) {
+      notifyFailureBeforeCleanup(error)
       verificationController.abort(error)
       await resumedPartsTask.catch(() => [])
       if (previousParts.length && signal) signal.removeEventListener('abort', stopVerification)
@@ -1655,6 +1670,8 @@ export async function uploadRomMultipart(
   if (previousParts.length && signal) signal.removeEventListener('abort', stopVerification)
   if (signal?.aborted) failure ??= new MultipartUploadAborted()
   if (failure) {
+    // ROM 完整性清单与上行并行扫盘；确定上传失败后立即停止摘要，避免远端清理期间继续读完整个大文件。
+    notifyFailureBeforeCleanup(failure)
     stopScheduledReport()
     // 致命错误可能在第一次进度节流回调前结束并发分片；补发最终快照，避免匿名性能样本漏记真实峰值。
     emitProgress()

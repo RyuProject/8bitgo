@@ -51,6 +51,8 @@ export class ZipExpansionLimitError extends RangeError {
 
 /** ZIP 的中央目录只装文件名与索引；16 MiB 已足以容纳 65K 个常见成员，超出时拒绝整块分配。 */
 const ZIP_BLOB_CENTRAL_DIRECTORY_MAX_BYTES = 16 * 1024 * 1024
+/** 只为常见大小的上传包缓存 30 字节本地头，避免超大目录额外保留大量 Map 节点。 */
+const ZIP_BLOB_LOCAL_HEADER_CACHE_MAX_ENTRIES = 1024
 
 const validatedBlobHeaders = new WeakMap<Blob, { bytes: Uint8Array; entryIndexes: Map<number, number> }>()
 
@@ -272,8 +274,9 @@ export async function assertValidZipBlob(
   const view = new DataView(centralBuffer)
   const entries: ZipFileEntry[] = []
   const allEntries: ZipFileEntry[] = []
-  const cachedHeaders = cacheLocalHeaders ? new Uint8Array(count * 30) : null
-  const cachedEntryIndexes = cacheLocalHeaders ? new Map<number, number>() : null
+  const cacheHeaders = cacheLocalHeaders && count <= ZIP_BLOB_LOCAL_HEADER_CACHE_MAX_ENTRIES
+  const cachedHeaders = cacheHeaders ? new Uint8Array(count * 30) : null
+  const cachedEntryIndexes = cacheHeaders ? new Map<number, number>() : null
   let p = 0
   let unpackedBytes = 0
   for (let i = 0; i < count; i++) {
@@ -395,8 +398,9 @@ export async function extractZipEntryFromBlob(
   maxBytes = Infinity,
 ): Promise<Blob> {
   if (entry.uncompressedSize > maxBytes) throw new Error('zip: 解包后的 ROM 过大')
-  const header = await blob.slice(entry.offset, entry.offset + 30).arrayBuffer()
-  const local = new DataView(header)
+  const cachedHeader = validatedZipBlobLocalHeader(blob, entry.offset)
+  const header = cachedHeader ?? new Uint8Array(await blob.slice(entry.offset, entry.offset + 30).arrayBuffer())
+  const local = new DataView(header.buffer, header.byteOffset, header.byteLength)
   if (header.byteLength !== 30 || local.getUint32(0, true) !== 0x04034b50) throw new Error('zip: 本地文件头损坏')
   const dataStart = entry.offset + 30 + local.getUint16(26, true) + local.getUint16(28, true)
   if (dataStart + entry.compressedSize > blob.size) throw new Error('zip: 压缩数据超出文件范围')
@@ -489,9 +493,9 @@ const CRC_TABLE = (() => {
   return t
 })()
 
-/** zip 成员用的 CRC-32（无符号）。RomData 的清单要按 CRC 对 ROM，所以合成产物必须自己算一遍 */
-export function crc32(data: Uint8Array): number {
-  let c = 0xffffffff
+/** zip 成员用的 CRC-32（无符号）；传入上块结果可逐块校验流，不必整份读入内存。 */
+export function crc32(data: Uint8Array, previous = 0): number {
+  let c = (previous ^ 0xffffffff) >>> 0
   for (let i = 0; i < data.length; i++) c = CRC_TABLE[(c ^ data[i]) & 0xff] ^ (c >>> 8)
   return (c ^ 0xffffffff) >>> 0
 }

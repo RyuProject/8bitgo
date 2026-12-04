@@ -225,7 +225,7 @@ for (const marker of [
   "ppssppAsset('PPSSPPSDL.data')",
   '${PPSSPP_CORE_ASSET_PATH}audio-worklet.js',
   '${PPSSPP_RUNTIME_PATH}range-prefetch-worker.js',
-  'hasHoverIntent() && allowsLargeHoverPrewarm()',
+  'hasHoverIntent() && allowsLargePlayerPreload()',
 ]) {
   if (!prewarm.includes(marker)) fail(`PSP 悬停预热缺少 ${marker}`)
 }

@@ -1243,6 +1243,9 @@ interface SockdrivePrewarmTask {
   onActivity?: () => void
   /** 开始游戏后预热已成为启动工作，播放器离开时由启动自己的 signal 收尾。 */
   claimed: boolean
+  /** 悬停者逐个离开；只撤销最后一个仍有效的投机使用者。 */
+  permanent: boolean
+  leases: Map<AbortSignal, () => void>
 }
 
 const sockdrivePrewarmTasks = new Map<string, SockdrivePrewarmTask>()
@@ -1251,8 +1254,8 @@ function normalizedSockdrivePrewarmUrl(value: string): string {
   return normalizeSockdriveUrl(new URL(value, window.location.href).toString())
 }
 
-export function prewarmSockdriveCache(value: string, sharesLargeDownload: boolean): void {
-  if (!value || typeof window === 'undefined') return
+export function prewarmSockdriveCache(value: string, sharesLargeDownload: boolean, signal?: AbortSignal): void {
+  if (!value || typeof window === 'undefined' || signal?.aborted) return
   let url: string
   try {
     url = normalizedSockdrivePrewarmUrl(value)
@@ -1260,12 +1263,19 @@ export function prewarmSockdriveCache(value: string, sharesLargeDownload: boolea
     // 悬停预热不能抢走正式启动的错误提示；点击后仍会由 mount 给出具体配置错误。
     return
   }
-  if (sockdrivePrewarmTasks.has(url)) return
+  const existing = sockdrivePrewarmTasks.get(url)
+  if (existing) {
+    if (!signal) existing.permanent = true
+    else addSockdrivePrewarmLease(url, existing, signal)
+    return
+  }
   const controller = new AbortController()
   const entry: SockdrivePrewarmTask = {
     controller,
     task: Promise.resolve<SockdriveRuntimePreload>('none'),
     claimed: false,
+    permanent: !signal,
+    leases: new Map(),
   }
   let task: Promise<SockdriveRuntimePreload>
   task = verifySockdriveMetadata(url, controller.signal, sharesLargeDownload, () => entry.onActivity?.()).catch((error) => {
@@ -1275,8 +1285,33 @@ export function prewarmSockdriveCache(value: string, sharesLargeDownload: boolea
   })
   entry.task = task
   sockdrivePrewarmTasks.set(url, entry)
+  if (signal) addSockdrivePrewarmLease(url, entry, signal)
+  void task.then(() => releaseSockdrivePrewarmLeases(entry), () => releaseSockdrivePrewarmLeases(entry))
   // 预热是投机任务，错误留给正式启动重试并展示，不能制造全局 unhandled rejection。
   void task.catch(() => {})
+}
+
+function releaseSockdrivePrewarmLeases(entry: SockdrivePrewarmTask): void {
+  for (const release of entry.leases.values()) release()
+  entry.leases.clear()
+}
+
+function addSockdrivePrewarmLease(url: string, entry: SockdrivePrewarmTask, signal: AbortSignal): void {
+  if (signal.aborted || entry.leases.has(signal)) return
+  const release = () => {
+    signal.removeEventListener('abort', onAbort)
+    entry.leases.delete(signal)
+  }
+  const onAbort = () => {
+    release()
+    if (!entry.permanent && !entry.claimed && entry.leases.size === 0 && sockdrivePrewarmTasks.get(url) === entry) {
+      sockdrivePrewarmTasks.delete(url)
+      entry.controller.abort(new DOMException('Sockdrive 悬停预热已取消', 'AbortError'))
+    }
+  }
+  entry.leases.set(signal, release)
+  signal.addEventListener('abort', onAbort, { once: true })
+  if (signal.aborted) onAbort()
 }
 
 /** 页面切换时停止尚未被开局接管的投机下载，避免旧游戏继续占用移动网络。 */
@@ -1291,6 +1326,7 @@ export function cancelSockdrivePrewarm(value: string): void {
   const entry = sockdrivePrewarmTasks.get(url)
   if (!entry || entry.claimed) return
   sockdrivePrewarmTasks.delete(url)
+  releaseSockdrivePrewarmLeases(entry)
   entry.controller.abort(new DOMException('Sockdrive 预热已取消', 'AbortError'))
 }
 
@@ -1312,6 +1348,8 @@ async function verifySockdriveForLaunch(
   const prewarmed = sockdrivePrewarmTasks.get(url)
   if (!prewarmed) return verifySockdriveMetadata(url, signal, sharesLargeDownload, onActivity)
   prewarmed.claimed = true
+  prewarmed.permanent = true
+  releaseSockdrivePrewarmLeases(prewarmed)
   prewarmed.onActivity = onActivity
   try {
     return await awaitSockdrivePrewarm(prewarmed.task, signal)

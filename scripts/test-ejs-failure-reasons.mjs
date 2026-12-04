@@ -155,7 +155,7 @@ for (const lang of ['zh-Hans', 'zh-Hant', 'en', 'es', 'fr', 'de', 'it', 'ja']) {
   assert.match(adapter, /EJS_cacheConfig: \{ enabled: !engineCacheOff,/)
   assert.match(adapter, /const assumeUncached = engineCachePurgePending\(\) \|\| engineCacheOff/)
   assert.match(adapter, /assumeUncached,\s*coreDataUrl/)
-  assert.match(adapter, /warmEmulatorJsStart\(\{ always: \[\], large: \[biosUrl\] \}, \{ assumeUncached \}\)/)
+  assert.match(adapter, /warmEmulatorJsStart\(\{ always: \[\], large: \[biosUrl\] \}, \{ assumeUncached, signal: prepareAbort\.signal \}\)/)
   assert.match(fnSource('purgePoisonedEngineCache'), /if \(readEngineCacheStall\(\)\) return/)
   assert.match(fnSource('purgePoisonedEngineCache'), /withTimeout\(indexedDB\.databases\(\), 3000\)/, 'databases() 必须有时限')
   const purgeSource = fnSource('purgePoisonedEngineCache')

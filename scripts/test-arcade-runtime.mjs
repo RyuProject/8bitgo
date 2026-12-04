@@ -31,6 +31,7 @@ import {
 import { dipNameOf } from '../src/emulator/dipPlan.ts'
 import { matchRomset } from '../src/lib/arcadeRomset.ts'
 import { canonicalMameRomset } from '../src/emulator/mameRomset.ts'
+import { ejsCoreForExplicitStart } from '../src/emulator/prewarm.ts'
 
 let failed = 0
 const check = async (name, fn) => {
@@ -196,9 +197,44 @@ await check('本地街机包只有真需要合成 ROM 时才读全份字节', as
   assert.ok(deriveAt > inspectAt && /if \(!hack\) return prepared\.flattenedCount/.test(source), '普通包只读 ZIP 元数据；只有需合成的改版包才读取整份文件')
 })
 
-await check('大核心只在真实鼠标悬停且网络允许时预拉', async () => {
+await check('轻量启动壳只预热已确定且当前浏览器可用的 EJS 核心', () => {
+  const common = {
+    platform: 'arcade', runtime: 'emulatorjs', platformRuntime: 'emulatorjs',
+    platformCore: 'arcade', hasWebAssembly: true, modernSyntax: true, hasWebgl: true,
+  }
+  assert.equal(ejsCoreForExplicitStart(common), 'fbneo', '街机平台别名应解析为正式 FBNeo 核心')
+  assert.equal(ejsCoreForExplicitStart({ ...common, core: 'mame2003', arcadeRomData: 'ZipName custom-cn' }), undefined,
+    '轻量壳无法知道 RomData 是否属于当前 ROM 时不能猜核心')
+  assert.equal(ejsCoreForExplicitStart({ ...common, runtime: 'play' }), undefined, '实际走 Play! 的游戏不能误预热 EJS')
+  assert.equal(ejsCoreForExplicitStart({ ...common, platform: 'nes' }), undefined, 'NES 核心取决于尚未探测的 ROM mapper')
+  assert.equal(ejsCoreForExplicitStart({ ...common, platform: 'nds' }), undefined, 'NDS 核心要等 WebGL2 与性能偏好确定')
+  assert.equal(ejsCoreForExplicitStart({ ...common, hasWebAssembly: false }), undefined, '无 WebAssembly 时不能预热 EJS')
+  assert.equal(ejsCoreForExplicitStart({ ...common, hasWebgl: false, core: 'mame2003' }), undefined,
+    '无 WebGL 时只有有软件画面后备的 FBNeo / GBA 核心可预热')
+  assert.equal(ejsCoreForExplicitStart({ ...common, platform: 'gba', platformCore: 'gba', hasWebgl: false }), 'mgba',
+    'GBA 的 mGBA 软件画面后备可以安全预热')
+})
+
+await check('大核心只在鼠标悬停或明确点击开始时预拉', async () => {
   const source = await readFile(new URL('../src/emulator/prewarm.ts', import.meta.url), 'utf8')
-  assert.match(source, /core && hasHoverIntent\(\) && allowsLargeHoverPrewarm\(\)/)
+  const player = await readFile(new URL('../src/emulator/EmulatorPlayer.tsx', import.meta.url), 'utf8')
+  assert.match(source, /core && \(\(aggressive && hasHoverIntent\(\)\) \|\| options\.userInitiated\) && allowsLargePlayerPreload\(\)/)
+  assert.match(player, /prewarmPrimaryAction\(true, clickAttempt, warmController\.signal\)/,
+    '触屏没有 hover，点击开始后仍应提前预热本局确定的核心')
+  const clickPathAt = player.indexOf('const clickAttempt = { startupAttemptId: newStartupId(), startedAt: Date.now() }')
+  const startAt = player.indexOf('void start(null, false, clickAttempt)', clickPathAt)
+  const warmAt = player.indexOf('prewarmPrimaryAction(true, clickAttempt, warmController.signal)', startAt)
+  assert.ok(clickPathAt >= 0 && startAt > clickPathAt && warmAt > startAt,
+    '先进入真实开局，再异步预热；不能让玩家等待核心预热结束才开始 ROM')
+  assert.match(player, /waitForCoreWarm: Boolean\(clickAttempt\)[\s\S]*core_warm_start[\s\S]*recordStartupEvents\(clickWarmSlug, clickWarmEvents\)/,
+    '播放器内的点击期预热必须关联启动 attempt 并保留阶段时间')
+  const launcher = await readFile(new URL('../src/emulator/PlayerChunk.tsx', import.meta.url), 'utf8')
+  assert.match(launcher, /setDeferredAction\('start'\)[\s\S]*import\('\.\/prewarm'\)[\s\S]*prewarmEjsCoreAfterExplicitStart/,
+    '轻量启动壳应在懒加载播放器期间并行启动核心预热')
+  assert.match(launcher, /const clickWarmController = new AbortController\(\)[\s\S]*prewarmEjsCoreAfterExplicitStart[\s\S]*clickWarmController\.signal/,
+    '轻量启动壳销毁时必须能取消点击期核心预热')
+  assert.match(player, /sessionPrewarm && promotedPrewarmRef\.current === sessionPrewarm[\s\S]*sessionPrewarm\.abort\(\)/,
+    '会话重试或停止时要释放父播放器持有的核心预热租约')
 })
 
 await check('RomData 游戏预热最终的 FBNeo，不白下错误的 MAME 大核心', async () => {
@@ -555,6 +591,56 @@ await check('核心首字节与完整核心下载分开计时，事件不携带�
   ])
 })
 
+await check('点击期核心预热等待真实下载完成，适配器阶段可正确归属', async () => {
+  const core = '/emulatorjs/cores/fbneo-wasm.data?v=click-warm-test'
+  let finishWarm
+  const pendingWarm = new Promise((resolve) => { finishWarm = resolve })
+  const events = []
+  let settled = false
+  const task = warmEmulatorJsStart({ always: [], large: [core] }, {
+    idb: undefined,
+    warm: () => pendingWarm,
+    coreDataUrl: core,
+    coreKey: 'fbneo-wasm.data',
+    onCoreWarmEvent: (event) => events.push(event),
+    waitForCoreWarm: true,
+  }).then(() => { settled = true })
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  assert.equal(settled, false, '点击期预热必须等到底层核心下载 Promise settle')
+  assert.deepEqual(events, ['start'])
+  finishWarm(true)
+  await task
+  assert.equal(settled, true)
+  assert.deepEqual(events, ['start', 'complete'])
+})
+
+await check('悬停离开时，迟到的 IndexedDB 查询不能再启动核心下载', async () => {
+  const core = '/emulatorjs/cores/fbneo-wasm.data?v=cancelled-hover-test'
+  const signalController = new AbortController()
+  let warmCalls = 0
+  const idb = {
+    open: () => {
+      const request = {}
+      setTimeout(() => {
+        request.result = { objectStoreNames: { contains: () => false }, close() {} }
+        request.onsuccess?.()
+      }, 25)
+      return request
+    },
+  }
+  const task = warmEmulatorJsStart({ always: [], large: [core] }, {
+    idb,
+    signal: signalController.signal,
+    warm: (_url, signal) => {
+      warmCalls++
+      assert.equal(signal, signalController.signal, '可撤销信号必须传到共享 HTTP 预热层')
+    },
+  })
+  signalController.abort()
+  await task
+  assert.equal(warmCalls, 0, '缓存查询迟到时不能在鼠标离开后才开始下载大核心')
+})
+
 await check('BIOS 线路探测与核心预热、ROM 首个请求并行，且平台 BIOS 判定只算一次', async () => {
   const source = await readFile(new URL('../src/emulator/adapters/emulatorjs.ts', import.meta.url), 'utf8')
   const loadAt = source.indexOf("iframe.addEventListener('load'")
@@ -573,6 +659,8 @@ await check('BIOS 线路探测与核心预热、ROM 首个请求并行，且平�
   assert.ok(commonResolveCommentAt > arcadeAt && commonResolveAt > commonResolveCommentAt, '其它平台 BIOS 线路只能在 ROM 准备后收口')
   assert.ok(biosWarmAt > warmAt, 'BIOS 应在路线选定后单独预热，不能用未确认的旧域名')
   assert.ok(source.slice(biosWarmTaskAt, biosWarmAt).includes('if (destroyed || prepareAbort.signal.aborted || !'), '后台预热开始前必须再次检查会话是否取消')
+  assert.match(source.slice(warmAt, biosWarmTaskAt), /signal:\s*prepareAbort\.signal/, '核心预热必须绑定当前 EJS 会话生命周期')
+  assert.match(source.slice(biosWarmAt, arcadeAt), /assumeUncached,\s*signal:\s*prepareAbort\.signal/, 'BIOS 预热必须绑定当前 EJS 会话生命周期')
   assert.match(source.slice(warmAt, biosWarmAt), /Promise\.all\(\[coreWarmTask, engineBiosUrlTask\]\)/, 'BIOS 预热应等待核心缓存查询结束，避免并发打开同一个引擎库')
   assert.match(source.slice(warmAt, arcadeAt), /large: \[warmCoreDataUrl\],[\s\S]*coreMiss: \[warmPaths\[EJS_EXTRACT_7Z_FILE\]\]/,
     '7z 解压器只在核心未命中时预热')

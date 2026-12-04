@@ -57,11 +57,11 @@ try {
   assert.equal(brotliQualityFor('assets/index-AbCd1234.css'), 11)
   assert.equal(brotliQualityFor('assets/react-vendor-AbCd1234.js'), 11)
   assert.equal(brotliQualityFor('assets/site-AbCd1234.css'), 6)
-  assert.equal(brotliQualityFor('ruffle/v1.0.0/core.wasm'), 11)
+  assert.equal(brotliQualityFor('ruffle/v1.0.0/core.wasm'), 8)
   assert.deepEqual(runtimeTargets(tempRoot), [existingAppAsset, appAsset, criticalCss, criticalAsset, runtimeAsset])
 
   await generate(tempRoot)
-  for (const [path, quality] of [[appAsset, 6], [criticalCss, 11], [criticalAsset, 11], [runtimeAsset, 11]]) {
+  for (const [path, quality] of [[appAsset, 6], [criticalCss, 11], [criticalAsset, 11], [runtimeAsset, 8]]) {
     const encoded = readFileSync(`${path}.br`)
     const sidecar = JSON.parse(readFileSync(`${path}.br.json`, 'utf8'))
     assert.equal(sidecar.quality, quality)
@@ -79,7 +79,16 @@ try {
   assert.equal(JSON.parse(readFileSync(`${existingAppAsset}.br.json`, 'utf8')).quality, 11)
   assert.deepEqual(brotliDecompressSync(readFileSync(`${existingAppAsset}.br`)), existingBytes)
 
-  console.log('✔ 首屏入口 JS / CSS 使用 Brotli 11，其余应用分块保持 q6，复用高档压缩件且升级旧旁注')
+  assert.throws(() => runtimeTargets(tempRoot, { requireManifest: true }), /Vite manifest/)
+  mkdirSync(join(tempRoot, '.vite'), { recursive: true })
+  writeFileSync(join(tempRoot, '.vite', 'manifest.json'), JSON.stringify({
+    current: { file: 'assets/PlayerChunk-AbCd1234.js' },
+    critical: { file: 'assets/index-AbCd1234.js', css: ['assets/index-AbCd1234.css'] },
+  }))
+  assert.deepEqual(runtimeTargets(tempRoot), [appAsset, criticalCss, criticalAsset, runtimeAsset])
+  assert.deepEqual(runtimeTargets(tempRoot, { requireManifest: true }), [appAsset, criticalCss, criticalAsset, runtimeAsset])
+
+  console.log('✔ 按 Vite manifest 校验当前应用资源；WASM 使用 q8，其余运行时保持既有档位并校验压缩内容')
 } finally {
   rmSync(tempRoot, { recursive: true, force: true })
 }

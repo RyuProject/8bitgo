@@ -419,10 +419,10 @@ check('本地 DOS ZIP 目录检查与 8BG 解包都响应离页取消', () => {
 
 check('Win95 / PC-98 悬停时预热正确的 DOSBox-X 核心和系统盘版本探测', () => {
   assert.match(player, /prewarmCore = pageRuntime\?\.id === 'jsdos' && \(dosPc98 \|\| effectiveDosSystemUrl \|\| dosBackend === 'dosboxX'\)/)
-  assert.match(player, /prewarmRuntime\(pageRuntime\?\.id, warmCore, aggressive\)/)
-  assert.match(player, /prewarmSystemCache\(effectiveDosSystemUrl\)/)
+  assert.match(player, /prewarmRuntime\(pageRuntime\?\.id, warmCore, aggressive, \{/)
+  assert.match(player, /prewarmSystemCache\(effectiveDosSystemUrl, signal\)/)
   assert.match(prewarm, /jspiEnabled\(\) \? 'wdosbox-x-jspi' : 'wdosbox-x'/)
-  assert.match(prewarm, /warmHttpCache\(`\$\{emulatorRoot\}\$\{stem\}\.wasm`\)/)
+  assert.match(prewarm, /warmHttpCache\(`\$\{emulatorRoot\}\$\{stem\}\.wasm`, signal\)/)
   assert.match(prewarm, /allowsSpeculativePlayerPreload\(connection\)/)
   assert.match(read('src/emulator/preloadPolicy.ts'), /if \(connection\.saveData\) return false/)
   assert.match(read('src/emulator/preloadPolicy.ts'), /connection\.effectiveType !== '4g'/)
@@ -560,11 +560,13 @@ check('流式盘按网络与系统镜像竞争自适应预热，且热点等待�
 })
 
 check('Sockdrive 在开始按钮悬停时提前预热，正式启动复用同一任务而不重复下载', () => {
-  assert.match(player, /prewarmSockdriveCache\(dosSockdriveUrl, Boolean\(effectiveDosSystemUrl\)\)/)
+  assert.match(player, /prewarmSockdriveCache\(dosSockdriveUrl, Boolean\(effectiveDosSystemUrl\), signal\)/)
+  assert.match(player, /dosSockdriveUrl && \(aggressive \|\| clickAttempt\)/, '只在真实悬停或已点击开局时触发 Sockdrive 热点下载')
   assert.match(jsdos, /const sockdrivePrewarmTasks = new Map/)
   assert.match(jsdos, /const prewarmed = sockdrivePrewarmTasks\.get\(url\)/)
   assert.match(jsdos, /await awaitSockdrivePrewarm\(prewarmed\.task, signal\)/)
   assert.match(jsdos, /prewarmed\.claimed = true/)
+  assert.match(jsdos, /prewarmed\.permanent = true[\s\S]*releaseSockdrivePrewarmLeases\(prewarmed\)/, '开局接手后悬停取消信号不能打断共享任务')
   assert.match(jsdos, /export function cancelSockdrivePrewarm\(value: string\)/)
   assert.match(player, /cancelSockdrivePrewarm\(prewarmUrl\)/, '切换页面时要结束未被开局接管的预热')
   assert.match(jsdos, /if \(signal\.aborted\) prewarmed\.controller\.abort\(signal\.reason\)/, '开局接管后玩家离页也要停掉预热自己的请求')

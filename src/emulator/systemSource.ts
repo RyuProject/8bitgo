@@ -31,7 +31,7 @@ import { fetchWithProgress } from './loadProgress'
 import { dosLoadLimitsForBrowser } from './dosLoadLimits'
 import type { LoadProgress } from './types'
 import { romCacheDelete, romCacheGet, romCacheKey, romCachePut } from './romCache'
-import { versionedRomUrl } from '@/services/roms'
+import { versionedRomUrl } from '@/services/romUrl'
 import { downloadRomUrl } from '@/services/romHosts'
 import { fetchPublicSystemImageSettings, type PublicSystemImageSettings } from '@/services/systemImageSources'
 import { DOS_SYSTEM_IMAGE_CATALOG } from '../../shared/dos-system-images.js'
@@ -328,9 +328,9 @@ export async function systemCacheUrl(url: string, signal?: AbortSignal): Promise
  * 只提前取系统盘的版本号，不下载镜像本体。没有 IndexedDB 时版本号没人使用，连 HEAD 都省掉。
  * 真正开局会复用上面 30 秒内的结果，再按原流程读本地镜像或走多源下载。
  */
-export function prewarmSystemCache(url: string): void {
-  if (!url || typeof indexedDB === 'undefined') return
-  void systemCacheUrl(url)
+export function prewarmSystemCache(url: string, signal?: AbortSignal): void {
+  if (!url || signal?.aborted || typeof indexedDB === 'undefined') return
+  void systemCacheUrl(url, signal)
 }
 
 const MIRROR_PROBE_BYTES = 64 * 1024

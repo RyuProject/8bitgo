@@ -89,7 +89,8 @@ assert.ok(packageJson.scripts.prebuild.includes('npm run test:browser-support'),
 assert.ok(packageJson.scripts.prebuild.includes('npm run test:gba-fallback'), 'GBA 运行时回退检查必须在构建前运行')
 const beginAt = player.indexOf('const begin = (')
 const guardAt = player.indexOf('if (runtimeNeedsModernBrowser(runtime.id) && !modernRuntimeSyntaxSupported())')
-assert.ok(beginAt > 0 && guardAt > beginAt && guardAt - beginAt < 1500, 'begin() 一开头就拦，在下载任何东西之前')
+const sessionAt = player.indexOf('setSession({ id: sessionId', beginAt)
+assert.ok(beginAt > 0 && guardAt > beginAt && sessionAt > guardAt, 'begin() 必须先拦截不兼容浏览器，再创建会触发下载的启动会话')
 assert.match(player, /setError\(t\.player\.browserTooOld\)/)
 assert.match(player, /const noModernRuntime = platform\.id === 'nes'\s*\? modernSyntaxUnavailable \|\| !webAssemblyAvailable\(\)\s*: !webAssemblyAvailable\(\)/, 'NES 详情页走 jsnes，GB/GBC 走 binjgb（太旧 / 没有 WebAssembly）')
 assert.match(player, /gbaNeedsLegacyRuntime = platform\.id === 'gba' && modernSyntaxUnavailable/,

@@ -247,14 +247,18 @@ export function observeEjsCoreWarmEvent(
  */
 export async function warmEmulatorJsStart(
   plan: EjsStartWarmPlan,
-  { idb, warm = warmHttpCache, assumeUncached = false, coreDataUrl, coreKey, onCoreWarmEvent }: {
+  { idb, warm = warmHttpCache, assumeUncached = false, coreDataUrl, coreKey, onCoreWarmEvent, waitForCoreWarm = false, signal }: {
     idb?: IdbFactoryLike
-    warm?: (url: string) => void | boolean | PromiseLike<boolean | void>
+    warm?: (url: string, signal?: AbortSignal) => void | boolean | PromiseLike<boolean | void>
+    /** 悬停意图离开时取消预热；正式开局不传信号，会接手同一在途请求。 */
+    signal?: AbortSignal
     /** 本局将使用的核心数据文件；只观测这一条大资源。 */
     coreDataUrl?: string
     /** 内部配对标记，不上报 URL 或资源路径。 */
     coreKey?: string
     onCoreWarmEvent?: (event: EjsCoreWarmEvent, coreKey: string) => void
+    /** 用户已点击开始时等待核心预热结束，以便同一次开局的遥测能记录真实完成时间。 */
+    waitForCoreWarm?: boolean
     /**
      * 引擎缓存这一局马上要被清掉（EJS_CACHE_GENERATION 换代，见 purgePoisonedEngineCache）：
      * 库里「有」的核心几百毫秒后就没了。以前照查不误 → 判定已缓存 → 不预热 → 清库 →
@@ -264,11 +268,13 @@ export async function warmEmulatorJsStart(
   } = {},
 ): Promise<string[]> {
   const started: string[] = []
+  const coreWarmTasks: Promise<void>[] = []
   const notifyCore = (url: string, event: EjsCoreWarmEvent) => {
     if (url !== coreDataUrl) return
     try { onCoreWarmEvent?.(event, coreKey ?? '') } catch { /* 观测回调不能打断游戏预热 */ }
   }
   const beginWarm = (url: string) => {
+    if (signal?.aborted) return
     let stopListening = () => {}
     if (url === coreDataUrl && onCoreWarmEvent) {
       let reported = false
@@ -286,17 +292,18 @@ export async function warmEmulatorJsStart(
     notifyCore(url, 'start')
     let result: ReturnType<typeof warm>
     try {
-      result = warm(url)
+      result = warm(url, signal)
     } catch (error) {
       stopListening()
       throw error
     }
     started.push(url)
     if (url === coreDataUrl && result && typeof result === 'object' && 'then' in result) {
-      void Promise.resolve(result).then((ok) => {
+      const completion = Promise.resolve(result).then((ok) => {
         if (ok !== false) notifyCore(url, 'complete')
         stopListening()
       }, stopListening)
+      if (waitForCoreWarm) coreWarmTasks.push(completion)
     } else if (url === coreDataUrl && result !== false) {
       notifyCore(url, 'complete')
       stopListening()
@@ -314,6 +321,7 @@ export async function warmEmulatorJsStart(
   } catch {
     cached = new Set()
   }
+  if (signal?.aborted) return started
   for (const url of large) {
     if (cached.has(url)) {
       notifyCore(url, 'cached')
@@ -327,5 +335,6 @@ export async function warmEmulatorJsStart(
       if (url) beginWarm(url)
     }
   }
+  if (waitForCoreWarm) await Promise.all(coreWarmTasks)
   return started
 }

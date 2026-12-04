@@ -957,8 +957,77 @@ try {
   assert.deepEqual(new Uint8Array(await truncatedStream.arrayBuffer()), tiny, '没有声明长度的截断流应按块重取补齐')
   const noBody = new Response(null, { headers: emptyHeaders })
   Object.defineProperty(noBody, 'body', { value: null })
-  const repairedNoBody = await verifyRomResponse(responseUrl, noBody, undefined, Promise.resolve(tinyManifest))
-  assert.deepEqual(new Uint8Array(await repairedNoBody.arrayBuffer()), tiny, '没有正文的 200 应按块重取补齐')
+  const originalNoBodyDigest = crypto.subtle.digest.bind(crypto.subtle)
+  let noBodyDigestCount = 0
+  crypto.subtle.digest = async (...args) => {
+    noBodyDigestCount++
+    return originalNoBodyDigest(...args)
+  }
+  try {
+    const repairedNoBody = await verifyRomResponse(responseUrl, noBody, undefined, Promise.resolve(tinyManifest))
+    assert.deepEqual(new Uint8Array(await repairedNoBody.arrayBuffer()), tiny, '没有正文的 200 应按块重取补齐')
+    assert.equal(noBodyDigestCount, 1, '按清单重取并逐块验证后不能重复散列整份 ROM')
+  } finally { crypto.subtle.digest = originalNoBodyDigest }
+
+  const interruptedEtag = '"stream-interrupted-v1"'
+  const interruptedManifest = { ...manifest, etag: interruptedEtag }
+  const interruptedRanges = []
+  globalThis.fetch = async (_input, init = {}) => {
+    const match = /^bytes=(\d+)-(\d+)$/.exec(init.headers?.Range ?? '')
+    assert.ok(match, '正文流断开后必须按完整性块重取')
+    const start = Number(match[1]); const end = Number(match[2])
+    assert.equal(init.headers['If-Match'], interruptedEtag, '流中断后的重取必须锁定原 ROM 版本')
+    interruptedRanges.push([start, end])
+    return new Response(content.slice(start, end + 1), { status: 206, headers: {
+      'Content-Range': `bytes ${start}-${end}/${content.byteLength}`,
+      ETag: interruptedEtag,
+    } })
+  }
+  let interruptedSourceSent = false
+  const interruptedStream = new Response(new ReadableStream({
+    pull(controller) {
+      if (interruptedSourceSent) return controller.error(new TypeError('模拟 ROM 正文读取期间连接中断'))
+      interruptedSourceSent = true
+      controller.enqueue(content.subarray(0, 13))
+      // 默认队列高水位会在消费这 13 字节后再次调用 pull，届时模拟连接断开。
+    },
+  }), { headers: { 'X-8BitGo-Integrity-Required': 'sha256-v1', ETag: interruptedEtag } })
+  const repairedInterruptedStream = await verifyRomResponse(
+    `https://rom.8bitgo.com/${key}`, interruptedStream, undefined, Promise.resolve(interruptedManifest),
+  )
+  assert.deepEqual(new Uint8Array(await repairedInterruptedStream.arrayBuffer()), content,
+    '正文读取抛错后应安全重取当前及剩余完整性块')
+  assert.deepEqual(interruptedRanges, [
+    [0, ROM_INTEGRITY_BLOCK_BYTES - 1],
+    [ROM_INTEGRITY_BLOCK_BYTES, content.byteLength - 1],
+  ], '流中断只触发缺失内容的分块重取')
+
+  globalThis.fetch = async () => { throw new Error('完整 ROM 已验证后不应为尾部探测断流重下') }
+  let fullContentDelivered = false
+  const completeThenDisconnect = new Response(new ReadableStream({
+    pull(controller) {
+      if (fullContentDelivered) return controller.error(new TypeError('所有 ROM 字节到齐后连接关闭'))
+      fullContentDelivered = true
+      controller.enqueue(content)
+    },
+  }), { headers: { 'X-8BitGo-Integrity-Required': 'sha256-v1', ETag: interruptedEtag } })
+  const verifiedBeforeDisconnect = await verifyRomResponse(
+    `https://rom.8bitgo.com/${key}`, completeThenDisconnect, undefined, Promise.resolve(interruptedManifest),
+  )
+  assert.deepEqual(new Uint8Array(await verifiedBeforeDisconnect.arrayBuffer()), content,
+    '全部字节已校验时末尾探测断流不能让游戏开局失败')
+
+  let abortRepairRequests = 0
+  globalThis.fetch = async () => { abortRepairRequests++; throw new Error('用户取消后不应启动 ROM 补块请求') }
+  const abortedStream = new Response(new ReadableStream({
+    pull(controller) { controller.error(new DOMException('用户取消下载', 'AbortError')) },
+  }), { headers: { 'X-8BitGo-Integrity-Required': 'sha256-v1', ETag: interruptedEtag } })
+  const abortedVerifiedStream = await verifyRomResponse(
+    `https://rom.8bitgo.com/${key}`, abortedStream, undefined, Promise.resolve(interruptedManifest),
+  )
+  await assert.rejects(abortedVerifiedStream.arrayBuffer(), error => error?.name === 'AbortError',
+    '用户取消必须保持取消语义')
+  assert.equal(abortRepairRequests, 0, 'AbortError 不能触发后台补下 ROM')
 
   globalThis.fetch = async () => new Response(new Uint8Array(tiny.byteLength + 1024), { status: 206, headers: {
     'Content-Range': `bytes 0-${tiny.byteLength - 1}/${tiny.byteLength}`,
