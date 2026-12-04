@@ -20,14 +20,17 @@ import {
   clearRomProbeCache,
   copyRomToSockdriveStaging,
   headRom,
+  MULTIPART_THRESHOLD,
   pingRomApi,
+  prewarmRomMultipart,
+  prewarmRomUploadIntegrityCapability,
   probeRom,
   romUrlForKey,
   uploadRom,
   type UploadStage,
 } from '@/services/roms'
-import { bundleBytes, bundleWarnings, pickMainSwf, planSwfBundleFromZip, type SwfBundleFile, type SwfBundlePlan } from '@/lib/swfBundle'
-import { assertValidZip, assertValidZipBlob, clearValidatedZipBlobLocalHeaders, extractZipEntry, isZip, type ZipFileEntry } from '@/lib/unzip'
+import { bundleBytes, bundleWarnings, pickMainSwf, planSwfBundle, type SwfBundleFile, type SwfBundlePlan } from '@/lib/swfBundle'
+import { assertValidZipBlob, clearValidatedZipBlobLocalHeaders, extractZipEntryFromBlob, isZip, type ZipFileEntry } from '@/lib/unzip'
 import { inspectPlayArcadeBundle } from '@/lib/playArcadeBundle'
 import { arcadeArchiveLayoutProblem } from '@/lib/arcadeArchive'
 import { arcadeArchiveUnsafePathProblem } from '@/lib/namcoSystem11'
@@ -111,8 +114,8 @@ import { downloadLegacyPsxPackForMigration, isLegacyPsxPackKey } from './psxRomM
 import { isStreamingDiscPlatform } from '../../shared/streaming-disc-platforms.js'
 import { html5EntryProblem, normalizeHtml5Entry } from '@/emulator/html5Entry'
 import { getUploadActivity, subscribeUploadActivity, trackUploadActivity } from '@/services/uploadActivity'
-import { flashCompatibilityIssue } from '@/emulator/flashCompatibility'
-import { assertSwf, assertSwfBlob } from '@/lib/romValidation'
+import { flashCompatibilityIssueBlob } from '@/emulator/flashCompatibility'
+import { assertSwfBlob } from '@/lib/romValidation'
 import {
   clearDiscStagingKey,
   clearPendingDiscConversion,
@@ -2817,13 +2820,21 @@ function DosExtrasField({
     const planned: { path: string; blob: Blob }[] = []
     try {
       for (const file of files) {
-        const buf = await file.arrayBuffer()
-        if (isZip(buf)) {
-          for (const entry of assertValidZip(buf, file.name)) {
-            if (skipExtraEntry(entry.name)) continue
-            planned.push({ path: entry.name, blob: new Blob([await extractZipEntry(buf, entry) as BlobPart]) })
+        const zipMagic = await file.slice(0, 5).arrayBuffer()
+        if (isZip(zipMagic)) {
+          const zipEntries = await assertValidZipBlob(file, file.name, { cacheLocalHeaders: true })
+          if (zipEntries.some((entry) => entry.uncompressedSize > MULTIPART_THRESHOLD)) prewarmRomMultipart()
+          try {
+            for (const entry of zipEntries) {
+              if (skipExtraEntry(entry.name)) continue
+              const blob = await extractZipEntryFromBlob(file, entry, (stream) => new Response(stream).blob())
+              planned.push({ path: entry.name, blob })
+            }
+          } finally {
+            clearValidatedZipBlobLocalHeaders(file)
           }
         } else {
+          if (file.size > MULTIPART_THRESHOLD) prewarmRomMultipart()
           planned.push({ path: file.name, blob: file })
         }
       }
@@ -3229,8 +3240,8 @@ function SystemImageField({
 
 /** 选了 zip 之后先摊开、等管理员确认的那一份「待上传的包」 */
 interface PendingBundle {
-  /** 压缩包完整内容，确认后逐个文件现解现传 */
-  zip: ArrayBuffer
+  /** 保留原始文件句柄；只有目录和正在上传的成员会被读取，避免整包常驻连续内存 */
+  zip: Blob
   /** 压缩包文件名，只用于显示 */
   name: string
   /** 目标包目录，如 roms/flash/jyqx3 */
@@ -3894,6 +3905,12 @@ function RomField({
 
   useEffect(() => setHealth(null), [value, backupValue])
 
+  useEffect(() => {
+    if (!allowStorage || !cfg.api) return
+    // 游戏表单已打开时后台才预探一次；等管理员选文件、确认覆盖时，能力 RTT 通常已完成。
+    void prewarmRomUploadIntegrityCapability(cfg.api)
+  }, [allowStorage, cfg.api])
+
   /*
     ISO 上传完以后转换发生在服务器，管理员关闭 / 刷新页面不会中断。
     这里从 localStorage 找回任务只是为了恢复进度条和表单值；已有游戏即使不回来，
@@ -4111,10 +4128,11 @@ function RomField({
   const openBundle = async (file: File) => {
     setMsg({ ok: true, text: `正在读取 ${file.name}…` })
     try {
-      const zip = await file.arrayBuffer()
-      const plan = planSwfBundleFromZip(zip, slug)
+      const entries = await assertValidZipBlob(file, file.name, { cacheLocalHeaders: true })
+      const plan = planSwfBundle(entries, slug)
       if (!plan.files.length) throw new Error('压缩包里没有可上传的文件')
-      setPending({ zip, name: file.name, dir: bundleDir(), plan })
+      if (plan.files.some((entry) => entry.include && entry.size > MULTIPART_THRESHOLD)) prewarmRomMultipart()
+      setPending({ zip: file, name: file.name, dir: bundleDir(), plan })
       setMsg(null)
     } catch (err) {
       setMsg({ ok: false, text: err instanceof Error ? err.message : '读取压缩包失败' })
@@ -4556,12 +4574,15 @@ function RomField({
       if (inputRef.current) inputRef.current.value = ''
       return
     }
+    if (file.size > MULTIPART_THRESHOLD) {
+      // 大文件后续会走分片；把后台专用代码下载与本地格式 / 归档检查并行，确认后可更快开始首片。
+      prewarmRomMultipart()
+    }
     if (isFlash && /\.swf$/i.test(file.name)) {
       setMsg({ ok: true, text: `正在检查 ${file.name} 的网页兼容性…` })
       try {
-        const data = await file.arrayBuffer()
-        assertSwf(data)
-        const issue = await flashCompatibilityIssue(data)
+        await assertSwfBlob(file)
+        const issue = await flashCompatibilityIssueBlob(file)
         if (issue) {
           setMsg({ ok: false, text: `${issue.message}；这份文件没有上传` })
           if (inputRef.current) inputRef.current.value = ''
@@ -5219,6 +5240,7 @@ function RomField({
           (r.cleanupFailed ? `；${r.cleanupFailed} 个旧文件未能自动清理，请在 ROM 存储中核查` : '') +
           (removedOld ? `；旧 ROM ${removedOld} 已删除` : ''),
       })
+      clearValidatedZipBlobLocalHeaders(pending.zip)
       setPending(null)
     } catch (err) {
       setMsg({ ok: false, text: err instanceof Error ? err.message : '上传失败' })
@@ -5671,7 +5693,10 @@ function RomField({
           progress={bundleAt}
           onPlan={(plan) => setPending((b) => (b ? { ...b, plan } : b))}
           onDir={(dir) => setPending((b) => (b ? { ...b, dir } : b))}
-          onCancel={() => setPending(null)}
+          onCancel={() => {
+            clearValidatedZipBlobLocalHeaders(pending.zip)
+            setPending(null)
+          }}
           onConfirm={() => void runBundle()}
         />
       )}

@@ -1,0 +1,164 @@
+/**
+ * 引擎直取的 ROM / BIOS 正文「爬」得太慢时，从另一条线路接着下剩下的字节。
+ *
+ * 2026-11-30 诊断 #4475《拳皇 2003》：大包已经走完，引擎自己去取的 neogeo.zip 落在 download.8bitgo.com 上，
+ * 那条线路对这位访客只有约 23KB/s（同一时刻 cn-assets 一片 8MB 只要 3～18 秒）。引擎下载器只在 20 秒没有任何
+ * 新字节时才放弃，持续滴流永远不触发；必校验的 BIOS 又要整份读完才交给引擎，120 秒看门狗先报了超时。
+ *
+ * 做法：首字节后观察一段时间，预计还要很久、速度又明显慢时，用 Range 从另一条线路请求「已收到的字节之后」的部分，
+ * 校验通过（206、起点、总长、ETag 一致、未压缩）就停掉原请求、改从新响应继续往下流。消费方看到的始终是一条连续的流，
+ * 原响应的状态与响应头不变；SHA-256 校验仍在下游对完整字节做。每个响应最多换一次线路，不会两条同时下完整份。
+ */
+
+export interface SlowBodyRescueOptions {
+  /** 原响应的总字节数（未压缩的 Content-Length）。不知道就不救。 */
+  total: number
+  /** 原响应的 ETag；有就要求备用线路一致 */
+  etag?: string | null
+  /**
+   * 在另一条线路上请求 [offset, total) 的字节。返回 null = 没有可用线路。
+   * 调用方负责只尝试同一对象的地址（路径、romv 相同）。
+   */
+  openAlternate: (offset: number, signal: AbortSignal) => Promise<Response | null>
+  /** 换线成功后回调（诊断用） */
+  onSwitch?: (offset: number, elapsedMs: number) => void
+  /** 判定线路偏慢时回调，可把样本记进线路记分板 */
+  onSlow?: (loaded: number, elapsedMs: number) => void
+  /** 首字节后至少观察这么久 */
+  minElapsedMs?: number
+  /** 预计剩余时间超过这么久才救 */
+  minRemainingMs?: number
+  /** 速度低于这个值（字节 / 毫秒）才救；默认 1 Mbps */
+  maxRate?: number
+  pollMs?: number
+  now?: () => number
+  /** iframe realm 的 ReadableStream；默认用当前 realm */
+  ReadableStreamCtor?: typeof ReadableStream
+}
+
+const DEFAULT_MIN_ELAPSED_MS = 8_000
+const DEFAULT_MIN_REMAINING_MS = 20_000
+const DEFAULT_MAX_RATE = 125
+const DEFAULT_POLL_MS = 1_000
+
+/** 备用线路响应是否正好是 [offset, total) 的同一版本字节 */
+export function isMatchingContinuation(res: Response, offset: number, total: number, etag?: string | null): boolean {
+  if (res.status !== 206 || !res.body) return false
+  if (res.headers.get('content-encoding')) return false
+  const range = /^bytes\s+(\d+)-(\d+)\/(\d+)$/i.exec(res.headers.get('content-range') ?? '')
+  if (!range) return false
+  if (Number(range[1]) !== offset || Number(range[2]) !== total - 1 || Number(range[3]) !== total) return false
+  const altTag = res.headers.get('etag')
+  if (etag && altTag && altTag !== etag) return false
+  // 原响应有 ETag 而备用线路没给：无法确认是同一版本，宁可不接
+  if (etag && !altTag) return false
+  return true
+}
+
+export function rescueSlowBody(body: ReadableStream<Uint8Array>, opts: SlowBodyRescueOptions): ReadableStream<Uint8Array> {
+  const Ctor = opts.ReadableStreamCtor ?? ReadableStream
+  const total = opts.total
+  if (!Number.isSafeInteger(total) || total <= 0) return body
+  const now = opts.now ?? (() => (typeof performance !== 'undefined' ? performance.now() : Date.now()))
+  const minElapsedMs = opts.minElapsedMs ?? DEFAULT_MIN_ELAPSED_MS
+  const minRemainingMs = opts.minRemainingMs ?? DEFAULT_MIN_REMAINING_MS
+  const maxRate = opts.maxRate ?? DEFAULT_MAX_RATE
+  const pollMs = opts.pollMs ?? DEFAULT_POLL_MS
+
+  let reader = body.getReader()
+  let loaded = 0
+  let startedAt = now()
+  let tried = false
+  const altController = new AbortController()
+  type ReadResult = ReadableStreamReadResult<Uint8Array>
+  let pending: Promise<ReadResult> | null = null
+
+  const shouldRescue = (): boolean => {
+    if (tried || loaded >= total) return false
+    const elapsed = now() - startedAt
+    if (elapsed < minElapsedMs) return false
+    const rate = loaded / Math.max(1, elapsed)
+    if (rate >= maxRate) return false
+    const remainingMs = loaded > 0 ? (total - loaded) / rate : Infinity
+    return remainingMs > minRemainingMs
+  }
+
+  /** 尝试换线。成功返回 true，此后 reader 指向新响应 */
+  const trySwitch = async (): Promise<boolean> => {
+    tried = true
+    const offset = loaded
+    const elapsed = now() - startedAt
+    try { opts.onSlow?.(offset, elapsed) } catch { /* 观测回调不影响下载 */ }
+    let alt: Response | null = null
+    try {
+      alt = await opts.openAlternate(offset, altController.signal)
+    } catch {
+      alt = null
+    }
+    if (!alt) return false
+    // 等备用线路时原请求可能又收到了字节：起点对不上就放弃这次换线，继续原线路
+    if (loaded !== offset || !isMatchingContinuation(alt, offset, total, opts.etag)) {
+      void alt.body?.cancel().catch(() => {})
+      return false
+    }
+    const old = reader
+    reader = alt.body!.getReader()
+    pending = null
+    void old.cancel().catch(() => {})
+    try { opts.onSwitch?.(offset, elapsed) } catch { /* 同上 */ }
+    return true
+  }
+
+  /** 读和定时器赛跑；读先完成时立刻清掉定时器，正文几百个小块也不会堆出几百个空转定时器 */
+  const raceTick = async (read: Promise<ReadResult>): Promise<ReadResult | 'tick'> => {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const tick = new Promise<'tick'>((resolve) => { timer = setTimeout(() => resolve('tick'), pollMs) })
+    try {
+      return await Promise.race([read, tick])
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  return new Ctor<Uint8Array>({
+    async pull(controller) {
+      for (;;) {
+        if (!pending) pending = reader.read()
+        const current = pending
+        const winner = tried ? await current : await raceTick(current)
+        if (winner === 'tick') {
+          // 换线成功后 pending 已清空，下一轮从新响应读；没换成就继续等原来那次读
+          if (shouldRescue()) await trySwitch()
+          continue
+        }
+        pending = null
+        const { done, value } = winner
+        if (done) {
+          if (loaded !== total) {
+            controller.error(new TypeError(`下载被截断：收到 ${loaded} / ${total} 字节`))
+          } else {
+            controller.close()
+          }
+          altController.abort()
+          return
+        }
+        if (value && value.byteLength) {
+          if (loaded + value.byteLength > total) {
+            controller.error(new TypeError('下载长度超过声明大小'))
+            void reader.cancel().catch(() => {})
+            altController.abort()
+            return
+          }
+          if (loaded === 0) startedAt = now()
+          loaded += value.byteLength
+          controller.enqueue(value)
+          return
+        }
+      }
+    },
+    cancel(reason) {
+      altController.abort()
+      return reader.cancel(reason)
+    },
+  })
+}

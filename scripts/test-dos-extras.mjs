@@ -24,7 +24,7 @@ import { fileURLToPath } from 'node:url'
 const { mergeExtraFiles } = await import(fileURLToPath(new URL('../src/lib/jsdosBundle.ts', import.meta.url)))
 const { assertDosExtraResponse, parseDosExtra, parseDosExtras, formatDosExtra, defaultExtraPath, normalizeExtraPath, extraObjectName, skipExtraEntry, extraPathProblem } =
   await import(fileURLToPath(new URL('../src/lib/dosExtras.ts', import.meta.url)))
-const { extractZipEntry, listZipEntries } = await import(fileURLToPath(new URL('../src/lib/unzip.ts', import.meta.url)))
+const { assertValidZipBlob, extractZipEntry, extractZipEntryFromBlob, listZipEntries, validatedZipBlobLocalHeader } = await import(fileURLToPath(new URL('../src/lib/unzip.ts', import.meta.url)))
 const { dosExtrasName } = await import(fileURLToPath(new URL('../src/services/i18nData.ts', import.meta.url)))
 const { dosExtrasOf, dosExtrasLabelOf } = await import(fileURLToPath(new URL('../server/src/mappers.js', import.meta.url)))
 
@@ -384,10 +384,32 @@ ok(extraPathProblem('DATA/SC-002.MIX') === null, '子目录里的 8.3 名也放�
   ok(usable.length === 2, `拆包后剩 2 个可用条目（实际 ${usable.length}：${usable.map((e) => e.name).join(', ')}）`)
   const got = await extractZipEntry(zip, usable.find((e) => e.name === 'SC-002.MIX'))
   ok(same(got, inner), 'deflate 压过的资料片解得开、内容对得上')
+  const zipBlob = new Blob([zip])
+  const blobEntries = await assertValidZipBlob(zipBlob, 'DOS 附件 ZIP', { cacheLocalHeaders: true })
+  const blobEntry = blobEntries.find((e) => e.name === 'SC-002.MIX')
+  ok(validatedZipBlobLocalHeader(zipBlob, blobEntry.offset)?.byteLength === 30, '目录预检缓存已确认的本地头')
+  const originalSlice = zipBlob.slice.bind(zipBlob)
+  zipBlob.slice = (start, end, contentType) => {
+    if (start === blobEntry.offset && end === blobEntry.offset + 30) throw new Error('本地头不应重复读盘')
+    return originalSlice(start, end, contentType)
+  }
+  const extractedBlob = await extractZipEntryFromBlob(zipBlob, blobEntry, (stream) => new Response(stream).blob())
+  ok(same(new Uint8Array(await extractedBlob.arrayBuffer()), inner), '后台可从 ZIP Blob 流式解出附件，不先读入整份压缩包')
   const merged = mergeExtraFiles(base, [{ path: 'SC-002.MIX', data: got }])
   const written = readLocal(merged).find((e) => e.name === 'SC-002.MIX')
   ok(written.method === 0 && same(written.data, inner), '并进游戏包时写的是解压后的原文（store），不是那坨 deflate 字节')
   ok(!readLocal(merged).some((e) => /__MACOSX|\._/.test(e.name)), 'macOS 的垃圾没有跟着进游戏目录')
+}
+
+{
+  const gameForm = readFileSync(new URL('../src/admin/GameForm.tsx', import.meta.url), 'utf8')
+  const start = gameForm.indexOf('function DosExtrasField')
+  const end = gameForm.indexOf('function SystemImageField', start)
+  const field = gameForm.slice(start, end)
+  ok(start >= 0 && end > start, '找得到 DOS 附件上传区')
+  ok(/file\.slice\(0, 5\)\.arrayBuffer\(\)/.test(field) && /assertValidZipBlob\(file, file\.name, \{ cacheLocalHeaders: true \}\)/.test(field), 'ZIP 判断只读魔数，目录在 Blob 上校验')
+  ok(/extractZipEntryFromBlob\(file, entry,[\s\S]*?new Response\(stream\)\.blob\(\)/.test(field), 'ZIP 成员在 Blob 上拆出，避免整份 ZIP 连续内存副本')
+  ok(!/await file\.arrayBuffer\(\)/.test(field), '普通 DOS 附件不再为判断是否 ZIP 而整份读入内存')
 }
 
 /* ---------------- 五、播放器真的用了合并后的包 ---------------- */

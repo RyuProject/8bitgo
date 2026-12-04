@@ -61,6 +61,8 @@ const SERIAL = new Set([
   'test:cs15', // 流式校验约 870MB 的真实地图包
   'test:cs16', // 流式校验约 746MB 的真实地图包
   'test:r2-upload-client', // 异步指标发送与并发闸门对事件循环时序敏感，并行负载会扰动顺序断言
+  'test:chunked-fetch', // 首片测速与续传调度按真实计时器验证，并行 CPU 负载会扭曲自适应并发样本
+  'test:load-progress', // 线路吞吐样本有最小时长门槛，并行调度会把多个流片回调挤在同一轮
   'test:ppsspp', // 多个 Worker / Wasm 回归在并行读盘时会超过单项时限
   'test:ruffle-runtime', // 大型压缩 SWF 的流式扫描受并行 CPU 争用影响
   'server:test:ipx', // WebSocket close 回调负责回收房间；并行拥塞可能超过固定等待窗口

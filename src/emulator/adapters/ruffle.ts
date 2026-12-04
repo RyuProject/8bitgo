@@ -343,6 +343,8 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
   let coreWarmFile: string | null = null
   let coreWarmMs = -1
   let coreWarmFailed = false
+  /** 本局资源的生命周期把手：销毁或启动失败时一起停掉 SWF 与尚未完成的核心预热。 */
+  const aborter = new AbortController()
   /*
     核心还在下载就给启动看门狗报活：只认本局线路下的 Ruffle 文件，2 秒最多一次，可玩或销毁后退订。
     阶段推进（markStage）之外，这是 load() 等核心那段唯一的真实信号。
@@ -360,7 +362,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     stopCoreActivity?.()
     stopCoreActivity = null
   }
-  void warmRuffleCore(ruffleRoot).then((warm) => {
+  void warmRuffleCore(ruffleRoot, aborter.signal).then((warm) => {
     coreWarmFile = warm.wasm
     return warm.done.then((succeeded) => {
       if (succeeded) {
@@ -545,8 +547,6 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     }
   }
   document.addEventListener('visibilitychange', syncVisibility)
-  /** SWF 下载的取消把手：换游戏后别让旧会话继续拉完整个 SWF（见 jsnes 同款注释） */
-  const aborter = new AbortController()
   /**
    * 旧实现等 ruffle.js、在线存档和 SFS 全部回来后才开始下载游戏，冷启动被硬生生串行化。
    * 这里在挂载一开始就拉字节，和 iframe、454 KB loader、14 MB WASM 并行；先失败也先挂一个

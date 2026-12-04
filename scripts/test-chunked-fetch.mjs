@@ -10,7 +10,7 @@
  */
 import assert from 'node:assert/strict'
 import { adaptiveChunkConcurrency, fetchBlobWithProgress, CHUNK_BYTES } from '../src/emulator/loadProgress.ts'
-import { loadGameBytes } from '../src/emulator/romLoader.ts'
+import { loadGameBytes, romPreallocationLimitBytes } from '../src/emulator/romLoader.ts'
 
 let failed = 0
 const check = async (name, fn) => {
@@ -365,6 +365,42 @@ await check('临时存储不可用：降级为普通下载，不影响开局', a
   expectExact(await readAll(blob), size)
 })
 
+await check('续传索引挂起时最多等 2 秒，随后开始真实网络下载', async () => {
+  const size = 1024
+  let loadCalls = 0
+  const stalledStore = {
+    load() { loadCalls++; return new Promise(() => {}) },
+    async put() {},
+    async clear() {},
+  }
+  const { fetchImpl, calls } = server(size)
+  const startedAt = performance.now()
+  const blob = await fetchBlobWithProgress('u', {
+    fetchImpl,
+    chunkBytes: 1024,
+    resumeKey: 'rom?v=stalled-index',
+    resumeStore: stalledStore,
+    stallMs: 6_000,
+  })
+  const elapsedMs = performance.now() - startedAt
+  expectExact(await readAll(blob), size)
+  assert.equal(calls.length, 1, '跳过卡住的续传库后仍应完整请求 ROM')
+  assert.ok(elapsedMs >= 1_800 && elapsedMs < 4_000, `索引等待应受 2 秒预算限制，实际 ${elapsedMs.toFixed(1)}ms`)
+
+  const next = server(size)
+  const nextStartedAt = performance.now()
+  const nextBlob = await fetchBlobWithProgress('u', {
+    fetchImpl: next.fetchImpl,
+    chunkBytes: 1024,
+    resumeKey: 'rom?v=stalled-index-next-game',
+    resumeStore: stalledStore,
+    stallMs: 6_000,
+  })
+  expectExact(await readAll(nextBlob), size)
+  assert.equal(loadCalls, 1, '同一坏存储在本页后续游戏不应再次探测')
+  assert.ok(performance.now() - nextStartedAt < 1_000, '后续游戏应跳过坏存储并立即联网')
+})
+
 await check('服务端回错 Range：拒绝等长错片，不能静默拼坏 ROM', async () => {
   const size = 2048
   const { fetchImpl: good } = server(size)
@@ -711,10 +747,10 @@ await check('本地 ROM 缓存只复用已验证的同版本清单；旧缓存�
     '无已验证清单的旧缓存必须等待当前 Worker 清单')
   assert.match(source, /const getIntegrityManifest = \(\) =>\s*\{\s*if \(!integrityTask\)\s*\{\s*integrityTask = fetchRomIntegrityManifest/,
     '热缓存先验证本地证明，不应无条件发清单请求')
-  assert.match(source, /if \(integrity\)\s*\{\s*const repaired = await verifyRomBytes\(game, cached, integrity, signal\)/,
-    '本地缓存仍须按清单逐块复验后才交给模拟器')
-  assert.match(source, /romCacheMarkIntegrityManifestVerified\(cacheKey, integrity, cached\.byteLength, cachedIdentity\)/,
-    '旧缓存复验成功后只更新元数据，下次可本地复验')
+  assert.match(source, /if \(integrity\)\s*\{\s*const integrityTag = await romIntegrityManifestTag\(integrity\)[\s\S]*?const repaired = await verifyRomBytes\(game, cached, integrity, signal\)/,
+    '本地缓存只有同清单的近期印记才可跳过逐块复验')
+  assert.match(source, /romCacheMarkIntegrityVerified\(cacheKey, tag, cached!\.byteLength, cachedIdentity, manifest\)/,
+    '旧缓存完整复验成功后只更新对应记录的印记，下次热启动可复用')
   assert.match(source, /cachedIntegrityRequired === true && !integrity[\s\S]*?throw new Error\(/,
     '曾被标为必校验的缓存缺清单时必须失败关闭')
   assert.doesNotMatch(source, /cachedIntegrityRequired === false[\s\S]{0,120}optionalManifestWithin/,
@@ -732,8 +768,8 @@ await check('小 ROM 首次下载及时拿到可选清单时先校验，再把�
   assert.match(source,
     /if \(!integrityRequired && verifiedIntegrityManifest && !downloadManifestForRom\) \{\s*await verifyRomBytes\(game, data, verifiedIntegrityManifest, signal\)\s*\}/,
     '只有下载器没有验证过的可选清单才扫描 ArrayBuffer；已验证 Blob 不重复校验')
-  assert.match(source, /romCachePut\(cacheKey, data, integrityRequired, verifiedIntegrityManifest\)/,
-    '经过验证的可选清单应和小 ROM 缓存字节一起保存')
+  assert.match(source, /romCachePut\(cacheKey, data, integrityRequired, verifiedIntegrityManifest, tag\)/,
+    '经过验证的可选清单及其校验印记应和小 ROM 缓存字节一起保存')
 })
 
 await check('ROM 阶段起始回调先于缓存/网络异步等待', async () => {
@@ -761,7 +797,7 @@ await check('普通小 ROM 直接写目标缓冲，超出安全阈值不按 Cont
   const oldFetch = globalThis.fetch
   const oldUint8Array = globalThis.Uint8Array
   const bytes = new oldUint8Array([0x4e, 0x45, 0x53, 0x1a, ...Array(12).fill(0)])
-  const maxPreallocation = 32 * 1024 * 1024
+  const maxPreallocation = romPreallocationLimitBytes()
   const observeAllocation = (expectedSize) => {
     let bodyStarted = false
     let allocatedBeforeBody = false
@@ -799,7 +835,17 @@ await check('普通小 ROM 直接写目标缓冲，超出安全阈值不按 Cont
       /下载不完整/,
       '夹具只提供少量正文，长度核验仍应拒绝伪造的超大声明',
     )
-    assert.equal(largeAllocated(), false, '超出 32 MiB 的声明不能提前申请整块内存')
+    assert.equal(largeAllocated(), false, '超出当前设备预分配档位的声明不能提前申请整块内存')
+
+    const boundedLargeAllocated = observeAllocation(largeSize)
+    await assert.rejects(
+      () => loadGameBytes('https://assets.example/large-platform-limit.nes', undefined, undefined, {
+        maxBytes: 256 * 1024 * 1024,
+      }),
+      /下载不完整/,
+      '宽松平台 ROM 上限不能把伪造 Content-Length 变成超大预分配',
+    )
+    assert.equal(boundedLargeAllocated(), false, '有 256 MiB 平台上限时，预分配仍不得超过设备档位')
   } finally {
     globalThis.fetch = oldFetch
     globalThis.Uint8Array = oldUint8Array
@@ -815,9 +861,13 @@ await check('带有限大小上限的普通 ROM 启用已知长度预分配', as
     '限额内的 ArrayBuffer 缓存应直接交给轻量运行时，避免 Blob 转换和二次读取')
   assert.match(
     source,
-    /const boundedMaxBytes = typeof limits\.maxBytes === 'number' &&\s*Number\.isSafeInteger\(limits\.maxBytes\) && limits\.maxBytes > 0[\s\S]*?preallocateKnownLength:\s*true[\s\S]*?preallocateMaxBytes:\s*boundedMaxBytes \? limits\.maxBytes : SMALL_ROM_PREALLOCATE_MAX_BYTES/,
-    '有上限时按调用方限额预分配；无上限外链只允许小 ROM 使用 32 MiB 安全阈值',
+    /const boundedMaxBytes = typeof limits\.maxBytes === 'number' &&\s*Number\.isSafeInteger\(limits\.maxBytes\) && limits\.maxBytes > 0[\s\S]*?preallocateKnownLength:\s*true[\s\S]*?preallocateMaxBytes:\s*boundedMaxBytes\s*\?\s*Math\.min\(limits\.maxBytes!,\s*SMALL_ROM_PREALLOCATE_DEVICE_LIMIT\)\s*:\s*SMALL_ROM_PREALLOCATE_DEVICE_LIMIT/,
+    '有上限时也必须受设备预分配档位约束，不能把宽松的平台上限直接当成分配预算',
   )
+  assert.equal(romPreallocationLimitBytes(2), 8 * 1024 * 1024, '2 GiB 及以下设备采用低内存档')
+  assert.equal(romPreallocationLimitBytes(4), 16 * 1024 * 1024, '中档设备采用中间预分配上限')
+  assert.equal(romPreallocationLimitBytes(8), 32 * 1024 * 1024, '高内存设备可以使用完整小 ROM 预分配档')
+  assert.equal(romPreallocationLimitBytes(Number.NaN), 16 * 1024 * 1024, '无法识别设备内存时采用保守中间档')
   assert.match(source, /smallRomMemoryLimit\s*=\s*boundedMaxBytes\s*&&\s*limits\.maxBytes!\s*<=\s*CHUNK_BYTES\s*\?\s*limits\.maxBytes!\s*:\s*undefined/,
     '只有总上限不超过一片时才能关闭续传并使用内存 ROM；更大上限必须保留跨刷新续传')
   assert.match(source, /inMemoryUpTo:\s*smallRomMemoryLimit/)
@@ -938,7 +988,7 @@ await check('load / put / clear 三处都经 withResumeTimeout，put 超时后�
   assert.match(src, /withResumeTimeout\(resumeStore\.load\(/)
   assert.match(src, /withResumeTimeout\(resumeStore\.put\(/)
   assert.match(src, /withResumeTimeout\(resumeStore\.clear\(/)
-  assert.match(src, /stored === RESUME_TIMED_OUT\) resumeStore = null/)
+  assert.match(src, /stored === RESUME_TIMED_OUT\) disableResumeStore\(\)/)
   assert.match(src, /finally \{\n    clearTimeout\(timer\)/)
   const cache = (await import('node:fs')).readFileSync(new URL('../src/emulator/romCache.ts', import.meta.url), 'utf8')
   assert.equal((cache.match(/askWithin\(db\.transaction\(STORE_BLOB, 'readonly'\)/g) ?? []).length, 2, 'romCache 两处开局读都要有上限')
@@ -980,6 +1030,7 @@ await check('续传写盘明显慢于网络时停止落盘，不挡 ROM 交给�
     async clear() { clears++ },
   }
   const { fetchImpl } = server(size)
+  const startedAt = performance.now()
   const download = fetchBlobWithProgress('u', {
     fetchImpl, chunkBytes, resumeKey: 'rom?v=slow-storage', resumeStore,
   })
@@ -987,9 +1038,11 @@ await check('续传写盘明显慢于网络时停止落盘，不挡 ROM 交给�
     download.then((blob) => ({ kind: 'complete', blob })),
     new Promise((resolve) => setTimeout(() => resolve({ kind: 'blocked' }), 1800)),
   ])
+  const elapsedMs = performance.now() - startedAt
   for (const resolve of pendingPuts) resolve(true)
   const blob = result.kind === 'complete' ? result.blob : await download
   assert.equal(result.kind, 'complete', '坏存储不应等到 15 秒分片写超时才交付完整 ROM')
+  assert.ok(elapsedMs < 400, `慢续传存储不应让网络等待 500ms 背压 / 收尾，实际 ${elapsedMs.toFixed(1)}ms`)
   expectExact(await readAll(blob), size)
   assert.ok(pendingPuts.length <= 2, '放弃写盘前仍遵守两笔在途事务上限')
   assert.equal(clears, 0, '迟到写入可能仍在完成时不能并发清理它')

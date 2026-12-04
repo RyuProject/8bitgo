@@ -182,6 +182,9 @@ assert.deepEqual(shapePhaseTiming({
   core_load_first_byte_p90_ms: '30.7',
   core_warm_match_samples: '2',
   core_warm_mismatches: '1',
+  core_warm_ready_at_load_samples: '5',
+  core_warm_pending_at_load_samples: '3',
+  core_warm_late_at_load_samples: '2',
 }), {
   avgResourceMs: 1250,
   resourceSamples: 4,
@@ -233,6 +236,9 @@ assert.deepEqual(shapePhaseTiming({
   coreCacheHits: 0,
   coreWarmMatchSamples: 2,
   coreWarmMismatches: 1,
+  coreWarmReadyAtLoadSamples: 5,
+  coreWarmPendingAtLoadSamples: 3,
+  coreWarmLateAtLoadSamples: 2,
   avgResourceToRuntimeReadyMs: null,
   resourceToRuntimeReadySamples: 0,
 }, '阶段汇总应取整，并保留每段有效样本量')
@@ -287,6 +293,9 @@ assert.deepEqual(shapePhaseTiming(), {
   coreCacheHits: 0,
   coreWarmMatchSamples: 0,
   coreWarmMismatches: 0,
+  coreWarmReadyAtLoadSamples: 0,
+  coreWarmPendingAtLoadSamples: 0,
+  coreWarmLateAtLoadSamples: 0,
   avgResourceToRuntimeReadyMs: null,
   resourceToRuntimeReadySamples: 0,
 }, '没有阶段数据时应返回空值而不是伪造 0ms')
@@ -317,6 +326,33 @@ const loadProgressSource = readFileSync(new URL('../../src/emulator/loadProgress
 const adminOverviewSource = readFileSync(new URL('../../src/admin/AdminOverview.tsx', import.meta.url), 'utf8')
 const html5Adapter = readFileSync(new URL('../../src/emulator/adapters/html5.ts', import.meta.url), 'utf8')
 const adminRoute = readFileSync(new URL('../src/routes/admin.js', import.meta.url), 'utf8')
+const phaseAggregateStart = metricsSource.indexOf('), phase_aggregates AS (') + '), phase_aggregates AS ('.length
+const phaseAggregateEnd = metricsSource.indexOf('\n  )\n  SELECT a.*', phaseAggregateStart)
+assert.ok(phaseAggregateStart > 0 && phaseAggregateEnd > phaseAggregateStart, '阶段聚合 SQL 结构应可定位')
+const phaseAggregateBranches = metricsSource.slice(phaseAggregateStart, phaseAggregateEnd).split(/\n\s*UNION ALL\s*\n/)
+const countSqlProjectionColumns = (branch) => {
+  const selectAt = branch.indexOf('SELECT') + 'SELECT'.length
+  const fromAt = branch.lastIndexOf('\n    FROM ')
+  assert.ok(selectAt >= 'SELECT'.length && fromAt > selectAt, '每个阶段汇总分支都必须保留 SELECT / FROM')
+  const projection = branch.slice(selectAt, fromAt)
+  let depth = 0
+  let quote = null
+  let columns = 1
+  for (let index = 0; index < projection.length; index++) {
+    const char = projection[index]
+    if (quote) {
+      if (char === quote && projection[index - 1] !== '\\') quote = null
+      continue
+    }
+    if (char === "'" || char === '"' || char === '`') quote = char
+    else if (char === '(') depth++
+    else if (char === ')') depth--
+    else if (char === ',' && depth === 0) columns++
+  }
+  return columns
+}
+assert.equal(new Set(phaseAggregateBranches.map(countSqlProjectionColumns)).size, 1,
+  'summary、游戏、运行时与地区四个 SQL 汇总分支必须返回同样列数')
 assert.match(schema, /CREATE TABLE IF NOT EXISTS game_startup_events/)
 assert.match(schema, /UNIQUE KEY uniq_startup_event \(visit_id, attempt_id, event\)/)
 assert.match(migration, /game_startup_events（第一方启动漏斗与 20 秒性能告警）/)
@@ -358,6 +394,12 @@ assert.match(metricsSource, /HAVING MAX\(e\.event = 'fallback_started'\) = 1/, '
 assert.match(metricsSource, /fallbackRoutes: fallbackRoutes\.map\(shapeFallbackRoute\)/, '兜底路线结果应经脱敏整形后返回')
 assert.match(metricsSource, /sanitizeStartupDetail\(row\.detail\)/, '历史错误摘要返回后台前也必须脱敏')
 assert.match(metricsSource, /WITH attempt_events AS/, '阶段统计必须先按一次启动配对事件')
+assert.match(metricsSource, /core_warm_pairs AS[\s\S]*core_warm_key = core_load_key[\s\S]*COALESCE\(core_warm_start_runtime, core_cache_runtime\) = core_load_start_runtime/,
+  '预热就绪状态只允许同一次启动、同一核心和同一运行时的配对样本')
+assert.match(metricsSource, /core_cache_hit_ms[\s\S]*core_warm_ready_at_load/,
+  '预热开始前已命中引擎缓存也应作为加载前就绪状态统计')
+assert.match(metricsSource, /core_warm_ready_at_load_samples[\s\S]*core_warm_pending_at_load_samples[\s\S]*core_warm_late_at_load_samples/,
+  '后台应区分加载前已就绪、加载时仍预热、预热晚于实际加载')
 assert.match(metricsSource, /rom_unpack_start_ms[\s\S]*rom_unpack_complete_ms/, '8BG 解包阶段必须按同一次启动配对起止时间')
 assert.match(metricsSource, /'rom_unpack' AS stage[\s\S]*rom_unpack_complete_ms - rom_unpack_start_ms/, '只用成功完成的解包样本计算耗时')
 assert.match(metricsSource, /rom_cache_hit[\s\S]*'rom_cache_hit' AS stage/, 'ROM 本机缓存命中必须按启动次数统计')
@@ -386,6 +428,8 @@ assert.match(adminOverviewSource, /ROM 首字节[\s\S]*romNetworkFirstByteP90Ms/
 assert.match(metricsSource, /'rom_network_body' AS stage[\s\S]*rom_network_complete_ms - rom_network_first_byte_ms[\s\S]*rom_network_first_byte_runtime = rom_network_complete_runtime/,
   'ROM 首字节后耗时必须来自同一次启动、同一运行时的首字节与完整下载配对')
 assert.match(adminOverviewSource, /ROM 首字节后[\s\S]*romNetworkBodyP90Ms/, '后台应显示首字节后的配对下载耗时分位数')
+assert.match(adminOverviewSource, /加载时预热状态[\s\S]*coreWarmReadyAtLoadSamples[\s\S]*coreWarmPendingAtLoadSamples[\s\S]*coreWarmLateAtLoadSamples/,
+  '启动后台应显示预热相对核心实际读取的就绪状态')
 assert.match(metricsSource, /core_warm_first_byte/, '核心首字节必须进入阶段配对查询')
 assert.match(metricsSource, /core_load_first_byte/, '模拟器实际读取核心的首字节必须进入阶段配对查询')
 assert.match(metricsSource, /core_load_complete/, '模拟器实际核心读取结束必须进入阶段配对查询')

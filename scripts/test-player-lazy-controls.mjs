@@ -14,7 +14,7 @@ assert.match(playerChunk, /onPointerDown=\{preloadPlayer\}/, '只在玩家按下
 assert.doesNotMatch(playerChunk, /onPointerEnter=\{preloadPlayer\}/, '只悬停开始按钮不能预载播放器')
 assert.match(playerChunk, /onFocus=\{preloadPlayer\}/, '键盘聚焦开始按钮时也能提前预载')
 assert.match(playerChunk, /function newStartupIntentId\(\)[\s\S]*?cryptoApi\?\.randomUUID[\s\S]*?cryptoApi\?\.getRandomValues/, '轻量壳使用强随机启动 id，不等播放器 chunk 下载')
-assert.match(playerChunk, /onStart=\{\(\) => \{\s*if \(props\.startupVisitId\) setStartupIntent\(\{ attemptId: newStartupIntentId\(\), startedAt: Date\.now\(\) \}\)\s*setDeferredAction\('start'\)/, '在详情页开始按钮点击时记录真实计时起点')
+assert.match(playerChunk, /onStart=\{\(\) => \{\s*const intent = \{ attemptId: newStartupIntentId\(\), startedAt: Date\.now\(\) \}\s*if \(props\.startupVisitId\) setStartupIntent\(intent\)\s*setDeferredAction\('start'\)/, '在详情页开始按钮点击时记录真实计时起点，并仅在启动遥测启用时传入 attempt')
 assert.match(playerChunk, /initialStartupAttemptId=\{startupIntent\?\.attemptId \?\? props\.initialStartupAttemptId\}[\s\S]*?initialStartupStartedAt=\{startupIntent\?\.startedAt \?\? props\.initialStartupStartedAt\}[\s\S]*?initialStartupClickPending=\{Boolean\(startupIntent\) \|\| Boolean\(props\.initialStartupClickPending\)\}/, '真实点击 id 和时间必须传入播放器，并保留跨页继承的原始值')
 assert.doesNotMatch(playerChunk, /preloadRuntimeAdapter|import\('\.\/runtimes'\)/, '轻量壳不能添加运行时动态导入依赖，守住页面懒加载预算')
 assert.match(source, /\(!inherited \|\| initialStartupClickPending\)[\s\S]*?event: 'start_click'[\s\S]*?elapsedMs: 0/, '播放器挂载后补记点击事件时仍以轻量壳点击为计时 0 点')

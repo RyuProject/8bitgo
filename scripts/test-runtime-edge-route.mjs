@@ -216,6 +216,74 @@ await check('只合并在途预热；完成后重新让浏览器检查 HTTP 缓�
   }
 })
 
+await check('悬停租约取消只停掉最后一个使用者，开局接手后不再中止核心下载', async () => {
+  const realFetch = globalThis.fetch
+  const url = 'https://edge/_cn/emulatorjs/cores/shared-core.data'
+  const firstIntent = new AbortController()
+  const secondIntent = new AbortController()
+  let requests = 0
+  let networkAborts = 0
+  let releaseResponse
+  globalThis.fetch = (_url, init = {}) => {
+    requests++
+    return new Promise((resolve, reject) => {
+      releaseResponse = () => resolve(new Response(new Uint8Array([7, 8, 9])))
+      init.signal?.addEventListener('abort', () => {
+        networkAborts++
+        reject(new DOMException('预热已取消', 'AbortError'))
+      }, { once: true })
+    })
+  }
+  try {
+    const first = warmHttpCache(url, firstIntent.signal)
+    const second = warmHttpCache(url, secondIntent.signal)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    firstIntent.abort()
+    assert.equal(await first, false)
+    assert.equal(networkAborts, 0, '仍有第二个悬停使用者时不能中止共享网络请求')
+    releaseResponse()
+    assert.equal(await second, true)
+    assert.equal(requests, 1, '两个使用者应共用同一条在途请求')
+
+    const retryIntent = new AbortController()
+    const retryUrl = `${url}?retry=1`
+    let retryAborted = false
+    globalThis.fetch = (_retryUrl, init = {}) => new Promise((_resolve, reject) => {
+      init.signal?.addEventListener('abort', () => {
+        retryAborted = true
+        reject(new DOMException('悬停离开', 'AbortError'))
+      }, { once: true })
+    })
+    const retry = warmHttpCache(retryUrl, retryIntent.signal)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    retryIntent.abort()
+    assert.equal(await retry, false)
+    assert.equal(retryAborted, true, '最后一位悬停使用者离开后应中止请求')
+
+    const promotedIntent = new AbortController()
+    const promotedUrl = `${url}?promoted=1`
+    let releasePromoted
+    let promotedAborted = false
+    globalThis.fetch = (_promotedUrl, init = {}) => new Promise((resolve, reject) => {
+      releasePromoted = () => resolve(new Response(new Uint8Array([1])))
+      init.signal?.addEventListener('abort', () => {
+        promotedAborted = true
+        reject(new DOMException('不应中止', 'AbortError'))
+      }, { once: true })
+    })
+    const hover = warmHttpCache(promotedUrl, promotedIntent.signal)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    const launch = warmHttpCache(promotedUrl)
+    promotedIntent.abort()
+    assert.equal(await hover, false)
+    assert.equal(promotedAborted, false, '无信号的正式开局调用接手后，指针离开不能取消它')
+    releasePromoted()
+    assert.equal(await launch, true)
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})
+
 await check('接线：runtimeBase 读持久化结论；loadMountOf 按进展计时并在加速入口超时时记 js-dos 判坏', () => {
   const paths = read('src/emulator/paths.ts')
   assert.match(paths, /if \(typeof window !== 'undefined' && persistedEdgeBad\(kind\)\) runtimeEdgeFailed\.add\(kind\)/)
@@ -231,6 +299,13 @@ await check('接线：runtimeBase 读持久化结论；loadMountOf 按进展计�
   assert.match(watch, /markRuntimeEdgeBad\(kind\)\n[\s\S]*cancelHttpWarms\(\(url\) => url\.startsWith\(edgePrefix\)\)/)
   // 模块在加速入口上超时：整页带 __assets=origin 重开一次；已在主站资源页就不再跳（防循环）
   const player = read('src/emulator/EmulatorPlayer.tsx')
+  assert.match(player, /onPointerLeave=\{cancelSpeculativePrewarm\}/, '指针离开开始操作区应撤销未接手的投机预热')
+  assert.match(player, /promotedPrewarmRef\.current\?\.abort\(\)/, '离页时也要结束已接手但尚未完成的资源预热')
+  const actionAt = player.indexOf('const primaryAction =')
+  const actionEnd = player.indexOf('const prewarmPrimaryAction =', actionAt)
+  const actionSource = player.slice(actionAt, actionEnd)
+  assert.ok(actionSource.indexOf('promoteSpeculativePrewarm()') < actionSource.indexOf('start(null'), '开局点击应接手已经发出的预热')
+  assert.match(player, /prewarmMameChdMediaOnHover\([\s\S]{0,260}, signal\)/, '街机 CHD 热区也需收到可撤销信号')
   assert.match(player, /isRuntimeModuleTimeout\(error\) && \(error as \{ assetsOnCnEdge\?: boolean \}\)\.assetsOnCnEdge && !onOriginAssetsPage\(\)/)
   assert.match(player, /location\.replace\(originAssetsUrl\(window\.location\)\)/)
   assert.match(player, /importFailureNeedsDocumentReload\(error\)[\s\S]{0,180}requiresDocumentReload: true/)

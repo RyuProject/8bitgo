@@ -394,6 +394,28 @@ try {
   assert.deepEqual([...new NativeUint8Array(preallocated)], [7, 8, 9])
   assert.deepEqual(allocatedBytes, [3], '已知长度时只申请目标缓冲，不另存分片再复制整份')
 
+  let overreportedLengthFallback
+  try {
+    globalThis.fetch = async () => new Response(new ReadableStream({
+      start(controller) {
+        controller.enqueue(new NativeUint8Array([4, 5, 6]))
+        controller.enqueue(new NativeUint8Array([7, 8]))
+        controller.close()
+      },
+    }), { headers: { 'content-length': '4' } })
+    overreportedLengthFallback = await fetchWithProgress('https://example.test/longer-than-header.bin', {
+      preallocateKnownLength: true,
+      preallocateMaxBytes: 8,
+    })
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+  assert.deepEqual(
+    [...new NativeUint8Array(overreportedLengthFallback)],
+    [4, 5, 6, 7, 8],
+    '正文超过 Content-Length 时必须回退拼块并保留全部字节',
+  )
+
   const overall = createOverallRatio()
   assert.equal(overall({ phase: 'engine', ratio: 0.5 }), 0.1)
   assert.equal(overall({ phase: 'assets', ratio: 1 }), 0.4)

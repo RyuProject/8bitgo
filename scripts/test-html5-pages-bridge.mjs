@@ -117,8 +117,8 @@ console.log('Pages 跨域运行桥：旧入口迁移、精确来源白名单、P
   // 退回逻辑接线：超时 / iframe error / 同源错误页 / 桥报 failed 都换回 Pages，每局只退一次；SDK 识别镜像入口
   assert.match(adapterSource, /fallbackToPages\('iframe 加载错误'\)/)
   assert.match(adapterSource, /fallbackToPages\('大陆入口返回的不是游戏页'\)/)
-  assert.match(adapterSource, /if \(cnMirror\) armMirrorTimer\(\)/)
-  assert.match(adapterSource, /if \(!mirrorPending \|\| destroyed \|\| !pagesEntry\) return false\n\s+mirrorPending = false/)
+  assert.match(adapterSource, /if \(cnMirror \|\| originBackup\) armMirrorTimer\(\)/)
+  assert.match(adapterSource, /if \(!mirrorPending \|\| destroyed \|\| !backupEntry\) return false\n\s+mirrorPending = false/)
   assert.match(adapterSource, /cs16\.8bitgo\.com' \|\| FIRST_PARTY_SITE_HOSTS\.has\(host\)/)
 }
 
@@ -156,5 +156,20 @@ console.log('Pages 跨域运行桥：旧入口迁移、精确来源白名单、P
   assert.equal(renderer('not-managed-game'), null, '未登记的游戏照发原文件')
   const serverSource = readFileSync(new URL('../server/src/index.js', import.meta.url), 'utf8')
   assert.match(serverSource, /const injected = renderWebGameHtml\(name, sub\)/)
+}
+{
+  // 2026-11-30 诊断 #4477：香港 iPad 打开 CS 1.6，cs16.8bitgo.com 120 秒没交出入口文档。非大陆访客退回主站同源副本。
+  const { originBackupHtml5Entry } = await import('../src/emulator/adapters/html5.ts')
+  const ctx = { cnVisitor: false, onCnSite: false, edgeOrigin: 'https://cn.8bitgo.com', pageOrigin: 'https://8bitgo.com', siteOrigin: 'https://8bitgo.com' }
+  assert.deepEqual(originBackupHtml5Entry('https://cs16.8bitgo.com/web/cs16/?room=AB12#x', ctx), { url: 'https://8bitgo.com/web/cs16?room=AB12#x', readySelector: '#canvas' })
+  assert.equal(originBackupHtml5Entry('https://pvz.8bitgo.com/web/PvZ/en', ctx)?.url, 'https://8bitgo.com/web/PvZ/en')
+  assert.equal(originBackupHtml5Entry('https://pvz.8bitgo.com/web/PvZ/', ctx), null, 'PvZ 根提示页不是可玩入口')
+  assert.equal(originBackupHtml5Entry('https://cs16.8bitgo.com/web/cs16', { ...ctx, cnVisitor: true }), null, '大陆访客走 cnMirrorHtml5Entry')
+  assert.equal(originBackupHtml5Entry('https://cs16.8bitgo.com/web/cs16', { ...ctx, pageOrigin: 'http://localhost:5173' }), null, '本地开发不退')
+  assert.equal(originBackupHtml5Entry('https://cs16.8bitgo.com/web/cs16', { ...ctx, siteOrigin: '' }), null)
+  assert.equal(originBackupHtml5Entry('https://diablo.8bitgo.com/web/diablo', ctx), null, '未逐文件核对的游戏不退')
+  const adapterSource = readFileSync(new URL('../src/emulator/adapters/html5.ts', import.meta.url), 'utf8')
+  assert.match(adapterSource, /const backupEntry = cnMirror \? pagesEntry : originBackup\?\.url \?\? null/)
+  assert.match(adapterSource, /\} else if \(mirrorPending && originBackup\) \{\s*\/\/[^\n]*\n\s*confirmMirror\(\)/, 'Pages 入口文档到了就不再换线')
 }
 console.log('html5 大陆镜像入口：通过')

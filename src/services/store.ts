@@ -345,6 +345,10 @@ export interface StartupAggregate {
   /** 可配对的核心预热与实际加载样本，以及核心文件不一致的次数。 */
   coreWarmMatchSamples: number
   coreWarmMismatches: number
+  /** 同核心、同运行时的配对样本在实际加载开始时的预热状态。 */
+  coreWarmReadyAtLoadSamples: number
+  coreWarmPendingAtLoadSamples: number
+  coreWarmLateAtLoadSamples: number
   /** 资源边界到运行时 onReady 的耗时，以及有效配对数。 */
   avgResourceToRuntimeReadyMs: number | null
   resourceToRuntimeReadySamples: number

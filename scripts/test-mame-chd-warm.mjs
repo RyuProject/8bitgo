@@ -54,6 +54,7 @@ Object.defineProperty(globalThis, 'navigator', {
 
 const {
   CHUNK_BYTES,
+  cancelBlobChunkWarm,
   fetchBlobWithProgress,
   prewarmBlobChunks,
 } = await import('../src/emulator/loadProgress.ts')
@@ -221,5 +222,111 @@ await clickWarm
 assert.equal(warmCancelledByClick, true, '正式下载开始时必须取消仍在路上的悬停请求')
 assert.equal(fullRangeRequests, 1, '正式下载只应发送自己的那一份 Range，不与悬停预读重叠')
 assert.deepEqual(new Uint8Array(await clicked.arrayBuffer()), new Uint8Array([5, 6, 7, 8]))
+
+let releaseWarmCheck
+let warmCheckStarted
+const warmCheckStartedPromise = new Promise((resolve) => { warmCheckStarted = resolve })
+const warmCheck = new Promise((resolve) => { releaseWarmCheck = resolve })
+let lateWarmFetches = 0
+const delayedWarmKey = 'mame-chd:delayed-cache-check'
+const delayedWarm = prewarmBlobChunks('https://assets.8bitgo.test/roms/arcade-media/delayed.chd', {
+  resumeKey: delayedWarmKey,
+  expectedBytes: 4,
+  chunkBytes: 4,
+  resumeStore: clickStore,
+  shouldWarm: async () => {
+    warmCheckStarted()
+    await warmCheck
+    return true
+  },
+  fetchImpl: async () => {
+    lateWarmFetches += 1
+    return new Response(new Uint8Array([1, 2, 3, 4]), {
+      status: 206,
+      headers: { 'Content-Range': 'bytes 0-3/4', 'Content-Length': '4' },
+    })
+  },
+})
+await warmCheckStartedPromise
+cancelBlobChunkWarm(delayedWarmKey)
+let warmSettleTimer
+const warmSettledOnClick = await Promise.race([
+  delayedWarm.then(() => true),
+  new Promise((resolve) => { warmSettleTimer = setTimeout(() => resolve(false), 25) }),
+])
+clearTimeout(warmSettleTimer)
+assert.equal(warmSettledOnClick, true, '正式 CHD 加载开始查询缓存前必须释放等待中的悬停预热')
+releaseWarmCheck()
+await delayedWarm
+assert.equal(lateWarmFetches, 0, '缓存查询迟到返回时不得再发出预热 Range')
+let formalFetches = 0
+const afterDelayedCheckClick = await fetchBlobWithProgress('https://assets.8bitgo.test/roms/arcade-media/delayed.chd', {
+  chunkBytes: 4,
+  resumeKey: delayedWarmKey,
+  resumeStore: clickStore,
+  stallMs: 100,
+  fetchImpl: async () => {
+    formalFetches += 1
+    return new Response(new Uint8Array([9, 8, 7, 6]), {
+      status: 206,
+      headers: { 'Content-Range': 'bytes 0-3/4', 'Content-Length': '4' },
+    })
+  },
+})
+assert.equal(formalFetches, 1, '点击必须照常发出一份正式 Range')
+assert.equal(lateWarmFetches, 0, '点击后返回的缓存检查不得再启动预热 Range')
+assert.deepEqual(new Uint8Array(await afterDelayedCheckClick.arrayBuffer()), new Uint8Array([9, 8, 7, 6]))
+
+const sharedParts = new Map()
+const sharedStore = {
+  load: async (key, chunkBytes) => {
+    const part = sharedParts.get(key)
+    return part ? { total: 4, chunkBytes, parts: new Map([[0, part]]) } : null
+  },
+  put: async (key, _total, _chunkBytes, _index, part) => { sharedParts.set(key, part); return true },
+  clear: async (key) => { sharedParts.delete(key) },
+}
+let sharedFetchStarted
+const sharedFetchStartedPromise = new Promise((resolve) => { sharedFetchStarted = resolve })
+let releaseSharedResponse
+let sharedFetchAborts = 0
+const sharedKey = 'mame-chd:shared-hover-lease'
+const intentA = new AbortController()
+const intentB = new AbortController()
+const sharedFetch = (_url, init) => new Promise((resolve, reject) => {
+  sharedFetchStarted()
+  releaseSharedResponse = () => resolve(new Response(new Uint8Array([4, 3, 2, 1]), {
+    status: 206,
+    headers: { 'Content-Range': 'bytes 0-3/4', 'Content-Length': '4' },
+  }))
+  init.signal.addEventListener('abort', () => {
+    sharedFetchAborts += 1
+    reject(new DOMException('no more CHD hover users', 'AbortError'))
+  }, { once: true })
+})
+const sharedWarmA = prewarmBlobChunks('https://assets.8bitgo.test/roms/arcade-media/shared.chd', {
+  resumeKey: sharedKey,
+  expectedBytes: 4,
+  chunkBytes: 4,
+  resumeStore: sharedStore,
+  signal: intentA.signal,
+  fetchImpl: sharedFetch,
+})
+await sharedFetchStartedPromise
+const sharedWarmB = prewarmBlobChunks('https://assets.8bitgo.test/roms/arcade-media/shared.chd', {
+  resumeKey: sharedKey,
+  expectedBytes: 4,
+  chunkBytes: 4,
+  resumeStore: sharedStore,
+  signal: intentB.signal,
+  fetchImpl: sharedFetch,
+})
+intentA.abort()
+await sharedWarmA
+assert.equal(sharedFetchAborts, 0, '另一个播放器仍在悬停时不能取消共享 CHD 热区请求')
+releaseSharedResponse()
+await sharedWarmB
+assert.equal(sharedFetchAborts, 0)
+assert.equal((await sharedStore.load(sharedKey, 4))?.parts.get(0)?.size, 4, '剩余悬停者应接收并保留共享热区片')
 
 console.log('✅ MAME CHD 热区预读、OPFS 续传与正式下载复用通过')

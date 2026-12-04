@@ -54,7 +54,10 @@ const APP_ASSET_PATTERN = /^assets\/[^/]+-[A-Za-z0-9_-]{8,}\.(?:css|js)$/
 const CRITICAL_APP_ASSET_PATTERN = /^assets\/(?:index-[A-Za-z0-9_-]{8,}\.(?:css|js)|react-vendor-[A-Za-z0-9_-]{8,}\.js)$/
 const APP_ASSET_BROTLI_QUALITY = 6
 const CRITICAL_APP_ASSET_BROTLI_QUALITY = 11
-const RUNTIME_BROTLI_QUALITY = 11
+// 2026-12-03 实测 7.9MB js-dos WASM：q11 用时 877s、压到 2.08MB；q8 用时 83s、压到 2.36MB。
+// q8 多 276KB，但把这类单文件构建时间缩短约 10 倍；旧 q11 旁注仍可复用，不强制重压。
+const WASM_BROTLI_QUALITY = 8
+const OTHER_RUNTIME_BROTLI_QUALITY = 11
 
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex')
 // 同字节的历史版本共用压缩与反解校验结果，避免重复做高质量 Brotli 解压。
@@ -66,7 +69,30 @@ export function brotliQualityFor(rel) {
   if (CRITICAL_APP_ASSET_PATTERN.test(rel)) return CRITICAL_APP_ASSET_BROTLI_QUALITY
   // 2026-11-28 用真实播放器分块测量：252KB JS 的 q11 约 1.2–2 秒、69.5KB；q6 约 11–31 毫秒、76KB。
   // 页面脚本数量远多于模拟器大文件；只有实际首屏入口使用 q11，其余应用分块保持 q6。
-  return APP_ASSET_PATTERN.test(rel) ? APP_ASSET_BROTLI_QUALITY : RUNTIME_BROTLI_QUALITY
+  if (APP_ASSET_PATTERN.test(rel)) return APP_ASSET_BROTLI_QUALITY
+  if (/\.wasm$/i.test(rel)) return WASM_BROTLI_QUALITY
+  return OTHER_RUNTIME_BROTLI_QUALITY
+}
+
+function appAssetTargetsFromManifest(base, required) {
+  const manifestPath = join(base, '.vite', 'manifest.json')
+  if (!existsSync(manifestPath)) {
+    if (required) throw new Error(`${manifestPath} 缺失；客户端构建必须生成 Vite manifest，避免扫描全部历史 chunk`)
+    return null
+  }
+
+  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
+  const targets = new Set()
+  for (const entry of Object.values(manifest)) {
+    if (!entry || typeof entry !== 'object') continue
+    for (const filename of [entry.file, ...(entry.css || []), ...(entry.assets || [])]) {
+      if (typeof filename !== 'string') continue
+      const rel = filename.split('\\').join('/')
+      if (!APP_ASSET_PATTERN.test(rel)) continue
+      targets.add(join(base, ...rel.split('/')))
+    }
+  }
+  return targets
 }
 
 function* walk(dir) {
@@ -84,15 +110,22 @@ function* walk(dir) {
   }
 }
 
-export function runtimeTargets(base) {
+export function runtimeTargets(base, { requireManifest = false } = {}) {
   const out = []
+  const builtAppAssets = appAssetTargetsFromManifest(base, requireManifest)
   for (const top of SCAN_DIRS) {
+    // dist/client 会永久保留旧哈希文件，供已打开的旧页面继续加载懒分块；这些文件字节不变，
+    // 由发布前 public 的压缩校验负责。只按本次 Vite manifest 处理当前构建，避免逐次重读数万份历史资源。
+    if (top === 'assets' && builtAppAssets) {
+      out.push(...builtAppAssets)
+      continue
+    }
     for (const path of walk(join(base, top))) {
       const rel = relative(base, path).split('\\').join('/')
       if (RUNTIME_PRECOMPRESS_PATTERNS.some((pattern) => pattern.test(rel))) out.push(path)
     }
   }
-  return out.sort()
+  return [...new Set(out)].sort()
 }
 
 function readSidecar(path) {
@@ -144,8 +177,8 @@ async function compressOne(path, base) {
   return { path, before: data.byteLength, after: encoded.byteLength, quality }
 }
 
-export async function generate(base) {
-  const targets = runtimeTargets(base)
+export async function generate(base, { requireManifest = false } = {}) {
+  const targets = runtimeTargets(base, { requireManifest })
   const queue = [...targets]
   const results = []
   // zlib 的异步压缩跑在 libuv 线程池（默认 4 条），并发 4 正好占满
@@ -165,10 +198,10 @@ export async function generate(base) {
   console.log(`✔ 运行时预压缩：${targets.length} 个文件，${skipped} 个已是最新`)
 }
 
-function check(base) {
+function check(base, { requireManifest = false } = {}) {
   let failed = 0
   let present = 0
-  for (const path of runtimeTargets(base)) {
+  for (const path of runtimeTargets(base, { requireManifest })) {
     const data = readFileSync(path)
     const rel = relative(base, path).split('\\').join('/')
     const compressedExists = existsSync(`${path}.br`)
@@ -194,6 +227,7 @@ function check(base) {
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const args = process.argv.slice(2)
-  if (args[0] === '--check') check(resolve(root, args[1] || 'dist/client'))
-  else await generate(resolve(root, args[0] || 'public'))
+  const requireManifest = args.includes('--require-manifest')
+  if (args[0] === '--check') check(resolve(root, args[1] || 'dist/client'), { requireManifest })
+  else await generate(resolve(root, args.find((arg) => !arg.startsWith('--')) || 'public'), { requireManifest })
 }

@@ -20,11 +20,14 @@ globalThis.document = {
     ? { getAttribute: () => 'cn' }
     : null,
 }
+globalThis.sessionStorage = {
+  getItem: (key) => key === '8bitgo.api.admintoken' ? 'test-admin-token' : null,
+}
 
 const calls = []
 let behavior = 'edge-hangs'
 globalThis.fetch = (url, init = {}) => {
-  calls.push({ url: String(url), signal: init.signal })
+  calls.push({ url: String(url), signal: init.signal, keepalive: init.keepalive, headers: init.headers })
   if (String(url).startsWith('https://cn.8bitgo.com/')) return new Promise(() => {})
   if (behavior === 'origin-hangs') return new Promise(() => {})
   if (behavior === 'body-hangs') {
@@ -47,6 +50,19 @@ globalThis.fetch = (url, init = {}) => {
 }
 
 const { api, ApiTimeoutError } = await import('../src/services/api.ts')
+
+// ROM 上传指标离页后仍可由浏览器发送，且保持后台 API 认证。
+{
+  calls.length = 0
+  behavior = 'ok'
+  const { sendRomUploadMetric } = await import('../src/services/romUploadMetricSender.ts')
+  await sendRomUploadMetric({ uploadId: 'test-upload' })
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].url, '/api/admin/rom-upload-metrics')
+  assert.equal(calls[0].keepalive, true)
+  assert.equal(calls[0].headers.Authorization, 'Bearer test-admin-token')
+}
+calls.length = 0
 
 // EdgeOne 首字节挂死时，在本地短时限后切回同源并成功完成请求。
 {

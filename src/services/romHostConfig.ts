@@ -14,6 +14,22 @@ export const ENV_ROM_BASE = trim(import.meta.env.VITE_ROM_BASE_URL)
 export const ENV_ROM_MIRROR = trim(import.meta.env.VITE_ROM_MIRROR_URL)
 export const ENV_ROM_DOWNLOAD = trim(import.meta.env.VITE_ROM_DOWNLOAD_URL)
 
+/** 明文 ROM 的对象地址换到优选下载域；纯地址计算放在轻量配置模块，避免玩家加载线路调度器。 */
+export function downloadRomUrl(
+  url: string,
+  base = ENV_ROM_BASE,
+  mirror = ENV_ROM_MIRROR,
+  download = ENV_ROM_DOWNLOAD,
+): string {
+  if (!url || !download) return ''
+  for (const source of [base, mirror]) {
+    if (source && source !== download && url.startsWith(`${source}/`)) {
+      return `${download}${url.slice(source.length)}`
+    }
+  }
+  return ''
+}
+
 /** 启动遥测只上传固定线路类别；绝不把 ROM URL / 具体域名写进玩家统计。 */
 export type RomRouteClass = 'download' | 'mirror' | 'primary' | 'same-origin' | 'external' | 'mixed' | 'unknown'
 

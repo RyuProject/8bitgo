@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   flashCompatibilityIssue,
+  flashCompatibilityIssueBlob,
   flashCompatibilityIssueForFingerprint,
 } from '../src/emulator/flashCompatibility.ts'
 import { flashLegacyBundleRulesForFingerprint } from '../src/emulator/flashLegacyBundle.ts'
@@ -22,6 +23,12 @@ assert.equal(flashCompatibilityIssueForFingerprint(4_443_526, '0'.repeat(64)), n
 
 console.log('── 普通 SWF 快速放行 ──')
 assert.equal(await flashCompatibilityIssue(new Uint8Array([0x46, 0x57, 0x53, 0x0e]).buffer), null)
+let ordinaryBlobReads = 0
+assert.equal(await flashCompatibilityIssueBlob({
+  size: 1024 * 1024,
+  arrayBuffer: async () => { ordinaryBlobReads++; throw new Error('不应读取普通 SWF 正文') },
+}), null)
+assert.equal(ordinaryBlobReads, 0, '普通 SWF 兼容检查不应读取整份正文')
 
 console.log('── 森林冰火人 4 的离线 Spil SDK ──')
 const legacyRules = flashLegacyBundleRulesForFingerprint({
@@ -60,17 +67,25 @@ assert.match(player, /isDeterministicStartupFailure\(errorScope, message\)/,
   '启动失败应交给按错误 scope 分流的重试策略')
 assert.match(retryPolicy, /Flash 站点锁/,
   'Flash 站点锁仍须按确定性内容错误处理，不能先原样重试')
-// 2026-11-15 起两条上传路径都先 assertSwf（截断 / 坏头直接拦），再查站点锁；两步必须用同一份字节。
+// 单 SWF 先用 Blob 头校验；只有命中已知长度才读全文摘要，多 SWF 包复用已提取字节。
 assert.match(
   singleUpload,
-  /const data = await file\.arrayBuffer\(\)\s*assertSwf\(data\)\s*const issue = await flashCompatibilityIssue\(data\)/,
-  '单 SWF 上传必须先校验 SWF 完整性，再拦截已知坏包',
+  /await assertSwfBlob\(file\)\s*const issue = await flashCompatibilityIssueBlob\(file\)/,
+  '单 SWF 上传只读头部校验，已知站点锁样本才读全文摘要',
 )
 assert.match(
   bundleUpload,
-  /const mainBuffer = new Uint8Array\(mainData\)\.buffer\s*assertSwf\(mainBuffer\)\s*const compatibilityIssue = await flashCompatibilityIssue\(mainBuffer\)/,
-  '多 SWF 包必须在上传前校验并检查主文件',
+  /const mainBlob = await extractZipEntryFromBlob\(zip, mainFile\.entry,[\s\S]*?await assertSwfBlob\(mainBlob\)\s*const compatibilityIssue = await flashCompatibilityIssueBlob\(mainBlob\)/,
+  '多 SWF 包按 Blob 提取并在首个 PUT 前校验主文件',
 )
+assert.match(bundleUpload, /extractZipEntryFromBlob\(zip, f\.entry,[\s\S]*?await putOnce\(blob, key, reportPercent\)/,
+  '多 SWF 成员直接按 Blob 解压上传，不创建 ArrayBuffer 副本')
+assert.match(singleUpload, /const entries = await assertValidZipBlob\(file, file\.name, \{ cacheLocalHeaders: true \}\)[\s\S]*?const plan = planSwfBundle\(entries, slug\)[\s\S]*?setPending\(\{ zip: file,/,
+  'Flash ZIP 只读取中央目录并在待上传状态保留原始 File，复用校验过的本地头')
+assert.doesNotMatch(singleUpload, /const zip = await file\.arrayBuffer\(\)/,
+  '打开 Flash ZIP 不得把整份压缩包读入 ArrayBuffer')
+assert.match(singleUpload, /clearValidatedZipBlobLocalHeaders\(pending\.zip\)\s*setPending\(null\)/,
+  'Flash 上传完成或取消后释放本地头缓存')
 assert.match(
   bundleUpload,
   /const concurrencyTask = import\('@\/services\/romMultipart'\)[\s\S]*?adaptiveUploadConcurrency\(0,\s*0,\s*browserUploadNetworkHints\(\)\)[\s\S]*?\.catch\(\(\) => 1\)/,

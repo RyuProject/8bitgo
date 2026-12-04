@@ -376,6 +376,8 @@ export default defineConfig(({ mode }) => {
   },
   build: {
     outDir: 'dist/client',
+    // 给构建后压缩步骤列出本次哈希资源，避免扫过为旧页面保留的全部历史 chunk。
+    manifest: true,
     cssTarget: LEGACY_CSS_TARGETS,
     /**
      * 生产进程会直接从 dist/client 发静态文件，构建又是在同一目录现场进行。
@@ -417,6 +419,14 @@ export default defineConfig(({ mode }) => {
               */
               name: 'socket-io-client',
               test: /[\\/]node_modules[\\/](socket\.io-client|socket\.io-parser|engine\.io-client|engine\.io-parser|@socket\.io[\\/]component-emitter)[\\/]/,
+            },
+            {
+              /*
+                DOS 详情和 js-dos 同一会话总会读取额外文件清单、按键映射与鼠标设置；拆成三次
+                请求没有带宽收益。它们只在 DOS 游戏页出现，合并可减少弱网启动的往返和失败点。
+              */
+              name: 'dos-player-tools',
+              test: /[\\/]src[\\/](?:emulator[\\/](dosMouse|dosPad)|lib[\\/]dosExtras)\.ts$/,
             },
           ],
         },

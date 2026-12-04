@@ -23,12 +23,11 @@ import { isStreamingDiscPlatform } from '../../shared/streaming-disc-platforms.j
 import { html5EntryProblem, isHtml5EntryUrl, normalizeHtml5Entry } from '@/emulator/html5Entry'
 import { builtinWebGameFor } from '../../shared/builtin-web-games.js'
 import { chooseFasterRomRoute, chooseRomHost, ROM_ROUTE_RACE_MIN_BYTES, type RomHost } from './romRoute'
-import { alternateRomUrls, createRomHostRouteResolver, downloadRomUrl, mirrorRomUrl as mirrorKnownRomUrl, primaryRomUrl } from './romHosts'
+import { alternateRomUrls, createRomHostRouteResolver, mirrorRomUrl as mirrorKnownRomUrl, primaryRomUrl } from './romHosts'
 import { rankRomRoutes, recordRomRouteFailure, recordRomRouteSuccess, romRouteOrigin } from './romRouteHealth'
 import { diagLog } from './startupDiagnostics'
 import { importWithRetry, lazyChunkFile } from './moduleLinkRecovery'
 import { coverCdnHint } from './cnHost'
-import { getCoverBase } from './gameMedia'
 export {
   coverCdnProbeConfig,
   coverImageUrl,
@@ -50,11 +49,14 @@ import { trackUploadActivity } from './uploadActivity'
 import type { UploadActivityOptions } from './uploadActivity'
 import { createRequestTimeout, withRequestTimeout } from './requestTimeout'
 import { createRomIntegrityWork, isIntegrityKey, type RomIntegrityManifestPayload } from './romIntegrityData'
+import { encodeKey, getRomBase, ROM_BASE_KEY, romUrlForKey, versionedRomUrl } from './romUrl'
+export { encodeKey, getRomBase, ROM_BASE_KEY, romUrlForKey, versionedRomUrl } from './romUrl'
 
 const loadEmulatorRegistry = () => import('@/emulator')
 const emulatorRegistryChunk = lazyChunkFile(loadEmulatorRegistry)
+const loadRomMultipart = () => import('./romMultipart')
+const romMultipartChunk = lazyChunkFile(loadRomMultipart)
 
-export const ROM_BASE_KEY = '8bitgo.rom.base'
 export const ROM_API_KEY = '8bitgo.rom.api'
 export const ROM_PREFIX_KEY = '8bitgo.rom.prefix'
 export const ROM_TOKEN_KEY = '8bitgo.rom.token'
@@ -133,11 +135,6 @@ export function romConfigOverrides(): { base: boolean; api: boolean; prefix: boo
     api: Boolean(readLocal(ROM_API_KEY)),
     prefix: Boolean(readLocal(ROM_PREFIX_KEY)),
   }
-}
-
-/** 公开读取根地址 */
-export function getRomBase(): string {
-  return withScheme(trimSlash(readLocal(ROM_BASE_KEY) || import.meta.env.VITE_ROM_BASE_URL || ''))
 }
 
 /**
@@ -271,36 +268,6 @@ export function subscribeRomConfig(listener: () => void) {
 
 export function isS3ApiUrl(url: string): boolean {
   return /r2\.cloudflarestorage\.com/i.test(url)
-}
-
-/** key 的每一段单独编码，保留斜杠。 */
-export function encodeKey(key: string): string {
-  return key.replace(/^\/+/, '').split('/').map((segment) => encodeURIComponent(segment)).join('/')
-}
-
-/**
- * 把对象 key 拼成可公开访问的 URL。
- *
- * 认三种写法：
- *   1. 完整 URL（http/https）—— 原样返回
- *   2. 以 `/` 开头 —— 当成站点自己的路径原样返回（例如 BIOS 放在 public/bios/ 里，
- *      填 `/bios/neogeo.zip`）。对象 key 本身不会以 `/` 开头（上传时 encodeKey 就把
- *      前导斜杠剥掉了），所以这条不会和真的 key 撞上。
- *   3. 其余 —— 当成对象存储的 key，拼上公开访问地址；没配地址时返回空串
- */
-export function romUrlForKey(key: string, base = getRomBase()): string {
-  // 空 key 若继续拼根地址，玩家页背景图就会请求对象桶根路径，而不是显示无图占位。
-  if (!key.trim()) return ''
-  if (/^https?:\/\//i.test(key)) return key
-  if (key.startsWith('/')) return key
-  // 封面走独立的 image 桶（image.8bitgo.com），和 ROM 主桶隔离缓存命名空间，
-  // 免得大 ROM 下载把高频小封面从边缘缓存顶掉。新桶缺图时由 Worker 透明回退老桶。
-  const useBase = key.startsWith('covers/') ? getCoverBase() || base : base
-  if (!useBase) return ''
-  const url = `${useBase}/${encodeKey(key)}`
-  // 明文 ROM 优先走独立下载域；后台改过存储根地址时不能把自定义桶误送到生产域。
-  // 历史 8BG 密文仍走原线路，只有主机故障时才由备用链尝试其它域。
-  return key.startsWith('covers/') || isRomPackUrl(key) ? url : downloadRomUrl(url) || url
 }
 
 /** 游戏明确绑定了 ROM 时返回其 URL，否则返回空串 */
@@ -841,29 +808,6 @@ export interface ProbeOutcome {
  * 反过来 5xx、429 和连不上都属于「没问出结果」，必须留给下一次重新问。
  */
 const DEFINITE_MISS_STATUS = new Set([400, 401, 403, 404, 405, 410, 451])
-
-/**
- * 把对象的 ETag 写进播放地址，给浏览器 HTTP 缓存和 IndexedDB 缓存换 key。
- *
- * R2 允许覆盖同一个对象 key；若播放地址永远不变，两个缓存都会继续交出旧 ROM。
- * ETag 随对象内容变化，既不会让没更新的 ROM 重复下载，也不依赖人工清缓存。
- * 外站 ZIP 例外：ETag 写在 fragment，避免改动可能带签名的第三方查询串。
- */
-export function versionedRomUrl(url: string, etag: string | null): string {
-  // replaceAll 在旧 Safari / 电视 WebView 不存在；正则在这里语义完全相同。
-  const version = etag?.replace(/^W\//, '').replace(/"/g, '').trim()
-  if (!version) return url
-  if (romArchiveRef(url)) {
-    // 外站签名 URL 常不容许加查询参数；版本只写在浏览器不会发出的 fragment 里。
-    return `${url}${url.endsWith('#') ? '' : '&'}romv=${encodeURIComponent(version)}`
-  }
-  // fragment 是本站的解包指令；版本号必须插在它前面，才会成为真正的 URL 查询参数。
-  const hashAt = url.indexOf('#')
-  const address = hashAt < 0 ? url : url.slice(0, hashAt)
-  const fragment = hashAt < 0 ? '' : url.slice(hashAt)
-  const separator = address.includes('?') ? '&' : '?'
-  return `${address}${separator}romv=${encodeURIComponent(version)}${fragment}`
-}
 
 /** 探一次。区分「没有」和「没问出来」，后者留给上层重试 */
 async function probeOnce(
@@ -2167,6 +2111,22 @@ async function requireIntegrityWorker(api: string, parentSignal?: AbortSignal): 
   return waitForIntegrityCapability(task, parentSignal)
 }
 
+/**
+ * 管理员打开可上传的游戏表单时提前确认 ROM Worker 的完整性能力。
+ *
+ * 这次轻量 GET 不带令牌也不读文件；用户浏览 / 选择 ROM 时就能覆盖首次上传前的能力 RTT。
+ * 真正上传仍会走 `requireIntegrityWorker`，并在发出 ROM 字节前重新确认能力有效。
+ */
+export function prewarmRomUploadIntegrityCapability(api = getRomApi()): Promise<void> {
+  if (!api) return Promise.resolve()
+  return requireIntegrityWorker(api).then(() => undefined, () => {})
+}
+
+/** 选中大 ROM 后在本机校验 / 确认期间加载上传器代码；小文件仍不下载这份后台专用模块。 */
+export function prewarmRomMultipart(): void {
+  void loadRomMultipart().catch(() => {})
+}
+
 function encodeIntegrityManifestHeader(manifest: unknown): string {
   const bytes = new TextEncoder().encode(JSON.stringify(manifest))
   let binary = ''
@@ -2294,11 +2254,12 @@ export async function uploadRom(
 
     if (file.size > MULTIPART_THRESHOLD) {
       // 动态 import：分片那套只有后台用得上，静态引会被打进播放器的首屏包里
-      const mp = await import('./romMultipart')
+      const mp = await importWithRetry(loadRomMultipart, romMultipartChunk, import.meta.url)
       try {
         const result = await mp.uploadRomMultipart(file, cleanKey, uploadProgress, signal,
           integrityTask ?? undefined, atomicIntegrityUpload, integrityWork?.fingerprintPart,
-          integrityCapabilityTask ?? undefined)
+          integrityCapabilityTask ?? undefined, undefined,
+          (error) => integrityController?.abort(error))
         clearRomProbeCache()
         return await finishIntegrity(result)
       } catch (err) {

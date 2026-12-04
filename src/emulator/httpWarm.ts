@@ -16,7 +16,14 @@
  */
 
 /** 只合并正在进行的预热；完成后由浏览器 HTTP 缓存决定下次是否需要下载。 */
-const warmed = new Map<string, Promise<boolean>>()
+interface HttpWarmTask {
+  promise: Promise<boolean>
+  controller: AbortController
+  /** 可撤销的悬停意图按使用者计数；任一普通开局调用会把任务提升为不可撤销。 */
+  leases: number
+  permanent: boolean
+}
+const warmed = new Map<string, HttpWarmTask>()
 const WARM_STALL_MS = 30_000
 
 /**
@@ -70,6 +77,8 @@ export function cancelHttpWarms(match: (url: string) => boolean): string[] {
   for (const [url, controller] of inflight) {
     if (!match(url)) continue
     cancelled.push(url)
+    // 让后续开局可以立即重开同一资源；旧任务的 finally 只会删除自己的条目。
+    warmed.delete(url)
     try { controller.abort() } catch { /* 已结束 */ }
   }
   return cancelled
@@ -81,17 +90,59 @@ export function cancelHttpWarms(match: (url: string) => boolean): string[] {
  * `cache: 'force-cache'` 的语义是「有缓存就直接用，没有就正常请求」——
  * 对我们来说两种情况都对：没请求过就下载进缓存，已经新鲜就什么都不做。
  */
-export function warmHttpCache(url: string): Promise<boolean> {
-  if (!url) return Promise.resolve(false)
-  const existing = warmed.get(url)
-  if (existing) return existing
-  let pending: Promise<boolean>
-  pending = drainIntoHttpCache(url).then(() => true).catch(() => false).finally(() => {
-    // 浏览器可能随时淘汰 HTTP 缓存；不能把一次成功结果永久当作仍在缓存。
-    if (warmed.get(url) === pending) warmed.delete(url)
+export function warmHttpCache(url: string, signal?: AbortSignal): Promise<boolean> {
+  if (!url || signal?.aborted) return Promise.resolve(false)
+  let task = warmed.get(url)
+  if (!task) {
+    const controller = new AbortController()
+    task = { promise: Promise.resolve(false), controller, leases: 0, permanent: false }
+    const created = task
+    created.promise = drainIntoHttpCache(url, controller).then(() => true).catch(() => false).finally(() => {
+      // 浏览器可能随时淘汰 HTTP 缓存；不能把一次成功结果永久当作仍在缓存。
+      if (warmed.get(url) === created) warmed.delete(url)
+    })
+    warmed.set(url, created)
+  }
+  if (!signal) {
+    // 真正开局时的加载会接手悬停请求；不能因指针随后离开而中止正式资源。
+    task.permanent = true
+    return task.promise
+  }
+  return leaseHttpWarm(url, task, signal)
+}
+
+function leaseHttpWarm(url: string, task: HttpWarmTask, signal: AbortSignal): Promise<boolean> {
+  if (signal.aborted) return Promise.resolve(false)
+  task.leases++
+  let settled = false
+  let released = false
+  let onAbort = () => {}
+  const release = () => {
+    if (released) return
+    released = true
+    signal.removeEventListener('abort', onAbort)
+    task.leases = Math.max(0, task.leases - 1)
+    if (!task.permanent && task.leases === 0 && warmed.get(url) === task) {
+      // 最后一位悬停使用者离开后停止读取并释放 URL，让下次意图能重新预热。
+      warmed.delete(url)
+      task.controller.abort()
+    }
+  }
+  return new Promise((resolve) => {
+    const finish = (value: boolean) => {
+      if (settled) return
+      settled = true
+      release()
+      resolve(value)
+    }
+    onAbort = () => finish(false)
+    signal.addEventListener('abort', onAbort, { once: true })
+    if (signal.aborted) {
+      onAbort()
+      return
+    }
+    task.promise.then(finish, () => finish(false))
   })
-  warmed.set(url, pending)
-  return pending
 }
 
 /**
@@ -102,8 +153,7 @@ export function warmHttpCache(url: string): Promise<boolean> {
  * mame-current、38MB 的 PPSSPP 核心**从来没真正预热过**，正式请求照样从头下载，2026-10-25 拆开的
  * 「ROM 与核心并行」实际上仍是串行。这里逐块读完丢弃，字节只落进浏览器缓存，不占 JS 内存。
  */
-async function drainIntoHttpCache(url: string): Promise<void> {
-  const controller = new AbortController()
+async function drainIntoHttpCache(url: string, controller: AbortController): Promise<void> {
   inflight.set(url, controller)
   if (eventListeners.size) emitWarmEvent({ type: 'start', url })
   let outcome: 'done' | 'failed' | 'stalled' | 'cancelled' = 'failed'

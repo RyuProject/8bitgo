@@ -2,7 +2,7 @@
  * 播放器的懒加载壳。详情页只 import 这一个文件；普通单机详情页先画轻量启动界面，
  * 玩家聚焦或按下开始按钮时才取 EmulatorPlayer 本体，适配器再按运行时动态加载。
  */
-import { Suspense, useState, type ReactNode } from 'react'
+import { Suspense, useEffect, useRef, useState, type ReactNode } from 'react'
 import { lazyNamed } from '@/routes/lazy'
 import type { ComponentProps } from 'react'
 import type { EmulatorPlayer as EmulatorPlayerType } from './EmulatorPlayer'
@@ -15,6 +15,7 @@ import { romLanguageLabel, type RomSlotLang } from '@/config/languages'
 import shareIcon from '@/assets/game-detail/share.svg?no-inline'
 import downloadIcon from '@/assets/game-detail/download.svg?no-inline'
 import type { PlatformId } from '@/types'
+import type { StartupEvent, StartupEventName } from '@/services/startupFunnel'
 
 const loadPlayer = () => import('./EmulatorPlayer')
 const LazyPlayer = lazyNamed(loadPlayer, 'EmulatorPlayer')
@@ -357,13 +358,63 @@ function PagePlayerLauncher({
 export function EmulatorPlayer(props: PlayerProps) {
   const [deferredAction, setDeferredAction] = useState<LauncherAction | null>(null)
   const [startupIntent, setStartupIntent] = useState<StartupIntent | null>(null)
+  const clickPrewarmRef = useRef<AbortController | null>(null)
+  useEffect(() => () => {
+    clickPrewarmRef.current?.abort()
+    clickPrewarmRef.current = null
+  }, [])
   if (canDeferPagePlayer(props) && deferredAction === null) {
     return (
       <PagePlayerLauncher
         props={props}
         onStart={() => {
-          if (props.startupVisitId) setStartupIntent({ attemptId: newStartupIntentId(), startedAt: Date.now() })
+          const intent = { attemptId: newStartupIntentId(), startedAt: Date.now() }
+          if (props.startupVisitId) setStartupIntent(intent)
           setDeferredAction('start')
+          if ((props.runtime ?? props.platform.runtime) !== 'emulatorjs') return
+          clickPrewarmRef.current?.abort()
+          const clickWarmController = new AbortController()
+          clickPrewarmRef.current = clickWarmController
+          // 轻量启动壳在完整播放器到货前并行预热本局可确定的核心；ROM 仍由播放器按原流程启动。
+          const warmEvents: StartupEvent[] = []
+          void import('./prewarm')
+            .then(async ({ prewarmEjsCoreAfterExplicitStart }) => {
+              const warmTask = prewarmEjsCoreAfterExplicitStart({
+                platform: props.platform.id,
+                platformRuntime: props.platform.runtime,
+                runtime: props.runtime,
+                platformCore: props.platform.core,
+                core: props.core,
+                arcadeRomData: props.arcadeRomData,
+              }, (event, coreKey) => {
+                if (!props.gameSlug || !props.startupVisitId) return
+                const name: StartupEventName = event === 'start'
+                  ? 'core_warm_start'
+                  : event === 'first-byte'
+                    ? 'core_warm_first_byte'
+                    : event === 'complete'
+                      ? 'core_warm_complete'
+                      : 'core_cache_hit'
+                warmEvents.push({
+                  visitId: props.startupVisitId,
+                  attemptId: intent.attemptId,
+                  event: name,
+                  runtime: 'emulatorjs',
+                  platform: props.platform.id,
+                  elapsedMs: Math.max(0, Date.now() - intent.startedAt),
+                  detail: coreKey,
+                })
+              }, clickWarmController.signal)
+              if (warmTask) await warmTask
+            })
+            .catch(() => {})
+            .finally(() => {
+              if (!warmEvents.length) return
+              // 启动壳不为预热遥测增加静态依赖；结果出来后再复用页面已加载的统计模块。
+              void import('@/services/startupFunnel')
+                .then(({ recordStartupEvents }) => recordStartupEvents(props.gameSlug, warmEvents))
+                .catch(() => {})
+            })
         }}
         onDownload={() => setDeferredAction('download')}
         onOpenPlayer={() => setDeferredAction('open')}

@@ -58,3 +58,9 @@ export async function flashCompatibilityIssue(data: ArrayBuffer): Promise<FlashC
     return null
   }
 }
+
+/** 普通上传只需要 SWF 头部；只有尺寸命中已取证样本时才额外读完整 Blob 算摘要。 */
+export async function flashCompatibilityIssueBlob(blob: Blob): Promise<FlashCompatibilityIssue | null> {
+  if (!SITE_LOCKED_SWFS.some((entry) => entry.bytes === blob.size)) return null
+  return flashCompatibilityIssue(await blob.arrayBuffer())
+}

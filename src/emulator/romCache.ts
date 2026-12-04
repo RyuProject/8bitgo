@@ -102,6 +102,8 @@ export interface RomCacheArrayBufferRecord {
   data: ArrayBuffer
   recordId?: string
   storedAt?: number
+  integrityTag?: string
+  integrityCheckedAt?: number
   integrityRequired?: boolean
   integrityManifest?: RomIntegrityManifest
 }
@@ -110,6 +112,8 @@ export interface RomCacheBoundedRecord {
   value: ArrayBuffer | Blob
   recordId?: string
   storedAt?: number
+  integrityTag?: string
+  integrityCheckedAt?: number
   integrityRequired?: boolean
   integrityManifest?: RomIntegrityManifest
 }
@@ -121,12 +125,12 @@ function nextCacheRecordId(): string {
   return `${Date.now().toString(36)}-${(++cacheRecordSequence).toString(36)}-${Math.random().toString(36).slice(2)}`
 }
 
-/** 本地 Blob 每周至少完整重验一次；同一周内重复开局可免去数百 MB 的磁盘读取与 SHA-256。 */
+/** 本地 ROM 缓存每周至少完整重验一次；同一周内重复开局可免掉重复磁盘扫描与 SHA-256。 */
 export const ROM_CACHE_INTEGRITY_RECHECK_MS = 7 * 24 * 60 * 60 * 1000
 
-/** 缓存键、完整清单与近期校验时间都一致时，才可跳过本次整盘哈希。 */
+/** 缓存键、完整清单、记录代次与近期校验时间都一致时，才可跳过本次整盘哈希。 */
 export function romCacheIntegrityIsFresh(
-  record: Pick<RomCacheBlobRecord, 'integrityTag' | 'integrityCheckedAt'> | null,
+  record: { integrityTag?: string; integrityCheckedAt?: number } | null,
   integrityTag: string,
   now = Date.now(),
 ): boolean {
@@ -147,9 +151,14 @@ type CacheValue = ArrayBuffer | Blob
 const sizeOf = (v: CacheValue): number => (v instanceof Blob ? v.size : v.byteLength)
 
 let dbPromise: Promise<IDBDatabase | null> | null = null
+const OPEN_TIMEOUT_MS = 5_000
+const OPEN_FAILURE_BACKOFF_MS = 30_000
+let openRetryAfter = 0
 
 function openDb(): Promise<IDBDatabase | null> {
   if (dbPromise) return dbPromise
+  // open 超时只在冷却期内跳过缓存；到期后仍会自动重试，网络加载不受影响。
+  if (Date.now() < openRetryAfter) return Promise.resolve(null)
   const opening = new Promise<IDBDatabase | null>((resolve) => {
     // 无痕模式、禁用站点数据、SSR —— 一律当作「没有本地存储」，不要抛错
     if (typeof indexedDB === 'undefined') return resolve(null)
@@ -170,6 +179,7 @@ function openDb(): Promise<IDBDatabase | null> {
       settled = true
       if (timer !== undefined) clearTimeout(timer)
       if (db) {
+        openRetryAfter = 0
         db.onversionchange = () => {
           try { db.close() } catch { /* 已关闭 */ }
           if (dbPromise === opening) dbPromise = null
@@ -186,7 +196,10 @@ function openDb(): Promise<IDBDatabase | null> {
       库坏掉的浏览器上 open 可能既不 success 也不 error（引擎缓存同一个库挂死过的现象，见 AGENTS §2.8.0.1）。
       读缓存挡在每次 ROM 下载前面，等不到就本页当作没有缓存。迟到的连接直接关掉，不留着占锁。
     */
-    timer = setTimeout(() => finish(null), OPEN_TIMEOUT_MS)
+    timer = setTimeout(() => {
+      openRetryAfter = Date.now() + OPEN_FAILURE_BACKOFF_MS
+      finish(null)
+    }, OPEN_TIMEOUT_MS)
     req.onsuccess = () => finish(req.result)
     req.onerror = () => finish(null)
     // 别的标签页占着旧版本时会一直卡在 blocked，给个出口别让调用方永远等
@@ -200,16 +213,50 @@ function openDb(): Promise<IDBDatabase | null> {
   return opening
 }
 
-const OPEN_TIMEOUT_MS = 5_000
 /** 开局前的读缓存上限：读的只是 Blob 引用或小 ROM，正常几十毫秒；超过就当未命中，直接走网络 */
 const READ_TIMEOUT_MS = 8_000
 
-/** 带上限的读请求，超时解析成 null。定时器必须清掉，否则快的读也会在稍后被误判 */
-function askWithin<T>(req: IDBRequest<T>, ms: number): Promise<T | null> {
+/**
+ * 某些浏览器的 IndexedDB 会在连接仍然打开时停止派发请求事件。一次读超时后，短时间内
+ * 继续逐局等同一个坏连接只会把玩家卡在开局；缓存是可丢数据，退避期间直接走网络即可。
+ */
+const READ_FAILURE_BACKOFF_MS = 30_000
+const READ_FAILURE_BACKOFF_MAX_MS = 5 * 60_000
+let readFailureCount = 0
+let readRetryAfter = 0
+
+function shouldSkipCacheRead(): boolean {
+  return Date.now() < readRetryAfter
+}
+
+function noteCacheReadFailure(): void {
+  readFailureCount = Math.min(readFailureCount + 1, 8)
+  const backoff = Math.min(READ_FAILURE_BACKOFF_MS * 2 ** (readFailureCount - 1), READ_FAILURE_BACKOFF_MAX_MS)
+  readRetryAfter = Date.now() + backoff
+}
+
+function noteCacheReadSuccess(): void {
+  // 已进入退避的同批并发请求可能晚到成功，不能让它们立刻重新打开电路。
+  if (Date.now() < readRetryAfter) return
+  readFailureCount = 0
+  readRetryAfter = 0
+}
+
+type BoundedRequest<T> = { ok: true; value: T } | { ok: false }
+
+/** 带上限的读请求；区分真实未命中和 IDB 失败，定时器必须清掉避免误判 */
+function askWithin<T>(req: IDBRequest<T>, ms: number): Promise<BoundedRequest<T>> {
   return new Promise((resolve) => {
-    const timer = setTimeout(() => resolve(null), ms)
-    req.onsuccess = () => { clearTimeout(timer); resolve(req.result) }
-    req.onerror = () => { clearTimeout(timer); resolve(null) }
+    let settled = false
+    const finish = (result: BoundedRequest<T>) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      resolve(result)
+    }
+    const timer = setTimeout(() => finish({ ok: false }), ms)
+    req.onsuccess = () => finish({ ok: true, value: req.result })
+    req.onerror = () => finish({ ok: false })
   })
 }
 
@@ -223,15 +270,22 @@ function ask<T>(req: IDBRequest<T>): Promise<T | null> {
 
 /** 读缓存。命中返回字节，未命中返回 null */
 export async function romCacheGet(key: string): Promise<ArrayBuffer | null> {
-  if (!key) return null
+  if (!key || shouldSkipCacheRead()) return null
   const db = await openDb()
   if (!db) return null
-  let value: unknown
+  let result: BoundedRequest<unknown>
   try {
-    value = await askWithin(db.transaction(STORE_BLOB, 'readonly').objectStore(STORE_BLOB).get(key), READ_TIMEOUT_MS)
+    result = await askWithin(db.transaction(STORE_BLOB, 'readonly').objectStore(STORE_BLOB).get(key), READ_TIMEOUT_MS)
   } catch {
+    noteCacheReadFailure()
     return null
   }
+  if (!result.ok) {
+    noteCacheReadFailure()
+    return null
+  }
+  noteCacheReadSuccess()
+  const value = result.value
   if (!(value instanceof ArrayBuffer) || value.byteLength === 0) return null
   // 命中时间是异步更新的，不阻塞开局
   void touch(db, key)
@@ -240,28 +294,39 @@ export async function romCacheGet(key: string): Promise<ArrayBuffer | null> {
 
 /** 读取小 ROM 与下载响应的校验要求；缺少新元信息的旧缓存由调用方按未知状态处理。 */
 export async function romCacheGetRecord(key: string): Promise<RomCacheArrayBufferRecord | null> {
-  if (!key) return null
+  if (!key || shouldSkipCacheRead()) return null
   const db = await openDb()
   if (!db) return null
-  let value: unknown
-  let meta: MetaEntry | null = null
+  let valueResult: BoundedRequest<unknown>
+  let metaResult: BoundedRequest<MetaEntry | null>
   try {
     const tx = db.transaction([STORE_BLOB, STORE_META], 'readonly')
     const blobReq = tx.objectStore(STORE_BLOB).get(key)
     const metaReq = tx.objectStore(STORE_META).get(key)
-    ;[value, meta] = await Promise.all([
+    ;[valueResult, metaResult] = await Promise.all([
       askWithin(blobReq, READ_TIMEOUT_MS),
       askWithin(metaReq, READ_TIMEOUT_MS),
-    ]) as [unknown, MetaEntry | null]
+    ]) as [BoundedRequest<unknown>, BoundedRequest<MetaEntry | null>]
   } catch {
+    noteCacheReadFailure()
     return null
   }
+  if (!valueResult.ok || !metaResult.ok) {
+    noteCacheReadFailure()
+    return null
+  }
+  noteCacheReadSuccess()
+  const value = valueResult.value
+  const meta = metaResult.value
   if (!(value instanceof ArrayBuffer) || value.byteLength === 0) return null
   void touch(db, key)
   return {
     data: value,
     ...(typeof meta?.recordId === 'string' ? { recordId: meta.recordId } : {}),
     ...(typeof meta?.storedAt === 'number' && Number.isSafeInteger(meta.storedAt) ? { storedAt: meta.storedAt } : {}),
+    ...(typeof meta?.integrityTag === 'string' ? { integrityTag: meta.integrityTag } : {}),
+    ...(typeof meta?.integrityCheckedAt === 'number' && Number.isSafeInteger(meta.integrityCheckedAt)
+      ? { integrityCheckedAt: meta.integrityCheckedAt } : {}),
     ...(typeof meta?.integrityRequired === 'boolean' ? { integrityRequired: meta.integrityRequired } : {}),
     ...(meta?.integrityManifest && typeof meta.integrityManifest === 'object'
       ? { integrityManifest: meta.integrityManifest } : {}),
@@ -273,19 +338,21 @@ export async function romCacheGetBoundedRecord(
   key: string,
   maxBytes: number,
 ): Promise<RomCacheBoundedRecord | null> {
-  if (!key || !Number.isSafeInteger(maxBytes) || maxBytes <= 0) return null
+  if (!key || !Number.isSafeInteger(maxBytes) || maxBytes <= 0 || shouldSkipCacheRead()) return null
   const db = await openDb()
   if (!db) return null
   return new Promise((resolve) => {
     let settled = false
     let timer: ReturnType<typeof setTimeout> | undefined
-    const finish = (record: RomCacheBoundedRecord | null) => {
+    const finish = (record: RomCacheBoundedRecord | null, failed = false) => {
       if (settled) return
       settled = true
       if (timer !== undefined) clearTimeout(timer)
+      if (failed) noteCacheReadFailure()
+      else noteCacheReadSuccess()
       resolve(record)
     }
-    timer = setTimeout(() => finish(null), READ_TIMEOUT_MS)
+    timer = setTimeout(() => finish(null, true), READ_TIMEOUT_MS)
     try {
       const tx = db.transaction([STORE_BLOB, STORE_META], 'readonly')
       const metaStore = tx.objectStore(STORE_META)
@@ -310,18 +377,21 @@ export async function romCacheGetBoundedRecord(
             value,
             ...(typeof meta.recordId === 'string' ? { recordId: meta.recordId } : {}),
             ...(typeof meta.storedAt === 'number' && Number.isSafeInteger(meta.storedAt) ? { storedAt: meta.storedAt } : {}),
+            ...(typeof meta.integrityTag === 'string' ? { integrityTag: meta.integrityTag } : {}),
+            ...(typeof meta.integrityCheckedAt === 'number' && Number.isSafeInteger(meta.integrityCheckedAt)
+              ? { integrityCheckedAt: meta.integrityCheckedAt } : {}),
             ...(typeof meta.integrityRequired === 'boolean' ? { integrityRequired: meta.integrityRequired } : {}),
             ...(meta.integrityManifest && typeof meta.integrityManifest === 'object'
               ? { integrityManifest: meta.integrityManifest } : {}),
           })
         }
-        valueReq.onerror = () => finish(null)
+        valueReq.onerror = () => finish(null, true)
       }
-      metaReq.onerror = () => finish(null)
-      tx.onabort = () => finish(null)
-      tx.onerror = () => finish(null)
+      metaReq.onerror = () => finish(null, true)
+      tx.onabort = () => finish(null, true)
+      tx.onerror = () => finish(null, true)
     } catch {
-      finish(null)
+      finish(null, true)
     }
   })
 }
@@ -333,15 +403,22 @@ export async function romCacheGetBoundedRecord(
  * 这样先按小 ROM 缓存过、后来平台改判成光盘的那些条目不会白白落空。
  */
 export async function romCacheGetBlob(key: string, type = 'application/octet-stream'): Promise<Blob | null> {
-  if (!key) return null
+  if (!key || shouldSkipCacheRead()) return null
   const db = await openDb()
   if (!db) return null
-  let value: unknown
+  let result: BoundedRequest<unknown>
   try {
-    value = await askWithin(db.transaction(STORE_BLOB, 'readonly').objectStore(STORE_BLOB).get(key), READ_TIMEOUT_MS)
+    result = await askWithin(db.transaction(STORE_BLOB, 'readonly').objectStore(STORE_BLOB).get(key), READ_TIMEOUT_MS)
   } catch {
+    noteCacheReadFailure()
     return null
   }
+  if (!result.ok) {
+    noteCacheReadFailure()
+    return null
+  }
+  noteCacheReadSuccess()
+  const value = result.value
   let blob: Blob | null = null
   if (value instanceof Blob && value.size > 0) blob = value.type === type ? value : new Blob([value], { type })
   else if (value instanceof ArrayBuffer && value.byteLength > 0) blob = new Blob([value], { type })
@@ -352,22 +429,30 @@ export async function romCacheGetBlob(key: string, type = 'application/octet-str
 
 /** 读取光盘 Blob 与其校验印记；缺少旧元信息时仍返回 Blob，由调用方走一次完整校验。 */
 export async function romCacheGetBlobRecord(key: string, type = 'application/octet-stream'): Promise<RomCacheBlobRecord | null> {
-  if (!key) return null
+  if (!key || shouldSkipCacheRead()) return null
   const db = await openDb()
   if (!db) return null
-  let value: unknown
-  let rawMeta: MetaEntry | null = null
+  let valueResult: BoundedRequest<unknown>
+  let metaResult: BoundedRequest<MetaEntry | null>
   try {
     const tx = db.transaction([STORE_BLOB, STORE_META], 'readonly')
     const blobReq = tx.objectStore(STORE_BLOB).get(key)
     const metaReq = tx.objectStore(STORE_META).get(key)
-    ;[value, rawMeta] = await Promise.all([
+    ;[valueResult, metaResult] = await Promise.all([
       askWithin(blobReq, READ_TIMEOUT_MS),
       askWithin(metaReq, READ_TIMEOUT_MS),
-    ]) as [unknown, MetaEntry | null]
+    ]) as [BoundedRequest<unknown>, BoundedRequest<MetaEntry | null>]
   } catch {
+    noteCacheReadFailure()
     return null
   }
+  if (!valueResult.ok || !metaResult.ok) {
+    noteCacheReadFailure()
+    return null
+  }
+  noteCacheReadSuccess()
+  const value = valueResult.value
+  const rawMeta = metaResult.value
   let blob: Blob | null = null
   if (value instanceof Blob && value.size > 0) blob = value.type === type ? value : new Blob([value], { type })
   else if (value instanceof ArrayBuffer && value.byteLength > 0) blob = new Blob([value], { type })
@@ -405,20 +490,6 @@ export async function romCacheMarkIntegrityVerified(
     integrityCheckedAt: Date.now(),
     ...(verifiedIntegrityManifest ? { integrityManifest: verifiedIntegrityManifest } : {}),
   })
-}
-
-/** 将已经按服务端清单复验过的缓存绑定到完整清单，后续可在本地验证，不等网络旁路。 */
-export async function romCacheMarkIntegrityManifestVerified(
-  key: string,
-  manifest: RomIntegrityManifest,
-  expectedSize: number,
-  identity: Pick<RomCacheBlobRecord, 'recordId' | 'storedAt'>,
-): Promise<void> {
-  if (!key || !manifest || manifest.size !== expectedSize || !Number.isSafeInteger(expectedSize) || expectedSize <= 0 ||
-      typeof manifest.key !== 'string' || typeof manifest.etag !== 'string' || !Array.isArray(manifest.blocks) ||
-      manifest.blocks.some((hash) => typeof hash !== 'string' || !/^[a-f0-9]{64}$/.test(hash)) ||
-      (!identity.recordId && (!Number.isSafeInteger(identity.storedAt) || (identity.storedAt ?? 0) <= 0))) return
-  return updateIntegrityMeta(key, expectedSize, identity, { ensureRecordId: true, integrityManifest: manifest })
 }
 
 async function updateIntegrityMeta(
@@ -509,11 +580,12 @@ export async function romCachePut(
   data: ArrayBuffer,
   integrityRequired?: boolean,
   verifiedIntegrityManifest?: RomIntegrityManifest | null,
+  verifiedIntegrityTag?: string,
 ): Promise<void> {
   if (data.byteLength > MAX_ENTRY_BYTES) {
     skip(key, data.byteLength, `超过单条上限（${Math.round(MAX_ENTRY_BYTES / 1048576)}MB）`)
   }
-  return put(key, data, MAX_ENTRY_BYTES, undefined, integrityRequired, verifiedIntegrityManifest)
+  return put(key, data, MAX_ENTRY_BYTES, verifiedIntegrityTag, integrityRequired, verifiedIntegrityManifest)
 }
 
 /**

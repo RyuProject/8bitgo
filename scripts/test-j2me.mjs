@@ -455,6 +455,19 @@ check('⭐ 预热与 CheerpJ 并行：最多等 2 秒就设 src，不再等预�
   const wait = adapterCode.indexOf('Promise.all([runtimeWarmup, directJarWarmup]).then(() => true)')
   const src = adapterCode.indexOf('iframe.src = buildJ2meUrl')
   assert.ok(warm >= 0 && warm < upload, '运行时预热必须先于 ROM 解密/上传开始')
+  assert.ok(adapterCode.includes('const warmAbort = new AbortController()'), '本局必须有独立的预热取消信号')
+  assert.ok(adapterCode.includes('warmHttpCache(warmUrl(url), warmAbort.signal)'), '运行时预热必须持有本局取消信号')
+  assert.ok(adapterCode.includes('warmHttpCache(warmUrl(`${J2ME_PATH}jar/${directName}`), warmAbort.signal)'), '正式 JAR 预热必须持有本局取消信号')
+  assert.match(adapterCode.slice(adapterCode.indexOf('const destroy = ()')), /warmAbort\.abort\(\)/,
+    '播放器销毁必须释放 J2ME 预热租约')
+  assert.match(adapterCode, /fetch\(`\$\{J2ME_PATH\}jar\/\$\{packedName\}`,[\s\S]{0,120}?signal: probe\.signal/,
+    '8BG 服务端 JAR 探测必须可取消')
+  assert.match(adapterCode, /probe\.abort\(\)[\s\S]{0,100}?\},\s*2_000\)/,
+    '8BG 服务端 JAR 探测最多等 2 秒，超时后转浏览器解包退路')
+  assert.match(adapterCode, /loadGameBytes\(options\.game, options\.onProgress, loadAbort\.signal/,
+    '本地 / 8BG JAR 解包必须跟随播放器生命周期取消')
+  assert.match(adapterCode, /uploadTempJar\(data, loadAbort\.signal\)/,
+    '玩家离开时停止还未完成的临时 JAR 上传')
   assert.ok(wait > upload && wait < src, '预热要和启动 iframe 赛跑，而不是挡在前面')
   assert.match(adapterCode, /J2ME_WARMUP_WAIT_MS = 2_000/)
   assert.match(adapterCode, /let warmTimer: ReturnType<typeof setTimeout> \| undefined/)
@@ -470,7 +483,7 @@ check('⭐ 起不来的判定只数前台，且 iframe 每完成一个请求就�
   assert.match(adapterCode, /__8bitgoResourceCount/, '启动看门狗使用单调请求计数，不受 Resource Timing 上限影响')
   assert.doesNotMatch(readFileSync(new URL('../src/services/startupDiagnostics.ts', import.meta.url), 'utf8'), /clearResourceTimings\(/,
     '诊断采样不能清除自修复和运行时看门狗使用的 Resource Timing 历史')
-  assert.match(adapterCode, /destroyed = true\s+probeAbort\.abort\(\)\s+stopReadyWatch\(\)\s+stopCdnSnapshot\(\)\s+stopFramePerf\?\.\(\)/, '销毁时收掉计时器、CDN 现场和诊断观察')
+  assert.match(adapterCode, /destroyed = true\s+warmAbort\.abort\(\)\s+loadAbort\.abort\(\)\s+probeAbort\.abort\(\)\s+stopReadyWatch\(\)\s+stopCdnSnapshot\(\)\s+stopFramePerf\?\.\(\)/, '销毁时收掉资源下载、预热、计时器、CDN 现场和诊断观察')
   assert.match(adapterCode, /const stopReadyWatch = \(\) => \{[\s\S]{0,200}?window\.clearInterval\(readyTimer\)[\s\S]{0,200}?removeEventListener\('visibilitychange', onReadyVisibilityChange\)/, 'stopReadyWatch 要同时收计时器和 visibilitychange 监听')
 })
 
@@ -513,6 +526,7 @@ check('⚠️ 没有 hover 提前量的设备不预拉那几个大文件', () =>
   const prewarmCode = codeOnly(readFileSync(new URL('../src/emulator/prewarm.ts', import.meta.url), 'utf8'))
   const fn = prewarmCode.slice(prewarmCode.indexOf('function prewarmJ2me'))
   assert.match(fn, /preconnectOrigin\(CHEERPJ_ORIGIN\)/, '预连接不该被设备判断挡掉')
+  assert.match(fn, /if \(!aggressive \|\| !hasHoverIntent\(\)\) return/, '键盘 focus 不能启动不可撤销的大文件预热')
   const guard = fn.indexOf('hasHoverIntent')
   const warm = fn.indexOf('warmHttpCache')
   assert.ok(guard > 0 && warm > guard, '预拉引擎文件必须排在 hasHoverIntent 之后')

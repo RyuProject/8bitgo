@@ -89,6 +89,25 @@ const BATCHABLE_EVENTS = new Set<StartupEventName>([
   // 页面卸载时把尚未发出的阶段与中断一起写进一个 keepalive 请求，降低漏报概率。
   'startup_interrupted',
 ])
+/** 服务端单批最多接收 16 个事件；拆批前不能把一整局的阶段直接塞进一个请求。 */
+const MAX_STARTUP_BATCH_EVENTS = 16
+
+/** 按启动身份与服务端容量拆分阶段，避免预热、回退和 ROM 阶段叠加后整批被拒收。 */
+export function splitStartupEventBatches(events: readonly StartupEvent[], maxSize = MAX_STARTUP_BATCH_EVENTS): StartupEvent[][] {
+  const size = Number.isSafeInteger(maxSize) && maxSize > 0 ? maxSize : MAX_STARTUP_BATCH_EVENTS
+  const batches: StartupEvent[][] = []
+  let current: StartupEvent[] = []
+  for (const event of events) {
+    const first = current[0]
+    if (current.length >= size || (first && (first.visitId !== event.visitId || first.attemptId !== event.attemptId))) {
+      batches.push(current)
+      current = []
+    }
+    current.push(event)
+  }
+  if (current.length) batches.push(current)
+  return batches
+}
 
 /** 同一局的兜底路线会逐跳变长；只让这类事件按路线内容去重，后端会把最长路线写回同一条记录。 */
 export function shouldReportFallbackRoute(lastReported: string, nextRoute: string): boolean {
@@ -138,7 +157,6 @@ export function recordStartupEvents(slug: string | undefined, payloads: readonly
   }
 
   const batch: StartupEvent[] = []
-  const keys: string[] = []
   const withinBatch = new Set<string>()
   for (const payload of payloads) {
     if (!BATCHABLE_EVENTS.has(payload.event) || DIAGNOSTIC_EVENTS.has(payload.event) || payload.diagnostics) {
@@ -149,26 +167,31 @@ export function recordStartupEvents(slug: string | undefined, payloads: readonly
     if (sent.has(key) || withinBatch.has(key)) continue
     withinBatch.add(key)
     batch.push(payload)
-    keys.push(key)
   }
   if (batch.length < 2) {
     for (const payload of batch) recordStartupEvent(slug, payload)
     return
   }
-  for (const payload of batch) {
-    const key = startupEventDedupeKey(slug, payload)
-    sent.add(key)
-    noteStartupEvent(payload.visitId, payload.attemptId, payload.event, payload.elapsedMs)
+  for (const group of splitStartupEventBatches(batch)) {
+    if (group.length === 1) {
+      recordStartupEvent(slug, group[0]!)
+      continue
+    }
+    const keys = group.map((payload) => startupEventDedupeKey(slug, payload))
+    for (const payload of group) {
+      sent.add(startupEventDedupeKey(slug, payload))
+      noteStartupEvent(payload.visitId, payload.attemptId, payload.event, payload.elapsedMs)
+    }
+    void fetch(`${apiBase()}/api/games/${encodeURIComponent(slug)}/startup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ events: group }),
+      keepalive: true,
+    }).then((response) => {
+      if (!response.ok) throw new Error(`startup metric batch ${response.status}`)
+    }).catch(() => {
+      // 批次网络失败时允许后续同阶段回调重投；服务端 INSERT IGNORE 按事件去重。
+      for (const key of keys) sent.delete(key)
+    })
   }
-  void fetch(`${apiBase()}/api/games/${encodeURIComponent(slug)}/startup`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-    body: JSON.stringify({ events: batch }),
-    keepalive: true,
-  }).then((response) => {
-    if (!response.ok) throw new Error(`startup metric batch ${response.status}`)
-  }).catch(() => {
-    // 批次网络失败时允许后续同阶段回调重投；服务端 INSERT IGNORE 按事件去重。
-    for (const key of keys) sent.delete(key)
-  })
 }

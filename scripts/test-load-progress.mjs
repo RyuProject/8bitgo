@@ -40,6 +40,7 @@ const {
 } = await import(fileURLToPath(new URL('../src/emulator/loadProgress.ts', import.meta.url)))
 const { formatSpeed } = await import(fileURLToPath(new URL('../src/lib/emulator.ts', import.meta.url)))
 const { romCacheStatusFromHeaders, summarizeRomCacheStatuses } = await import(fileURLToPath(new URL('../src/services/romCacheStatus.ts', import.meta.url)))
+const romRouteHealth = await import(fileURLToPath(new URL('../src/services/romRouteHealth.ts', import.meta.url)))
 const { createLoadProgressSession } = await import(fileURLToPath(new URL('../src/emulator/loadProgressSession.ts', import.meta.url)))
 
 assert.deepEqual(romCacheStatusFromHeaders(new Headers({ 'CF-Cache-Status': 'HIT', 'X-8BitGo-Edge-Cache': 'MISS', 'EO-Cache-Status': 'HIT' })), {
@@ -650,6 +651,437 @@ console.log('\n── 单次 ROM 响应也回传固定缓存状态 ──')
   ok(Boolean(complete), '⭐ 单次 GET 的缓存标签在下载完成事件里保留')
 }
 
+console.log('\n── 整包 ROM GET 按近期线路吞吐自适应选线 ──')
+{
+  const slow = 'https://slow-direct.example/roms/demo.nes'
+  const fast = 'https://fast-direct.example/roms/demo.nes'
+  const requests = []
+  const observed = []
+  const bytes = new Uint8Array(128 * 1024)
+  const originalFetch = globalThis.fetch
+  romRouteHealth.resetRomRouteHealth()
+  romRouteHealth.recordRomRouteTransfer(slow, 1024 * 1024, 1000)
+  romRouteHealth.recordRomRouteTransfer(fast, 4 * 1024 * 1024, 1000)
+  romRouteHealth.setRomRouteListener((origin, ok, kind, sample) => observed.push({ origin, ok, kind, sample }))
+  globalThis.fetch = async (url) => {
+    requests.push(String(url))
+    let nextChunk = 0
+    const body = new ReadableStream({
+      async pull(controller) {
+        if (nextChunk++ === 0) {
+          controller.enqueue(bytes.subarray(0, 64 * 1024))
+          return
+        }
+        // 按 reader 的实际消费节奏等，不能在 start 里预排两个定时器：CPU 忙时它们会一起到期，
+        // drain 首次读到字节时两片都已排队，吞吐样本就短于生产记分板的 20ms 下限。
+        await new Promise((resolve) => setTimeout(resolve, 40))
+        controller.enqueue(bytes.subarray(64 * 1024))
+        controller.close()
+      },
+    }, { highWaterMark: 0 })
+    return new Response(body, { headers: { 'Content-Length': String(bytes.byteLength) } })
+  }
+  try {
+    const loaded = await fetchWithProgress(slow, {
+      phase: 'rom',
+      routeHealth: true,
+      alternateUrls: [fast],
+      maxBytes: bytes.byteLength,
+      preallocateKnownLength: true,
+      preallocateMaxBytes: bytes.byteLength,
+    })
+    assert.equal(loaded.byteLength, bytes.byteLength)
+  } finally {
+    globalThis.fetch = originalFetch
+    romRouteHealth.setRomRouteListener(null)
+  }
+  assert.deepEqual(requests, [fast], '已测到明显更快的同对象线路后，整包 GET 应直接从快线开始')
+  assert.ok(observed.some((event) => event.ok && event.origin === 'https://fast-direct.example' && event.sample?.bytes === bytes.byteLength),
+    '整包 ROM GET 完成后应把真实正文吞吐写回共享记分板')
+
+  romRouteHealth.resetRomRouteHealth()
+  requests.length = 0
+  observed.length = 0
+  romRouteHealth.setRomRouteListener((origin, ok, kind, sample) => observed.push({ origin, ok, kind, sample }))
+  globalThis.fetch = async (url) => {
+    requests.push(String(url))
+    if (String(url) === slow) throw new TypeError('Failed to fetch')
+    return new Response(new Uint8Array([1, 2, 3, 4]))
+  }
+  try {
+    const loaded = await fetchWithProgress(slow, {
+      phase: 'rom',
+      routeHealth: true,
+      alternateUrls: [fast],
+      maxBytes: 4,
+    })
+    assert.deepEqual([...new Uint8Array(loaded)], [1, 2, 3, 4])
+  } finally {
+    globalThis.fetch = originalFetch
+    romRouteHealth.setRomRouteListener(null)
+  }
+  assert.deepEqual(requests, [slow, fast], '没有历史记录时保留默认线路；连接失败后仍回退到同对象备用线路')
+  assert.ok(observed.some((event) => !event.ok && event.origin === 'https://slow-direct.example' && event.kind === 'network'),
+    '整包 ROM GET 的连接失败要记入线路健康状态')
+  assert.ok(observed.some((event) => event.ok && event.origin === 'https://fast-direct.example'),
+    '备用线路成功后要解除该线路可能存在的熔断状态')
+  romRouteHealth.resetRomRouteHealth()
+}
+
+console.log('\n── 失败线路重试后按本次参与线路归因 ──')
+{
+  const primary = 'https://failed-route.example/roms/demo.nes?romv=route-attribution-v1'
+  const sameOrigin = 'https://8bitgo.invalid/roms/demo.nes?romv=route-attribution-v1'
+  const originalLocation = Object.getOwnPropertyDescriptor(globalThis, 'location')
+  Object.defineProperty(globalThis, 'location', {
+    configurable: true,
+    value: { origin: 'https://8bitgo.invalid', href: 'https://8bitgo.invalid/' },
+  })
+  const requests = []
+  const networkStages = []
+  try {
+    const blob = await fetchBlobWithProgress(primary, {
+      chunkBytes: 4,
+      retries: 0,
+      fetchImpl: async (url) => {
+        requests.push(url)
+        if (url === primary) throw new TypeError('Failed to fetch')
+        return new Response(new Uint8Array([1, 2, 3, 4]), {
+          status: 206,
+          headers: { 'Content-Range': 'bytes 0-3/4', 'Content-Length': '4' },
+        })
+      },
+      alternateUrls: [sameOrigin],
+      onNetworkStage: (...stage) => networkStages.push(stage),
+    })
+    assert.deepEqual([...new Uint8Array(await blob.arrayBuffer())], [1, 2, 3, 4])
+    assert.deepEqual(requests, [primary, sameOrigin], '首线路失败后应只重试同一对象的备用线路')
+    const complete = networkStages.find(([stage]) => stage === 'complete')
+    assert.equal(complete?.[1], 'mixed', '失败的外站线路与成功的同源线路都应参与最终归因')
+    ok(true, '⭐ 失败重试线路不会被错误记成仅成功线路')
+  } finally {
+    if (originalLocation) Object.defineProperty(globalThis, 'location', originalLocation)
+    else delete globalThis.location
+  }
+}
+
+console.log('\n── 响应头对冲失败线路也进入参与线路归因 ──')
+{
+  const primary = 'https://slow-route.example/roms/demo.nes?romv=route-hedge-v1'
+  const sameOrigin = 'https://8bitgo.invalid/roms/demo.nes?romv=route-hedge-v1'
+  const originalLocation = Object.getOwnPropertyDescriptor(globalThis, 'location')
+  Object.defineProperty(globalThis, 'location', {
+    configurable: true,
+    value: { origin: 'https://8bitgo.invalid', href: 'https://8bitgo.invalid/' },
+  })
+  const requests = []
+  const networkStages = []
+  try {
+    const blob = await fetchBlobWithProgress(primary, {
+      chunkBytes: 4,
+      retries: 0,
+      fetchImpl: (url, init = {}) => {
+        requests.push(url)
+        if (url === primary) return new Promise((_resolve, reject) => {
+          init.signal.addEventListener('abort', () => reject(new DOMException('hedge lost', 'AbortError')), { once: true })
+        })
+        return Promise.resolve(new Response(new Uint8Array([5, 6, 7, 8]), {
+          status: 206,
+          headers: { 'Content-Range': 'bytes 0-3/4', 'Content-Length': '4' },
+        }))
+      },
+      alternateUrls: [sameOrigin],
+      routeHealth: true,
+      routeHedgeMs: 0,
+      onNetworkStage: (...stage) => networkStages.push(stage),
+    })
+    assert.deepEqual([...new Uint8Array(await blob.arrayBuffer())], [5, 6, 7, 8])
+    assert.deepEqual(new Set(requests), new Set([primary, sameOrigin]), '慢线路与对冲线路都必须真实发起')
+    const complete = networkStages.find(([stage]) => stage === 'complete')
+    assert.equal(complete?.[1], 'mixed', '响应头竞速输家也属于本次参与线路')
+    ok(true, '⭐ 响应头对冲线路会计入本局归因，即使它没有贡献最终字节')
+  } finally {
+    if (originalLocation) Object.defineProperty(globalThis, 'location', originalLocation)
+    else delete globalThis.location
+  }
+}
+
+console.log('\n── 提前分片遇到整包 200 时复用响应，不重复下载 ──')
+{
+  const primary = 'https://slow-route.example/roms/demo.nes?romv=whole-response-hedge-v1'
+  const mirror = 'https://8bitgo.invalid/roms/demo.nes?romv=whole-response-hedge-v1'
+  const originalLocation = Object.getOwnPropertyDescriptor(globalThis, 'location')
+  Object.defineProperty(globalThis, 'location', {
+    configurable: true,
+    value: { origin: 'https://8bitgo.invalid', href: 'https://8bitgo.invalid/' },
+  })
+  const chunkBytes = 256 * 1024
+  const total = 900 * 1024
+  const whole = Uint8Array.from({ length: total }, (_, index) => index % 251)
+  let firstResponseClosed = false
+  let firstRangeCancelled = false
+  let fullResponseArrivedDuringFirstRange = false
+  let siblingRangeCancelled = false
+  let siblingRangeSettled = false
+  let wholeReadBeforeSiblingSettled = false
+  let nonzeroRangeRequests = 0
+  try {
+    const blob = await fetchBlobWithProgress(primary, {
+      chunkBytes,
+      maxConcurrency: 3,
+      routeHealth: true,
+      routeHedgeMs: 50,
+      alternateUrls: [mirror],
+      networkHints: { effectiveType: '4g', downlinkMbps: 20, rttMs: 10 },
+      fetchImpl: (url, init = {}) => {
+        const range = new Headers(init.headers).get('Range') ?? ''
+        const start = Number(/^bytes=(\d+)-/.exec(range)?.[1])
+        if (range === `bytes=0-${chunkBytes - 1}`) {
+          return Promise.resolve(new Response(new ReadableStream({
+            start(controller) {
+              controller.enqueue(whole.slice(0, chunkBytes))
+              const timer = setTimeout(() => {
+                firstResponseClosed = true
+                init.signal?.removeEventListener('abort', abort)
+                controller.close()
+              }, 250)
+              const abort = () => {
+                firstRangeCancelled = true
+                clearTimeout(timer)
+                controller.error(new DOMException('initial range replaced by complete response', 'AbortError'))
+              }
+              if (init.signal?.aborted) abort()
+              else init.signal?.addEventListener('abort', abort, { once: true })
+            },
+            cancel() { firstRangeCancelled = true },
+          }), {
+            status: 206,
+            headers: { 'Content-Range': `bytes 0-${chunkBytes - 1}/${total}`, 'Content-Length': String(chunkBytes) },
+          }))
+        }
+        if (start === chunkBytes) {
+          nonzeroRangeRequests++
+          if (nonzeroRangeRequests === 1) {
+            return new Promise((_resolve, reject) => {
+              const abort = () => reject(new DOMException('slow route lost header race', 'AbortError'))
+              if (init.signal?.aborted) abort()
+              else init.signal?.addEventListener('abort', abort, { once: true })
+            })
+          }
+          fullResponseArrivedDuringFirstRange = !firstResponseClosed
+          return Promise.resolve(new Response(new ReadableStream({
+            pull(controller) {
+              wholeReadBeforeSiblingSettled = !siblingRangeSettled
+              controller.enqueue(whole)
+              controller.close()
+            },
+          }, { highWaterMark: 0 }), { status: 200, headers: { 'Content-Length': String(total) } }))
+        }
+        return Promise.resolve(new Response(new ReadableStream({
+          start(controller) {
+            let settled = false
+            const finishAfterAbort = () => {
+              if (settled) return
+              settled = true
+              siblingRangeCancelled = true
+              clearTimeout(timer)
+              setTimeout(() => {
+                siblingRangeSettled = true
+                controller.error(new DOMException('sibling range cancelled', 'AbortError'))
+              }, 20)
+            }
+            const timer = setTimeout(() => {
+              if (settled) return
+              settled = true
+              init.signal?.removeEventListener('abort', finishAfterAbort)
+              controller.enqueue(whole.slice(start, Math.min(start + chunkBytes, total)))
+              controller.close()
+            }, 1_000)
+            if (init.signal?.aborted) finishAfterAbort()
+            else init.signal?.addEventListener('abort', finishAfterAbort, { once: true })
+          },
+        }), {
+          status: 206,
+          headers: {
+            'Content-Range': `bytes ${start}-${Math.min(start + chunkBytes, total) - 1}/${total}`,
+            'Content-Length': String(Math.min(chunkBytes, total - start)),
+          },
+        }))
+      },
+    })
+    assert.deepEqual(new Uint8Array(await blob.arrayBuffer()), whole, '整包响应必须完整交给 ROM 加载器')
+    assert.equal(fullResponseArrivedDuringFirstRange, true, '完整响应来自首片仍在下载时的提前分片')
+    assert.equal(firstRangeCancelled, true, '整包获胜后立即中止仍在慢速读取的首片')
+    assert.equal(siblingRangeCancelled, true, '完整响应胜出时取消并发的另一片')
+    assert.equal(siblingRangeSettled, true, '清理分片账本前等待兄弟任务结束')
+    assert.equal(wholeReadBeforeSiblingSettled, false, '兄弟任务完全收尾前不读取整包，避免迟到的续传写入')
+    assert.equal(nonzeroRangeRequests, 2, '复用整包响应，不再对同一缺片发第二轮 Range')
+    ok(true, '⭐ 早期 Range 整包胜出时中止慢请求、收尾兄弟任务并复用完整响应')
+  } finally {
+    if (originalLocation) Object.defineProperty(globalThis, 'location', originalLocation)
+    else delete globalThis.location
+  }
+}
+
+console.log('\n── 尾部对冲遇到整包 200 时放弃慢分片并复用整包 ──')
+{
+  const primary = 'https://tail-route.example/roms/demo.nes?romv=whole-response-tail-v1'
+  const mirror = 'https://8bitgo.invalid/roms/demo.nes?romv=whole-response-tail-v1'
+  const originalLocation = Object.getOwnPropertyDescriptor(globalThis, 'location')
+  Object.defineProperty(globalThis, 'location', {
+    configurable: true,
+    value: { origin: 'https://8bitgo.invalid', href: 'https://8bitgo.invalid/' },
+  })
+  const chunkBytes = 256 * 1024
+  const total = 500 * 1024
+  const whole = Uint8Array.from({ length: total }, (_, index) => (index * 7) % 251)
+  let nonzeroRangeRequests = 0
+  let fullBodyRead = false
+  let fullBodyCancelled = false
+  try {
+    const blob = await fetchBlobWithProgress(primary, {
+      chunkBytes,
+      maxConcurrency: 2,
+      routeHealth: true,
+      routeHedgeMs: 100,
+      alternateUrls: [mirror],
+      // 128 KiB 弱网样本先把预取压到单路，首片完整样本再校准到两路，确保覆盖真正的尾部对冲。
+      networkHints: { effectiveType: '3g', downlinkMbps: 20, rttMs: 1_000 },
+      fetchImpl: (_url, init = {}) => {
+        const range = new Headers(init.headers).get('Range') ?? ''
+        if (range === `bytes=0-${chunkBytes - 1}`) {
+          return Promise.resolve(new Response(new ReadableStream({
+            start(controller) {
+              setTimeout(() => {
+                controller.enqueue(whole.slice(0, 128 * 1024))
+                controller.enqueue(whole.slice(128 * 1024, chunkBytes))
+                controller.close()
+              }, 500)
+            },
+          }), {
+            status: 206,
+            headers: { 'Content-Range': `bytes 0-${chunkBytes - 1}/${total}`, 'Content-Length': String(chunkBytes) },
+          }))
+        }
+        nonzeroRangeRequests++
+        if (nonzeroRangeRequests === 1) {
+          return Promise.resolve(new Response(new ReadableStream({
+            start(controller) {
+              let settled = false
+              const abort = () => {
+                if (settled) return
+                settled = true
+                clearTimeout(timer)
+                controller.error(new DOMException('slow tail was replaced', 'AbortError'))
+              }
+              const timer = setTimeout(() => {
+                if (settled) return
+                settled = true
+                init.signal?.removeEventListener('abort', abort)
+                controller.enqueue(whole.slice(chunkBytes))
+                controller.close()
+              }, 1_000)
+              if (init.signal?.aborted) abort()
+              else init.signal?.addEventListener('abort', abort, { once: true })
+            },
+          }), {
+            status: 206,
+            headers: {
+              'Content-Range': `bytes ${chunkBytes}-${total - 1}/${total}`,
+              'Content-Length': String(total - chunkBytes),
+            },
+          }))
+        }
+        return Promise.resolve(new Response(new ReadableStream({
+          pull(controller) {
+            fullBodyRead = true
+            controller.enqueue(whole)
+            controller.close()
+          },
+          cancel() { fullBodyCancelled = true },
+        }), { status: 200, headers: { 'Content-Length': String(total) } }))
+      },
+    })
+    assert.deepEqual(new Uint8Array(await blob.arrayBuffer()), whole, '尾部整包响应必须完整交给 ROM 加载器')
+    assert.equal(fullBodyRead, true, '尾部对冲胜出的整包正文必须被读取，而不是只收到响应头')
+    assert.equal(fullBodyCancelled, false, '尾部对冲胜出的整包响应不能被丢弃')
+    assert.equal(nonzeroRangeRequests, 2, '接受对冲整包后，慢分片及再次重试都应停止')
+    ok(true, '⭐ 尾部对冲拿到完整 200 时取消慢 Range，并沿整包校验路径返回')
+  } finally {
+    if (originalLocation) Object.defineProperty(globalThis, 'location', originalLocation)
+    else delete globalThis.location
+  }
+}
+
+console.log('\n── 接管的整包响应仍响应玩家取消 ──')
+{
+  const url = 'https://whole-response-abort.example/roms/demo.nes?romv=whole-response-abort-v1'
+  const chunkBytes = 64 * 1024
+  const total = chunkBytes * 2
+  const controller = new AbortController()
+  let wholeBodyRead = false
+  let wholeRequestAborted = false
+  let releaseWholeBody
+  const task = fetchBlobWithProgress(url, {
+    chunkBytes,
+    maxConcurrency: 2,
+    networkHints: { effectiveType: '4g', downlinkMbps: 40, rttMs: 10 },
+    signal: controller.signal,
+    fetchImpl: (_requestUrl, init = {}) => {
+      const range = new Headers(init.headers).get('Range') ?? ''
+      if (range === `bytes=0-${chunkBytes - 1}`) {
+        return Promise.resolve(new Response(new Uint8Array(chunkBytes), {
+          status: 206,
+          headers: { 'Content-Range': `bytes 0-${chunkBytes - 1}/${total}`, 'Content-Length': String(chunkBytes) },
+        }))
+      }
+      if (range === `bytes=${chunkBytes}-${total - 1}`) {
+        return Promise.resolve(new Response(new ReadableStream({
+          start(streamController) {
+            const abort = () => {
+              wholeRequestAborted = true
+              streamController.error(new DOMException('whole response aborted by player', 'AbortError'))
+            }
+            if (init.signal?.aborted) abort()
+            else init.signal?.addEventListener('abort', abort, { once: true })
+          },
+          pull() {
+            wholeBodyRead = true
+            return new Promise((resolve) => {
+              releaseWholeBody = () => {
+                try {
+                  streamController.enqueue(new Uint8Array(total))
+                  streamController.close()
+                } catch { /* 取消路径可能已关闭正文 */ }
+                resolve()
+              }
+            })
+          },
+        }, { highWaterMark: 0 }), {
+          status: 200,
+          headers: { 'Content-Length': String(total) },
+        }))
+      }
+      throw new Error(`意外请求 Range: ${range}`)
+    },
+  })
+  const deadline = Date.now() + 1_000
+  while (!wholeBodyRead && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 5))
+  assert.equal(wholeBodyRead, true, '早期分片的 HTTP 200 应被接管并开始读取')
+  controller.abort()
+  const outcome = await Promise.race([
+    task.then(() => 'resolved', (error) => error),
+    new Promise((resolve) => setTimeout(() => resolve('pending'), 250)),
+  ])
+  if (outcome === 'pending') {
+    releaseWholeBody?.()
+    await task.catch(() => {})
+  }
+  assert.equal(wholeRequestAborted, true, '玩家取消必须继续关联到接管整包的原始请求')
+  assert.equal(outcome?.name, 'AbortError', '接管的整包读取应立刻以取消结束')
+  ok(true, '⭐ 整包接管后仍将玩家取消传给原响应流')
+}
+
 console.log('\n── 错误的 Content-Range 不会赢线路竞速或留下未读响应 ──')
 {
   const primary = 'https://bad-range.example/roms/demo.zip?romv=range-check-v1'
@@ -688,12 +1120,106 @@ console.log('\n── 错误的 Content-Range 不会赢线路竞速或留下未�
   ok(true, '⭐ 错误的 206 在响应头竞速阶段被丢弃，正确备用线路直接接管')
 }
 
+console.log('\n── HTTP 204 不能被当成空 ROM 接收 ──')
+{
+  const primary = 'https://empty-range.example/roms/demo.nes?romv=range-empty-v1'
+  const mirror = 'https://8bitgo.invalid/roms/demo.nes?romv=range-empty-v1'
+  const originalLocation = Object.getOwnPropertyDescriptor(globalThis, 'location')
+  Object.defineProperty(globalThis, 'location', {
+    configurable: true,
+    value: { origin: 'https://8bitgo.invalid', href: 'https://8bitgo.invalid/' },
+  })
+  const requests = []
+  try {
+    const blob = await fetchBlobWithProgress(primary, {
+      chunkBytes: 4,
+      retries: 0,
+      routeHealth: true,
+      routeHedgeMs: 0,
+      alternateUrls: [mirror],
+      fetchImpl: async (url) => {
+        requests.push(url)
+        if (url === primary) return new Response(null, { status: 204 })
+        return new Response(new Uint8Array([1, 2, 3, 4]), {
+          status: 206,
+          headers: { 'Content-Range': 'bytes 0-3/4', 'Content-Length': '4' },
+        })
+      },
+    })
+    assert.deepEqual(new Uint8Array(await blob.arrayBuffer()), new Uint8Array([1, 2, 3, 4]))
+    assert.deepEqual(requests, [primary, mirror], '204 应被拒绝并在响应头阶段切换到同版本备用线路')
+    ok(true, '⭐ 204 不会被错误接纳为成功的空游戏 ROM')
+  } finally {
+    if (originalLocation) Object.defineProperty(globalThis, 'location', originalLocation)
+    else delete globalThis.location
+  }
+}
+
+console.log('\n── 整包 200 长度必须与已探测的 Range 总长相同 ──')
+{
+  const primary = 'https://short-whole.example/roms/demo.nes?romv=range-total-v1'
+  const mirror = 'https://8bitgo.invalid/roms/demo.nes?romv=range-total-v1'
+  const originalLocation = Object.getOwnPropertyDescriptor(globalThis, 'location')
+  Object.defineProperty(globalThis, 'location', {
+    configurable: true,
+    value: { origin: 'https://8bitgo.invalid', href: 'https://8bitgo.invalid/' },
+  })
+  const requests = []
+  let shortResponseCancelled = false
+  try {
+    const blob = await fetchBlobWithProgress(primary, {
+      chunkBytes: 4,
+      retries: 0,
+      routeHealth: true,
+      routeHedgeMs: 0,
+      alternateUrls: [mirror],
+      fetchImpl: async (url, init = {}) => {
+        const range = new Headers(init.headers).get('Range') ?? ''
+        requests.push([url, range])
+        if (range === 'bytes=0-3') {
+          return new Response(new Uint8Array([1, 2, 3, 4]), {
+            status: 206,
+            headers: { 'Content-Range': 'bytes 0-3/8', 'Content-Length': '4' },
+          })
+        }
+        if (url === primary) {
+          return new Response(new ReadableStream({
+            start(controller) { controller.enqueue(new Uint8Array([9, 9, 9])) },
+            cancel() { shortResponseCancelled = true },
+          }), { status: 200, headers: { 'Content-Length': '3' } })
+        }
+        return new Response(new Uint8Array([5, 6, 7, 8]), {
+          status: 206,
+          headers: { 'Content-Range': 'bytes 4-7/8', 'Content-Length': '4' },
+        })
+      },
+    })
+    assert.deepEqual(new Uint8Array(await blob.arrayBuffer()), new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8]))
+    assert.equal(shortResponseCancelled, true, '长度不匹配的整包应在读取正文前关闭')
+    assert.deepEqual(requests, [
+      [primary, 'bytes=0-3'],
+      [primary, 'bytes=4-7'],
+      [mirror, 'bytes=4-7'],
+    ], '整包长度不匹配时应使用正确的同版本 Range 备用片')
+    ok(true, '⭐ 已探测总长后，错误长度的 HTTP 200 不会覆盖正确分片')
+  } finally {
+    if (originalLocation) Object.defineProperty(globalThis, 'location', originalLocation)
+    else delete globalThis.location
+  }
+}
+
 console.log('\n── 备用测速的坏响应正文会立即取消 ──')
 {
   const primary = 'https://slow-primary.example/roms/demo.zip?romv=alternate-check-v1'
-  const mirror = 'https://bad-mirror.example/roms/demo.zip?romv=alternate-check-v1'
+  const mirror = 'https://8bitgo.invalid/roms/demo.zip?romv=alternate-check-v1'
+  const originalLocation = Object.getOwnPropertyDescriptor(globalThis, 'location')
+  Object.defineProperty(globalThis, 'location', {
+    configurable: true,
+    value: { origin: 'https://8bitgo.invalid', href: 'https://8bitgo.invalid/' },
+  })
   const total = 512 * 1024
   let invalidProbeBodyCancelled = 0
+  const networkStages = []
   const fetchImpl = async (url) => {
     if (url === mirror) {
       const body = new ReadableStream({
@@ -720,16 +1246,24 @@ console.log('\n── 备用测速的坏响应正文会立即取消 ──')
       headers: { 'Content-Range': `bytes 0-${total - 1}/${total}`, 'Content-Length': String(total) },
     })
   }
-  const blob = await fetchBlobWithProgress(primary, {
-    chunkBytes: total,
-    retries: 0,
-    fetchImpl,
-    alternateUrls: [mirror],
-    routeHedgeMs: 10_000,
-  })
-  assert.equal(blob.size, total)
-  assert.ok(invalidProbeBodyCancelled >= 1, '备用线路的错误正文要在校验失败后立即取消')
-  ok(true, `⭐ 错误备用响应已取消（${invalidProbeBodyCancelled} 次），慢主线继续完成下载`)
+  try {
+    const blob = await fetchBlobWithProgress(primary, {
+      chunkBytes: total,
+      retries: 0,
+      fetchImpl,
+      alternateUrls: [mirror],
+      routeHedgeMs: 10_000,
+      onNetworkStage: (...stage) => networkStages.push(stage),
+    })
+    assert.equal(blob.size, total)
+    assert.ok(invalidProbeBodyCancelled >= 1, '备用线路的错误正文要在校验失败后立即取消')
+    const complete = networkStages.find(([stage]) => stage === 'complete')
+    assert.equal(complete?.[1], 'mixed', '未贡献最终字节的备用测速线路仍应纳入参与线路')
+    ok(true, `⭐ 错误备用响应已取消（${invalidProbeBodyCancelled} 次），慢主线继续完成下载`)
+  } finally {
+    if (originalLocation) Object.defineProperty(globalThis, 'location', originalLocation)
+    else delete globalThis.location
+  }
 }
 
 console.log('\n── ROM 分片退避等待会释放取消监听 ──')

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { shouldReportFallbackRoute, startupEventDedupeKey, startupRomSizeBucket } from '../src/services/startupFunnel.ts'
+import { shouldReportFallbackRoute, splitStartupEventBatches, startupEventDedupeKey, startupRomSizeBucket } from '../src/services/startupFunnel.ts'
 
 const base = {
   visitId: '12345678-abcd-4321-abcd-123456789012',
@@ -41,5 +41,18 @@ assert.equal(startupRomSizeBucket(8 * 1024 * 1024 + 1), '8to64MiB', '超过 8 Mi
 assert.equal(startupRomSizeBucket(64 * 1024 * 1024), '8to64MiB', '64 MiB 边界保留在中对象档')
 assert.equal(startupRomSizeBucket(64 * 1024 * 1024 + 1), 'gt64MiB', '大于 64 MiB 才进入大对象档')
 assert.equal(startupRomSizeBucket(Number.POSITIVE_INFINITY), 'unknown', '非法大小不得生成额外分桶')
+
+const oversizedBatch = Array.from({ length: 35 }, (_, index) => ({
+  ...base,
+  event: `phase_${index}`,
+}))
+assert.deepEqual(splitStartupEventBatches(oversizedBatch).map((batch) => batch.length), [16, 16, 3],
+  '预热与播放器阶段超过服务端上限时必须拆成不超过 16 条的批次')
+assert.deepEqual(splitStartupEventBatches([
+  ...oversizedBatch.slice(0, 2),
+  { ...oversizedBatch[2], attemptId: 'other-attempt-123456' },
+  ...oversizedBatch.slice(3, 5),
+]).map((batch) => batch.length), [2, 1, 2],
+  '不同启动 attempt 不能合并到同一批次')
 
 console.log('✅ 启动兜底路线增量上报测试通过')
