@@ -4715,6 +4715,8 @@ PK / TH 两份现场：`The requested module './live-Cqhc9j-k.js' does not provi
 
 单人开局不加载 socket.io，也不请求 ICE，避免给 ROM / 核心首传增加无关请求；邀请链接带联机会话时才在 ROM 准备期间并行预取。单人和邀请局都不能为首帧等待联机资源；room-token 与 WebRTC 钩子仍必须在 `loader.js` 前安装，开 / 加入房间前再由 `startNetplay()` 等 socket.io 和新鲜 ICE。联机资源失败只终止联机尝试，不拆正在运行的游戏。`npm run test:arcade-runtime` 必须覆盖单人不发请求、邀请预取不阻塞首帧、钩子早装和实际开房等待。
 
+**EmulatorJS 房主端长期 `disconnected` 必须有界恢复（2026-12-08，弱网 / 移动网络切换）**：自建引擎只在房主 `failed` 时自动关闭并重建访客连接；访客侧虽会在 2.5 秒后请求重新协商，房主端没有对应的 `disconnected` 定时处理。适配器状态钩子在确认持续 8 秒、仍是当前活动房间的房主且 peer 映射仍指向原连接后，才关闭旧连接并调用引擎 `createPeerConnection()` 发新 offer；同一 peer 未恢复前最多重试两次、间隔至少 30 秒，连接恢复后清额度。状态回调必须异常隔离，房间结束、加入方、短暂断线或连接已替换时不得重建。回归：`npm run test:ejs-host-disconnect-recovery`；`npm run test:arcade-runtime` 将其纳入构建门禁。真实公网 TURN / 双端 Wi-Fi 与蜂窝切换仍需真机验收，单元测试不能替代。
+
 ### 2.39.3 GBA 双人电缆联机（2026-11-28）
 
 GBA 联机使用 `GbaLinkNetplayPanel` + IodineGBA：每位玩家本机运行两份核心，将两份串口接到 `gbaLinkCable.ts`，数据通道只传按帧编号的输入和各自座位的电池存档；不传画面。IodineGBA 需要管理员配置有效的 16 KiB GBA BIOS。双方必须使用相同 ROM、BIOS、IodineGBA 构建和电缆协议。`gameId` 必须包含 `IODINEGBA_SHA256` 与 `GBA_LINK_PROTOCOL_VERSION`；串口时序或座位输入含义变化时递增电缆协议，避免旧页面继续锁步并静默分叉。

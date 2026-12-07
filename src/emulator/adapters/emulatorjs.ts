@@ -53,6 +53,7 @@ import type { Lang } from '@/config/languages'
 import { guardPreConnectDisconnect, installIoHook, withSignalTimeout } from '../netplaySocketHook'
 import { ICE_SERVERS, NETPLAY_URL, fetchIceConfig, gameIdFor, netplayUrlForFrame, socketIoScriptUrl, uploadState } from '@/services/netplay'
 import { guardInputChannel } from '../netplayGuard'
+import { createEjsHostDisconnectRecovery } from '../ejsHostDisconnectRecovery'
 import { normalizeHostSync } from '../netplaySyncGuard'
 import { createNetplayStateUploadQueue, netplayStateFingerprint } from '../netplayStateUpload'
 import { fetchRomIntegrityManifest, preserveResponseUrl, romBlobIntegrityManifest, romBlobIntegrityTag, romIntegrityKey, romIntegrityManifestForUrl, romIntegrityManifestTag, verifyRomBlob, verifyRomResponse } from '@/services/romIntegrity'
@@ -747,6 +748,9 @@ interface EjsNetplay {
   socket?: { connected?: boolean } | null
   /** socketId → 和那个人的连接。房主这边靠它认出一条 DataChannel 对面坐的是谁（见 guardInputChannel） */
   peerConnections?: Record<string, { pc?: RTCPeerConnection | null; dataChannel?: RTCDataChannel | null } | undefined>
+  /** 引擎在房主端自动重建断开的访客连接；这里补齐它漏掉的长期 disconnected 状态。 */
+  createPeerConnection?: (peerId: string) => RTCPeerConnection
+  emu?: { isNetplay?: boolean }
   /** Socket.IO 消息入口是动态调用的，房主可在这里修正访客冻结后的旧帧号。 */
   dataMessage?: (message: unknown) => void
   currentFrame?: number
@@ -2233,12 +2237,25 @@ function instrumentRtc(
     applyTuning(sender, tuningFor({ width, height, fps: VIDEO_MAX_FPS, minBitrate: NETPLAY_MIN_BITRATE, dualScreen }))
   }
 
+  const hostDisconnectRecovery = createEjsHostDisconnectRecovery({
+    getNetplay: () => (win.EJS_emulator as EjsEmulator | undefined)?.netplay,
+    onRecovered: () => console.info('[netplay] 房主端连接持续 disconnected，已重新发起协商'),
+    onRecoveryFailed: (error) => console.warn('[netplay] 房主端断线恢复失败', error),
+  })
+
   const Wrapped = function (this: unknown, config?: RTCConfiguration, ...rest: unknown[]) {
     const pc = new Native(config, ...(rest as []))
 
     let restarted = false
     pc.addEventListener('connectionstatechange', () => {
-      onState?.(pc.connectionState)
+      const state = pc.connectionState
+      // 状态展示是旁路回调；调用方异常不能中断 ICE 恢复。
+      try {
+        onState?.(state)
+      } catch (error) {
+        console.warn('[netplay] 连接状态回调失败', error)
+      }
+      hostDisconnectRecovery.stateChanged(pc, state)
       // 失败时自动重来一次：换 Wi-Fi、切移动网络之后很常见，
       // 不重试的话画面就永远停在那里，玩家只能自己刷新
       if (pc.connectionState === 'failed' && !restarted) {
