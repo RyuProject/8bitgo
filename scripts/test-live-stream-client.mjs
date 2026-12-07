@@ -165,6 +165,54 @@ await check('流被服务端收尾：onEnd(closed)；最后一帧是 replaced �
   }
 })
 
+await check('onEnd 回调本身抛错：隔离回调故障，不产生未处理 Promise 拒绝', async () => {
+  const unhandled = []
+  const onUnhandled = (reason) => unhandled.push(reason)
+  const originalWarn = console.warn
+  process.on('unhandledRejection', onUnhandled)
+  console.warn = () => {}
+  try {
+    const s = streamResponse()
+    const p = openLiveStream('r1', 'k', {
+      onEvent() {},
+      onEnd() { throw new Error('consumer cleanup failed') },
+    }, { fetchImpl: async () => s.response })
+    s.push(frame('welcome', WELCOME))
+    const conn = await p
+    s.end()
+    await sleep(10)
+    assert.deepEqual(unhandled, [])
+    conn.close()
+  } finally {
+    console.warn = originalWarn
+    process.removeListener('unhandledRejection', onUnhandled)
+  }
+})
+
+await check('onEnd 返回的 Promise 拒绝：隔离异步回调故障，不产生未处理 Promise 拒绝', async () => {
+  const unhandled = []
+  const onUnhandled = (reason) => unhandled.push(reason)
+  const originalWarn = console.warn
+  process.on('unhandledRejection', onUnhandled)
+  console.warn = () => {}
+  try {
+    const s = streamResponse()
+    const p = openLiveStream('r1', 'k', {
+      onEvent() {},
+      async onEnd() { throw new Error('async consumer cleanup failed') },
+    }, { fetchImpl: async () => s.response })
+    s.push(frame('welcome', WELCOME))
+    const conn = await p
+    s.end()
+    await sleep(10)
+    assert.deepEqual(unhandled, [])
+    conn.close()
+  } finally {
+    console.warn = originalWarn
+    process.removeListener('unhandledRejection', onUnhandled)
+  }
+})
+
 await check('被拒：按状态码 / code 抛 LiveStreamRefused；200 却不是事件流也算走不通', async () => {
   const cases = [
     [new Response(JSON.stringify({ error: 'p2p room', code: 'p2p-room' }), { status: 409, headers: { 'content-type': 'application/json' } }), 'p2p-room'],

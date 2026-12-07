@@ -2432,7 +2432,8 @@ SRS 观众事件流断线重连时，收到一次 `welcome` 只证明这次请�
 流式响应在 `await reader.read()` 之前也可能失败：旧版 WebView 的 `headers` / `body` / `getReader()`
 实现可能同步抛错。只捕获 `reader.read()` 会让后台异步任务成为未处理拒绝，观众只能等进房看门狗，
 还可能把页面错误诊断污染成无关异常；整个响应消费任务都要有最终 catch，并在 welcome 前按网络故障
-快速回退。回归：`npm run test:live-stream-client`。
+快速回退。`onEnd` 属于调用方回调，同步异常和返回 Promise 的拒绝都必须隔离，避免清理逻辑抛错逃出最终 catch。回归：
+`npm run test:live-stream-client`。
 
 `captureStream()` 轨结束时，canvas 节点本身可能完全没换；`captureFeed.check()` 要允许在
 **同一块 canvas** 上重建新轨。转发 Worker 在拿走 generator 的 writable 之后每 2 秒报心跳，
