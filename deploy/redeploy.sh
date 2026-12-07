@@ -119,12 +119,13 @@ ps2_headers_ok() {
 
 SOCKET_UNIT="${UNIT}.socket"
 SOCKET_UNIT_SOURCE="$REPO_DIR/deploy/systemd/8bitgo.socket"
+SOCKET_LISTENER_SOURCE="$REPO_DIR/server/src/systemd-socket-listener.js"
 SOCKET_UNIT_FILE="/etc/systemd/system/${UNIT}.socket"
 SOCKET_DROPIN_FILE="/etc/systemd/system/${UNIT}.service.d/30-8bitgo-socket-activation.conf"
 SOCKET_MANAGED_MARKER="# Managed by 8BitGo deploy/redeploy.sh and install-service.sh."
 
 supports_socket_activation() {
-  [ -f "$SOCKET_UNIT_SOURCE" ] && [ -f "$SERVER_DIR/src/systemd-socket-listener.js" ]
+  [ -f "$SOCKET_UNIT_SOURCE" ] && [ -f "$SOCKET_LISTENER_SOURCE" ]
 }
 
 install_socket_activation_files() {
@@ -339,7 +340,11 @@ fi
     log "── 步骤 4.6/7  PvZ2 已就位，跳过拉取 ──"
   fi
 
-  # ── 5. 构建 ──
+# socket activation 是生产请求保护的一部分；在 Vite 写入线上 dist 之前确认源码齐全，
+# 否则停止时仍由旧进程服务旧版 dist，不留下前后端版本错配。
+supports_socket_activation || die "当前版本缺少 systemd socket activation 文件，拒绝构建后无保护地重启"
+
+# ── 5. 构建 ──
 log "── 步骤 5/7  构建（client + server 包）──"
 # ⚠️ Vite 直接写进线上正在服务的 dist/client（emptyOutDir=false，见 AGENTS §2.25.3），express.static 每次请求都读盘。
 # prebuild 的门禁失败时 dist 还没动，停下即可；可一旦 vite 已经开始写（postbuild 检查失败、server 包构建失败），
@@ -364,13 +369,18 @@ log "── 步骤 6/7  数据库迁移 ──"
 
 # ── 7. 重启 + 健康检查 ──
 log "── 步骤 7/7  重启 $UNIT + 健康检查 ──"
-if supports_socket_activation; then
-  install_socket_activation_files || die "安装 systemd socket activation 配置失败"
-fi
+supports_socket_activation || die "当前版本缺少 systemd socket activation 文件，拒绝无保护地重启生产服务"
+install_socket_activation_files || die "安装 systemd socket activation 配置失败"
 systemctl daemon-reload || die "systemctl daemon-reload 失败"
 if ! restart_service_for_checkout; then
   log "⚠️ 服务重启失败，回滚到 ${BEFORE_COMMIT}"
   ROLLBACK_REASON="服务重启失败"
+  rollback
+  exit 1
+fi
+if ! systemctl is-active --quiet "$SOCKET_UNIT"; then
+  log "⚠️ 服务启动后 $SOCKET_UNIT 未保持 active，回滚以免发布假装启用连接保护"
+  ROLLBACK_REASON="systemd socket listener 未保持 active"
   rollback
   exit 1
 fi

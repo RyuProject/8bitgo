@@ -32,6 +32,12 @@ assert.ok(socketRestart.indexOf('systemctl stop "$UNIT"') < socketRestart.indexO
   '首次迁移必须先释放 Node 端口，再启动 socket unit')
 assert.match(socketRestart, /fallback_to_direct_listener/, '首次切换失败时必须能恢复直连监听')
 assert.match(source, /Environment=BITGO_REQUIRE_SYSTEMD_SOCKET=1/, '生产 unit 必须拒绝静默退回端口直连')
+assert.match(source, /SOCKET_LISTENER_SOURCE="\$REPO_DIR\/server\/src\/systemd-socket-listener\.js"/,
+  'socket activation 能力按仓库内的生产源码定位，不依赖部署 shell 的 SERVER_DIR 覆盖')
+assert.match(restartStep, /supports_socket_activation \|\| die/, '新版缺少 socket activation 文件时不能静默直连重启')
+assert.match(restartStep, /systemctl is-active --quiet "\$SOCKET_UNIT"/, '发布成功前必须确认 socket unit 保持 active')
+assert.ok(source.indexOf('supports_socket_activation || die "当前版本缺少 systemd socket activation 文件') < source.indexOf('步骤 5/7'),
+  '发布依赖缺失时必须在 dist 被改写之前停止')
 const socketUnit = readFileSync(join(root, 'deploy/systemd/8bitgo.socket'), 'utf8')
 assert.match(socketUnit, /ListenStream=127\.0\.0\.1:8788/, 'socket unit 只绑定 nginx 使用的本机地址')
 const installService = readFileSync(join(root, 'deploy/systemd/install-service.sh'), 'utf8')
