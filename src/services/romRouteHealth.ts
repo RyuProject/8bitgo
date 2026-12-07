@@ -56,7 +56,8 @@ const OPEN_BASE_MS = 60 * 1000
 const OPEN_MAX_MS = 5 * 60 * 1000
 /** 有效吞吐样本的下限：太小的样本主要是调度抖动 */
 export const ROUTE_MIN_SAMPLE_BYTES = 64 * 1024
-const MIN_SAMPLE_MS = 20
+/** 短于计时器稳定分辨率的样本容易把已缓冲的数据误当成线路吞吐。 */
+export const ROUTE_MIN_SAMPLE_MS = 20
 const EWMA_ALPHA = 0.4
 /** 当前真实样本不到旧记录的四分之一时，旧速度已不能代表眼前线路，直接采用新样本。 */
 const ROUTE_RATE_DROP_RESET_RATIO = 0.25
@@ -75,6 +76,15 @@ let routeListener: RouteListener | null = null
 export function setRomRouteListener(listener: RouteListener | null): void {
   routeListener = listener
 }
+
+/** 统一的有效测速门槛：不让亚计时分辨率的小样本赢得线路选择。 */
+export function romRouteSampleMbps(bytes: number, elapsedMs: number): number | null {
+  if (!Number.isFinite(bytes) || bytes < ROUTE_MIN_SAMPLE_BYTES ||
+      !Number.isFinite(elapsedMs) || elapsedMs < ROUTE_MIN_SAMPLE_MS) return null
+  const mbps = (bytes * 8) / (elapsedMs * 1000)
+  return Number.isFinite(mbps) ? mbps : null
+}
+
 const notify = (origin: string, ok: boolean, kind?: RomRouteFailure, sample?: { bytes: number; elapsedMs: number }) => {
   try {
     routeListener?.(origin, ok, kind, sample)
@@ -225,7 +235,7 @@ export function recordRomRouteTransfer(url: string, bytes: number, elapsedMs: nu
   stat.failures = 0
   stat.failedAt = undefined
   stat.openUntil = undefined
-  const hasRateSample = bytes >= ROUTE_MIN_SAMPLE_BYTES && elapsedMs >= MIN_SAMPLE_MS && Number.isFinite(bytes / elapsedMs)
+  const hasRateSample = romRouteSampleMbps(bytes, elapsedMs) !== null
   if (hasRateSample) {
     const sample = bytes / elapsedMs
     const fresh = stat.rate && stat.rateAt !== undefined && now - stat.rateAt < ROUTE_RATE_TTL_MS

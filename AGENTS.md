@@ -1393,6 +1393,8 @@ Range 边缘分片缓存，以及 `fetchBlobWithProgress()` 用首个真实分�
 仍被记为慢启动。改为弱网提示下 128KiB 即开始测速，普通网络保留 256KiB；备用域仍必须实测快 15% 才切，
 并发继续按真实吞吐与弱网提示收敛。若后续现场的 Network Information API 不可用，仍用完整 256KiB 实测，不凭空猜带宽。
 
+⚠️ **备用线路小样本必须防浏览器缓冲突发**（2026-12-07，CN 生产站 3G 节流冒烟）：街机开局日志曾把 64KiB 备用 Range 记成 528Mbps，并在弱网开局中连续换线；同一冒烟实际约 0.5Mbps，未能证明备用线有该吞吐。原因是测速从响应头交给 JS 后起表，浏览器可能已提前缓冲正文；小于 1ms 的读取再被 `Math.max(1, elapsed)` 算成数百 Mbps。线路记分板原有 20ms / 64KiB 下限，但当时换线判断绕过了这道门槛。现在选路与记分共用 `romRouteSampleMbps()`，备用比较按请求总时长作保守估算，持久记分仍只用响应头后的正文耗时；无效样本不能抢赢或污染记分板。回归：`npm run test:rom-route-health` 的亚 20ms 缓冲突发、真实快线与正文停滞场景。
+
 Worker 的 Range Cache 覆盖整个版本化 `/roms/<平台>/…`：完整下载型平台缓存 8MB 块；PSP、PS2、
 GameCube、Wii 的按需读盘缓存 2MB 块。只有带真实 R2 ETag `romv`、严格对齐且响应长度 / ETag /
 Content-Range 全部吻合的公开请求才可入边缘缓存；任意短 Range、未版本化或条件不一致仍直达 R2。

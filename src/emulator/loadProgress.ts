@@ -36,6 +36,7 @@ import {
   romRouteHealthSummary,
   romRouteOrigin,
   romRouteRate,
+  romRouteSampleMbps,
   ROUTE_MIN_SAMPLE_BYTES,
 } from '@/services/romRouteHealth'
 import type { PlatformId } from '@/types'
@@ -130,7 +131,7 @@ const EARLY_ROUTE_SAMPLE_BYTES = 64 * 1024
 /** 响应头已到、正文仍迟迟没有字节时，提前问同一对象的备用线路。 */
 const EARLY_ROUTE_STALL_MS = 1_500
 const ALTERNATE_ROUTE_SAMPLE_BYTES = 64 * 1024
-const ALTERNATE_ROUTE_MIN_SAMPLE_BYTES = 32 * 1024
+const ALTERNATE_ROUTE_MIN_SAMPLE_BYTES = ROUTE_MIN_SAMPLE_BYTES
 const ALTERNATE_ROUTE_SAMPLE_TIMEOUT_MS = 1_500
 /** 首次线路探测没结果时，只有首片又多收了 512 KiB 才允许复测一次。 */
 const ALTERNATE_ROUTE_REPROBE_BYTES = 512 * 1024
@@ -1584,8 +1585,9 @@ async function blobWithProgressGuarded(url: string, opts: GuardedFetchOptions, g
       timedOut = true
       controller.abort()
     }, ALTERNATE_ROUTE_SAMPLE_TIMEOUT_MS)
-    // 与当前线路的首段采样同一口径：从响应头到达算起，握手和首字节不算
+    // 记分只计正文时间；比较时另保留整个请求耗时，防止正文在 fetch 交出响应前已被浏览器缓冲。
     let startedAt = monotonicNow()
+    const requestStartedAt = startedAt
     let reader: ReadableStreamDefaultReader<Uint8Array> | undefined
     let response: Response | undefined
     let loaded = 0
@@ -1610,17 +1612,26 @@ async function blobWithProgressGuarded(url: string, opts: GuardedFetchOptions, g
         if (value) loaded += value.byteLength
       }
       if (loaded < sampleBytes || controller.signal.aborted) return null
-      const elapsedMs = Math.max(1, monotonicNow() - startedAt)
+      const sampledAt = monotonicNow()
+      const elapsedMs = Math.max(1, sampledAt - startedAt)
+      const comparisonElapsedMs = Math.max(1, sampledAt - requestStartedAt)
+      const measuredMbps = romRouteSampleMbps(loaded, comparisonElapsedMs)
+      // 正文可能在响应头交给 JS 前已缓冲；用完整请求时长做保守比较，亚 20ms 的本地突发不当成线路吞吐。
+      if (measuredMbps === null) return null
       // 备用测速同样是这条线路的真实正文吞吐；免得只记录“赢了”的线路，旧分数长期不更新。
       if (trackHealth) recordRomRouteTransfer(candidateUrl, loaded, elapsedMs)
-      return (loaded * 8) / (elapsedMs * 1000)
+      return measuredMbps
     } catch {
       // 状态码 / Content-Range 校验发生在取 reader 之前；失败响应可能是很大的 HTML 正文，立即丢弃。
       if (!reader) void response?.body?.cancel().catch(() => {})
       if (timedOut && loaded >= ALTERNATE_ROUTE_MIN_SAMPLE_BYTES) {
-        const elapsedMs = Math.max(1, monotonicNow() - startedAt)
+        const sampledAt = monotonicNow()
+        const elapsedMs = Math.max(1, sampledAt - startedAt)
+        const comparisonElapsedMs = Math.max(1, sampledAt - requestStartedAt)
+        const measuredMbps = romRouteSampleMbps(loaded, comparisonElapsedMs)
+        if (measuredMbps === null) return null
         if (trackHealth) recordRomRouteTransfer(candidateUrl, loaded, elapsedMs)
-        return (loaded * 8) / (elapsedMs * 1000)
+        return measuredMbps
       }
       return null
     } finally {

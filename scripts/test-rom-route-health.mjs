@@ -352,6 +352,21 @@ await check('真实吞吐快 15% 以上才越过排在前面的线路', async ()
   assert.deepEqual(health.rankRomRoutes([A, B]), [B, A])
 })
 
+await check('计时分辨率以下的 64 KiB 缓冲突发不能参与线路切换或记分', async () => {
+  assert.equal(health.romRouteSampleMbps(64 * 1024, 1), null, '1 ms 内读到的首段可能早已缓冲，不是可信吞吐')
+  assert.ok(health.romRouteSampleMbps(64 * 1024, 250) < 2.1, '已缓冲正文仍按请求总耗时保守估算，不会得到数百 Mbps')
+  assert.equal(health.romRouteSampleMbps(64 * 1024 - 1, 100), null, '少于 64 KiB 的样本不参与比较')
+  assert.equal(health.romRouteSampleMbps(64 * 1024, health.ROUTE_MIN_SAMPLE_MS), 64 * 1024 * 8 / (20 * 1000))
+  const candidate = 'https://buffered.example.com/rom.zip'
+  health.recordRomRouteTransfer(candidate, 64 * 1024, 1)
+  assert.equal(health.romRouteRate(candidate), undefined, '同一无效样本也不能污染后续开局的记分板')
+  const src = readFileSync(new URL('../src/emulator/loadProgress.ts', import.meta.url), 'utf8')
+  assert.match(src, /const measuredMbps = romRouteSampleMbps\(loaded, comparisonElapsedMs\)[\s\S]*?if \(measuredMbps === null\) return null/,
+    '备用线路只有通过共享样本门槛才可用于抢先换线')
+  assert.match(src, /const comparisonElapsedMs = Math\.max\(1, sampledAt - requestStartedAt\)/,
+    '正文抢在响应头前缓冲时也必须计入请求耗时，避免虚报线速')
+})
+
 await check('分片负载分摊沿用故障折扣，不让稍快但近期失败的线路反超', async () => {
   const A = 'https://a.test/x.zip?romv=1'
   const B = 'https://b.test/x.zip?romv=1'
@@ -446,7 +461,7 @@ await check('首段小样本探测失效后，持续吞吐下降会触发一次�
       bProbeCount++
       if (bProbeCount === 1) return hang(init.signal)
       aBytesAtSecondProbe = aBytesPulled
-      return rangeResponse(size, range, { signal: init.signal })
+      return rangeResponse(size, range, { signal: init.signal, pieceDelay: 30 })
     }
     if (host === 'a.test' && range === `bytes=0-${chunk - 1}`) {
       const start = 0
@@ -734,7 +749,7 @@ await check('首片 64 KiB 已显示慢速时就比较备用线路，不等并�
     if (host === 'b.test') {
       alternateCalls++
       if (alternateCalls === 1) bytesAtProbe = primaryBytes
-      return rangeResponse(size, range, { signal: init.signal })
+      return rangeResponse(size, range, { signal: init.signal, pieceDelay: 30 })
     }
     const match = /bytes=(\d+)-(\d+)/.exec(range)
     const start = Number(match[1])
@@ -785,7 +800,7 @@ await check('首片虽高于绝对慢速线但明显落后历史备用线路时�
     const end = Math.min(Number(match[2]), size - 1)
     if (host === 'b.test') {
       alternateCalls++
-      return rangeResponse(size, init.headers.Range, { signal: init.signal })
+      return rangeResponse(size, init.headers.Range, { signal: init.signal, pieceDelay: 30 })
     }
     const bytes = bodyFor(start, end)
     let at = 0
@@ -829,7 +844,7 @@ await check('响应头已到但正文停滞时，短暂等待后改测同对象�
   const fetchImpl = async (url, init) => {
     if (hostOf(url) === 'b.test') {
       alternateCalls++
-      return rangeResponse(size, init.headers.Range, { signal: init.signal })
+      return rangeResponse(size, init.headers.Range, { signal: init.signal, pieceDelay: 30 })
     }
     const match = /bytes=(\d+)-(\d+)/.exec(init.headers.Range)
     const start = Number(match[1])
