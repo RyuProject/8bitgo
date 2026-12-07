@@ -255,8 +255,8 @@ const EJS_LANG: Record<Lang, string> = {
  * 里面只有可重新下载的工件（核心/ROM/BIOS 的副本），删了不丢任何用户数据；
  * 存档在另一个库（EmulatorJS-states）和我们自己的云存档里，不碰。
  */
-// 2026-11-17：核心 XHR 兜底曾接受过截断响应；此代也包含 NDS 触屏坐标修正，统一清掉旧核心工件。
-const EJS_CACHE_GENERATION = '2026-11-17.ejs-xhr-full-response.bg-visible-stall'
+// 2026-12-07：同时清掉旧版遗留的无对象仓库空库，否则引擎缓存每局都报 NotFoundError。
+const EJS_CACHE_GENERATION = '2026-12-07.ejs-empty-cache-db-repair'
 // 浏览器实测已能按片读取，但现有 Beetle WASM 在该样本的完整下载路径也会崩溃；未确认可玩前不能让生产自动进入实验链路。
 const PSX_RANGE_ENABLED = import.meta.env.VITE_PSX_RANGE_ENABLED === '1'
 const EJS_CACHE_PURGED_KEY = '8bitgo.ejs.cachePurged'
@@ -293,11 +293,11 @@ function engineCachePurgePending(): boolean {
   }
 }
 
-async function purgePoisonedEngineCache(): Promise<void> {
+async function purgePoisonedEngineCache(): Promise<boolean> {
   // 缓存已整局停用：库本来就打不开，再去清只会多等几秒
-  if (readEngineCacheStall()) return
+  if (readEngineCacheStall()) return true
   try {
-    if (localStorage.getItem(EJS_CACHE_PURGED_KEY) === EJS_CACHE_GENERATION) return
+    if (localStorage.getItem(EJS_CACHE_PURGED_KEY) === EJS_CACHE_GENERATION) return true
   } catch {
     /* localStorage 不可用就每次都清，代价只是核心重新下载 */
   }
@@ -325,7 +325,10 @@ async function purgePoisonedEngineCache(): Promise<void> {
       ? await withTimeout(indexedDB.databases(), 3000)
       : null
     if (list) {
-      if (!list.some((d) => d.name === DB)) return markDone() // 本来就没有，没什么可清
+      if (!list.some((d) => d.name === DB)) {
+        markDone() // 本来就没有，没什么可清
+        return true
+      }
       const cleared = await new Promise<boolean>((resolve) => {
         let settled = false
         let timer: ReturnType<typeof setTimeout> | undefined
@@ -344,7 +347,18 @@ async function purgePoisonedEngineCache(): Promise<void> {
             const names = Array.from(db.objectStoreNames)
             if (!names.length) {
               db.close()
-              return done(true)
+              // 旧的预热代码曾留下过没有 cache 表的空 v1 库。只把它当作“清干净”会
+              // 让后续 open(DB, 1) 永远不触发 onupgradeneeded，引擎每局都无法读写核心缓存。
+              let deletion: IDBOpenDBRequest
+              try { deletion = indexedDB.deleteDatabase(DB) }
+              catch { return done(false) }
+              deletion.onsuccess = () => {
+                // 即使本页已因超时放行，迟到的删除成功仍要记账，避免下次再清一次。
+                markDone()
+                done(true)
+              }
+              deletion.onerror = deletion.onblocked = () => done(false)
+              return
             }
             const tx = db.transaction(names, 'readwrite')
             for (const n of names) tx.objectStore(n).clear()
@@ -364,7 +378,7 @@ async function purgePoisonedEngineCache(): Promise<void> {
         timer = setTimeout(() => done(false), 4000)
       })
       if (cleared) markDone()
-      return
+      return cleared
     }
   } catch {
     /* 走下面的老路 */
@@ -396,6 +410,7 @@ async function purgePoisonedEngineCache(): Promise<void> {
     }
   })
   if (deleted) markDone()
+  return deleted
 }
 
 /** 联机会话参数（MountOptions.netplay） */
@@ -6606,7 +6621,13 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
         if (destroyed) return
         // 清掉旧时代缓存的坏核心（见 purgePoisonedEngineCache 的注释），
         // 必须在 loader.js 之前 —— 引擎一起来就会去查这个库
-        await cachePurgeTask
+        const cacheReady = await cachePurgeTask
+        if (!cacheReady) {
+          // 数据库被其它标签页占用或删除失败时继续玩，但本页别再让引擎反复撞坏表结构。
+          const cacheConfig = win.EJS_cacheConfig as { enabled?: boolean } | undefined
+          if (cacheConfig) cacheConfig.enabled = false
+          diagLog('ejs', 'warn', '引擎缓存库未能修复，本局关闭引擎缓存继续开局')
+        }
 
         if (softwareWebglFallback) {
           // 适配层必须装在 EmulatorJS loader 前，RetroArch 建 GL context 时才能接到 2D 画布。

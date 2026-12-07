@@ -165,9 +165,52 @@ for (const lang of ['zh-Hans', 'zh-Hant', 'en', 'es', 'fr', 'de', 'it', 'ja']) {
   assert.match(fnSource('purgePoisonedEngineCache'), /withTimeout\(indexedDB\.databases\(\), 3000\)/, 'databases() 必须有时限')
   const purgeSource = fnSource('purgePoisonedEngineCache')
   assert.equal((purgeSource.match(/if \(timer !== undefined\) clearTimeout\(timer\)/g) ?? []).length, 2, '清表与删除完成后都必须清掉仍挂着的时限器')
+  assert.match(purgeSource, /if \(!names\.length\)[\s\S]*?indexedDB\.deleteDatabase\(DB\)/, '没有对象仓库的旧空库必须删除，不能把它记成缓存已修复')
+  assert.match(adapter, /const cacheReady = await cachePurgeTask[\s\S]*?cacheConfig\.enabled = false/, '清理被其它标签页阻塞时，本局必须关闭坏缓存继续启动')
   assert.match(adapter, /function withTimeout<T>[\s\S]*?clearTimeout\(timer\)/, 'databases() 提前返回时必须清掉超时器')
   const engine = readFileSync(new URL('../public/emulatorjs/emulator.min.js', import.meta.url), 'utf8')
   assert.ok(engine.includes(`localStorage.setItem("${adapter.match(/EJS_IDB_STALL_KEY = '([^']+)'/)[1]}"`), '引擎补丁与适配器用同一个键')
+
+  // 已经被旧版留下的空 v1 库不触发 onupgradeneeded；必须删除后让 EmulatorJS 自己重建 cache 表。
+  const { transformSync } = await import('esbuild')
+  const js = transformSync(`async ${purgeSource}`, { loader: 'ts' }).code
+  async function exerciseEmptyDatabase(deleteMode) {
+    const values = new Map()
+    const db = { objectStoreNames: [], closed: false, close() { this.closed = true } }
+    const indexedDB = {
+      databases: async () => [{ name: 'EmulatorJS-Cache' }],
+      open() {
+        const request = {}
+        queueMicrotask(() => { request.result = db; request.onsuccess?.() })
+        return request
+      },
+      deleteDatabase() {
+        const request = {}
+        queueMicrotask(() => request[deleteMode === 'blocked' ? 'onblocked' : 'onsuccess']?.())
+        return request
+      },
+    }
+    const context = {
+      indexedDB,
+      localStorage: {
+        getItem: (key) => values.get(key) ?? null,
+        setItem: (key, value) => values.set(key, String(value)),
+      },
+      EJS_CACHE_PURGED_KEY: 'purged',
+      EJS_CACHE_GENERATION: 'empty-db-repair',
+      readEngineCacheStall: () => false,
+      withTimeout: (promise) => promise,
+      setTimeout,
+      clearTimeout,
+    }
+    vm.runInNewContext(`${js};globalThis.run=purgePoisonedEngineCache`, context)
+    const ready = await context.run()
+    return { ready, closed: db.closed, marked: values.get('purged') ?? null }
+  }
+  const repaired = await exerciseEmptyDatabase('success')
+  assert.deepEqual(repaired, { ready: true, closed: true, marked: 'empty-db-repair' }, '空库删除成功后才允许引擎创建自己的缓存表')
+  const blocked = await exerciseEmptyDatabase('blocked')
+  assert.deepEqual(blocked, { ready: false, closed: true, marked: null }, '其它标签页阻塞删除时不记账，调用方会为本局关闭缓存')
 }
 
 console.log('✔ 启动失败原因：跨 realm 错误原文、内存不足、坏核心缓存、联机拒绝原因、CHD 只拦 MAME、缓存挂死后关缓存')
