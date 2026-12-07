@@ -197,6 +197,31 @@ await check('等不到 welcome：超时拒绝并真的掐掉请求（服务端�
   assert.equal(signal.aborted, true)
 })
 
+await check('浏览器流读取接口同步抛错：立即按网络故障回退，不能留下未处理拒绝', async () => {
+  const unhandled = []
+  const onUnhandled = (reason) => unhandled.push(reason)
+  process.on('unhandledRejection', onUnhandled)
+  try {
+    const brokenResponse = {
+      ok: true,
+      status: 200,
+      headers: { get: () => 'text/event-stream; charset=utf-8' },
+      body: { getReader() { throw new TypeError('ReadableStream reader unavailable') } },
+    }
+    await assert.rejects(
+      openLiveStream('r1', 'k', { onEvent() {}, onEnd() {} }, {
+        fetchImpl: async () => brokenResponse,
+        welcomeTimeoutMs: 50,
+      }),
+      (e) => e instanceof LiveStreamRefused && e.code === 'network' && /reader unavailable/.test(e.message),
+    )
+    await sleep(10)
+    assert.deepEqual(unhandled, [], '异步响应处理必须自己收尾，不能等看门狗或污染全局错误诊断')
+  } finally {
+    process.removeListener('unhandledRejection', onUnhandled)
+  }
+})
+
 await check('播放器取消尚未 welcome 的事件流：立即中止请求并结束等待', async () => {
   const controller = new AbortController()
   let requestSignal

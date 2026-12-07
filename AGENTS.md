@@ -2429,6 +2429,11 @@ SRS 观众事件流断线重连时，收到一次 `welcome` 只证明这次请�
 弱网若反复在首个心跳前断开，会让每位观众一直以最短间隔重连。只有连续收到 3 次服务端 `ping`
 （默认约 30 秒稳定）才重置重试次数。回归：`npm run test:live-stream-client`。
 
+流式响应在 `await reader.read()` 之前也可能失败：旧版 WebView 的 `headers` / `body` / `getReader()`
+实现可能同步抛错。只捕获 `reader.read()` 会让后台异步任务成为未处理拒绝，观众只能等进房看门狗，
+还可能把页面错误诊断污染成无关异常；整个响应消费任务都要有最终 catch，并在 welcome 前按网络故障
+快速回退。回归：`npm run test:live-stream-client`。
+
 `captureStream()` 轨结束时，canvas 节点本身可能完全没换；`captureFeed.check()` 要允许在
 **同一块 canvas** 上重建新轨。转发 Worker 在拿走 generator 的 writable 之后每 2 秒报心跳，
 超时则回退到原始轨：不是每种 Worker/GPU 卡死都会发 `onerror`。

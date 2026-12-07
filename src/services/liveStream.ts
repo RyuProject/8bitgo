@@ -402,7 +402,14 @@ export function openLiveStream(
       }
       if (phase === 0) refuse(new LiveStreamRefused('network', 'event stream ended before welcome'))
       else end('closed')
-    })()
+    })().catch((e) => {
+      // 某些 WebView 的 headers / body / getReader 实现会同步抛错；只包 reader.read() 会让
+      // 这个后台 async 函数变成未处理拒绝，播放器只能等 welcome 看门狗而不能及时回退。
+      if (phase === 2) return
+      const message = e instanceof Error ? e.message : String(e)
+      if (phase === 0) refuse(new LiveStreamRefused(timedOut ? 'timeout' : 'network', message))
+      else end('error')
+    })
   })
 }
 
