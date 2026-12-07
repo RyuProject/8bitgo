@@ -48,19 +48,62 @@ export function inboundRtpByteCounts(stats: readonly unknown[]): { totalBytes: n
  * 按 report 遍历顺序拿“最后一个 succeeded”会随机切 RTT，误触发观众画质降档；优先用
  * transport.selectedCandidatePairId，老实现才回退到 nominated / succeeded。
  */
-export function selectedCandidateRttMs(stats: readonly unknown[]): number {
+export function selectedCandidatePairInfo(stats: readonly unknown[]): { id?: string; rttMs: number } {
   const values = stats.filter((value): value is LiveRtcStat => Boolean(value) && typeof value === 'object')
   const byId = new Map(values.filter((stat) => typeof stat.id === 'string').map((stat) => [stat.id as string, stat]))
   const transports = values.filter((stat) => stat.type === 'transport')
   for (const transport of transports) {
     const id = transport.selectedCandidatePairId
-    const pair = typeof id === 'string' ? byId.get(id) : undefined
+    if (typeof id !== 'string' || !id) continue
+    const pair = byId.get(id)
+    // selectedCandidatePairId 是当前路径的事实。如果新路径还没有 RTT 或统计表没有它，
+    // 不能退回到另一个已连接候选，否则切网时会把旧 RTT 套到新路径上。
+    if (!pair) return { id, rttMs: 0 }
     const rtt = Number(pair?.currentRoundTripTime)
-    if (Number.isFinite(rtt) && rtt >= 0) return Math.round(rtt * 1000)
+    return { id, rttMs: Number.isFinite(rtt) && rtt >= 0 ? Math.round(rtt * 1000) : 0 }
   }
 
   const pairs = values.filter((stat) => stat.type === 'candidate-pair' && stat.state === 'succeeded')
   const selected = pairs.find((stat) => stat.selected === true) ?? pairs.find((stat) => stat.nominated === true) ?? pairs[0]
   const rtt = Number(selected?.currentRoundTripTime)
-  return Number.isFinite(rtt) && rtt >= 0 ? Math.round(rtt * 1000) : 0
+  return {
+    ...(typeof selected?.id === 'string' ? { id: selected.id } : {}),
+    rttMs: Number.isFinite(rtt) && rtt >= 0 ? Math.round(rtt * 1000) : 0,
+  }
+}
+
+/** 只返回浏览器本地的统计 ID，不暴露候选地址；用于识别 ICE 是否已经换到另一条路径。 */
+export function selectedCandidatePairId(stats: readonly unknown[]): string | undefined {
+  const id = selectedCandidatePairInfo(stats).id
+  return typeof id === 'string' && id.length > 0 ? id : undefined
+}
+
+export function selectedCandidateRttMs(stats: readonly unknown[]): number {
+  return selectedCandidatePairInfo(stats).rttMs
+}
+
+/**
+ * 跟踪本地 ICE 路径代次；统计 ID 只在单条 PeerConnection 内有意义，重建连接时不能只比较 ID。
+ * routeChanged 在反馈成功送入 DataChannel 前保持待发，弱网重连期间不会丢失基线重置提示。
+ */
+export class LiveCandidateRouteTracker {
+  private connection: object | null = null
+  private pairId: string | undefined
+  private pending = false
+
+  observe(connection: object, pairId: string | undefined, rttMs: number): boolean {
+    if (this.connection && this.connection !== connection) this.pending = true
+    this.connection = connection
+
+    if (pairId) {
+      if (this.pairId && this.pairId !== pairId) this.pending = true
+      this.pairId = pairId
+    }
+
+    return this.pending && Number.isFinite(rttMs) && rttMs > 0
+  }
+
+  acknowledge(sent: boolean): void {
+    if (sent) this.pending = false
+  }
 }

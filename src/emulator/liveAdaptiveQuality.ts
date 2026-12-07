@@ -22,6 +22,8 @@ export interface ViewerNetworkSample {
   fps: number
   /** 最近一个采样窗口实际收到的视频码率，kbps；只用于诊断，不单独作为降档依据 */
   kbps: number
+  /** ICE 候选对改变时重建 RTT 基线；单纯 RTT 上升仍按拥塞判断。 */
+  routeChanged?: boolean
 }
 
 export interface LiveQualityState {
@@ -99,15 +101,19 @@ export function observeLiveQuality(
   const rtt = sample?.rttMs ?? 0
   const fps = sample?.fps ?? 0
   const prevBase = state.baseRttMs ?? 0
-  const baseRttMs = rtt > 0
+  const routeChanged = sample?.routeChanged === true
+  const baseRttMs = routeChanged && rtt > 0
+    ? rtt
+    : rtt > 0
     ? (prevBase > 0 ? Math.min(rtt, prevBase + (rtt - prevBase) * BASE_RTT_DRIFT) : rtt)
     : prevBase
   // 第一轮没有基线可比，排队延迟按 0 算：宁可晚一轮发现，也不把高延迟链路误判成拥塞
-  const queue = rtt > 0 && prevBase > 0 ? Math.max(0, rtt - Math.min(prevBase, rtt)) : 0
+  const queue = !routeChanged && rtt > 0 && prevBase > 0 ? Math.max(0, rtt - Math.min(prevBase, rtt)) : 0
   const slowDecoder = Boolean(sample && fps > 0 && fps < expected * BAD_FPS_RATIO)
   const severe = Boolean(sample && (loss >= SEVERE_LOSS || queue >= SEVERE_QUEUE_MS))
   const bad = observation.bandwidthLimited || severe || Boolean(sample && (loss >= BAD_LOSS || queue >= BAD_QUEUE_MS || slowDecoder))
   const good = !observation.bandwidthLimited && Boolean(sample) &&
+    !routeChanged &&
     loss < GOOD_LOSS && queue < GOOD_QUEUE_MS &&
     (fps === 0 || fps >= expected * GOOD_FPS_RATIO)
 

@@ -46,7 +46,7 @@ import { sendChatWithAck, type ChatSendResult } from '../chatSend'
 import { usableVideoSize } from '../videoTuning'
 import { COOP_CHANNEL, encode as encodeCoop, parse as parseCoop } from '../coopSeat'
 import { isTyping } from '../hotkeyBridge'
-import { inboundRtpByteCounts, isVideoRtpStat, selectedCandidateRttMs } from '../liveStats'
+import { inboundRtpByteCounts, isVideoRtpStat, LiveCandidateRouteTracker, selectedCandidatePairInfo } from '../liveStats'
 
 export type LiveViewState = 'connecting' | 'watching' | 'reconnecting' | 'host-away' | 'ended' | 'error'
 
@@ -604,6 +604,8 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
   let linkStatsInFlight = false
   /** 第一次读到累计计数只建立基线，不把握手阶段的数据误算成观看期网络质量。 */
   let linkBaselineReady = false
+  /** ICE 统计 ID 会跨 PeerConnection 重用；跟踪连接对象与路径代次，且只上报是否换路。 */
+  const candidateRouteTracker = new LiveCandidateRouteTracker()
   /** 上一轮的累计值，用来算这一段区间的增量（getStats 给的是从头累计的） */
   let lastPkts = { received: 0, lost: 0, bytes: 0, mediaBytes: 0, decoded: 0, at: 0 }
   /** 房主在输入通道的 hello 里说了「我的视频轨带心跳」（见 coopSeat 的 ka） */
@@ -646,7 +648,10 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
       const inboundBytes = inboundRtpByteCounts(stats)
 
       const now = performance.now()
-      const rttMs = selectedCandidateRttMs(stats)
+      const candidate = selectedCandidatePairInfo(stats)
+      const rttMs = candidate.rttMs
+      // 浏览器可能在新 PeerConnection 里复用相同的统计 ID；换路消息在 DataChannel 真正接收前保留待发。
+      const routeChanged = candidateRouteTracker.observe(activePc, candidate.id, rttMs)
       if (!linkBaselineReady) {
         lastPkts = { received, lost, bytes, mediaBytes: inboundBytes.totalBytes, decoded, at: now }
         linkBaselineReady = true
@@ -695,16 +700,20 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
           return
         }
       } else stallStreak = 0
-      // 这一段区间里几乎没收到包就别下结论 —— 样本太小，判什么都是噪声
-      if (dRecv + dLost < 50) return
-      const loss = dLost / (dRecv + dLost)
+      // 这一段区间里几乎没收到包就别对丢包下结论；但 ICE 已明确换路时仍要通知主播重建 RTT 基线。
+      const hasEnoughPackets = dRecv + dLost >= 50
+      if (!hasEnoughPackets && !routeChanged) return
+      const loss = hasEnoughPackets ? dLost / (dRecv + dLost) : 0
       const kbps = Math.round((dBytes * 8) / elapsed)
       // SFU 不能单给弱网观众降码率；能做的是让 NACK 重传赶得上播放（见 services/liveSrsIce.ts）
-      if (transport === 'srs' && activePc === srsPc) tuneLiveSrsJitter(activePc, { loss, rttMs })
+      if (hasEnoughPackets && transport === 'srs' && activePc === srsPc) tuneLiveSrsJitter(activePc, { loss, rttMs })
 
       // 每位观众只把自己的质量回给主播；主播据此只调这一条 sender。
       // 走已有 DataChannel，不经过信令服务器，也不会让弱网观众拖累全房。
-      if (transport !== 'srs') sendCoop({ t: 'q', loss, rtt: rttMs, fps: Math.round(fps), kbps })
+      if (transport !== 'srs') {
+        const sent = sendCoop({ t: 'q', loss, rtt: rttMs, fps: Math.round(fps), kbps, ...(routeChanged ? { routeChanged: true } : {}) })
+        if (routeChanged) candidateRouteTracker.acknowledge(sent)
+      }
 
       const verdict: LinkQuality['verdict'] =
         loss >= LOSS_BAD ? 'local' : fps > 0 && fps < ASSUMED_HOST_FPS * HOST_SLOW_RATIO ? 'host' : 'ok'

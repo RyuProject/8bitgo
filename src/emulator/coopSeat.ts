@@ -80,7 +80,7 @@ export type CoopMsg =
   | { t: 'leave' }
   | { t: 'seat'; on: boolean; buttons?: PadButton[] }
   | { t: 'k'; b: PadButton; d: boolean }
-  | { t: 'q'; loss: number; rtt: number; fps: number; kbps: number }
+  | { t: 'q'; loss: number; rtt: number; fps: number; kbps: number; routeChanged?: boolean }
 
 export function encode(msg: CoopMsg): string {
   return JSON.stringify(msg)
@@ -114,8 +114,8 @@ export function parse(raw: unknown): CoopMsg | null {
       const rtt = finiteIn(m.rtt, 0, 10_000)
       const fps = finiteIn(m.fps, 0, 240)
       const kbps = finiteIn(m.kbps, 0, 100_000)
-      if (loss === null || rtt === null || fps === null || kbps === null) return null
-      return { t: 'q', loss, rtt, fps, kbps }
+      if (loss === null || rtt === null || fps === null || kbps === null || (m.routeChanged !== undefined && typeof m.routeChanged !== 'boolean')) return null
+      return { t: 'q', loss, rtt, fps, kbps, ...(m.routeChanged === true ? { routeChanged: true } : {}) }
     }
     case 'hello':
       if (typeof m.coop !== 'boolean') return null

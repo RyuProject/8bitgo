@@ -7,7 +7,7 @@ import {
   tuningForLiveTier,
 } from '../src/emulator/liveAdaptiveQuality.ts'
 import { applyTuning } from '../src/emulator/videoTuning.ts'
-import { inboundRtpByteCounts, isAudioRtpStat, isVideoRtpStat, selectedCandidateRttMs } from '../src/emulator/liveStats.ts'
+import { inboundRtpByteCounts, isAudioRtpStat, isVideoRtpStat, LiveCandidateRouteTracker, selectedCandidatePairId, selectedCandidatePairInfo, selectedCandidateRttMs } from '../src/emulator/liveStats.ts'
 
 let passed = 0
 const check = (name, fn) => {
@@ -52,7 +52,45 @@ check('RTT 只读 transport 当前选中的 ICE 路径，不被备用路径顺�
     { id: 'transport', type: 'transport', selectedCandidatePairId: 'active' },
   ]
   assert.equal(selectedCandidateRttMs(stats), 45)
+  assert.equal(selectedCandidatePairId(stats), 'active')
   assert.equal(selectedCandidateRttMs([{ type: 'candidate-pair', state: 'succeeded', nominated: true, currentRoundTripTime: 0.12 }]), 120)
+  assert.equal(selectedCandidateRttMs([
+    { id: 'old', type: 'candidate-pair', state: 'succeeded', nominated: true, currentRoundTripTime: 0.9 },
+    { id: 'new', type: 'candidate-pair', state: 'in-progress' },
+    { type: 'transport', selectedCandidatePairId: 'new' },
+  ]), 0, '当前路径还没 RTT 时不能误读旧路径的已连接 RTT')
+  assert.deepEqual(selectedCandidatePairInfo(stats), { id: 'active', rttMs: 45 })
+})
+
+check('新 PeerConnection 即使复用 ICE 统计 ID 也会重新建立 RTT 基线', () => {
+  const tracker = new LiveCandidateRouteTracker()
+  const firstPc = {}
+  const reconnectedPc = {}
+  assert.equal(tracker.observe(firstPc, 'CP_1', 45), false, '首条路径只是建立基线')
+  assert.equal(tracker.observe(reconnectedPc, 'CP_1', 720), true, '连接对象更换本身代表路径代次变化')
+  tracker.acknowledge(true)
+  assert.equal(tracker.observe(reconnectedPc, 'CP_1', 730), false, '消息成功送达后不应重复提示换路')
+})
+
+check('新路径 RTT 尚未就绪或 DataChannel 未打开时保留换路提示', () => {
+  const tracker = new LiveCandidateRouteTracker()
+  const firstPc = {}
+  const reconnectedPc = {}
+  tracker.observe(firstPc, 'CP_1', 45)
+  assert.equal(tracker.observe(reconnectedPc, 'CP_1', 0), false, '没有有效 RTT 时不应发无效基线')
+  assert.equal(tracker.observe(reconnectedPc, 'CP_1', 620), true, '有效 RTT 到达后换路提示仍待发')
+  tracker.acknowledge(false)
+  assert.equal(tracker.observe(reconnectedPc, 'CP_1', 630), true, 'DataChannel 发送失败不能消费待发提示')
+  tracker.acknowledge(true)
+  assert.equal(tracker.observe(reconnectedPc, 'CP_1', 640), false, '发送成功后才清除提示')
+})
+
+check('同一 PeerConnection 换 ICE 路径后等到新路径 RTT 再通知', () => {
+  const tracker = new LiveCandidateRouteTracker()
+  const pc = {}
+  tracker.observe(pc, 'CP_1', 45)
+  assert.equal(tracker.observe(pc, 'CP_2', 0), false)
+  assert.equal(tracker.observe(pc, 'CP_2', 310), true)
 })
 
 check('普通网络波动要连续两轮才降档', () => {
@@ -112,6 +150,25 @@ check('RTT 比链路自己的基线涨上去（码率塞满队列）照样降档
   s = observeLiveQuality(s, { bandwidthLimited: false, expectedFps: 30, sample: { loss: 0, rttMs: 300, fps: 30, kbps: 1400 } }, 5_000)
   s = observeLiveQuality(s, { bandwidthLimited: false, expectedFps: 30, sample: { loss: 0, rttMs: 900, fps: 30, kbps: 1400 } }, 10_000)
   assert.equal(s.tier, 'balanced', '排队 600ms 是严重拥塞，一轮就该降')
+})
+
+check('ICE 换到新路径时立即重建 RTT 基线，不因旧基线误降档', () => {
+  let s = initialLiveQualityState(0)
+  s = observeLiveQuality(s, { bandwidthLimited: false, expectedFps: 30, sample: { loss: 0, rttMs: 50, fps: 30, kbps: 1400 } }, 5_000)
+  s = observeLiveQuality(s, { bandwidthLimited: false, expectedFps: 30, sample: { loss: 0, rttMs: 700, fps: 30, kbps: 1400, routeChanged: true } }, 10_000)
+  assert.equal(s.tier, 'high', '路径变化期间清零 RTT 队列判断')
+  assert.equal(s.baseRttMs, 700, '新路径 RTT 应立即成为基线，而不是等数分钟漂移')
+  assert.equal(s.goodStreak, 0, '换路样本不应同时被当作可升档的稳定样本')
+  s = observeLiveQuality(s, { bandwidthLimited: false, expectedFps: 30, sample: { loss: 0, rttMs: 1_000, fps: 30, kbps: 1400 } }, 15_000)
+  assert.equal(s.tier, 'high', '普通拥塞仍需要连续两个样本，避免单轮噪声降档')
+  s = observeLiveQuality(s, { bandwidthLimited: false, expectedFps: 30, sample: { loss: 0, rttMs: 1_000, fps: 30, kbps: 1400 } }, 20_000)
+  assert.equal(s.tier, 'balanced', '同一路径后续 RTT 队列增长仍必须触发降档')
+})
+
+check('ICE 换路时仍保留真实丢包降档保护', () => {
+  let s = { ...initialLiveQualityState(0), tier: 'balanced', baseRttMs: 50 }
+  s = observeLiveQuality(s, { bandwidthLimited: false, expectedFps: 30, sample: { loss: 0.12, rttMs: 700, fps: 30, kbps: 1400, routeChanged: true } }, 5_000)
+  assert.equal(s.tier, 'low', '换路重置 RTT 时不能忽略严重丢包')
 })
 
 const retro = {

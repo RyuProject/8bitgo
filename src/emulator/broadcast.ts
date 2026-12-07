@@ -798,7 +798,7 @@ export async function startBroadcast(options: BroadcastOptions): Promise<Broadca
       if (control?.t === 'q') {
         const now = Date.now()
         if (now - entry.feedbackAcceptedAt < 3_000) return
-        entry.feedback = { loss: control.loss, rttMs: control.rtt, fps: control.fps, kbps: control.kbps, at: now }
+        entry.feedback = { loss: control.loss, rttMs: control.rtt, fps: control.fps, kbps: control.kbps, routeChanged: control.routeChanged, at: now }
         entry.feedbackAcceptedAt = now
         return
       }

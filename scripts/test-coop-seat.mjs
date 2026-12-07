@@ -45,6 +45,9 @@ check('认得控制与质量消息', () => {
   assert.deepEqual(parse('{"t":"q","loss":0.04,"rtt":320,"fps":24,"kbps":900}'), {
     t: 'q', loss: 0.04, rtt: 320, fps: 24, kbps: 900,
   })
+  assert.deepEqual(parse('{"t":"q","loss":0.04,"rtt":700,"fps":24,"kbps":900,"routeChanged":true}'), {
+    t: 'q', loss: 0.04, rtt: 700, fps: 24, kbps: 900, routeChanged: true,
+  })
 })
 
 check('hello 带心跳标记（ka）：只认真正的 true', () => {
@@ -68,6 +71,7 @@ check('⚠️ 脏输入一个都不许放过', () => {
     '{"t":"whatever"}',
     '{"t":"q","loss":-1,"rtt":20,"fps":30,"kbps":500}',
     '{"t":"q","loss":0.1,"rtt":null,"fps":30,"kbps":500}',
+    '{"t":"q","loss":0,"rtt":100,"fps":30,"kbps":500,"routeChanged":"yes"}',
     JSON.stringify({ t: 'k', b: 'left', d: true, extra: 'x'.repeat(MAX_MSG_LEN) }), // 超长
   ]
   for (const raw of bad) assert.equal(parse(raw), null, `应当拒绝：${String(raw).slice(0, 40)}`)
