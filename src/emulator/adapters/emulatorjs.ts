@@ -171,7 +171,8 @@ import {
  */
 export { EJS_PATH } from '../paths'
 import { coreDownloadFailureCause, isMameArchiveWorkerAbortText, normalizeEngineText } from '../ejsEngineErrors'
-import { EJS_PATH, EJS_RUNTIME_GENERATION, ejsBase, ejsCoreAsset, ejsUsingEdge, markEjsEdgeFailed, ejsRuntimeAsset, EJS_EXTRACT_7Z_FILE, emulatorJsCoreDataFile, emulatorJsCoreFileFor, emulatorJsCoreForGame, ejsCoreNeedsWebgl2, emulatorJsRuntimePaths, isDiscPlatform, isLargeDirectEjsRom, isSelfDownloadPlatform } from '../paths'
+import { EJS_PATH, EJS_RUNTIME_GENERATION, ejsBase, ejsCoreAsset, ejsUsingEdge, markEjsEdgeFailed, markRuntimeEdgeBad, ejsRuntimeAsset, EJS_EXTRACT_7Z_FILE, emulatorJsCoreDataFile, emulatorJsCoreFileFor, emulatorJsCoreForGame, ejsCoreNeedsWebgl2, emulatorJsRuntimePaths, isDiscPlatform, isLargeDirectEjsRom, isSelfDownloadPlatform } from '../paths'
+import { watchEjsEdge } from '../runtimeEdgeWatch'
 import { applyTuning, sizeOfTrack, tuningFor, usableVideoSize } from '../videoTuning'
 import {
   flatValues,
@@ -3614,6 +3615,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
   let stopUnloadGuard: (() => void) | null = null
   /** 开局前的致命错误：报上去并停掉轮询（播放器收到 onError 会把这局拆掉） */
   /** 这一局的引擎是不是从大陆加速入口取的（挂载时定下，失败后标记，下一局退回同源） */
+  watchEjsEdge()
   const usedEjsEdge = ejsUsingEdge()
   /**
    * keepEdge：这次失败与引擎从哪条线路取无关（ROM 下载 / ROM 内容 / iframe 没建出来），不要把
@@ -3816,6 +3818,9 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     */
     if (/error downloading core\s*\(/i.test(line)) {
       const cause = coreDownloadFailureCause(errorTap?.lines ?? [])
+      // 已有包体时的失速保留 EdgeOne，供 Range 续传；HTTP 错误或始终拿不到响应则记硬故障，
+      // 否则刷新 / 下一次访问又会从同一条已失败的线路开始。
+      if (!cause.bodyStalled && ejsUsingEdge()) markRuntimeEdgeBad('ejs')
       logEngine(`[download] 核心下载失败；原因：${cause.detail || '未知'}；${cause.bodyStalled ? '包体失速，保留当前线路重试' : cause.httpError ? 'HTTP / 响应异常，退回同源' : '未拿到包体，退回同源'}；线路：${usedEjsEdge ? 'EdgeOne' : '同源'}`)
       const msg = cause.detail ? `${line}: ${cause.detail}` : line
       return failLoad(fmt(rt.ejsEngineError, { msg }), 'runtime', { keepEdge: cause.bodyStalled })

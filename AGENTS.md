@@ -2098,7 +2098,11 @@ Ruffle 核心预热只有在清单选中的 core JS 与 WASM 都读到结束后�
 模块本身在加速入口上超时（`assetsOnCnEdge`）时，EmulatorPlayer 带 `__assets=origin` 整页重开一次（已是主站资源页不再跳，防循环）。
 `src/emulator/runtimeEdgeRoute.ts` + `runtimeEdgeWatch.ts`：js-dos 运行时下载失速（30 秒零字节）、一段（≥20 秒）总吞吐 < 24KB/s、
 或入口脚本在加速入口失败 / 超时，就本页改同源、中止坏线上的预热并改同源重拉，结论写 localStorage `8bitgo.runtime-edge-bad.v1`（按运行时分，2 小时）。
-`runtimeBase` 每页每种运行时只读一次这个结论。**目前只接了 js-dos**：EmulatorJS / Ruffle 的同源线对多数大陆访客更慢，误判代价大，接之前要有现场证据。
+`runtimeBase` 每页每种运行时只读一次这个结论。EmulatorJS / Ruffle 的同源线对多数大陆访客更慢，不能照搬低吞吐阈值。
+2026-12-07 生产诊断 #4900（CN / Windows / KOF2002）：FBNeo 核心预热未完成，随后 EdgeOne 核心请求等不到响应头，Fetch 与 XHR 均失败；
+这提供了 EJS 硬失速证据。现在 EJS 只监听自己预热的 30 秒零字节中止，不按吞吐切线；预热已收字节后再失速仍留在 EdgeOne，
+避免与核心下载器的 Range 续传策略冲突。同一局核心下载若 HTTP / 响应异常或始终无响应，持久记坏 2 小时。
+Ruffle 仍未接入，后续要有它自己的现场证据。
 回归：`npm run test:runtime-edge-route`。
 
 ### 2.24.0f 运行时入口加载不能无限等待（2026-11-19）

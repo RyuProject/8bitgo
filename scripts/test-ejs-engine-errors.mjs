@@ -84,8 +84,8 @@ const adapter = readFileSync(new URL('../src/emulator/adapters/emulatorjs.ts', i
 assert.match(adapter, /const low = normalizeEngineText\(line\)\.toLowerCase\(\)/, 'engineErrorScope 先归一本地化文本')
 assert.match(
   adapter,
-  /error downloading core\\s\*\\\(\/i\.test\(line\)\) \{\s*const cause = coreDownloadFailureCause\(errorTap\?\.lines \?\? \[\]\)[\s\S]{0,700}failLoad\(fmt\(rt\.ejsEngineError, \{ msg \}\), 'runtime', \{ keepEdge: cause\.bodyStalled \}\)/,
-  '核心下载失败：runtime（不换 ROM），包体失速时保留加速线路',
+  /error downloading core\\s\*\\\(\/i\.test\(line\)\) \{\s*const cause = coreDownloadFailureCause\(errorTap\?\.lines \?\? \[\]\)[\s\S]{0,350}if \(!cause\.bodyStalled && ejsUsingEdge\(\)\) markRuntimeEdgeBad\('ejs'\)[\s\S]{0,500}failLoad\(fmt\(rt\.ejsEngineError, \{ msg \}\), 'runtime', \{ keepEdge: cause\.bodyStalled \}\)/,
+  '核心下载失败：正文失速保留线路续传，HTTP / 无响应头硬故障持久切线且不换 ROM',
 )
 // NotReadableError 的核心响应仍由前面那条 config 分支先接走
 assert.ok(

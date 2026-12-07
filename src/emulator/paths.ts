@@ -118,6 +118,8 @@ export function markRuntimeEdgeBad(kind: RuntimeEdgeKind): void {
 export const ejsBase = (): string => runtimeBase('ejs', EJS_PATH)
 /** 当前是否在用大陆加速入口取引擎 */
 export const ejsUsingEdge = (): boolean => ejsBase() !== EJS_PATH
+/** EmulatorJS 加速入口目录；用于只观察该运行时的预热请求并在硬失速后改道 */
+export const ejsEdgePrefix = (): string => runtimeEdgePrefix(EJS_PATH)
 export function markEjsEdgeFailed(): void {
   runtimeEdgeFailed.add('ejs')
 }

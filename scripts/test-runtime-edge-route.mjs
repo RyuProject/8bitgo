@@ -284,6 +284,99 @@ await check('悬停租约取消只停掉最后一个使用者，开局接手后�
   }
 })
 
+await check('EmulatorJS 只对零字节预热失速改线；已有包体时保留续传线路', async () => {
+  const previous = {
+    window: globalThis.window,
+    document: globalThis.document,
+    localStorage: globalThis.localStorage,
+    fetch: globalThis.fetch,
+    setTimeout: globalThis.setTimeout,
+    viteEnv: globalThis.__viteEnv,
+  }
+  const storage = memoryStorage()
+  const requests = []
+  const realSetTimeout = globalThis.setTimeout
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: storage })
+  globalThis.__viteEnv = { VITE_SITE_URL: 'https://8bitgo.com' }
+  globalThis.window = {
+    location: { hostname: '8bitgo.com', origin: 'https://8bitgo.com' },
+    setInterval,
+    clearInterval,
+  }
+  globalThis.document = {
+    visibilityState: 'visible',
+    documentElement: { getAttribute: () => null },
+    querySelector: () => ({ getAttribute: () => 'cn' }),
+  }
+  globalThis.setTimeout = (callback, ms, ...args) => realSetTimeout(callback, ms === 30_000 ? 5 : ms, ...args)
+  globalThis.fetch = async (url, init = {}) => {
+    const target = String(url)
+    requests.push(target)
+    if (target.includes('zero.data') && target.startsWith('https://')) {
+      return new Response(new ReadableStream({
+        start(controller) {
+          init.signal?.addEventListener('abort', () => controller.error(new DOMException('aborted', 'AbortError')), { once: true })
+        },
+      }))
+    }
+    if (target.includes('partial.data')) {
+      return new Response(new ReadableStream({
+        start(controller) {
+          controller.enqueue(new Uint8Array([1]))
+          init.signal?.addEventListener('abort', () => controller.error(new DOMException('aborted', 'AbortError')), { once: true })
+        },
+      }))
+    }
+    if (target.includes('hang.data') && target.startsWith('https://')) {
+      return new Response(new ReadableStream({
+        start(controller) {
+          init.signal?.addEventListener('abort', () => controller.error(new DOMException('aborted', 'AbortError')), { once: true })
+        },
+      }))
+    }
+    return new Response(new Uint8Array([2]))
+  }
+  try {
+    const { watchEjsEdge, watchRuntimeEdge } = await import('../src/emulator/runtimeEdgeWatch.ts')
+    const paths = await import('../src/emulator/paths.ts')
+    assert.equal(watchEjsEdge(), true)
+    const edge = paths.ejsBase()
+    assert.match(edge, /^https:\/\/cn\.8bitgo\.com\/_cn\/emulatorjs\//)
+
+    assert.equal(await warmHttpCache(`${edge}cores/partial.data`), false)
+    await new Promise((resolve) => realSetTimeout(resolve, 10))
+    assert.equal(paths.ejsBase(), edge, '已有包体后失速不能把同源慢线设成默认')
+    assert.equal(persistedEdgeBad('ejs', Date.now(), storage), false)
+    assert.ok(!requests.some((url) => url.startsWith('/emulatorjs/cores/partial.data')))
+
+    assert.equal(await warmHttpCache(`${edge}cores/zero.data`), false)
+    await new Promise((resolve) => realSetTimeout(resolve, 10))
+    assert.equal(paths.ejsBase(), '/emulatorjs/')
+    assert.equal(persistedEdgeBad('ejs', Date.now(), storage), true)
+    assert.ok(requests.includes('/emulatorjs/cores/zero.data'), '硬失速后未完成的核心预热应立即改走同源')
+
+    const ruffleEdge = 'https://cn.8bitgo.com/_cn/ruffle/'
+    assert.equal(watchRuntimeEdge({ kind: 'ruffle', edgePrefix: ruffleEdge, originPath: '/ruffle/', currentBase: ruffleEdge, detectSlow: false }), true)
+    const pending = warmHttpCache(`${ruffleEdge}hang.data`)
+    await new Promise((resolve) => realSetTimeout(resolve, 0))
+    paths.markRuntimeEdgeBad('ruffle')
+    assert.equal(await pending, false, '适配器给出的硬失败要能中止线路观察期间仍在下的预热')
+    await new Promise((resolve) => realSetTimeout(resolve, 10))
+    assert.ok(requests.includes('/ruffle/hang.data'), '外部硬失败也要把未完成预热转到同源')
+  } finally {
+    globalThis.fetch = previous.fetch
+    globalThis.setTimeout = previous.setTimeout
+    if (previous.window === undefined) delete globalThis.window
+    else globalThis.window = previous.window
+    if (previous.document === undefined) delete globalThis.document
+    else globalThis.document = previous.document
+    if (previous.localStorage === undefined) delete globalThis.localStorage
+    else Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: previous.localStorage })
+    if (previous.viteEnv === undefined) delete globalThis.__viteEnv
+    else globalThis.__viteEnv = previous.viteEnv
+  }
+})
+
 await check('接线：runtimeBase 读持久化结论；loadMountOf 按进展计时并在加速入口超时时记 js-dos 判坏', () => {
   const paths = read('src/emulator/paths.ts')
   assert.match(paths, /if \(typeof window !== 'undefined' && persistedEdgeBad\(kind\)\) runtimeEdgeFailed\.add\(kind\)/)
@@ -296,7 +389,23 @@ await check('接线：runtimeBase 读持久化结论；loadMountOf 按进展计�
   assert.doesNotMatch(runtimes, /RUNTIME_MODULE_TIMEOUT_MS/)
   assert.match(runtimes, /if \(onEdge && kind\) markRuntimeEdgeBad\(kind\)/)
   const watch = read('src/emulator/runtimeEdgeWatch.ts')
-  assert.match(watch, /markRuntimeEdgeBad\(kind\)\n[\s\S]*cancelHttpWarms\(\(url\) => url\.startsWith\(edgePrefix\)\)/)
+  assert.match(watch, /markRuntimeEdgeBad\(kind\)\n\s*stopRoute\(\)/)
+  assert.match(watch, /onRuntimeEdgeBad\(kind, stopRoute\)/, '核心下载器给出硬故障时也要中止并改道未完成的预热')
+  assert.match(watch, /const stopRoute = \(\) => \{[\s\S]*cancelHttpWarms\(\(url\) => url\.startsWith\(edgePrefix\)\)/)
+  assert.match(paths, /export const ejsEdgePrefix = \(\): string => runtimeEdgePrefix\(EJS_PATH\)/)
+  assert.match(watch, /export function watchEjsEdge\(\): boolean[\s\S]*kind: 'ejs'[\s\S]*detectSlow: false,[\s\S]*stallRequiresNoBytes: true/,
+    'EmulatorJS 只对预热 30 秒零字节硬失速换线，不能套同源更快的吞吐阈值')
+  assert.match(watch, /if \(detectSlow && !timer\)/, 'detectSlow=false 时仍保留 end:stalled 的硬证据处理')
+  assert.match(watch, /const hardStall = event\.outcome === 'stalled' && \(!stallRequiresNoBytes \|\| receivedBytes === 0\)/,
+    'EJS 包体已有字节后失速必须保留当前线路以便续传')
+  const prewarm = read('src/emulator/prewarm.ts')
+  assert.match(prewarm, /if \(runtime !== 'emulatorjs'\) return\n\s*watchEjsEdge\(\)/,
+    'EmulatorJS 资源开始预热前必须先装线路观察')
+  const adapter = read('src/emulator/adapters/emulatorjs.ts')
+  assert.match(adapter, /watchEjsEdge\(\)\n\s*const usedEjsEdge = ejsUsingEdge\(\)/,
+    '直接进入适配器的开局也必须观察核心预热')
+  assert.match(adapter, /if \(!cause\.bodyStalled && ejsUsingEdge\(\)\) markRuntimeEdgeBad\('ejs'\)/,
+    '核心硬网络失败要跨刷新记住 EdgeOne 故障；正文失速续传不能记坏')
   // 模块在加速入口上超时：整页带 __assets=origin 重开一次；已在主站资源页就不再跳（防循环）
   const player = read('src/emulator/EmulatorPlayer.tsx')
   assert.match(player, /onPointerLeave=\{cancelSpeculativePrewarm\}/, '指针离开开始操作区应撤销未接手的投机预热')

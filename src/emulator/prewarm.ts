@@ -31,7 +31,7 @@ import { jspiEnabled } from './jspiFlag'
 import { PSX_CHD_ARCHIVE, PSX_CHD_CORE } from './psxChd'
 import { prewarmMameChdMedia } from './mameChdWarm'
 import { EKA2L1_RUNTIME_DIR, EKA2L1_UPSTREAM_BUILD_ID } from './eka2l1Runtime'
-import { watchRuntimeEdge } from './runtimeEdgeWatch'
+import { watchEjsEdge, watchRuntimeEdge } from './runtimeEdgeWatch'
 
 /**
  * 这台设备上「指针停在按钮上」和「点击」之间是否真的有提前量。
@@ -433,6 +433,7 @@ export function prewarmRuntime(
     return
   }
   if (runtime !== 'emulatorjs') return
+  watchEjsEdge()
   warmHttpCache(ejsRuntimeAsset('loader.js'), options.signal)
   /*
     EJS_core 可以写平台别名，但公开目录只存在实际核心名；gb 必须预热 gambatte，不能请求 gb-wasm.data。
