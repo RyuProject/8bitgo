@@ -1206,7 +1206,7 @@ CREATE TABLE IF NOT EXISTS ai_game_import_jobs (
   request_hash      CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
   slug              VARCHAR(120) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
   platform          VARCHAR(32) NOT NULL,
-  status            ENUM('draft','uploading','validating','needs_review','ready','publishing','published','rejected','failed','expired') NOT NULL DEFAULT 'draft',
+  status            ENUM('draft','uploading','validating','needs_review','ready','publishing','imported','published','rejected','failed','expired') NOT NULL DEFAULT 'draft',
   metadata          JSON NOT NULL,
   evidence          JSON NOT NULL,
   validation_report JSON NULL,

@@ -7,6 +7,8 @@ const gamesRoute = readFileSync(new URL('../server/src/routes/games.js', import.
 const gamesRepo = readFileSync(new URL('../server/src/games-repo.js', import.meta.url), 'utf8')
 const gamesAdmin = readFileSync(new URL('../src/admin/AdminGames.tsx', import.meta.url), 'utf8')
 const docs = readFileSync(new URL('../docs/ai-game-import.md', import.meta.url), 'utf8')
+const schema = readFileSync(new URL('../server/schema-v2.sql', import.meta.url), 'utf8')
+const migration = readFileSync(new URL('../server/scripts/migrate.mjs', import.meta.url), 'utf8')
 
 assert.doesNotMatch(api, /job_quota_exceeded|daily_jobs|open_jobs/,
   '有效 AI 入库凭据不应再被每日任务数或待处理任务数拒绝')
@@ -30,6 +32,10 @@ assert.match(api, /errors\.length \? 'needs_review' : 'publishing'/,
   '资料和文件校验通过后必须自动开始入库')
 assert.match(api, /status = 'imported'/,
   'AI 游戏进入后台但仍下架时必须使用不会误导的 imported 状态')
+assert.match(schema, /status\s+ENUM\([^\n]*'imported'/,
+  '新数据库必须支持 AI 自动入库完成状态')
+assert.match(migration, /AI 入库任务的 imported 完成状态[\s\S]*?includes\("'imported'"\)[\s\S]*?MODIFY COLUMN `status` ENUM\([^\n]*'imported'/,
+  '已有数据库必须通过幂等迁移支持 imported 状态')
 assert.match(gamesRoute, /includeHidden:\s*wantAll/,
   '管理员全量游戏列表接口必须包含下架游戏')
 assert.match(gamesRepo, /q\.status === 'hidden'\) where\.push\('g\.hidden = 1'\)/,
