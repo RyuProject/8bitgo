@@ -16,6 +16,10 @@
 
 - **《狂扁小朋友》搜索意图与事实校正（2026-12-07，生产内容已更新）**：Bing 近 90 天 `/games/dad-n-me` 有 1.3K 次展示、34 次点击、CTR 2.63%、平均排名 6.57；查询「狂扁小朋友」有 953 次展示、20 次点击、CTR 2.10%、平均排名 6.51。中文页原简介先写英文名，且把 2006 年 IGF 最佳网页浏览器游戏奖决选入围误写成获奖。现已重排中英文简介，先显示本地中文名和本站提供英文版、浏览器游玩与按键方式；将 IGF 说法更正为 finalist / 入围，并同步校正标签。保存后已在生产中文、英文详情页核实。来源：[Newgrounds 原始游戏与署名 / 按键](https://www.newgrounds.com/portal/view/254456/format/flash?emulate=flash)、[IGF 2006 决选名单](https://igf.com/article/2006-igf-main-competition-finalists-announced/)。内容通过后台即时生效，无需应用部署。
 
+- **《神庙逃亡 2》中文搜索摘要调整（2026-12-07，生产内容已更新）**：Bing 近 90 天 `/games/temple-run-2` 有 380 次展示、6 次点击、CTR 1.58%、平均排名 8.28；查询「神庙逃亡在线玩」有 257 次展示、2 次点击、CTR 0.78%、平均排名 8.80。已在后台将年份从 2020 更正为 Imangi 官方记载的 2013，类型从「冒险 / 策略」改为「动作 / 冒险」；中英文简介均先交代本站所提供的英文 HTML5 版本、键盘操作和实际玩法，并删除缺乏来源的 Poki 移植说法；同步整理中英文相关搜索词标签。公开中文页已确认显示新简介、2013 年和动作 / 冒险分类。游戏事实参考 [Imangi Studios 官方网站](https://imangistudios.com/) 与 [Google Play 官方游戏介绍](https://play.google.com/store/apps/details?id=com.imangi.templerun2)。内容通过后台即时生效，无需应用部署；需等 Bing 重抓后再观察 CTR，不把短期排名或点击变化归因于本次修改。
+
+- **代表性 GSC 未收录详情页核验（2026-12-07）**：抽查 `/games/doom`，GSC 状态为「已抓取但未编入索引」，最近抓取为 12 月 5 日；其 user-declared canonical 指向 `/en/games/doom`。这符合本站该游戏只有英文 ROM 时将未本地化详情路由规范到英语页的语言策略，不据此改写中文路由。对应的 `/en/games/doom` 自规范，但 GSC 检查仍显示已抓取未收录（最近抓取 11 月 9 日）；12 月 7 日实时测试允许索引，已请求重新抓取并确认进入优先抓取队列，尚未证明该页已收录。GSC Sitemap 字段曾报临时处理错误，但生产英语 sitemap XML 可正常读取且含 `/en/games/doom`（lastmod 12 月 3 日）。后续应复查该英语规范 URL 的索引结果，并对 Bing URL 检查；队列提交本身不保证收录。
+
 ### 2026-12-04 当前生产复核
 
 - **GSC 收录与 Bing 子域抓取复核（2026-12-04）**：主站 sitemap 过滤的 Page indexing 报告截至 11-30 有 1,214 个 URL，仅 48 个已编入索引；573 个已抓取但未编入、579 个已发现但未编入、10 个 Google 选择了不同 canonical、3 个 404、1 个 noindex。All known pages 口径为 213 已编入、3,053 未编入，其中 2,257 个已抓取未编入、579 个已发现未编入。Bing 站点地图报表有 31 条来源：主站一条为主动提交，另有 30 条是已发现的子域 `/sitemap.xml`，均报 Success；抽查随机子域确认它们通过通配 DNS 返回同一主站 sitemap 索引。已给 `/sitemap.xml` 加规范 host 收敛：主站与 `cn.8bitgo.com` 继续 200，其余 host 301 到主站 sitemap。Bing Site Explorer 导出只有 26 条 URL 样本，多数是无展示的分页 / 筛选 URL，不能当作完整索引状态。Google 网页搜索导出显示 9 月 4,885 次展示、10 月 142 次、11 月 166 次；另一个 Overview CSV 与其口径矛盾（9-22 后为 0，而网页搜索表仍有少量数据），不合并推趋势。当前主站 HTML 近 36 小时没有搜索爬虫 403/429；封面图片域有 526 次 429（主要 OAI / Exa），另有 4 次 Bing 图片 403，不构成主站 HTML 被封的证据。Bing 搜索表现报告及 GSC 未编入原因的 URL 样本仍待补充，后续需按具体页面判定内容、canonical 或抓取问题，不能根据总数批量改写游戏文案。
@@ -602,15 +606,15 @@ Google 不使用 `meta keywords` 作为排名捷径。关键词应体现在准�
 1. 元数据缺口目前已完成本轮来源复核：`cat-mario-flash` 缺年份和开发者，`gold-miner-2-player` 与 `1944-the-loop-master` 缺开发者。开发者字段继续留空；出现能与本站文件匹配的 ROM 哈希、说明书或版权信息后再补，不把投稿人、档案来源、原作开发商或发行方写成改版作者。旧计划中的“8 款”已过期；Kartboard、Pokecatch、腾讯 Flash 小游戏和 Game Store Simulator 的已核实字段均已补齐。
 2. `/collections` 当前共 17 个公开合集，其中 13 个详情页 noindex，但它们仍可供玩家访问。Cloudflare 已能读取已验证搜索爬虫分类；目前没有证据显示合集目录消耗了显著抓取资源，因此暂时保留完整目录链接，后续结合 Search Console / Bing 的索引与点击数据再评估，不代作者改写合集描述。
 3. 生产 `seo:coverage -- --review` 当前报告无待办；新增或替换 ROM 后再复核对应语言的标题、简介和 ROM 绑定。
-4. 使用已收到并复核的近 90 天 GSC / Bing 表现、索引、站点地图与 Site Explorer 报表，选择代表性「已抓取但未编入索引」详情页核对 GSC URL Inspection / Bing URL 检查结果，并逐页比较内容、canonical、内链与 sitemap；另检查 GSC / Bing 的生成式 AI 表现报告是否可用，并从 EdgeOne 服务商侧确认真实大陆爬虫分类与边缘 / WAF 结果。
+4. 复查 `/en/games/doom` 的 GSC 收录状态，并做 Bing URL 检查；然后结合已处理的代表样本逐页比较未收录页的内容、canonical、内链与 sitemap。另检查 GSC / Bing 的生成式 AI 表现报告是否可用，并从 EdgeOne 服务商侧确认真实大陆爬虫分类与边缘 / WAF 结果。
 5. 更新 PSI 报告并用 Search Console 路由级 CWV 与真实页面布局位移记录定位 CLS；实验室 CLS=0 不能替代真实用户数据。
 6. 对 Googlebot、Bingbot、OAI-SearchBot 等搜索抓取与 GPTBot 等训练抓取分别核验 robots 意图、CDN/WAF 状态和站长偏好；搜索引用抓取与模型训练政策分开记录。Microsoft 从 2027-02-01 起按重新抓取结果执行新偏好；生产是否使用旧 `NoArchive` / `NoCache` 尚未核验，若使用且希望原有限制继续生效，按 2027-03-01 过渡截止日期处理。
 
 ## 尚需站长侧证据
 
-截至 2026-12-04，生产只读 `seo:coverage -- --todo --limit 12` 报告为 661 款公开游戏、1,309 个具备对应语言 ROM 的详情页，标题和简介覆盖均为 100%，无标题 / 简介待补项。`pokemon-firered` 的德、西、法、意、日、繁中六个生产 SSR 页面均与对应本地化标题匹配；《黄金矿工双人版》当前 SSR 与结构化数据为 2008 年、同屏本地双人，旧搜索结果摘要尚未同步，简中与英文规范 URL 已获 IndexNow 接收。另一条《Taiko Web》已从公开详情和 sitemap 退役。百度推送本轮返回 `over quota`。Cloudflare SQL 已提供真实 `Search Engine Crawler` 分类，最近 24 小时发现 Bingbot / YandexBot 请求畸形 `%3F&__cdn=cn` 路径，精准 301 已部署；部署后已验证两种爬虫均收到畸形路径 301 并访问规范 URL 获得 200。Cloudflare 抽样计数为加权估算，`clientRefererHost` 字段当前无读取权限，引用来源未知。EdgeOne 公网别名路径已能读取 robots、26 份 sitemap 与抽样 SSR 页面，并由巡检器分别检查主站与大陆边缘；但供应商侧真实大陆爬虫分类 / WAF 状态尚未读取。Search Console 与 Bing Webmaster 的近 90 天报表已通过用户导出和登录态只读面板复核，但尚未建立 API 数据源连接；百度搜索资源平台仍未连接。生产 Nginx 使用默认访问日志格式，记录的是边缘代理地址与 User-Agent；其中 Nginx 侧 User-Agent 本身不能确认真实爬虫身份，但 Cloudflare 已验证分类可用于该地区请求分析。已确认搜索表现、查询词和索引总量；代表性未索引 URL 的详细检查、生成式 AI 表现报告可用情况，以及 EdgeOne 供应商侧真实大陆爬虫 / WAF 状态仍待核验。
+截至 2026-12-07，生产只读 `seo:coverage -- --todo --limit 12` 报告为 661 款公开游戏、1,309 个具备对应语言 ROM 的详情页，标题和简介覆盖均为 100%，无标题 / 简介待补项。`pokemon-firered` 的德、西、法、意、日、繁中六个生产 SSR 页面均与对应本地化标题匹配；《黄金矿工双人版》当前 SSR 与结构化数据为 2008 年、同屏本地双人，旧搜索结果摘要尚未同步，简中与英文规范 URL 已获 IndexNow 接收。另一条《Taiko Web》已从公开详情和 sitemap 退役。百度推送本轮返回 `over quota`。Cloudflare SQL 已提供真实 `Search Engine Crawler` 分类，最近 24 小时发现 Bingbot / YandexBot 请求畸形 `%3F&__cdn=cn` 路径，精准 301 已部署；部署后已验证两种爬虫均收到畸形路径 301 并访问规范 URL 获得 200。Cloudflare 抽样计数为加权估算，`clientRefererHost` 字段当前无读取权限，引用来源未知。EdgeOne 公网别名路径已能读取 robots、26 份 sitemap 与抽样 SSR 页面，并由巡检器分别检查主站与大陆边缘；但供应商侧真实大陆爬虫分类 / WAF 状态尚未读取。Search Console 与 Bing Webmaster 的近 90 天报表已通过用户导出和登录态只读面板复核，但尚未建立 API 数据源连接；百度搜索资源平台仍未连接。生产 Nginx 使用默认访问日志格式，记录的是边缘代理地址与 User-Agent；其中 Nginx 侧 User-Agent 本身不能确认真实爬虫身份，但 Cloudflare 已验证分类可用于该地区请求分析。已确认搜索表现、查询词和索引总量；已检查代表性的 Google 未收录 URL 并为其英语规范 URL 请求重新抓取，但 Bing URL 检查、生成式 AI 表现报告可用情况，以及 EdgeOne 供应商侧真实大陆爬虫 / WAF 状态仍待核验。
 
-用户提供的近 90 天 GSC「效果 / 网页索引」、Sitemaps、Site Explorer 导出及 Bing Webmaster 性能面板已于 2026-12-07 复核，不需要再次上传。下一步需要的是代表性「已抓取但未编入索引」游戏详情页的 GSC URL Inspection / Bing URL 检查结果，再逐页判断内容、canonical、内链和 sitemap；同时确认 GSC / Bing AI 报告可用性，并向 EdgeOne 供应商核验真实大陆爬虫 / WAF 状态。百度资源平台仍未连接，百度推送曾返回配额已满。
+用户提供的近 90 天 GSC「效果 / 网页索引」、Sitemaps、Site Explorer 导出及 Bing Webmaster 性能面板已于 2026-12-07 复核，不需要再次上传。已检查 `/games/doom` 的 GSC canonical 和对应英语 URL，并为英语 URL 请求重新抓取；之后要复查收录、补做 Bing URL 检查，再结合其他代表页判断内容、canonical、内链和 sitemap；同时确认 GSC / Bing AI 报告可用性，并向 EdgeOne 供应商核验真实大陆爬虫 / WAF 状态。百度资源平台仍未连接，百度推送曾返回配额已满。
 
 ## 参考标准
 
