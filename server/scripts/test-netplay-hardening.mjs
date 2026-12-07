@@ -539,9 +539,26 @@ await sleep(80)
 console.log('\n── 第三批：信令限流 ──')
 let sigGot = 0
 host.on('webrtc-signal', (d) => { if (d.candidate === 'flood') sigGot++ })
-for (let i = 0; i < 80; i++) guest.emit('webrtc-signal', { target: host.id, candidate: 'flood' })
-await waitFor(() => sigGot > 0)
-ok(sigGot > 0 && sigGot <= 40, `访客每秒最多 40 条信令（收到 ${sigGot}）`)
+// 令牌桶会按实际经过时间补令牌；本机 Socket.IO 排队时钟偶尔让 80 帧耗时跨过 25ms，
+// 这时放行 41 条是正确行为。冻结单调时钟，并在同一连接上用 ack 栅栏排空帧，精确验证突发上限。
+const realPerformanceNow = performance.now.bind(performance)
+const floodTime = realPerformanceNow()
+let floodFence
+try {
+  performance.now = () => floodTime
+  for (let i = 0; i < 80; i++) guest.emit('webrtc-signal', { target: host.id, candidate: 'flood' })
+  floodFence = await new Promise((resolve) => {
+    const timer = setTimeout(() => resolve('timeout'), 2500)
+    guest.emit('join-room', { extra: extra('r1', 'u-guest'), password: '' }, (error) => {
+      clearTimeout(timer)
+      resolve(error)
+    })
+  })
+} finally {
+  performance.now = realPerformanceNow
+}
+ok(floodFence === 'userid taken', `同一连接的 ack 栅栏确认 80 条信令已排空（${floodFence}）`)
+ok(sigGot === 40, `访客突发最多 40 条信令（收到 ${sigGot}）`)
 await sleep(1100)
 let renegGot = 0
 host.on('webrtc-signal', (d) => { if (d.requestRenegotiate) renegGot++ })
