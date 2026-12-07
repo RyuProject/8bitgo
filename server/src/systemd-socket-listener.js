@@ -27,7 +27,7 @@ export function listenWithSystemdSocket(server, { port, onListening }) {
   delete process.env.LISTEN_PIDFDID
   delete process.env.LISTEN_FDS
   delete process.env.LISTEN_FDNAMES
-  // Node 对继承的 fd 会重新应用 backlog；必须显式传值，否则默认 511 会覆盖 socket unit 的 4096。
-  server.listen({ fd: 3, backlog: 4096 }, onListening)
+  // Node 的 fd 分支不读取 options.backlog；位置参数才会传给 listen(2)，避免默认 511 覆盖 socket unit 的 4096。
+  server.listen({ fd: 3 }, 4096, onListening)
   return 'systemd'
 }

@@ -42,7 +42,7 @@ const socketUnit = readFileSync(join(root, 'deploy/systemd/8bitgo.socket'), 'utf
 assert.match(socketUnit, /ListenStream=127\.0\.0\.1:8788/, 'socket unit 只绑定 nginx 使用的本机地址')
 assert.match(socketUnit, /Backlog=4096/, 'systemd 监听队列上限必须是 4096')
 const socketListener = readFileSync(join(root, 'server/src/systemd-socket-listener.js'), 'utf8')
-assert.match(socketListener, /server\.listen\(\{ fd: 3, backlog: 4096 \}/,
+assert.match(socketListener, /server\.listen\(\{ fd: 3 \}, 4096,/,
   'Node 接管 fd 时必须保留 socket unit 的 4096 连接队列上限')
 const installService = readFileSync(join(root, 'deploy/systemd/install-service.sh'), 'utf8')
 assert.equal(spawnSync('bash', ['-n', join(root, 'deploy/systemd/install-service.sh')], { encoding: 'utf8' }).status, 0,
