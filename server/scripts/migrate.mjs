@@ -1575,9 +1575,33 @@ const patches = [
       if (changed.length > 40) console.log(`    … 共 ${changed.length} 款`)
     },
   },
+  {
+    name: 'AI 入库任务的暂存清理标记',
+    table: 'ai_game_import_jobs',
+    needed: async () => !(await hasColumn('ai_game_import_jobs', 'staging_deleted_at')),
+    run: () => conn.query('ALTER TABLE `ai_game_import_jobs` ADD COLUMN `staging_deleted_at` DATETIME NULL AFTER `published_at`'),
+  },
+  {
+    name: 'AI 入库凭据签发身份标签',
+    table: 'ai_game_import_tokens',
+    needed: async () => !(await hasColumn('ai_game_import_tokens', 'created_by_label')),
+    run: () => conn.query("ALTER TABLE `ai_game_import_tokens` ADD COLUMN `created_by_label` VARCHAR(100) NOT NULL DEFAULT '' AFTER `created_by`"),
+  },
+  {
+    name: 'AI 入库任务审核身份标签',
+    table: 'ai_game_import_jobs',
+    needed: async () => !(await hasColumn('ai_game_import_jobs', 'reviewer_label')),
+    run: () => conn.query("ALTER TABLE `ai_game_import_jobs` ADD COLUMN `reviewer_label` VARCHAR(100) NOT NULL DEFAULT '' AFTER `reviewer_id`"),
+  },
+  {
+    name: 'AI 入库审核流水身份标签',
+    table: 'ai_game_import_reviews',
+    needed: async () => !(await hasColumn('ai_game_import_reviews', 'reviewer_label')),
+    run: () => conn.query("ALTER TABLE `ai_game_import_reviews` ADD COLUMN `reviewer_label` VARCHAR(100) NOT NULL DEFAULT '' AFTER `reviewer_id`"),
+  },
 ]
 
-const TABLES = ['games', 'posts', 'users', 'volunteer_games', 'volunteer_posts', 'favorites', 'recents', 'saves', 'flash_save_slots', 'flash_save_kv', 'flash_save_seqs', 'login_codes', 'platform_bios', 'game_plays', 'game_startup_events', 'game_startup_diagnostics', 'ai_hotfixes', 'psp_conversion_jobs', 'sockdrive_conversion_jobs', 'developers', 'friend_links', 'friend_link_hits', 'game_comments', 'game_ratings', 'oauth_apps', 'open_rom_samples', 'oauth_save_daily_usage', 'game_rom_submissions', 'game_rom_submission_files', 'game_rom_submission_reviews']
+const TABLES = ['games', 'posts', 'users', 'volunteer_games', 'volunteer_posts', 'favorites', 'recents', 'saves', 'flash_save_slots', 'flash_save_kv', 'flash_save_seqs', 'login_codes', 'platform_bios', 'game_plays', 'game_startup_events', 'game_startup_diagnostics', 'ai_hotfixes', 'psp_conversion_jobs', 'sockdrive_conversion_jobs', 'developers', 'friend_links', 'friend_link_hits', 'game_comments', 'game_ratings', 'oauth_apps', 'open_rom_samples', 'oauth_save_daily_usage', 'game_rom_submissions', 'game_rom_submission_files', 'game_rom_submission_reviews', 'ai_game_import_tokens', 'ai_game_import_jobs', 'ai_game_import_assets', 'ai_game_import_reviews']
 
 try {
   /*

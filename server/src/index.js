@@ -75,6 +75,8 @@ import { diagRouter } from './routes/diag.js'
 import { submitGameRouter } from './routes/submit-game.js'
 import { gameSubmissionsRouter } from './routes/game-submissions.js'
 import { adminGameSubmissionsRouter } from './routes/admin-game-submissions.js'
+import { adminAiGameImportRouter } from './routes/admin-ai-game-import.js'
+import { startAiGameImportQueue } from './ai-game-import.js'
 import { startGameSubmissionCleanup } from './game-submission-cleanup.js'
 import { tvRouter } from './routes/tv.js'
 import { mailProvider, submitMailProvider } from './mail.js'
@@ -132,7 +134,7 @@ app.use(
   cors({
     origin: origins.includes('*') ? true : origins,
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'Idempotency-Key'],
     // 大陆访客的只读 API 经 cn.<裸域> 跨域（cn-edge.js），带登录令牌的请求每次都要预检；缓存两小时
     maxAge: 7200,
     /**
@@ -249,6 +251,8 @@ app.use('/api/open-device', openDeviceRouter)
 app.use('/api/oauth', oauthRouter)
 app.use('/api/admin/open-apps', adminOpenAppsRouter)
 app.use('/api/admin/game-submissions', adminGameSubmissionsRouter)
+// AI 入库路由带 :id 参数，必须先于通用 adminRouter 挂载。
+app.use('/api/admin/ai-game-import', adminAiGameImportRouter)
 // 同理要排在 /api/admin 之前：adminRouter 里有 /:id 这类通配路由
 app.use('/api/admin/config', adminConfigRouter)
 // 必须排在 /api/admin 通用路由之前，避免被 adminRouter 的通配 id 吞掉。
@@ -843,6 +847,7 @@ httpServer.listen(PORT, () => {
   void startPspConversionQueue().catch((error) => console.error('[psp-convert] 队列启动失败：', error))
   // 与 PSP 一样，能力缺失只关闭这一条后台流水线，不能让公开站点跟着起不来。
   void startSockdriveConversionQueue().catch((error) => console.error('[sockdrive-convert] 队列启动失败：', error))
+  void startAiGameImportQueue().catch((error) => console.error('[ai-game-import] 队列启动失败：', error))
   startGameSubmissionCleanup()
   const flashSaveError = flashSaveConfigurationError()
   if (flashSaveError) console.warn(`[flash-save] ${flashSaveError}：游戏仍可使用本地存档，在线槽未启用`)

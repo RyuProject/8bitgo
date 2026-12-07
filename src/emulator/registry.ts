@@ -80,27 +80,28 @@ export function resolveRuntime(target: PlatformId | ResolveContext): Runtime | u
     if (fallback?.available() && fallback.supports(platform)) return fallback
   }
 
-  // 只有没有 WebAssembly 时才退到必须配置 BIOS 的 IodineGBA；仅无 WebGL 时让 mGBA 走 Canvas 2D 兼容层。
+  // 正常浏览器使用 EmulatorJS / mGBA；无法创建 WebGL 时使用 gbajs2-fix 的纯 JS Canvas 2D 核心。
+  // 无 WebAssembly 或 EJS 语法不兼容仍走 IodineGBA 旧环境兼容路径。
   if (platform === 'gba') {
     if (ctx.gbaLinkNetplay) {
       const linkRuntime = getRuntime('iodinegba')
-      if (linkRuntime?.available() && linkRuntime.supports('gba')) return linkRuntime
+      if (linkRuntime?.available()) return linkRuntime
     }
     const fallbackId = gbaFallbackRuntime({
       wasmUnavailable: ctx.gbaWasmUnavailable,
       webglUnavailable: ctx.gbaWebglUnavailable,
       modernSyntaxUnavailable: ctx.gbaModernSyntaxUnavailable,
-      runtimeOverride: ctx.runtimeOverride,
     })
     const fallback = getRuntime(fallbackId)
-    if (fallback?.available() && fallback.supports(platform)) return fallback
+    if (fallback?.available() && (fallbackId === 'gbajs2' || fallbackId === 'iodinegba' || fallback.supports(platform))) return fallback
   }
 
   // 逐游戏覆盖优先：但必须可用且支持本平台，否则回落默认逻辑。
   // 后台固定的 EmulatorJS 在 NES / GB / GBC 上也必须满足各自的画面与运行时要求；能力不足时已先选备用运行时。
   const overrideNeedsWebgl = (platform === 'nes' || platform === 'gb' || platform === 'gbc') &&
     ctx.webglUnavailable && ctx.runtimeOverride === 'emulatorjs'
-  if (ctx.runtimeOverride && !overrideNeedsWebgl) {
+  const gbaJs2RequiresNoWebgl = platform === 'gba' && ctx.runtimeOverride === 'gbajs2' && !ctx.gbaWebglUnavailable
+  if (ctx.runtimeOverride && !overrideNeedsWebgl && !gbaJs2RequiresNoWebgl) {
     const forced = getRuntime(ctx.runtimeOverride)
     if (forced?.available() && forced.supports(platform)) return forced
   }

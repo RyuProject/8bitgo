@@ -254,6 +254,32 @@ export async function userSubmissionCredential(token, env, now = Date.now()) {
   } catch { return null }
 }
 
+/** 只能给 AI 入库任务上传某一个私有暂存对象的短期凭据；它不能读取、完成分片或删除对象。 */
+export async function aiGameImportPartCredential(token, env, now = Date.now()) {
+  const secret = typeof env.ROM_UPLOAD_SIGNING_SECRET === 'string' ? env.ROM_UPLOAD_SIGNING_SECRET.trim() : ''
+  if (secret.length < 32 || typeof token !== 'string' || token.length > 4096) return null
+  const parts = token.split('.')
+  if (parts.length !== 4 || parts[0] !== '8bg3' || !/^\d{9,11}$/.test(parts[1])) return null
+  const expMs = Number(parts[1]) * 1000
+  if (!(expMs > now) || expMs - now > 2 * 3600 * 1000) return null
+  const signature = base64UrlBytes(parts[3])
+  const payloadBytes = base64UrlBytes(parts[2])
+  if (!signature || signature.length !== 32 || !payloadBytes || payloadBytes.length > 2048) return null
+  let payload
+  try { payload = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(payloadBytes)) }
+  catch { return null }
+  const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+  if (!payload || !uuid.test(payload.j || '') || !uuid.test(payload.a || '') ||
+      typeof payload.k !== 'string' || !/^user-submissions\/[0-9a-f-]{36}\/[0-9a-f-]{36}\.[a-z0-9]{1,8}$/i.test(payload.k) ||
+      payload.k !== `user-submissions/${payload.j}/${payload.a}.${payload.k.split('.').pop()}` ||
+      !Number.isSafeInteger(payload.z) || payload.z <= 0 || payload.z > 5 * 1024 * 1024 * 1024) return null
+  try {
+    const valid = await crypto.subtle.verify('HMAC', await signingKey(secret), signature,
+      encoder.encode(parts.slice(0, 3).join('.')))
+    return valid ? { kind: 'ai-import', jobId: payload.j, assetId: payload.a, key: payload.k, size: payload.z } : null
+  } catch { return null }
+}
+
 export async function uploadCredentialValid(token, env, now = Date.now()) {
   const secret = typeof env.ROM_UPLOAD_SIGNING_SECRET === 'string' ? env.ROM_UPLOAD_SIGNING_SECRET.trim() : ''
   if (secret.length < 32 || typeof token !== 'string') return false

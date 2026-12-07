@@ -1180,3 +1180,95 @@ CREATE TABLE IF NOT EXISTS game_rom_submission_reviews (
   CONSTRAINT fk_game_rom_submission_review FOREIGN KEY (submission_id) REFERENCES game_rom_submissions(id) ON DELETE CASCADE,
   CONSTRAINT fk_game_rom_submission_review_user FOREIGN KEY (reviewer_id) REFERENCES users(id) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ---------- AI 游戏 ROM 入库（私有暂存、流式校验、人工发布） ----------
+-- 服务凭据只存 SHA-256 摘要；ROM 上传授权由服务端针对单一 asset 签发，不能读、列举或发布内容。
+CREATE TABLE IF NOT EXISTS ai_game_import_tokens (
+  id          CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL PRIMARY KEY,
+  name        VARCHAR(100) NOT NULL,
+  token_hash  CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  scopes      JSON NOT NULL,
+  created_by  VARCHAR(40) NULL,
+  created_by_label VARCHAR(100) NOT NULL DEFAULT '',
+  created_at  TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  expires_at  DATETIME NOT NULL,
+  revoked_at  DATETIME NULL,
+  last_used_at DATETIME NULL,
+  UNIQUE KEY uq_ai_game_import_token_hash (token_hash),
+  KEY idx_ai_game_import_token_expiry (revoked_at, expires_at),
+  CONSTRAINT fk_ai_game_import_token_owner FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS ai_game_import_jobs (
+  id                CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL PRIMARY KEY,
+  actor_key         VARCHAR(80) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  idempotency_key   VARCHAR(128) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  request_hash      CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  slug              VARCHAR(120) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  platform          VARCHAR(32) NOT NULL,
+  status            ENUM('draft','uploading','validating','needs_review','ready','publishing','published','rejected','failed','expired') NOT NULL DEFAULT 'draft',
+  metadata          JSON NOT NULL,
+  evidence          JSON NOT NULL,
+  validation_report JSON NULL,
+  revision          INT UNSIGNED NOT NULL DEFAULT 1,
+  validation_attempts SMALLINT UNSIGNED NOT NULL DEFAULT 0,
+  lease_owner       CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NULL,
+  lease_until       DATETIME NULL,
+  reviewer_id       VARCHAR(40) NULL,
+  reviewer_label    VARCHAR(100) NOT NULL DEFAULT '',
+  review_note       TEXT NULL,
+  published_at      DATETIME NULL,
+  staging_deleted_at DATETIME NULL,
+  created_at        TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at        TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  expires_at        DATETIME NOT NULL,
+  UNIQUE KEY uq_ai_game_import_idempotency (actor_key, idempotency_key),
+  KEY idx_ai_game_import_queue (status, lease_until, created_at),
+  KEY idx_ai_game_import_slug (slug, status),
+  KEY idx_ai_game_import_expiry (status, expires_at),
+  CONSTRAINT fk_ai_game_import_reviewer FOREIGN KEY (reviewer_id) REFERENCES users(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS ai_game_import_assets (
+  id            CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL PRIMARY KEY,
+  job_id        CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  role          ENUM('rom','cover') NOT NULL,
+  language      VARCHAR(10) CHARACTER SET ascii COLLATE ascii_bin NULL,
+  region        VARCHAR(32) NULL,
+  original_name VARCHAR(180) NOT NULL,
+  extension     VARCHAR(8) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  content_type  VARCHAR(100) NOT NULL,
+  size_bytes    BIGINT UNSIGNED NOT NULL,
+  expected_sha256 CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  source        JSON NULL,
+  status        ENUM('planned','uploading','uploaded','verified','failed','promoted') NOT NULL DEFAULT 'planned',
+  staging_key   VARCHAR(500) NOT NULL,
+  final_key     VARCHAR(500) NOT NULL,
+  upload_id     VARCHAR(2048) NULL,
+  upload_marker VARCHAR(500) NULL,
+  request_signature CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NULL,
+  etag          VARCHAR(160) NULL,
+  integrity_manifest JSON NULL,
+  image_width   SMALLINT UNSIGNED NULL,
+  image_height  SMALLINT UNSIGNED NULL,
+  error_code    VARCHAR(64) NULL,
+  created_at    TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at    TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY uq_ai_game_import_asset_key (staging_key),
+  UNIQUE KEY uq_ai_game_import_asset_slot (job_id, role, language),
+  KEY idx_ai_game_import_asset_job (job_id, status),
+  CONSTRAINT fk_ai_game_import_asset_job FOREIGN KEY (job_id) REFERENCES ai_game_import_jobs(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS ai_game_import_reviews (
+  id         BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  job_id     CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  reviewer_id VARCHAR(40) NULL,
+  reviewer_label VARCHAR(100) NOT NULL DEFAULT '',
+  action     ENUM('approve','reject') NOT NULL,
+  note       TEXT NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  KEY idx_ai_game_import_review_job (job_id, created_at),
+  CONSTRAINT fk_ai_game_import_review_job FOREIGN KEY (job_id) REFERENCES ai_game_import_jobs(id) ON DELETE CASCADE,
+  CONSTRAINT fk_ai_game_import_review_user FOREIGN KEY (reviewer_id) REFERENCES users(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

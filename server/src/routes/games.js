@@ -157,6 +157,7 @@ gamesRouter.get('/', async (req, res, next) => {
       platform: req.query.platform,
       genre: req.query.genre,
       romLanguage: req.query.romLanguage,
+      players: req.query.players,
       developer: req.query.developer,
       multiplayer: truthy(req.query.multiplayer),
       coin: truthy(req.query.coin),

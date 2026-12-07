@@ -8,7 +8,8 @@
  *   HTML5       现代网页 / WebAssembly 游戏（加载受权部署的网页入口）
  *   jsnes       NES (.nes)
  *   binjgb      GB / GBC（无 WebGL 时使用 Canvas 2D）
- *   IodineGBA   GBA（没有 WebAssembly 时使用纯 JavaScript）
+ *   gbajs2-fix  GBA（仅在浏览器无法创建 WebGL 时作为纯 JavaScript 备用核心）
+ *   IodineGBA   GBA（无 WebAssembly / 旧语法环境与电缆联机兼容）
  *   J2ME        Java 手机游戏 (.jar) —— 需自托管，见 adapters/j2me.ts
  *   js-dos      DOS 游戏 —— DOSBox 的浏览器移植，见 adapters/jsdos.ts
  *   webretro    历史备用的 RetroArch WASM 移植（当前不自动接管任何平台）
@@ -47,7 +48,7 @@ import type { GbaVideoMode } from './gbaVideo'
 import type { MahjongKey } from './mahjongPanel'
 import type { SaveArchiveDetails } from './saveEnvelope'
 
-export type RuntimeId = 'emulatorjs' | 'ruffle' | 'awayfl' | 'html5' | 'jsnes' | 'binjgb' | 'iodinegba' | 'j2me' | 'jsdos' | 'webretro' | 'play' | 'ppsspp' | 'dolphin' | 'eka2l1' | 'cloudgame' | 'liveview'
+export type RuntimeId = 'emulatorjs' | 'ruffle' | 'awayfl' | 'html5' | 'jsnes' | 'binjgb' | 'gbajs2' | 'iodinegba' | 'j2me' | 'jsdos' | 'webretro' | 'play' | 'ppsspp' | 'dolphin' | 'eka2l1' | 'cloudgame' | 'liveview'
 
 /**
  * jsnes 的 P2P 联机会话参数（见 adapters/jsnes.ts 与 emulator/jsnesNetplay.ts）。
@@ -474,13 +475,13 @@ export interface ResolveContext {
    * GB/GBC 改走 binjgb 的纯 JavaScript 构建（public/binjgb/binjgb-js.js，scripts/build-binjgb-js.mjs）。
    */
   wasmUnavailable?: boolean
-  /** GBA 没有 WebAssembly 时改走需要平台 BIOS 的纯 JavaScript IodineGBA。 */
+  /** GBA 没有 WebAssembly 时改走纯 JavaScript IodineGBA 兼容核心。 */
   gbaWasmUnavailable?: boolean
   /** GBA 浏览器解析不了原样发布的 EmulatorJS 语法时使用 legacy 安全的 IodineGBA。 */
   gbaModernSyntaxUnavailable?: boolean
   /** 这个浏览器不能使用 EmulatorJS 所需的画面能力；NES 改走 jsnes，GB/GBC 改走 binjgb。 */
   webglUnavailable?: boolean
-  /** GBA 无 WebGL 时优先走 mGBA 软件画面；无 WebAssembly 时仍由 gbaWasmUnavailable 决定退路。 */
+  /** GBA 只有无 WebGL 时改走 gbajs2-fix；完整能力浏览器仍用 EmulatorJS。 */
   gbaWebglUnavailable?: boolean
   /**
    * Flash 这一局改用 AwayFL（纯 JavaScript）：没有 WebAssembly 且游戏在验证名单里，或地址带 ?awayfl=1。

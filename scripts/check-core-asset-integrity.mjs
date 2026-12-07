@@ -15,6 +15,7 @@ const fail = (message) => {
 const sha256 = (path) => createHash('sha256').update(readFileSync(path)).digest('hex')
 const source = readFileSync(join(root, 'src/emulator/coreAssetIntegrity.ts'), 'utf8')
 const iodine = readFileSync(join(root, 'src/emulator/iodinegbaVersion.ts'), 'utf8')
+const gbajs2 = readFileSync(join(root, 'src/emulator/gbajs2Version.ts'), 'utf8')
 
 for (const name of ['binjgb.js', 'binjgb.wasm', 'binjgb-js.js']) {
   const expected = new RegExp(`name: '${name.replaceAll('.', '\\.')}',\\s*bytes: ([\\d_]+),\\s*sha256: '([a-f0-9]{64})'`).exec(source)
@@ -33,4 +34,27 @@ if (!iodineSha || sha256(iodineFile) !== iodineSha || iodineSha.slice(0, 16) !==
   fail('IodineGBA 当前脚本与完整摘要 / 内容代次不一致')
 }
 
-console.log(`✔ Binjgb JS/WASM 与 IodineGBA 核心 SHA-256 常量和${distMode ? '部署产物' : '公开目录'}一致`)
+const versionOf = (name) => gbajs2.match(new RegExp(`export const ${name} = '([a-f0-9]{16,64})'`))?.[1]
+const coreSha = versionOf('GBAJS2_SHA256')
+const coreBuild = versionOf('GBAJS2_BUILD')
+const workerSha = versionOf('GBAJS2_WORKER_SHA256')
+const workerBuild = versionOf('GBAJS2_WORKER_BUILD')
+const softwareSha = versionOf('GBAJS2_SOFTWARE_SHA256')
+const softwareBuild = versionOf('GBAJS2_SOFTWARE_BUILD')
+const coreFile = join(assetRoot, 'gbajs2/gbajs2.js')
+const workerFile = join(assetRoot, 'gbajs2/worker.js')
+const softwareFile = join(assetRoot, 'gbajs2/software.js')
+if (!coreSha || !workerSha || !softwareSha || coreSha.slice(0, 16) !== coreBuild ||
+  workerSha.slice(0, 16) !== workerBuild || softwareSha.slice(0, 16) !== softwareBuild ||
+  sha256(coreFile) !== coreSha || sha256(workerFile) !== workerSha || sha256(softwareFile) !== softwareSha) {
+  fail('gbajs2-fix 核心或渲染 Worker 与完整摘要 / 内容代次不一致')
+}
+const coreText = readFileSync(coreFile, 'utf8')
+const workerText = readFileSync(workerFile, 'utf8')
+if (!coreText.includes(`/gbajs2/worker.js?v=${workerBuild}`) ||
+  !workerText.includes(`software.js?v=${softwareBuild}`) ||
+  !readFileSync(join(assetRoot, 'gbajs2/LICENSE.txt'), 'utf8').includes('Copyright © 2012')) {
+  fail('gbajs2-fix Worker 版本链接或公开目录许可证缺失')
+}
+
+console.log(`✔ Binjgb、IodineGBA 与 gbajs2-fix 核心 / Worker SHA-256 常量和${distMode ? '部署产物' : '公开目录'}一致`)
