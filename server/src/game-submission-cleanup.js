@@ -5,7 +5,7 @@ const INTERVAL_MS = 6 * 60 * 60 * 1000
 let timer
 let running = false
 
-function workerConfig() {
+export function gameSubmissionWorkerConfig() {
   return {
     url: String(process.env.PSP_CONVERT_WORKER_URL || '').trim().replace(/\/+$/, ''),
     token: String(process.env.PSP_CONVERT_WORKER_TOKEN || process.env.ADMIN_TOKEN || '').trim(),
@@ -13,7 +13,7 @@ function workerConfig() {
 }
 function objectUrl(base, key) { return `${base}/${key.split('/').map(encodeURIComponent).join('/')}` }
 async function workerRequest(path, options = {}) {
-  const { url, token } = workerConfig()
+  const { url, token } = gameSubmissionWorkerConfig()
   if (!url || !token) throw new Error('ROM Worker 服务端地址或凭据未配置')
   const response = await fetch(`${url}${path}`, {
     ...options, headers: { Authorization: `Bearer ${token}`, ...(options.headers || {}) },

@@ -290,19 +290,19 @@ export function GamesPage() {
           className="grid grid-cols-1 gap-2 lg:grid-cols-4 2xl:grid-cols-[minmax(220px,1.5fr)_repeat(6,minmax(125px,1fr))]"
         >
           <div className="flex h-11 min-w-0 overflow-hidden rounded-xl border border-line bg-surface focus-within:border-brand focus-within:ring-2 focus-within:ring-brand/20">
-            <label htmlFor="game-library-search" className="sr-only">{t.games.searchPlaceholder}</label>
+            <label htmlFor="game-library-search" className="sr-only">{t.topbar.searchPlaceholder}</label>
             <input
               id="game-library-search"
               type="search"
               value={searchText}
               onChange={(event) => setSearchText(event.target.value)}
-              placeholder={t.games.searchPlaceholder}
+              placeholder={t.topbar.searchPlaceholder}
               autoComplete="off"
               className="min-w-0 flex-1 bg-transparent px-3 text-sm text-fg outline-none placeholder:text-muted"
             />
             <button
               type="submit"
-              aria-label={t.games.searchPlaceholder}
+              aria-label={t.topbar.searchPlaceholder}
               className="grid w-11 shrink-0 place-items-center bg-brand text-white transition hover:brightness-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/60"
             >
               <svg aria-hidden="true" viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2">
@@ -357,13 +357,13 @@ export function GamesPage() {
                 ))}
               </FilterSelect>
 
-              <FilterSelect label={t.games.players} value={players ? String(players) : ''} onChange={(value) => set('players', value || null)}>
-                <option value="">{t.games.players} · {t.common.all}</option>
+              <FilterSelect label={t.game.players} value={players ? String(players) : ''} onChange={(value) => set('players', value || null)}>
+                <option value="">{t.game.players} · {t.common.all}</option>
                 {[1, 2, 3, 4].map((count) => <option key={count} value={count}>{count}P</option>)}
               </FilterSelect>
 
-              <FilterSelect label={t.games.playersLabel} value={multiplayer ? '1' : ''} onChange={(value) => set('multiplayer', value || null)}>
-                <option value="">{t.games.playersLabel} · {t.common.all}</option>
+              <FilterSelect label={t.games.chipMultiplayer} value={multiplayer ? '1' : ''} onChange={(value) => set('multiplayer', value || null)}>
+                <option value="">{t.games.chipMultiplayer} · {t.common.all}</option>
                 <option value="1">{t.games.chipMultiplayer}</option>
               </FilterSelect>
             </div>

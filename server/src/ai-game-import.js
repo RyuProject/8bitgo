@@ -5,6 +5,8 @@ import { createGameInTransaction } from './games-repo.js'
 import { invalidateContent } from './content.js'
 import { queueGameSearchPush } from './search-push.js'
 import { issueAiGameImportPartCredential } from './ai-game-import-upload.js'
+import { gameSubmissionWorkerConfig as workerConfig } from './game-submission-cleanup.js'
+import { romUploadSigningSecret } from './rom-upload-credential.js'
 import { ENABLED_PLATFORM_IDS } from '../../shared/site-taxonomy.js'
 
 export const AI_IMPORT_MAX_ASSET_BYTES = 5 * 1024 * 1024 * 1024
@@ -388,7 +390,8 @@ export async function createUploadSession(id, assetId, actorKey) {
   if (!asset) fail(404, 'asset_not_found', '任务文件不存在')
   if (!['draft', 'uploading', 'needs_review'].includes(asset.job_status) || !['planned', 'uploading', 'uploaded', 'verified'].includes(asset.status)) fail(409, 'asset_state_conflict', '当前文件不能开始上传')
   const config = workerConfig()
-  if (!config.url || !config.token || String(process.env.ROM_UPLOAD_SIGNING_SECRET || '').trim().length < 32) fail(503, 'upload_unavailable', 'ROM 上传服务尚未完成配置')
+  const signingSecret = romUploadSigningSecret()
+  if (!config.url || !config.token || !signingSecret) fail(503, 'upload_unavailable', 'ROM 上传服务尚未完成配置')
   await ensureAiImportWorkerCapabilities()
   const requestId = asset.id
   const response = await workerRequest(config, `/${encodeKey(asset.staging_key)}?uploads`, {
@@ -417,7 +420,7 @@ export async function createUploadSession(id, assetId, actorKey) {
     if (saved === 'missing') fail(404, 'job_not_found', '入库任务不存在')
     fail(409, 'asset_state_conflict', '任务状态已变化，未保留新的分片会话')
   }
-  const grant = issueAiGameImportPartCredential({ secret: process.env.ROM_UPLOAD_SIGNING_SECRET, jobId: id,
+  const grant = issueAiGameImportPartCredential({ secret: signingSecret, jobId: id,
     assetId, key: asset.staging_key, size: Number(asset.size_bytes) })
   return { key: asset.staging_key, workerUrl: config.url, uploadId: response.uploadId, marker: response.marker,
     requestSignature: response.requestSignature, partSize: AI_IMPORT_PART_BYTES, partCount: Math.ceil(Number(asset.size_bytes) / AI_IMPORT_PART_BYTES),
@@ -427,10 +430,6 @@ export async function createUploadSession(id, assetId, actorKey) {
 }
 
 function encodeKey(key) { return key.split('/').map(encodeURIComponent).join('/') }
-function workerConfig() {
-  return { url: String(process.env.PSP_CONVERT_WORKER_URL || '').trim().replace(/\/+$/, ''),
-    token: String(process.env.PSP_CONVERT_WORKER_TOKEN || process.env.ADMIN_TOKEN || '').trim() }
-}
 async function workerRequest(config, path, options = {}) {
   if (!config.url || !config.token) fail(503, 'worker_unavailable', 'ROM Worker 服务端地址或凭据未配置')
   const { timeoutMs = 30_000, ...requestOptions } = options
@@ -763,7 +762,7 @@ async function runQueueOnce() {
 export async function startAiGameImportQueue() {
   if (timer || capabilityRetryTimer) return
   const worker = workerConfig()
-  if (!worker.url || !worker.token || String(process.env.ROM_UPLOAD_SIGNING_SECRET || '').trim().length < 32) {
+  if (!worker.url || !worker.token || !romUploadSigningSecret()) {
     console.warn('[ai-game-import] 队列未启动：缺少 ROM Worker 或分片签名配置')
     return
   }

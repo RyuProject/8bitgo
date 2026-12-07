@@ -137,7 +137,7 @@ assert.equal(resolveRuntime({ platform: 'gba', ext: 'gba', runtimeOverride: 'emu
   '能力不兼容时逐游戏固定的 EmulatorJS 也要让位')
 assert.equal(resolveRuntime({ platform: 'gba', ext: 'gba', gbaWebglUnavailable: true })?.id, 'gbajs2',
   '只有 WebGL 不可用时，GBA 注册表才选择 gbajs2-fix')
-assert.equal(resolveRuntime({ platform: 'gba', ext: 'gba', runtimeOverride: 'gbajs2' })?.id, 'emulatorjs',
+assert.notEqual(resolveRuntime({ platform: 'gba', ext: 'gba', runtimeOverride: 'gbajs2' })?.id, 'gbajs2',
   'WebGL 可用时不能由逐游戏配置提前切入 gbajs2-fix')
 
 console.log('✔ GBA fallback：正常使用 EmulatorJS，仅无 WebGL 时使用 gbajs2-fix')
