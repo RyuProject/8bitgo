@@ -70,6 +70,7 @@ export const ENV_MANIFEST = [
   { name: 'BAIDU_PUSH_LANGUAGES', group: '搜索引擎推送', kind: 'config', file: 'baidu-push.js', note: '留空 = 只推简体中文' },
   { name: 'BAIDU_PUSH_SITE', group: '搜索引擎推送', kind: 'config', file: 'baidu-push.js', note: '必须和搜索资源平台验证过的写法一字不差，否则只回 not_same_site' },
   { name: 'BAIDU_PUSH_TOKEN', group: '搜索引擎推送', kind: 'secret', file: 'baidu-push.js', note: '这个接口只有 http、token 明文过网络，泄露了去控制台换' },
+  { name: 'BITGO_REQUIRE_SYSTEMD_SOCKET', group: '服务与地址', kind: 'config', file: 'systemd-socket-listener.js', note: '生产服务由 systemd drop-in 设为 1，强制使用 socket activation；本机开发留空' },
   { name: 'CF_ACCOUNT_ID', group: '发信', kind: 'config', file: 'mail.js' },
   { name: 'CF_API_BASE', group: '发信', kind: 'config', file: 'mail.js', note: '测试用来指向本地 mock，线上不该配' },
   { name: 'CF_EMAIL_TOKEN', group: '发信', kind: 'secret', file: 'mail.js' },

@@ -59,6 +59,8 @@ const SHAPE = /^[A-Z][A-Z0-9_]{2,}$/
  * 这两处一共 3 个变量，2026-09-13 第一版正则一个都没看见。
  */
 const META_FILES = ['config-report.js', 'config-manifest.js']
+/* systemd 在启动时注入的 fd 元数据随进程变化，不属于 .env 配置；开关 BITGO_REQUIRE_SYSTEMD_SOCKET 才是本站自己的设置。 */
+const SYSTEMD_ACTIVATION_METADATA = new Set(['LISTEN_FDS', 'LISTEN_PID', 'LISTEN_PIDFDID', 'LISTEN_FDNAMES'])
 
 function scanEnvUsage(root = SRC) {
   const out = new Map()
@@ -159,8 +161,17 @@ console.log('\n二、⚠️ 清单必须和代码真实读取的变量一一对�
 
 await check('server/src 里读的每一个变量，清单里都有', () => {
   const used = scanEnvUsage()
-  const missing = [...used.keys()].filter((k) => !specOf(k))
+  const missing = [...used.keys()].filter((k) => !specOf(k) && !SYSTEMD_ACTIVATION_METADATA.has(k))
   assert.deepEqual(missing, [], `代码里读了但清单里没有：${missing.join(', ')} —— 这几项永远不会显示在后台`)
+})
+
+await check('systemd 注入的 fd 元数据不冒充站点配置', () => {
+  const used = scanEnvUsage()
+  for (const name of SYSTEMD_ACTIVATION_METADATA) {
+    assert.equal(used.get(name), 'systemd-socket-listener.js', `${name} 的读取位置意外漂移`)
+    assert.equal(specOf(name), undefined, `${name} 是 systemd 临时元数据，不应显示成 .env 配置`)
+  }
+  assert.equal(specOf('BITGO_REQUIRE_SYSTEMD_SOCKET')?.file, 'systemd-socket-listener.js', '本站的 socket activation 开关必须出现在配置页')
 })
 
 await check('清单里的每一项，代码里真的读了（或明确标了是脚本专用）', () => {
