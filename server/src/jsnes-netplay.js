@@ -121,6 +121,9 @@ function validSignalData(data, senderSeat) {
     return true
   }
 
+  // 访客只能请求房主重启 ICE；固定 offerer 避免两端切网时同时生成 SDP。
+  if (fields[0] === 'requestIceRestart') return senderSeat === 1 && data.requestIceRestart === true
+
   return false
 }
 

@@ -742,11 +742,15 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
       },
       onReady: () => {
         if (destroyed || netplay !== np || !browser) return
+        const ft = browser._frameTimer
+        if (!ft || !Number.isFinite(ft.interval) || ft.interval <= 0
+          || typeof ft.generateFrame !== 'function' || typeof ft.onWriteFrame !== 'function') {
+          throw new Error('模拟器帧时钟不可用，无法开始联机')
+        }
         netplayActive = true
         stopSoloFrameClock()
         resetNetplayLoop()
-        const ft = browser._frameTimer
-        if (ft) startNetplayLoop(ft)
+        startNetplayLoop(ft)
       },
       onError: (message) => {
         if (netplay === np) leaveNetplay(np)

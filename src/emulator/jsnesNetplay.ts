@@ -107,6 +107,8 @@ const PROTOCOL_VERSION = 4
 const CONNECT_TIMEOUT_MS = 15_000
 const PEER_TIMEOUT_MS = 25_000
 const DISCONNECT_GRACE_MS = 10_000
+/** 单次 ICE 重启的等待上限，不能让锁步游戏无限停在同一帧。 */
+const ICE_RESTART_TIMEOUT_MS = 12_000
 /** Cloudflare 会关闭双向静默的 WebSocket；信令在游戏过程中仍需保活以支持 ICE 重协商。 */
 const SIGNAL_HEARTBEAT_MS = 25_000
 const SIGNAL_HEARTBEAT_TIMEOUT_MS = 10_000
@@ -151,6 +153,7 @@ export class JsnesNetplay {
   private connectTimer = 0
   private peerTimer = 0
   private disconnectTimer = 0
+  private iceRestartTimer = 0
   private heartbeatTimer = 0
   private heartbeatDeadlineTimer = 0
   private heartbeatSequence = 0
@@ -163,6 +166,11 @@ export class JsnesNetplay {
   private closing = false
   private ready = false
   private peerHello = false
+  /** 只在对端明确声明支持后才使用可选的 ICE 重启信令，兼容旧页面。 */
+  private peerSupportsIceRestart = false
+  private iceRestartAttempts = 0
+  private iceRestartInFlight = false
+  private iceRestartGeneration = 0
   private syncSending = false
   private syncId = ''
   private syncParts: string[] | null = null
@@ -275,8 +283,8 @@ export class JsnesNetplay {
     switch (msg.type) {
       case 'room': {
         this.roomId = String(msg.roomId)
-        this.opts.onRoom?.(this.roomId, true)
-        this.opts.onPeerCount?.(1)
+        this.notifyCallback('房间', () => this.opts.onRoom?.(this.roomId, true))
+        this.notifyCallback('玩家数', () => this.opts.onPeerCount?.(1))
         void this.ensurePc(true).catch((error) => this.fail(error))
         this.resolveOpen()
         break
@@ -284,8 +292,8 @@ export class JsnesNetplay {
       case 'joined': {
         this.roomId = String(msg.roomId)
         this.peerId = String(msg.host)
-        this.opts.onRoom?.(this.roomId, false)
-        this.opts.onPeerCount?.(2)
+        this.notifyCallback('房间', () => this.opts.onRoom?.(this.roomId, false))
+        this.notifyCallback('玩家数', () => this.opts.onPeerCount?.(2))
         void this.ensurePc(false).catch((error) => this.fail(error))
         this.armPeerTimeout()
         this.resolveOpen()
@@ -294,7 +302,7 @@ export class JsnesNetplay {
       case 'peer-joined': {
         // 房主得知访客来了，开始协商（房主永远是 offerer）
         this.peerId = String(msg.guest)
-        this.opts.onPeerCount?.(2)
+        this.notifyCallback('玩家数', () => this.opts.onPeerCount?.(2))
         this.armPeerTimeout()
         void this.makeOffer().catch((error) => this.fail(error))
         break
@@ -313,8 +321,8 @@ export class JsnesNetplay {
         break
       }
       case 'peer-left': {
-        this.opts.onPeerCount?.(1)
-        this.opts.onHostLeft?.()
+        this.notifyCallback('玩家数', () => this.opts.onPeerCount?.(1))
+        this.notifyCallback('对端离开', () => this.opts.onHostLeft?.())
         this.close()
         break
       }
@@ -338,20 +346,27 @@ export class JsnesNetplay {
         if (e.candidate) this.signal({ candidate: e.candidate.toJSON() })
       }
       pc.onconnectionstatechange = () => {
-        this.opts.onState?.(pc.connectionState)
+        this.notifyCallback('连接状态', () => this.opts.onState?.(pc.connectionState))
         if (pc.connectionState === 'connected') {
+          this.iceRestartGeneration++
           window.clearTimeout(this.disconnectTimer)
+          window.clearTimeout(this.iceRestartTimer)
           this.disconnectTimer = 0
+          this.iceRestartTimer = 0
+          this.iceRestartAttempts = 0
+          this.iceRestartInFlight = false
+        } else if (pc.connectionState === 'failed') {
+          this.tryIceRestart(pc)
         } else if (pc.connectionState === 'disconnected' && !this.disconnectTimer) {
           // Chromium 在切网后可能永远停在 disconnected，既不恢复也不进 failed。
-          // 留一个短暂自愈窗口，过期后明确结束，不能让锁步循环永久冻在同一帧。
+          // 先让 ICE 自行恢复；仍断开时尝试一次重协商，最后仍有总时限，不能永久冻在锁步帧。
           this.disconnectTimer = window.setTimeout(() => {
             this.disconnectTimer = 0
             if (!this.closing && this.pc?.connectionState === 'disconnected') {
-              this.fail(new Error('WebRTC 连接已断开'))
+              this.tryIceRestart(pc)
             }
           }, DISCONNECT_GRACE_MS)
-        } else if (!this.closing && (pc.connectionState === 'failed' || pc.connectionState === 'closed')) {
+        } else if (!this.closing && pc.connectionState === 'closed') {
           this.fail(new Error('WebRTC 连接失败'))
         }
       }
@@ -375,6 +390,7 @@ export class JsnesNetplay {
         gameId: this.opts.gameId,
         bufferFrames: this.bufferFrames,
         exchangeState: Boolean(this.opts.captureOwnState && this.opts.applyPeerState),
+        iceRestart: true,
       })
     }
     dc.onclose = () => {
@@ -388,6 +404,7 @@ export class JsnesNetplay {
         if (!this.closing) this.fail(new Error('对端联机消息格式错误或超过大小限制'))
         return
       }
+      if (this.closing) return
       try {
         const m = JSON.parse(e.data) as Record<string, unknown>
         this.onData(m)
@@ -404,6 +421,7 @@ export class JsnesNetplay {
       if (Boolean(m.exchangeState) !== Boolean(this.opts.captureOwnState && this.opts.applyPeerState)) {
         return this.fail(new Error('双方联机模式不一致，请刷新页面后重新开房'))
       }
+      this.peerSupportsIceRestart = m.iceRestart === true
       const peerBuffer = Number(m.bufferFrames)
       if (this.seat === 1 && Number.isInteger(peerBuffer)) this.setBuffer(peerBuffer)
       this.peerHello = true
@@ -485,6 +503,8 @@ export class JsnesNetplay {
         return this.fail(new Error('对端输入帧超前过多，联机已停止'))
       }
       if (frame < Math.max(0, this.latestLocalFrameSent - MAX_REMOTE_FRAMES)) return
+      // ICE 状态可能停留在 connected；真正收到对端输入才是锁步已恢复的证据。
+      this.markPeerInputReceived()
       const previous = this.remoteByFrame[frame]
       if (previous !== undefined) {
         if (previous !== bits) return this.fail(new Error('对端重复发送了不同的按键帧'))
@@ -599,9 +619,26 @@ export class JsnesNetplay {
     this.ready = true
     window.clearTimeout(this.peerTimer)
     this.peerTimer = 0
-    this.opts.onState?.('connected')
-    this.opts.onPeerCount?.(2)
-    this.opts.onReady?.()
+    this.notifyCallback('连接状态', () => this.opts.onState?.('connected'))
+    this.notifyCallback('玩家数', () => this.opts.onPeerCount?.(2))
+    try {
+      this.opts.onReady?.()
+    } catch (error) {
+      const detail = error instanceof Error ? `：${error.message}` : ''
+      // ready 先于帧循环启动；若适配器初始化失败，必须撤销就绪并通知对端，避免双方各自冻在不同流程。
+      this.fail(new Error(`联机模拟器启动失败${detail}`))
+    }
+  }
+
+  /** UI 状态回调不能打断信令 / WebRTC 状态机；启动回调则由 markReady 单独按致命错误处理。 */
+  private notifyCallback(name: string, callback: (() => void) | undefined) {
+    try {
+      callback?.()
+    } catch (error) {
+      // 不把 Error 对象展开到控制台：生产压缩构建的栈可能含整段内联模块，造成巨量日志。
+      const detail = error instanceof Error ? error.message : String(error)
+      console.warn(`[jsnes-netplay] ${name}回调失败：${detail}`)
+    }
   }
 
   private armPeerTimeout() {
@@ -622,11 +659,7 @@ export class JsnesNetplay {
         /* 通道已经断了。 */
       }
     }
-    try {
-      this.opts.onState?.('failed')
-    } catch (callbackError) {
-      console.warn('[jsnes-netplay] 状态回调失败', callbackError)
-    }
+    this.notifyCallback('连接状态', () => this.opts.onState?.('failed'))
     try {
       this.opts.onError?.(message)
     } catch (callbackError) {
@@ -643,8 +676,13 @@ export class JsnesNetplay {
     this.signal({ sdp: pc.localDescription!.toJSON() })
   }
 
-  private async onSignal(data: { sdp?: RTCSessionDescriptionInit; candidate?: RTCIceCandidateInit }) {
+  private async onSignal(data: { sdp?: RTCSessionDescriptionInit; candidate?: RTCIceCandidateInit; requestIceRestart?: boolean }) {
     const pc = await this.ensurePc(this.seat === 0)
+    if (data.requestIceRestart === true) {
+      // 访客不发 offer，避免双方切网时同时重协商造成 glare。
+      if (this.seat === 0 && this.peerSupportsIceRestart) this.tryIceRestart(pc, true)
+      return
+    }
     if (data.sdp) {
       await pc.setRemoteDescription(data.sdp)
       while (this.pendingIce.length) await pc.addIceCandidate(this.pendingIce.shift()!)
@@ -671,6 +709,105 @@ export class JsnesNetplay {
         const detail = error instanceof Error ? `：${error.message}` : ''
         this.fail(new Error(`联机信令发送失败${detail}`), false)
       }
+    }
+  }
+
+  private markPeerInputReceived() {
+    // 有效的远端帧证明数据通道已恢复；取消尚未开始的重协商，并让异步取 ICE 配置的旧任务失效。
+    this.iceRestartGeneration++
+    window.clearTimeout(this.disconnectTimer)
+    window.clearTimeout(this.iceRestartTimer)
+    this.disconnectTimer = 0
+    this.iceRestartTimer = 0
+    this.iceRestartAttempts = 0
+    this.iceRestartInFlight = false
+  }
+
+  /** 访客只请求重启；房主是唯一 offerer，避免切网时两端同时 createOffer 产生 glare。 */
+  private tryIceRestart(pc: RTCPeerConnection, requestedByPeer = false) {
+    if (this.closing || this.pc !== pc) return
+    if (!this.peerSupportsIceRestart) {
+      this.fail(new Error('WebRTC 连接已断开'))
+      return
+    }
+    if (this.iceRestartInFlight) return
+    if (this.iceRestartAttempts >= 1) {
+      // 已经发出一次重启，给它完整的超时预算；重复的 failed 事件不能提前结束恢复。
+      if (!this.disconnectTimer) this.fail(new Error('WebRTC 网络恢复失败'))
+      return
+    }
+    if (this.seat === 0 && pc.signalingState !== 'stable') {
+      // 初始 SDP 还在途时先等它稳定；总恢复超时仍在计时，不能无限延期。
+      if (!this.disconnectTimer) {
+        this.disconnectTimer = window.setTimeout(() => {
+          this.disconnectTimer = 0
+          if (!this.closing && this.pc === pc && pc.connectionState !== 'connected') {
+            this.fail(new Error('WebRTC 网络恢复超时，联机已结束'))
+          }
+        }, ICE_RESTART_TIMEOUT_MS)
+      }
+      if (!this.iceRestartTimer) {
+        this.iceRestartTimer = window.setTimeout(() => {
+          this.iceRestartTimer = 0
+          this.tryIceRestart(pc, requestedByPeer)
+        }, 250)
+      }
+      return
+    }
+
+    this.iceRestartAttempts++
+    const generation = ++this.iceRestartGeneration
+    window.clearTimeout(this.disconnectTimer)
+    this.disconnectTimer = window.setTimeout(() => {
+      this.disconnectTimer = 0
+      if (!this.closing && this.pc === pc && pc.connectionState !== 'connected') {
+        this.fail(new Error('WebRTC 网络恢复超时，联机已结束'))
+      }
+    }, ICE_RESTART_TIMEOUT_MS)
+    if (this.seat === 1) {
+      this.signal({ requestIceRestart: true })
+      return
+    }
+    this.iceRestartInFlight = true
+    void this.restartIceOffer(pc, requestedByPeer, generation).catch((error) => {
+      const detail = error instanceof Error ? `：${error.message}` : ''
+      if (!this.closing && generation === this.iceRestartGeneration) {
+        this.fail(new Error(`WebRTC 网络重协商失败${detail}`))
+      }
+    }).finally(() => {
+      if (generation === this.iceRestartGeneration) this.iceRestartInFlight = false
+    })
+  }
+
+  /** 切网可能同时让临时 TURN 凭证过期；重取配置后再生成新的 ICE 凭证并复用原数据通道。 */
+  private async restartIceOffer(pc: RTCPeerConnection, requestedByPeer: boolean, generation: number) {
+    if (pc.signalingState !== 'stable') throw new Error('信令仍在协商中')
+    const wasConnected = pc.connectionState === 'connected'
+    const ice = await fetchIceConfig()
+    if (this.closing || this.pc !== pc || generation !== this.iceRestartGeneration) return
+    const connectionStateAfterFetch = pc.connectionState as RTCPeerConnectionState
+    // 仅本机断开的恢复请求允许在取凭证期间自然恢复后取消；访客明确请求时仍需重选双方 ICE 路径。
+    if (!requestedByPeer && !wasConnected && connectionStateAfterFetch === 'connected') {
+      this.iceRestartAttempts = 0
+      window.clearTimeout(this.disconnectTimer)
+      this.disconnectTimer = 0
+      return
+    }
+    try {
+      if (typeof pc.setConfiguration === 'function') {
+        pc.setConfiguration({ ...pc.getConfiguration(), iceServers: ice.iceServers })
+      }
+    } catch (error) {
+      // 某些旧 WebRTC 实现拒绝运行中更新服务器列表；仍可用已有 ICE 服务器做标准重启。
+      const detail = error instanceof Error ? error.message : String(error)
+      console.warn(`[jsnes-netplay] 更新 ICE 服务器失败，沿用当前配置：${detail}`)
+    }
+    if (this.closing || this.pc !== pc || generation !== this.iceRestartGeneration || pc.signalingState !== 'stable') return
+    const offer = await pc.createOffer({ iceRestart: true })
+    if (this.closing || this.pc !== pc || generation !== this.iceRestartGeneration || pc.signalingState !== 'stable') return
+    await pc.setLocalDescription(offer)
+    if (!this.closing && this.pc === pc && generation === this.iceRestartGeneration && pc.localDescription) {
+      this.signal({ sdp: pc.localDescription.toJSON() })
     }
   }
 
@@ -794,15 +931,19 @@ export class JsnesNetplay {
   close() {
     if (this.closing) return
     this.closing = true
+    // 关闭后不能继续接收锁步输入；尤其启动回调失败时，ready 已经置位但帧循环并未接管。
+    this.ready = false
     window.clearTimeout(this.connectTimer)
     window.clearTimeout(this.peerTimer)
     window.clearTimeout(this.disconnectTimer)
+    window.clearTimeout(this.iceRestartTimer)
     window.clearInterval(this.heartbeatTimer)
     window.clearTimeout(this.heartbeatDeadlineTimer)
     this.clearRemoteWait()
     this.connectTimer = 0
     this.peerTimer = 0
     this.disconnectTimer = 0
+    this.iceRestartTimer = 0
     this.heartbeatTimer = 0
     this.heartbeatDeadlineTimer = 0
     this.heartbeatId = ''

@@ -71,15 +71,24 @@ class FakePeerConnection {
   constructor(config) {
     this.config = config
     this.connectionState = 'new'
+    this.signalingState = 'stable'
     this.remoteDescription = null
     this.localDescription = null
+    this.offerOptions = []
     this.added = []
     FakePeerConnection.all.push(this)
   }
   createDataChannel() {
     return new FakeDataChannel()
   }
-  async createOffer() {
+  getConfiguration() {
+    return this.config
+  }
+  setConfiguration(config) {
+    this.config = config
+  }
+  async createOffer(options) {
+    this.offerOptions.push(options)
     return { type: 'offer', sdp: 'offer' }
   }
   async createAnswer() {
@@ -87,10 +96,12 @@ class FakePeerConnection {
   }
   async setLocalDescription(value) {
     this.localDescription = { ...value, toJSON() { return value } }
+    this.signalingState = value.type === 'offer' ? 'have-local-offer' : 'stable'
   }
   async setRemoteDescription(value) {
     await Promise.resolve()
     this.remoteDescription = value
+    this.signalingState = value.type === 'answer' ? 'stable' : 'have-remote-offer'
   }
   async addIceCandidate(value) {
     if (!this.remoteDescription) throw new Error('InvalidStateError')
@@ -186,6 +197,22 @@ for (const [input, expected] of [[-3, 0], [2.9, 2], [99, 8], [Number.NaN, 2]]) {
   ws.receive({ type: 'joined', roomId: 'abc123', host: 'host-1', seat: 1 })
   await connected
   guest.close()
+}
+
+// UI 回调异常不能截断房间握手，否则 connect() 会悬挂到超时、服务端房间也会被白占。
+{
+  const host = new JsnesNetplay(baseOptions({
+    onRoom: () => { throw new Error('panel unmounted') },
+    onPeerCount: () => { throw new Error('panel unmounted') },
+  }))
+  const connected = host.connect()
+  const ws = FakeWebSocket.all.at(-1)
+  ws.open()
+  ws.receive({ type: 'room', roomId: 'room-callbacks', seat: 0 })
+  await connected
+  await tick()
+  assert.ok(FakePeerConnection.all.length > 0, 'UI 回调失败后仍要创建 WebRTC 连接')
+  host.close()
 }
 
 // Cloudflare 会关闭双向静默的 WebSocket；客户端必须保活，并在关闭时清理心跳。
@@ -309,6 +336,72 @@ for (const [input, expected] of [[-3, 0], [2.9, 2], [99, 8], [Number.NaN, 2]]) {
   guest.close()
 }
 
+// 移动网络切换后仅由房主生成 ICE restart offer；访客请求房主恢复，且重启时刷新短期 TURN 配置。
+{
+  globalThis.__fetchIceConfig = async () => ({ iceServers: [{ urls: 'turn:fresh' }], hasTurn: true, expiry: 0 })
+  const host = new JsnesNetplay(baseOptions())
+  const connected = host.connect()
+  const ws = FakeWebSocket.all.at(-1)
+  ws.open()
+  ws.receive({ type: 'room', roomId: 'ice-restart-room', seat: 0 })
+  await connected
+  ws.receive({ type: 'peer-joined', guest: 'guest-restart' })
+  await tick()
+  await tick()
+  const pc = FakePeerConnection.all.at(-1)
+  await host.onSignal({ sdp: { type: 'answer', sdp: 'answer' } })
+  host.peerSupportsIceRestart = true
+  pc.connectionState = 'failed'
+  pc.onconnectionstatechange()
+  for (let i = 0; i < 4; i++) await tick()
+  assert.equal(pc.offerOptions.at(-1)?.iceRestart, true, '房主恢复必须生成带新 ICE 凭证的 offer')
+  assert.deepEqual(pc.config.iceServers, [{ urls: 'turn:fresh' }], '重启前应刷新可能过期的 TURN 配置')
+  assert.ok(ws.sent.some((message) => message.type === 'signal' && message.data?.sdp?.type === 'offer'))
+  host.close()
+
+  const guest = new JsnesNetplay(baseOptions({ seat: 1, roomId: 'ice-restart-room' }))
+  const guestConnected = guest.connect()
+  const guestWs = FakeWebSocket.all.at(-1)
+  guestWs.open()
+  guestWs.receive({ type: 'joined', roomId: 'ice-restart-room', host: 'host-restart', seat: 1 })
+  await guestConnected
+  await tick()
+  const guestPc = FakePeerConnection.all.at(-1)
+  guest.peerSupportsIceRestart = true
+  guestPc.connectionState = 'failed'
+  guestPc.onconnectionstatechange()
+  guestPc.onconnectionstatechange()
+  assert.ok(guestWs.sent.some((message) => message.type === 'signal' && message.data?.requestIceRestart === true),
+    '访客必须请求房主重启，不能同时发 offer')
+  assert.equal(guestWs.sent.filter((message) => message.data?.requestIceRestart === true).length, 1,
+    '恢复超时期间重复的 failed 事件不能反复请求重协商')
+  guest.close()
+}
+
+// 切网恢复期间若锁步输入先回来，应取消尚未执行的 ICE 重启，避免对健康链路做多余重协商。
+{
+  globalThis.__fetchIceConfig = async () => ({ iceServers: [], hasTurn: false, expiry: 0 })
+  const host = new JsnesNetplay(baseOptions())
+  const connected = host.connect()
+  const ws = FakeWebSocket.all.at(-1)
+  ws.open()
+  ws.receive({ type: 'room', roomId: 'ice-cancel-room', seat: 0 })
+  await connected
+  await tick()
+  const pc = FakePeerConnection.all.at(-1)
+  host.peerSupportsIceRestart = true
+  pc.signalingState = 'have-local-offer'
+  pc.connectionState = 'failed'
+  pc.onconnectionstatechange()
+  assert.ok(host.iceRestartTimer, '初始协商尚未稳定时应短暂排队重启')
+  host.markPeerInputReceived()
+  assert.equal(host.iceRestartTimer, 0, '有效的远端输入应取消排队的重启')
+  await new Promise((resolve) => setTimeout(resolve, 275))
+  assert.equal(pc.offerOptions.some((options) => options?.iceRestart), false,
+    '已恢复的锁步连接不应再生成 ICE 重启 offer')
+  host.close()
+}
+
 // 数据通道先校验 ROM，再由房主分块同步当前状态；双方都确认后才允许发输入。
 {
   let hostReady = 0
@@ -336,6 +429,45 @@ for (const [input, expected] of [[-3, 0], [2.9, 2], [99, 8], [Number.NaN, 2]]) {
   assert.equal(host.sendLocal(0, 3), true)
   await tick()
   assert.equal(guest.remoteBitsFor(0), 3)
+  host.close()
+  guest.close()
+}
+
+// 适配器启动帧循环失败不能留下“ready 但冻屏”的房间；应通知双方并撤销本地就绪状态。
+{
+  let hostError = ''
+  let guestError = ''
+  let hostReady = 0
+  const host = new JsnesNetplay(baseOptions({
+    onState: (state) => {
+      if (state === 'connected') throw new Error('panel callback failed')
+    },
+    onPeerCount: () => { throw new Error('panel callback failed') },
+    onReady: () => {
+      hostReady++
+      throw new Error('frame loop failed')
+    },
+    onError: (message) => { hostError = message },
+  }))
+  const guest = new JsnesNetplay(baseOptions({
+    seat: 1,
+    onError: (message) => { guestError = message },
+  }))
+  const a = new FakeDataChannel()
+  const b = new FakeDataChannel()
+  a.peer = b
+  b.peer = a
+  host.bindDc(a)
+  guest.bindDc(b)
+  a.open()
+  b.open()
+  for (let i = 0; i < 8 && (!hostError || !guestError); i++) await tick()
+  assert.equal(hostReady, 1, '启动回调只调用一次')
+  assert.match(hostError, /联机模拟器启动失败.*frame loop failed/)
+  assert.match(guestError, /联机模拟器启动失败.*frame loop failed/)
+  assert.equal(a.readyState, 'closed')
+  assert.equal(b.readyState, 'closed')
+  assert.equal(host.sendLocal(0, 1), false, '失败关闭后不能继续接受本地输入')
   host.close()
   guest.close()
 }
@@ -722,5 +854,6 @@ assert.match(
   /releaseNetplaySeatInputs\(appliedSeatBits,[\s\S]*?nes\.buttonUp\?\.\(seat === 1 \? 2 : 1, code\)/,
   '离房清理必须把双方仍按下的按键释放到对应 jsnes 手柄，避免断线遗留卡键',
 )
+assert.match(adapterSource, /模拟器帧时钟不可用，无法开始联机/, 'NES 联机必须在接管帧循环前验证帧时钟，避免空房显示已连接但游戏冻结')
 
 console.log('联机回归通过：jsnes 握手/帧输入、GBA 双向存档同步、邀请路由与运行时接线')

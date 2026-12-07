@@ -119,6 +119,18 @@ send(host, {
 })
 assert.equal((await invalidCandidateNotice).reason, 'invalid WebRTC signal')
 
+// 切网恢复只允许访客请求房主发起一次 ICE restart；服务端仍按房间和座位限制信令。
+const restartRequest = next(host)
+send(guest, { type: 'signal', to: opened.you, data: { requestIceRestart: true } })
+assert.deepEqual(await restartRequest, {
+  type: 'signal',
+  from: joined.you,
+  data: { requestIceRestart: true },
+})
+const invalidRestartRequest = next(host)
+send(host, { type: 'signal', to: joined.you, data: { requestIceRestart: true } })
+assert.equal((await invalidRestartRequest).reason, 'invalid WebRTC signal', '房主不能用重启请求制造额外协商')
+
 const outsider = await connect()
 send(outsider, { type: 'host' })
 await next(outsider)
