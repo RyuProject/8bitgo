@@ -77,6 +77,7 @@ for (const name of selected) {
       assert.ok(html.indexOf('8bitgo-media-bridge.js?v=') >= 0 && html.indexOf('8bitgo-media-bridge.js?v=') < html.indexOf('src="index.js"'), `${name}/${file} 必须在 Godot 初始化前安装媒体桥`)
     } else if (name === 'minecraft') {
       assert.ok(html.includes(`/html5-api/8bitgo-game-sdk.min.js?v=${gameSdkVersion}`), `${name}/${file} 没有加载当前版本 8BitGo SDK`)
+      assert.match(html, /data-ready-selector="body#game_frame canvas"/, `${name}/${file} 必须等 Eaglercraft 创建游戏画布后才报告可玩`)
       assert.match(html, /data-canvas-selector="body#game_frame canvas"/, `${name}/${file} 没有把 Minecraft 画布登记给 SDK`)
       assert.ok(html.indexOf('8bitgo-media-bridge.js?v=') >= 0 && html.indexOf('8bitgo-media-bridge.js?v=') < html.indexOf('src="classes.js"'), `${name}/${file} 必须在 Eaglercraft 初始化前安装媒体桥`)
     } else if (name === 'cs16') {

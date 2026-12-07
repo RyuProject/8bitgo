@@ -49,7 +49,8 @@ export const WEB_GAME_PAGES = Object.freeze({
     title: 'Minecraft · Eaglercraft 1.8',
     runtime: '',
     isolated: false,
-    html: [['eaglercraft/index.html', 'body#game_frame > *']],
+    // 直属子节点包含注入的桥接脚本，会在游戏启动前误报可玩；必须等 Eaglercraft 创建画布。
+    html: [['eaglercraft/index.html', 'body#game_frame canvas']],
   }),
   celeste: Object.freeze({
     project: '8bitgo-celeste',
