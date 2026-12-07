@@ -355,9 +355,13 @@ export const EJS_WEBGL2_DEFAULT_CORES: ReadonlySet<string> = new Set([
  */
 export const EJS_WEBGL2_ONLY_CORES: ReadonlySet<string> = new Set(['melondsds'])
 
-/** 这个核心在没有 WebGL2 的浏览器里根本起不来（没有 legacy 构建）。 */
+/**
+ * 判断已经解析成磁盘核心名的核心是否只能用 WebGL2。
+ * 这里不能再把核心名翻译一次：NDS 兼容核心解析后叫 `melonds`，而 `melonds` 同时又是
+ * 平台别名；二次翻译会误判成 `melondsds`，拒绝本来带 WebGL1 legacy 构建的兼容核心。
+ */
 export function ejsCoreNeedsWebgl2(core: string): boolean {
-  return EJS_WEBGL2_ONLY_CORES.has(emulatorJsCoreFileFor(core))
+  return EJS_WEBGL2_ONLY_CORES.has(core)
 }
 
 /**
