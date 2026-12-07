@@ -27,6 +27,8 @@
 
 - **《MURDER》中文搜索意图与年份纠错（2026-12-07，生产内容已更新）**：Bing 近 90 天 `/games/murder` 有 218 次展示、7 次点击、CTR 3.21%、平均排名 7.36；代表查询「刺杀国王在线玩」有 110 次展示、1 次点击、CTR 0.91%、平均排名 7.35。生产原中文标题为「我要当国王」、年份 2019、分类「益智 / 策略」，简介误称 2019 年移植 HTML5，并列出未经核实的刺客角色、结局和美术细节。Studio Seufz 官方资料将 MURDER 列为 2014 年单键游戏，由 Anselm Pyta 与 Benedikt Hummel 创作；现将中文显示名改为「刺杀国王」（保留「我要当国王」为搜索别名）、年份改为 2014、分类调整为「动作 / 益智」，并重写中英文简介及标签。HTML5 平台和现有英文 ROM 槽位保留，不推断当前托管版就是官方移植。后台保存成功；生产详情页已显示新标题、2014 年、新简介及分类，且 ROM 语言仍为 English。meta description、canonical 与 sitemap 本轮未作源码级核验；等待 Bing 重抓后观察查询点击表现，并在后续复查完整 SSR 信号。[Studio Seufz 官方 MURDER 页面](https://studioseufz.com/seufzWP/murder/)。后台内容即时生效，无需应用部署。
 
+- **《Doom》英文摘要补强（2026-12-07，生产内容已更新）**：只调整 `description_en`，把“在线免费玩”及 UAC 恶魔基地、武器 / 门卡 / 出口目标和 id Software 的 1993 年第一人称射击游戏信息前置；标题、年份、ROM 和其他语言字段未改。Chrome 公共页面与线上 SSR 源码均已核对：`<title>` / OG title 仍为 `Play Doom (DOS) Online - 8BitGo`，meta description、OG description、Twitter description 使用新摘要，canonical 自指 `https://8bitgo.com/en/games/doom`。GSC 检查仍显示已抓取但未收录，最近抓取为 11 月 9 日；抓取与索引许可均为是。内容更新后已再次请求编入索引，Search Console 确认进入优先抓取队列；是否重新抓取及收录尚待复查。Bing 先前已确认收录。游戏事实参照 [Steam 官方 DOOM + DOOM II 页面](https://store.steampowered.com/app/2280/DOOM__1993/?l=english)及 [Bethesda 官方 DOOM 页面](https://doom.bethesda.net/en-US/doom_doomii)。后台内容即时生效，无需应用部署。
+
 - **代表性 GSC 未收录详情页核验（2026-12-07）**：抽查 `/games/doom`，GSC 状态为「已抓取但未编入索引」，最近抓取为 12 月 5 日；其 user-declared canonical 指向 `/en/games/doom`。这符合本站该游戏只有英文 ROM 时将未本地化详情路由规范到英语页的语言策略，不据此改写中文路由。对应的 `/en/games/doom` 自规范，但 GSC 检查仍显示已抓取未收录（最近抓取 11 月 9 日）；12 月 7 日实时测试允许索引，已请求重新抓取并进入优先抓取队列，尚未证明 Google 已收录。Bing 同日 URL 检查显示该英语页「已成功编制索引」，实时 URL 也允许编入索引；抓取报告列出 JSON-LD，并提示 1 个实例缺少图片 alt，但没有定位具体图片。英语 sitemap XML 可正常读取且含 `/en/games/doom`（lastmod 12 月 3 日）；GSC Sitemap 字段曾报临时处理错误。两种搜索引擎状态不同，后续复查 Google 收录即可；在未确定该图是封面、Logo 还是装饰图之前，不盲目填 alt。
 
 ### 2026-12-04 当前生产复核
@@ -615,7 +617,7 @@ Google 不使用 `meta keywords` 作为排名捷径。关键词应体现在准�
 1. 元数据缺口目前已完成本轮来源复核：`cat-mario-flash` 缺年份和开发者，`gold-miner-2-player` 与 `1944-the-loop-master` 缺开发者。开发者字段继续留空；出现能与本站文件匹配的 ROM 哈希、说明书或版权信息后再补，不把投稿人、档案来源、原作开发商或发行方写成改版作者。旧计划中的“8 款”已过期；Kartboard、Pokecatch、腾讯 Flash 小游戏和 Game Store Simulator 的已核实字段均已补齐。
 2. `/collections` 当前共 17 个公开合集，其中 13 个详情页 noindex，但它们仍可供玩家访问。Cloudflare 已能读取已验证搜索爬虫分类；目前没有证据显示合集目录消耗了显著抓取资源，因此暂时保留完整目录链接，后续结合 Search Console / Bing 的索引与点击数据再评估，不代作者改写合集描述。
 3. 生产 `seo:coverage -- --review` 当前报告无待办；新增或替换 ROM 后再复核对应语言的标题、简介和 ROM 绑定。
-4. 等待 Google 重新抓取 `/en/games/doom` 后复查收录；Bing 已确认该 URL 收录并允许实时编入索引。若能从抓取 HTML 精确定位 Bing 报告的单个图片，再判断是否应为有意义的图片补描述性 alt；装饰图片继续保持空 alt。随后结合已处理的代表样本逐页比较未收录页的内容、canonical、内链与 sitemap。另核对 Angry Birds 托管 ROM 是否对应官方 Chrome Web Store 版本，再定 2011 年字段是否准确；等待 Bing 重抓 MURDER 后复查「刺杀国王在线玩」CTR 与索引表现；检查 GSC / Bing 的生成式 AI 表现报告可用性，并从 EdgeOne 服务商侧确认真实大陆爬虫分类与边缘 / WAF 结果。
+4. 等待 Google 重新抓取 `/en/games/doom` 后复查收录（2026-12-07 文案更新后已再次请求编入索引，进入优先抓取队列）；Bing 已确认该 URL 收录并允许实时编入索引。若能从抓取 HTML 精确定位 Bing 报告的单个图片，再判断是否应为有意义的图片补描述性 alt；装饰图片继续保持空 alt。随后结合已处理的代表样本逐页比较未收录页的内容、canonical、内链与 sitemap。另核对 Angry Birds 托管 ROM 是否对应官方 Chrome Web Store 版本，再定 2011 年字段是否准确；等待 Bing 重抓 MURDER 后复查「刺杀国王在线玩」CTR 与索引表现；检查 GSC / Bing 的生成式 AI 表现报告可用性，并从 EdgeOne 服务商侧确认真实大陆爬虫分类与边缘 / WAF 结果。
 5. 更新 PSI 报告并用 Search Console 路由级 CWV 与真实页面布局位移记录定位 CLS；实验室 CLS=0 不能替代真实用户数据。
 6. 对 Googlebot、Bingbot、OAI-SearchBot 等搜索抓取与 GPTBot 等训练抓取分别核验 robots 意图、CDN/WAF 状态和站长偏好；搜索引用抓取与模型训练政策分开记录。Microsoft 从 2027-02-01 起按重新抓取结果执行新偏好；生产是否使用旧 `NoArchive` / `NoCache` 尚未核验，若使用且希望原有限制继续生效，按 2027-03-01 过渡截止日期处理。
 
