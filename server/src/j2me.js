@@ -32,6 +32,7 @@ import { take, clientKey, isMeaningfulIp } from './rateLimit.js'
 import { assetBaseUrl } from './site-urls.js'
 import { ByteReader, decryptRomPackChunk, deriveRomPackKey, readRomPackHead } from './rom-pack-transcode.js'
 import { isRomPackConfigured } from './rom-pack-key.js'
+import { isSafeJarName } from './j2me-name.js'
 
 // 公开 R2 域名不是机密，给线上同源 JAR 代理一个可用默认值（默认值和读取逻辑都在
 // site-urls.js —— 动态 sitemap 的 <image:loc> 也要用同一个根地址，抄两份就会出现
@@ -67,8 +68,6 @@ const HOUR = 3_600_000
 /** 反代没透传真实 IP 时只警告一次，别每次上传刷一行日志 */
 let warnedNoRealIp = false
 
-/** 只允许简单文件名，挡掉 ../ 之类的路径穿越 */
-const SAFE_NAME = /^[A-Za-z0-9._-]+\.(jar|jad)$/i
 /** 临时文件用固定格式的随机名，便于和正式 ROM 区分 */
 const TMP_NAME = /^tmp-[a-f0-9]{32}\.jar$/i
 
@@ -645,7 +644,7 @@ async function servePackedJar(req, res, keyName) {
  */
 export async function j2meJarProxy(req, res) {
   const name = req.params.name || ''
-  if (!SAFE_NAME.test(name)) return res.status(400).send('bad name')
+  if (!isSafeJarName(name)) return res.status(400).send('bad name')
 
   // 1. 玩家临时上传的
   if (TMP_NAME.test(name)) {

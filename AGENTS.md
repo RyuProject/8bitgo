@@ -1,7 +1,7 @@
 # 8BitGo — 给接手的 AI 助手 / 开发者
 
 > Codex 会自动读取仓库根目录的 `AGENTS.md`，所以工程约定和「踩过的坑」都写在这儿。
-> 最后更新：2026-12-03。**「当前进度」一节有时效性，其余部分是长期有效的约定。**
+> 最后更新：2026-12-07。**「当前进度」一节有时效性，其余部分是长期有效的约定。**
 
 ---
 
@@ -4841,6 +4841,13 @@ E32 头校验才运行它，否则运行 `<代号>`，不运行的那份不写 `
   用到 M3G 就继续等 CheerpJ（按 120 秒无进展规则），查不出（不是 JAR、读失败）按原逻辑切换。
 - 回归：`npm run test:rom-route-health`（慢片救援两条）、`test:ejs-download`（`test-slow-body-rescue.mjs`）、`test:html5-pages-bridge`、
   `test:j2me`（`test-j2me-m3g.mjs`）。三项都还没有真实受影响设备上的现场验证，下一批诊断要回看。
+
+### 2.40.5 2026-12-07 错误诊断复查：Unicode JAR 被拒与 PPSSPP 视口空值崩溃
+
+- **J2ME 代理错误拒绝多语言文件名**（《仙剑奇侠传 2004》多份 HTTP 400 现场）：浏览器会对中文 / 法文 JAR 名正确做 URL 编码，Express 解码后得到 Unicode，旧 `SAFE_NAME` 只认 ASCII，代理还没请求 R2 就返回 `bad name`。`server/src/j2me-name.js` 现在允许 Unicode 字母、组合标记、数字、标点、符号与空格；仍拒绝路径分隔符、控制字符、空主体和过长名称。临时上传仍只接受随机 `tmp-<32位十六进制>.jar` 名，不能放宽 `TMP_NAME`。错误诊断把同源 `/j2me/jar/` 的 HTTP 400 从泛化网络错误细分，但不只凭状态码推断是文件名还是上游内容问题。回归：`npm run test:j2me`、`npm run test:startup-diagnostics`。
+- **PPSSPP Safari 运行中访问空 viewport 崩溃**（诊断 #4668、#4880）：WebGL context 丢失 / 恢复期间 `getParameter(VIEWPORT)` 可返回 `null`，旧 Emscripten 胶水直接读 `prevViewport[0]`，游戏运行到一段时间后抛 TypeError。修复发布为新实体目录 `public/ppsspp/v0dbfaca/v34/`：尺寸探测先检查返回值存在且有 4 项，不匹配时跳过自动视口重置；同步更新核心 JS 与 host.js 的 SRI、运行时哈希清单、`paths.ts` 代次及旧入口兼容跳转。历史诊断会重算成 `error.ppsspp_viewport_null`。PPSSPP 运行时 URL 不带内容哈希，Cloudflare 忽略查询串，后续改胶水必须新建版本目录，禁止原地改 v34；`guardPspViewportQuery()` 要同时留在构建脚本和换代脚本，并由 `test:ppsspp` 守护 null、短数组、真实 `Int32Array` 与用户自定义视口。
+- **配置页重复项**：全套测试复查发现 `SOCKET_IO_MAX_CONNECTIONS` 和 `_PER_IP` 在 `ENV_MANIFEST` 重复登记，后台会重复展示且 `test:config` 失败；只留字段说明更完整的一份。`package.json` 也有重复的 `test:game-metadata-spec` 键，已删掉重复键，避免脚本选择受 JSON 解析顺序影响。
+- 验收：`npm test` 315/315 通过；`npm run test:j2me`、`test:ppsspp`、`test:startup-diagnostics` 通过；生产构建后的 `scripts/check-ppsspp.mjs --dist` 与 `check-runtime-syntax.mjs --dist` 通过。部署时仍必须由 `deploy/redeploy.sh` 冒烟 NES、CPS1、GBA。
 
 ## 3. 常用命令
 

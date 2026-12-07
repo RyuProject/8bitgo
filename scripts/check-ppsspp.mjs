@@ -8,8 +8,8 @@ import { fileURLToPath } from 'node:url'
 
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)))
 const VERSION = '0dbfaca'
-const RUNTIME_GENERATION = 'v33'
-const CORE_ASSET_GENERATION = 'v33'
+const RUNTIME_GENERATION = 'v34'
+const CORE_ASSET_GENERATION = 'v34'
 const useDist = process.argv.includes('--dist')
 const sourceOnly = process.argv.includes('--source-only')
 const publicDir = join(root, 'public', 'ppsspp', `v${VERSION}`, RUNTIME_GENERATION)
@@ -73,10 +73,10 @@ const indexHtml = need(join(runtimeDir, 'index.html')).toString('utf8')
 const hostScriptIntegrity = /<script src="host\.js" integrity="(sha256-[^"]+)" crossorigin="anonymous"><\/script>/.exec(indexHtml)?.[1]
 const expectedHostIntegrity = `sha256-${createHash('sha256').update(host).digest('base64')}`
 if (!hostScriptIntegrity || hostScriptIntegrity !== expectedHostIntegrity) {
-  fail('v33 index.html 的 host.js SRI 缺失或与实际脚本不匹配')
+  fail('v34 index.html 的 host.js SRI 缺失或与实际脚本不匹配')
 }
-if (!/PPSSPP_RUNTIME_GENERATION = 'v33'/.test(paths) || !/PPSSPP_CORE_ASSET_GENERATION = 'v33'/.test(paths) || !/PPSSPP_FRAME_REVISION = '4'/.test(paths) || !/ppssppFrameUrl/.test(adapter)) {
-  fail('PPSSPP iframe 没有使用 v33 MessagePort Broker Range 运行时')
+if (!/PPSSPP_RUNTIME_GENERATION = 'v34'/.test(paths) || !/PPSSPP_CORE_ASSET_GENERATION = 'v34'/.test(paths) || !/PPSSPP_FRAME_REVISION = '4'/.test(paths) || !/ppssppFrameUrl/.test(adapter)) {
+  fail('PPSSPP iframe 没有使用 v34 MessagePort Broker Range 运行时')
 }
 if (!host.includes('__8bitgoPspRangeUrls') || !adapter.includes('alternateRomUrls')) {
   fail('PPSSPP 远程光盘没有在 Range 探测和核心读取阶段配置备用线路')
@@ -242,20 +242,20 @@ if (manifest.rangeReadAheadProfile !== 'adaptive-rolling-buffer-messageport-page
     manifest.rangeTransferTimeoutProfile !== 'conservative-mobile-range-timeout-v4' ||
     manifest.mobileRangeReadAheadConcurrency !== 2 ||
     manifest.mobileSlowRangeReadAheadConcurrency !== 1) {
-  fail('runtime.json 没有声明 v33 MessagePort 去重与 v30 手机并发/超时保护')
+  fail('runtime.json 没有声明 v34 MessagePort 去重与 v30 手机并发/超时保护')
 }
 if (manifest.touchControlsProfile !== 'mobile-always-visible-portrait-layout-v1' ||
     !host.includes("['mobile', 'qq-compat'].includes(profile.id)") ||
     !host.includes('TouchButtonHideSeconds = 0') ||
     !host.includes('[TouchControls.Portrait]') ||
     !host.includes('DPadX = 0.20') || !host.includes('AnalogStickY = 0.60')) {
-  fail('v33 没有为移动浏览器保留常显触控或竖屏布局')
+  fail('v34 没有为移动浏览器保留常显触控或竖屏布局')
 }
 const coreScriptSRI = `sha256-${Buffer.from(manifest.artifacts['PPSSPPSDL.js']?.sha256 || '', 'hex').toString('base64')}`
 const hostSRI = `sha256-${createHash('sha256').update(need(join(runtimeDir, 'host.js'))).digest('base64')}`
 if (!host.includes(`script.integrity = '${coreScriptSRI}'`) ||
     !need(join(runtimeDir, 'index.html')).toString('utf8').includes(`integrity="${hostSRI}"`)) {
-    fail('PPSSPP 核心 JS / v33 host.js 缺少与清单一致的 SRI')
+    fail('PPSSPP 核心 JS / v34 host.js 缺少与清单一致的 SRI')
 }
 for (const name of ['PPSSPPSDL.wasm', 'PPSSPPSDL.data']) {
   const bytes = need(join(runtimeCoreDir, name))
@@ -376,23 +376,27 @@ if ((!sourceOnly || productionEnabled) && !installed) {
 if (installed) {
   if (!manifest.artifactsInstalled || !manifest.artifacts) fail('已有二进制，但 runtime.json 没有来源/哈希清单')
   const runtimeScript = need(join(runtimeCoreDir, 'PPSSPPSDL.js')).toString('utf8')
+  if (manifest.webglViewportNullGuard !== 'null-safe-view-query-v1' ||
+    !runtimeScript.includes('prevViewport!=null&&prevViewport.length>=4')) {
+    fail('v34 核心缺少 WebGL context 丢失时的空 viewport 保护')
+  }
   if (!runtimeScript.includes('__8bitgoPspCanvasSize') || !runtimeScript.includes('var qqBrowser=') ||
     !runtimeScript.includes('var mobileDevice=') || !runtimeScript.includes('var highEndDesktop=') ||
     !runtimeScript.includes('maxWidth=qqBrowser||mobileDevice||slow||low?480:highEndDesktop?720:640') ||
     !runtimeScript.includes('e.error?.stack')) {
-    fail('v33 核心缺少实际画布自适应上限、QQ/移动档或 pthread worker 错误栈采集')
+    fail('v34 核心缺少实际画布自适应上限、QQ/移动档或 pthread worker 错误栈采集')
   }
-    if (!runtimeScript.includes('__8bitgoPspRangeUrls')) fail('v33 核心没有在同步 Range 失败后切换备用 ROM 线路')
+    if (!runtimeScript.includes('__8bitgoPspRangeUrls')) fail('v34 核心没有在同步 Range 失败后切换备用 ROM 线路')
   // v128 不能跨 Wasm/JS 边界：GamepadEmuView 的两个 invoke_ 必须走 Wasm 跳板，否则打开 PPSSPP 屏幕触控即崩
   // （QQ Browser 21 现场 type incompatibility when transforming from/to JS）。详见 test-ppsspp-simd-trampoline.mjs。
   if (!runtimeScript.includes('function getWasmImports(){assignWasmImports();__8bitgoInstallSimdTrampolines(wasmImports);') ||
     !runtimeScript.includes('assignWasmExports(wasmExports);__8bitgoFillSimdTrampolineTable();') ||
     manifest.v128InvokeProfile !== 'wasm-call-indirect-trampoline-v1') {
-    fail('v33 核心没有给 v128 invoke 导入装 Wasm 跳板')
+    fail('v34 核心没有给 v128 invoke 导入装 Wasm 跳板')
   }
   const readAheadSource = need(join(root, 'vendor', 'ppsspp', 'range-read-ahead.js')).toString('utf8').trimEnd()
   if (!runtimeScript.includes(readAheadSource)) {
-    fail('v33 发布脚本与预读源码不一致；改源码后必须生成新实体运行时')
+    fail('v34 发布脚本与预读源码不一致；改源码后必须生成新实体运行时')
   }
   if (!runtimeScript.includes('if(fetched?.then){fetched=await fetched}else if(!fetched){fetched=await fetchPromise}')) {
     fail('PPSSPPSDL.js 没有等待异步核心资源重试 Promise，真机解包会报 bad input')
@@ -518,7 +522,7 @@ if (useDist) {
   for (const name of binaries) {
     const a = need(join(publicCoreDir, name))
     const b = need(join(runtimeCoreDir, name))
-      if (!a.equals(b)) fail(`dist/client 中的核心 ${name} 不是 public v33 里的当前版本`)
+      if (!a.equals(b)) fail(`dist/client 中的核心 ${name} 不是 public v34 里的当前版本`)
   }
 }
 

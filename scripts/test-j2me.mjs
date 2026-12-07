@@ -14,6 +14,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { CHEERPJ_ORIGIN, buildJ2meUrl, cheerpjLoaderFromHtml, cheerpjLoaderMissing, cheerpjLoaderSrc, probeCheerpjCdn, summarizeCheerpjCdn, isCrossOriginBase, j2meFileName, j2meWarmTargets, packedJarProxyName } from '../src/emulator/j2meUrl.ts'
+import { isSafeJarName } from '../server/src/j2me-name.js'
 import { take } from '../server/src/rateLimit.js'
 
 let failed = 0
@@ -125,7 +126,7 @@ check('⭐ 解析不出来时偏向「跨源」，不能偏向「同源」', () 
   assert.equal(isCrossOriginBase('', 'not a url'), true)
 })
 
-console.log('\n三、文件名正则：路径穿越那道闸（读 server/src/j2me.js 的源码常量）')
+console.log('\n三、JAR 文件名安全闸（允许原始语言，拒绝路径穿越）')
 
 const serverSrc = readFileSync(new URL('../server/src/j2me.js', import.meta.url), 'utf8')
 const reOf = (label) => {
@@ -134,28 +135,28 @@ const reOf = (label) => {
   // eslint-disable-next-line no-eval
   return eval(m[1])
 }
-const SAFE_NAME = reOf('SAFE_NAME')
 const TMP_NAME = reOf('TMP_NAME')
 
-check('⭐ SAFE_NAME 必须挡住路径穿越和分隔符', () => {
+check('⭐ 路径穿越和路径分隔符必须拒绝', () => {
   for (const bad of [
     '../../etc/passwd',
-    '..%2Fetc%2Fpasswd.jar',
     'a/b.jar',
     'a\\b.jar',
     '/abs.jar',
     'no-ext',
     'x.jar.exe',
     '.jar',
-    'a b.jar',
   ]) {
-    assert.equal(SAFE_NAME.test(bad), false, `${bad} 不该通过 SAFE_NAME`)
+    assert.equal(isSafeJarName(bad), false, `${bad} 不该通过 JAR 名称校验`)
   }
 })
 
-check('SAFE_NAME 放行正常的 jar / jad', () => {
-  for (const good of ['snake.jar', 'Snake.JAR', 'a-b_c.1.jad', 'tmp-0123456789abcdef0123456789abcdef.jar']) {
-    assert.equal(SAFE_NAME.test(good), true, `${good} 该通过 SAFE_NAME`)
+check('JAR / JAD 接受多语言标题与常见文件名', () => {
+  for (const good of [
+    'snake.jar', 'Snake.JAR', 'a-b_c.1.jad', 'tmp-0123456789abcdef0123456789abcdef.jar',
+    '仙剑奇侠传-2004.zh-Hans.jar', "L'Épée de feu (France).jar", 'Cafe\u0301.jar',
+  ]) {
+    assert.equal(isSafeJarName(good), true, `${good} 该通过 JAR 名称校验`)
   }
 })
 
