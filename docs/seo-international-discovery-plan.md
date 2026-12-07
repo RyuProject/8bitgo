@@ -1,12 +1,21 @@
 # 8BitGo 国际搜索与 AI 可发现性方案
 
-更新日期：2026-12-04
+更新日期：2026-12-07
 
 目标：让玩家用自己的语言、游戏名、平台、类型和版本信息找到真正能玩的游戏；让搜索引擎与 AI 抓取器能直接读懂页面、语言、可玩版本和实体关系。
 
 ## 先看结论
 
 - **《1944（1943 改版）》无效标签清理（2026-12-03，生产已修正）**：生产 `1944-the-loop-master` 绑定简中、日文两份 NES ROM，旧 8 个标签只是 `against`、`backdrop`、`military`、`scrolling`、`set`、`shooter`、`vertically`、`war` 等分词残片。现将标签替换为 9 个完整的英文、简中、日文标题、`1943: The Battle of Midway`、NES 改版和纵向射击词组。写前按标题、简介、游玩量、更新时间、年份、开发者、平台、类型、人数、原标签与两份 ROM 路径逐项保护；PATCH 只改标签，写后 API 回读确认其它字段及 ROM 语言槽不变。公开 API 搜索以 `1943`、`纵向空战射击` 能找到该条目，旧碎片 `against`、`backdrop` 不再命中。简中、日文、英文详情 SSR 均 HTTP 200；标题、H1、OG title 和 `VideoGame.name` 分别使用「1944:征服世界」「1944（『1943』改造版）」和 `1944 (1943 Hack)`，各自 canonical 自指。简中、日文 sitemap 收录；英文页仍可访问，但因没有英语 ROM，不进入英语 sitemap。既有 ROM 审计显示当前文件摘要未匹配 ScreenScraper 所列的目录样本，因此本次标签只沿用本站已核实的《1943》改版说明，不把样本的年份或发行方推广到本站 ROM。[MAME 官方 NES《1943 - The Battle of Midway》目录记录](https://github.com/mamedev/mame/blob/master/hash/nes.xml#L132-L148)、[ScreenScraper NES ROM 目录与版本说明](https://www.screenscraper.fr/romsinfos.php?action=openclosezoneopen&alpha=Z&numpage=0&plateforme=3&zone=helpzone)。内容通过管理 API 即时上线，无需代码部署。
+
+### 2026-12-07 站长工具与内容复核
+
+- **Google 搜索表现（当前 Search Console 网页 / 文本报告）**：近三个月为 2026-09-06 至 2026-12-05，共 463 次点击、4,944 次展示、CTR 9.4%、平均排名 10.4；近 28 天为 87 次点击、141 次展示，主要查询是 `8bitgo.com` 与 `8bitgo`。近 28 天可见的非品牌搜索量很低；这说明当前自然搜索曝光偏弱，但不能单凭这份趋势判定原因。
+- **Bing 搜索表现**：近三个月（2026-09-07 至 2026-12-06）约 1,400 次点击、37,200 次展示、CTR 3.73%；近 30 天为 19 次点击、182 次展示。Bing 的前期高峰集中在 9 月中旬，之后大部分日期曝光显著降低；目前还不能据此判断是抓取、排名、需求还是报表口径造成。
+- **Google 网页索引（截至 2026-12-04）**：站点地图提交的 1,214 个 URL 中，48 个已编入索引；580 个已抓取但未编入、575 个已发现但未编入、7 个被 Google 选择了不同 canonical、3 个 404、1 个 noindex。All known pages 口径为 213 个已编入、3,052 个未编入。排除状态可能是预期行为；按 URL 样本逐项核查，不对这些数字批量改文案。
+- **《瓦力欧制造》简介收紧（2026-12-07，生产已验证）**：GSC 将简中详情页列为“已抓取但未编入索引”，最近抓取为 12-06。原简中与英文简介包含过多未经可靠资料支持的关卡、模式、剧情和设备兼容细节，现依据任天堂资料聚焦 2003 年 GBA 首作、200 多款微游戏与数秒一轮的提示反应玩法。生产只更新 `description` / `descriptionEn`；标题、开发者、年份、分类、ROM、标签及德 / 西 / 法 / 意简介经 API 回读均保持原值。简中 SSR 返回 200，canonical 自指，`meta description` 与 `VideoGame.description` 均包含新简介，旧宣传语已消失；简中和英文游戏 sitemap 都仍含该 URL，`lastmod` 均更新为 2026-12-07。更新只代表内容已上线，不代表 Google 已重新抓取或收录。[任天堂《メイド イン ワリオ》产品页](https://www.nintendo.co.jp/n08/azwj/product/index.html)、[任天堂“瞬间动作”玩法说明](https://www.nintendo.co.jp/n08/azwj/product/what/index.html)。
+- **《Grand Theft Auto Advance》法语页保留观察**：近三个月 81 次展示、0 次点击、平均排名 12.4；查询包含 `grand theft auto advance`（29 次展示）、`gta advance`（21 次）和阿拉伯语转写。该页当前标题与简介在 12-05 更新，故本轮不重复改写；等搜索引擎重抓后再看查询、摘要和点击变化。
+- **Bing 高曝光页暂缓重复润色**：《Fireboy & Watergirl》近三个月 25,600 次展示 / 795 次点击，《Angry Birds》5,700 次展示 / 288 次点击；前者 11-29 已更新简介，后者 11-28 已清理简介尾片。保留为观察组，等报表覆盖更新后的抓取周期再比较。
 
 ### 2026-12-04 当前生产复核
 
@@ -596,15 +605,17 @@ Google 不使用 `meta keywords` 作为排名捷径。关键词应体现在准�
 1. 元数据缺口目前已完成本轮来源复核：`cat-mario-flash` 缺年份和开发者，`gold-miner-2-player` 与 `1944-the-loop-master` 缺开发者。开发者字段继续留空；出现能与本站文件匹配的 ROM 哈希、说明书或版权信息后再补，不把投稿人、档案来源、原作开发商或发行方写成改版作者。旧计划中的“8 款”已过期；Kartboard、Pokecatch、腾讯 Flash 小游戏和 Game Store Simulator 的已核实字段均已补齐。
 2. `/collections` 当前共 17 个公开合集，其中 13 个详情页 noindex，但它们仍可供玩家访问。Cloudflare 已能读取已验证搜索爬虫分类；目前没有证据显示合集目录消耗了显著抓取资源，因此暂时保留完整目录链接，后续结合 Search Console / Bing 的索引与点击数据再评估，不代作者改写合集描述。
 3. 生产 `seo:coverage -- --review` 当前报告无待办；新增或替换 ROM 后再复核对应语言的标题、简介和 ROM 绑定。
-4. 连接 Search Console / Bing Webmaster 的只读数据源，取近 3 个月按国家、查询词、落地页、语言和设备拆分的表现与索引状态；同时检查生成式 AI 表现报告是否可用，并继续从 Cloudflare 取真实爬虫状态码、从 EdgeOne 服务商侧确认真实大陆爬虫分类与边缘结果。
+4. 使用现有 Search Console / Bing Webmaster 报告，分别抽查“已抓取但未编入”和“已发现但未编入”的代表 URL；核对页面内容、canonical、sitemap `lastmod`、抓取响应与语言 ROM，再按页面证据修正。记录内容改动后的 URL Inspection / 重抓状态；同时确认 GSC 生成式 AI 报告、Bing AI Performance 与 IndexNow / Site Explorer 状态，并继续核对 Cloudflare 抓取状态和 EdgeOne 真实大陆爬虫分类。
 5. 更新 PSI 报告并用 Search Console 路由级 CWV 与真实页面布局位移记录定位 CLS；实验室 CLS=0 不能替代真实用户数据。
 6. 对 Googlebot、Bingbot、OAI-SearchBot 等搜索抓取与 GPTBot 等训练抓取分别核验 robots 意图、CDN/WAF 状态和站长偏好；搜索引用抓取与模型训练政策分开记录。Microsoft 从 2027-02-01 起按重新抓取结果执行新偏好；生产是否使用旧 `NoArchive` / `NoCache` 尚未核验，若使用且希望原有限制继续生效，按 2027-03-01 过渡截止日期处理。
 
 ## 尚需站长侧证据
 
-截至 2026-12-04，生产只读 `seo:coverage -- --todo --limit 12` 报告为 661 款公开游戏、1,309 个具备对应语言 ROM 的详情页，标题和简介覆盖均为 100%，无标题 / 简介待补项。`pokemon-firered` 的德、西、法、意、日、繁中六个生产 SSR 页面均与对应本地化标题匹配；《黄金矿工双人版》当前 SSR 与结构化数据为 2008 年、同屏本地双人，旧搜索结果摘要尚未同步，简中与英文规范 URL 已获 IndexNow 接收。另一条《Taiko Web》已从公开详情和 sitemap 退役。百度推送本轮返回 `over quota`。Cloudflare SQL 已提供真实 `Search Engine Crawler` 分类，最近 24 小时发现 Bingbot / YandexBot 请求畸形 `%3F&__cdn=cn` 路径，精准 301 已部署；部署后已验证两种爬虫均收到畸形路径 301 并访问规范 URL 获得 200。Cloudflare 抽样计数为加权估算，`clientRefererHost` 字段当前无读取权限，引用来源未知。EdgeOne 公网别名路径已能读取 robots、26 份 sitemap 与抽样 SSR 页面，并由巡检器分别检查主站与大陆边缘；但供应商侧真实大陆爬虫分类 / WAF 状态尚未读取。Search Console、Bing Webmaster、百度搜索资源平台仍未连接。生产 Nginx 使用默认访问日志格式，记录的是边缘代理地址与 User-Agent；其中 Nginx 侧 User-Agent 本身不能确认真实爬虫身份，但 Cloudflare 已验证分类可用于该地区请求分析。当前仍未验证实际收录量、重复 / 抓取失败 URL、查询词、生成式 AI 报告和真实爬虫的 WAF 放行状态。
+截至 2026-12-04，生产只读 `seo:coverage -- --todo --limit 12` 报告为 661 款公开游戏、1,309 个具备对应语言 ROM 的详情页，标题和简介覆盖均为 100%，无标题 / 简介待补项。`pokemon-firered` 的德、西、法、意、日、繁中六个生产 SSR 页面均与对应本地化标题匹配；《黄金矿工双人版》当前 SSR 与结构化数据为 2008 年、同屏本地双人，旧搜索结果摘要尚未同步，简中与英文规范 URL 已获 IndexNow 接收。另一条《Taiko Web》已从公开详情和 sitemap 退役。百度推送曾返回 `over quota`，需在额度恢复后再核验。
 
-要完成搜索效果审计，还需要最近 3 个月的 Search Console「效果」与「网页索引」导出、Sitemaps / URL Inspection 代表性结果，以及 Bing Webmaster 的 IndexNow / Site Explorer 状态；导出前移除账号、令牌和用户隐私信息。Cloudflare 侧的真实爬虫分类与状态码现在可以直接读取，不需要额外导出。
+Search Console 与 Bing Webmaster 的登录界面已人工复核：GSC 效果报告截至 2026-12-05、网页索引状态截至 2026-12-04；Bing 效果报告截至 2026-12-06。当前记录见上方 2026-12-07 复核。尚未建立 API 自动读取，也未对“已抓取但未编入”“已发现但未编入”“Google 选择了不同 canonical”逐条做 URL Inspection；需抽样后区分内容、重复 canonical、抓取响应和发现路径问题。还需确认 Search Console 生成式 AI 报告与 Bing AI Performance 是否可用，以及 Bing IndexNow / Site Explorer 的近期状态。
+
+Cloudflare SQL 已提供真实 `Search Engine Crawler` 分类，最近一次历史抽样发现 Bingbot / YandexBot 请求畸形 `%3F&__cdn=cn` 路径，精准 301 已部署并验证规范 URL 返回 200；Cloudflare 抽样计数是加权估算，`clientRefererHost` 字段当前无读取权限，引用来源未知。EdgeOne 公网别名路径可读取 robots、26 份 sitemap 与抽样 SSR 页面，巡检器分别检查主站和大陆边缘；供应商侧真实大陆爬虫分类 / WAF 状态仍待读取。生产 Nginx 默认访问日志只记录边缘代理地址与 User-Agent，不能单独确认真实爬虫身份。
 
 ## 参考标准
 
