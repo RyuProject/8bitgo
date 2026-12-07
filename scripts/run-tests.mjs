@@ -56,6 +56,7 @@ const SERIAL = new Set([
   'server:test:saves', // 9941
   'server:test:backup', // 隔离脚本要反复启动 shell / gzip 子进程，并行争 CPU 时会超出单项上限
   'server:test:presence', // 用真实本机 RTT 判断网络质量，并行负载会把样本推过阈值
+  'server:test:netplay:hardening', // 信令突发用 ack 栅栏测真实 Socket.IO 排队，CPU 并发会让队列跨越测试的 2.5 秒确认窗
   'server:test:mail:smtp', // 验证 SMTP 无响应的请求时限，并行调度会污染墙钟断言
   'server:test:ratelimit', // 检查亚毫秒级请求路径耗时，必须避免并行基准互相抢 CPU
   'test:cs15', // 流式校验约 870MB 的真实地图包

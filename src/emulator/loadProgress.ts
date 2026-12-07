@@ -1109,6 +1109,13 @@ function firstRangeSampleBytes(hints: ChunkNetworkHints): number {
   return weakNetwork ? WEAK_NETWORK_FIRST_RANGE_SAMPLE_BYTES : FIRST_RANGE_SAMPLE_BYTES
 }
 
+/** 弱网一次备用测速没结果时只等额外一个弱网首样本，避免 512 KiB 再耗数秒才复测。 */
+export function alternateRouteReprobeThresholdBytes(hints: ChunkNetworkHints = {}): number {
+  return firstRangeSampleBytes(hints) === WEAK_NETWORK_FIRST_RANGE_SAMPLE_BYTES
+    ? WEAK_NETWORK_FIRST_RANGE_SAMPLE_BYTES
+    : ALTERNATE_ROUTE_REPROBE_BYTES
+}
+
 const monotonicNow = () => typeof performance !== 'undefined' ? performance.now() : Date.now()
 
 export const abortableDelay = (ms: number, signal?: AbortSignal) =>
@@ -2365,13 +2372,14 @@ async function blobWithProgressGuarded(url: string, opts: GuardedFetchOptions, g
         const alternateExists = Boolean(alternateRoute && alternateRoute !== firstRoute)
         const effectiveType = String(networkHints.effectiveType ?? '').toLowerCase()
         const conserveTraffic = networkHints.saveData || effectiveType === 'slow-2g' || effectiveType === '2g'
+        const alternateReprobeThresholdBytes = alternateRouteReprobeThresholdBytes(networkHints)
         let alternateProbeInFlight = false
         let alternateProbeAttempts = 0
         let alternateProbeBytes = 0
         const startAlternateProbe = (routeSampleBytes: number, routeSampleElapsedMs: number) => {
           if (alternateProbeInFlight || !alternateExists || firstTotal < SLOW_ROUTE_MIN_FILE_BYTES || conserveTraffic) return
           if (alternateProbeAttempts >= ALTERNATE_ROUTE_MAX_PROBES) return
-          if (alternateProbeAttempts > 0 && routeSampleBytes - alternateProbeBytes < ALTERNATE_ROUTE_REPROBE_BYTES) return
+          if (alternateProbeAttempts > 0 && routeSampleBytes - alternateProbeBytes < alternateReprobeThresholdBytes) return
           const routeSampleMbps = (routeSampleBytes * 8) / (Math.max(1, routeSampleElapsedMs) * 1000)
           const knownAlternateMbps = ((romRouteRate(alternateRoute) ?? 0) * 8) / 1000
           const belowKnownAlternate = knownAlternateMbps > 0 && routeSampleMbps < knownAlternateMbps * KNOWN_ALTERNATE_SLOW_SHARE

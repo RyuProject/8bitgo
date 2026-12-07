@@ -41,7 +41,7 @@ globalThis.window = {
 }
 
 const health = await import('../src/services/romRouteHealth.ts')
-const { fetchBlobWithProgress, sameObjectRoutes, routeHeadersHedgeDelayMs } = await import('../src/emulator/loadProgress.ts')
+const { fetchBlobWithProgress, sameObjectRoutes, routeHeadersHedgeDelayMs, alternateRouteReprobeThresholdBytes } = await import('../src/emulator/loadProgress.ts')
 const { classifyRomRoute } = await import('../src/services/romHostConfig.ts')
 const {
   probeRom, clearRomProbeCache, ROM_PROBE_HEDGE_MS, ROM_PROBE_CACHE_MAX_ENTRIES, ROM_PROBE_MISS_TTL_MS,
@@ -365,6 +365,15 @@ await check('计时分辨率以下的 64 KiB 缓冲突发不能参与线路切�
     '备用线路只有通过共享样本门槛才可用于抢先换线')
   assert.match(src, /const comparisonElapsedMs = Math\.max\(1, sampledAt - requestStartedAt\)/,
     '正文抢在响应头前缓冲时也必须计入请求耗时，避免虚报线速')
+})
+
+await check('弱网备用线路复测不再额外等 512 KiB', async () => {
+  assert.equal(alternateRouteReprobeThresholdBytes({ effectiveType: '3g' }), 128 * 1024, '3G 用一个弱网首样本就复测')
+  assert.equal(alternateRouteReprobeThresholdBytes({ downlinkMbps: 1.2 }), 128 * 1024, '已知低带宽同样缩短复测')
+  assert.equal(alternateRouteReprobeThresholdBytes({ effectiveType: '4g', downlinkMbps: 12 }), 512 * 1024, '普通快网保留较长间隔，避免探测噪声')
+  const src = readFileSync(new URL('../src/emulator/loadProgress.ts', import.meta.url), 'utf8')
+  assert.match(src, /routeSampleBytes - alternateProbeBytes < alternateReprobeThresholdBytes/,
+    '分片重测闸门必须使用按网络能力计算的阈值')
 })
 
 await check('分片负载分摊沿用故障折扣，不让稍快但近期失败的线路反超', async () => {
