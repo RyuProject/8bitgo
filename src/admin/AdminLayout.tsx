@@ -40,6 +40,7 @@ const TABS: { to: string; label: string; end?: boolean; need: Ability; group: st
   */
   { to: '/admin/notice', label: '公告', need: 'site:manage', group: '运营管理' },
   { to: '/admin/roms', label: 'ROM 存储', need: 'site:manage', group: '站点设置' },
+  { to: '/admin/ai-import-tokens', label: 'AI 入库凭据', need: 'site:manage', group: '站点设置' },
   { to: '/admin/data', label: '数据', need: 'site:manage', group: '站点设置' },
   /*
     ⚠️ `adminOnly` 不是「再保险一层」，是**和服务端对齐**。

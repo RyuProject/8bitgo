@@ -7,7 +7,7 @@
 1. 在服务器 `server/.env` 配置 `PSP_CONVERT_WORKER_URL`、`PSP_CONVERT_WORKER_TOKEN`（或 `ADMIN_TOKEN`）和至少 32 个字符的 `ROM_UPLOAD_SIGNING_SECRET`。Worker 需绑定 `ROMS`、可选的 `COVERS`，并使用同一份 `ROM_UPLOAD_SIGNING_SECRET`。
 2. 部署支持 AI 私有上传授权和对象提升的 Worker。`GET /ping` 的 `features` 应包含 `aiImportPartCredential: true` 与 `aiImportPromotion: true`。
 3. 执行数据库迁移：`cd server && npm run migrate`，然后重启 API。配置不完整时，公开站点仍可启动，但入库队列会保持关闭并记录原因。
-4. 由有 `site:manage` 权限的人创建一个专用凭据。只在安全的 AI 运行环境保存返回的一次性 token；后台只保存它的 SHA-256 摘要。
+4. 在后台 **站点设置 → AI 入库凭据** 由有 `site:manage` 权限的人创建、查看状态或撤销专用凭据。完整 token 只在创建时显示一次；只在安全的 AI 运行环境保存，后台只保存它的 SHA-256 摘要。
 
 ```http
 POST /api/admin/ai-game-import/tokens
