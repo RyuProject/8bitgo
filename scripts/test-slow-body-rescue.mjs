@@ -100,7 +100,7 @@ await check('isMatchingContinuation：只接正好接得上的同版本 206', ()
 
 await check('接线：emulatorjs 适配器在引擎直取的整份 ROM / BIOS 上套救援，校验期间也有心跳', () => {
   const src = readFileSync(new URL('../src/emulator/adapters/emulatorjs.ts', import.meta.url), 'utf8')
-  assert.match(src, /res = withSlowBodyRescue\(url, res, init\)/)
+  assert.match(src, /res = withSlowBodyRescue\(url, res, init, recoveredAfterEngineTimeout\.has\(res\)\)/)
   assert.match(src, /if \(requestHeaders\.has\('range'\)\) return res/, '带 Range 的请求不套')
   assert.match(src, /headers: \{ Range: `bytes=\$\{offset\}-` \}/)
   assert.match(src, /const beating = res\.body\.pipeThrough/, '必校验响应读取期间给看门狗心跳')

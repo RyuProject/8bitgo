@@ -11,6 +11,7 @@ import { readFileSync } from 'node:fs'
 import { runInNewContext } from 'node:vm'
 import { transformSync } from 'esbuild'
 import { preserveResponseUrl } from '../src/services/romIntegrity.ts'
+import { fetchRomRouteAttempt, isRetryableRomFetchFailure } from '../src/emulator/romFetchRetry.ts'
 
 const plain = new Response('x')
 assert.equal(plain.url, '', '前提：重建的 Response 默认没有地址')
@@ -40,12 +41,15 @@ assert.equal([...verify.matchAll(/return new Response\(/g)].length, 0, 'verifyRo
 const hookStart = adapter.indexOf('const romFailoverUrls')
 const hook = adapter.slice(hookStart, adapter.indexOf('win.fetch = async function', hookStart))
 assert.ok(hookStart > 0, '缺少引擎直取 ROM 的换线逻辑')
-assert.match(hook, /serverFailure = status >= 500 \|\| status === 429/, 'HTTP 5xx / 429 必须视为线路故障')
-assert.match(hook, /!serverFailure &&[\s\S]*?\?\.name !== 'TypeError'/, '网络错误只认跨 realm TypeError；确定性错误不换线')
+assert.match(hook, /isRetryableRomFetchFailure\(failure/, '状态码、跨 realm 网络错误与引擎超时都走统一恢复判断')
+assert.match(hook, /fetchRomRouteAttempt\(/, '备用线路等待响应头必须有独立的超时与取消控制')
 assert.doesNotMatch(hook.replace(/\/\/.*$/gm, ''), /instanceof Error/, 'iframe 抛的 TypeError 跨 realm，不能用 instanceof Error 判断')
-assert.match(hook, /init\?\.signal\?\.aborted\) return \[\]/, '外部取消不换线')
-assert.match(hook, /method !== 'GET' \|\| init\?\.body/, '只换 GET')
-assert.match(hook, /!critical\(url\) \|\| !isHttpRequest\(url\)/, '只给 ROM / BIOS 这类开局必需的文件')
+assert.match(hook, /signalAborted: Boolean\(init\?\.signal\?\.aborted\)/, '是否为引擎超时要结合原请求 signal')
+assert.match(hook, /method,\s*hasBody: Boolean\(init\?\.body\)/, '只换没有请求体的 GET')
+assert.match(hook, /critical: critical\(url\),\s*http: isHttpRequest\(url\)/, '只给站内 ROM / BIOS 这类开局必需文件换线')
+assert.match(hook, /recoveringEngineTimeout[\s\S]*?recoveredAfterEngineTimeout\.add\(res\)/, '超时后的备用响应要把恢复状态传给正文救援')
+assert.match(hook, /if \(init\?\.signal\?\.aborted && !recoveringEngineTimeout\) break/, '普通故障后调用方取消时不继续尝试下一条线路')
+assert.match(adapter, /withSlowBodyRescue\(url, res, init, recoveredAfterEngineTimeout\.has\(res\)\)/, '主线路超时后的备用正文仍可按 Range 续接')
 assert.match(hook, /alternateRomUrls\(absolute\)/, '候选必须是同一对象的另一条线路')
 assert.match(hook, /res\.status >= 400[\s\S]*continue/, '备用线路返回 HTTP 错误时继续试下一条')
 assert.match(hook, /res\.status >= 500 \|\| res\.status === 429/, '备用线路 5xx / 429 要计入该线路健康分')
@@ -68,6 +72,9 @@ const runScenario = async ({ original, alternate, init, coreDataKey = '' }) => {
   const context = {
     URL,
     Response,
+    fetchRomRouteAttempt,
+    isRetryableRomFetchFailure,
+    recoveredAfterEngineTimeout: new WeakSet(),
     win,
     ctx: { live: () => true },
     critical: (url) => String(url).includes('/roms/'),
@@ -78,7 +85,7 @@ const runScenario = async ({ original, alternate, init, coreDataKey = '' }) => {
     safeHost: (url) => new URL(url).host,
     diagLog: (...args) => messages.push(args),
     origFetch: {
-      async call(_win, input) {
+      async call(_win, input, requestInit) {
         const url = typeof input === 'string' ? input : String(input)
         calls.push(url)
         if (url === 'https://rom.8bitgo.com/roms/test.gba') {
@@ -88,6 +95,10 @@ const runScenario = async ({ original, alternate, init, coreDataKey = '' }) => {
         const response = responses.get(url)
         if (response instanceof Error) throw response
         if (!response) throw new Error(`unexpected request: ${url}`)
+        if (url === 'https://download.8bitgo.com/roms/test.gba' && init?.signal?.aborted) {
+          assert.notEqual(requestInit.signal, init.signal, '超时后的备用请求必须替换已取消的 signal')
+          assert.equal(requestInit.signal.aborted, false)
+        }
         return response
       },
     },
@@ -121,6 +132,18 @@ const networkRecovery = await runScenario({
 })
 assert.equal(networkRecovery.response.status, 200, '保留原有网络 TypeError 换线能力')
 assert.deepEqual(networkRecovery.routeFailures.map(([, kind]) => kind), ['network'])
+
+const timedOutPrimary = new AbortController()
+timedOutPrimary.abort()
+const timeoutRecovery = await runScenario({
+  original: Object.assign(new Error('signal is aborted without reason'), { name: 'AbortError' }),
+  init: { method: 'GET', signal: timedOutPrimary.signal },
+  alternate: [['https://download.8bitgo.com/roms/test.gba', new Response('timeout fallback', { status: 200 })]],
+})
+assert.equal(timeoutRecovery.response.status, 200, '引擎无响应头超时应尝试另一条线路')
+assert.equal(await timeoutRecovery.response.text(), 'timeout fallback')
+assert.deepEqual(timeoutRecovery.routeFailures.map(([, kind]) => kind), ['timeout'])
+assert.match(String(timeoutRecovery.messages), /等待响应头超时.*改走/)
 
 const rateLimit = await runScenario({
   original: new Response('rate limited', { status: 429 }),

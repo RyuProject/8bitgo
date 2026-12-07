@@ -45,6 +45,7 @@ import { onCnSite } from '@/services/cnHost'
 import { alternateRomUrls, reachableRomAssetUrl } from '@/services/romHosts'
 import { rankRomRoutes, recordRomRouteFailure, recordRomRouteTransfer, ROUTE_MIN_SAMPLE_BYTES } from '@/services/romRouteHealth'
 import { rescueSlowBody } from '../slowBodyRescue'
+import { fetchRomRouteAttempt, isRetryableRomFetchFailure } from '../romFetchRetry'
 import { classifyRomRoute } from '@/services/romHostConfig'
 import { romCacheStatusFromHeaders } from '@/services/romCacheStatus'
 import { getLang } from '@/services/lang'
@@ -1842,34 +1843,53 @@ function installNetTap(
    * 快的那路会把数据缓冲在内存里，而这里下的正是几十上百 MB 的东西。
    */
   const origFetch = win.fetch as typeof fetch | undefined
+  /** 引擎先 abort 主线路、再收到备用响应时，后续正文救援不能把那次超时当成用户取消。 */
+  const recoveredAfterEngineTimeout = new WeakSet<Response>()
   /**
    * 小卡带（NES / GB / GBA）与 BIOS 由引擎直取，旧逻辑一条线路连接失败就整局失败，播放器原地重试三次都打同一个域名。
    * 2026-11-30～12-01 香港 iOS（rom.8bitgo.com，Load failed）与澳洲 Edge（cn-assets，Failed to fetch）各连失败数次，
-   * 而同一对象的其它线路正常。网络层断开，以及线路返回 5xx / 429 时，按 alternateRomUrls 换同一对象的另一条线路；
+   * 2026-12-07 中国大陆 GBA / 街机现场又显示引擎自己的 30 秒无响应头超时会 abort fetch。网络断开、开局期间的这类超时、
+   * 以及 5xx / 429 都按 alternateRomUrls 换同一对象；
    * 404 等 4xx 仍不换：那是对象本身的结论。路径与 romv 相同，SHA-256 清单按路径取，校验照旧。
    */
   const romFailoverUrls = (url: string, init: RequestInit | undefined, failure: unknown): string[] => {
-    // ⚠️ 引擎的 fetch 在 iframe 里，TypeError 跨 realm 不能 instanceof；HTTP 5xx / 429 是可换线的瞬时线路故障。
-    const status = Number((failure as { status?: unknown } | null)?.status)
-    const serverFailure = status >= 500 || status === 429
-    if (!serverFailure && (failure as { name?: unknown } | null)?.name !== 'TypeError') return []
-    if (init?.signal?.aborted) return []
     const method = (init?.method || 'GET').toUpperCase()
-    if (method !== 'GET' || init?.body) return []
-    if (!critical(url) || !isHttpRequest(url)) return []
+    const retryable = isRetryableRomFetchFailure(failure, {
+      signalAborted: Boolean(init?.signal?.aborted),
+      live: ctx.live(),
+      method,
+      hasBody: Boolean(init?.body),
+      critical: critical(url),
+      http: isHttpRequest(url),
+    })
+    if (!retryable) return []
     let absolute: string
     try { absolute = new URL(url, win.document.baseURI).href } catch { return [] }
-    try { recordRomRouteFailure(absolute, serverFailure ? 'server' : 'network') } catch { /* 记分板只影响后续排序 */ }
+    const failureName = (failure as { name?: unknown } | null)?.name
+    const status = Number((failure as { status?: unknown } | null)?.status)
+    const failureKind = status >= 500 || status === 429 ? 'server' : failureName === 'AbortError' || failureName === 'TimeoutError' ? 'timeout' : 'network'
+    try { recordRomRouteFailure(absolute, failureKind) } catch { /* 记分板只影响后续排序 */ }
     return rankRomRoutes(alternateRomUrls(absolute))
   }
   const fetchRomFailover = async (url: string, candidates: string[], init: RequestInit | undefined, firstError: unknown): Promise<Response> => {
     let lastError = firstError
     const firstStatus = Number((firstError as { status?: unknown } | null)?.status)
-    const firstFailureText = firstStatus >= 500 || firstStatus === 429 ? `HTTP ${firstStatus}` : '网络连接失败'
+    const firstName = (firstError as { name?: unknown } | null)?.name
+    const recoveringEngineTimeout = (firstName === 'AbortError' || firstName === 'TimeoutError') && Boolean(init?.signal?.aborted) && ctx.live()
+    const firstFailureText = firstStatus >= 500 || firstStatus === 429
+      ? `HTTP ${firstStatus}`
+      : firstName === 'AbortError' || firstName === 'TimeoutError'
+        ? '当前线路等待响应头超时'
+        : '网络连接失败'
     for (const candidate of candidates) {
       if (!ctx.live()) break
       try {
-        const res = await origFetch!.call(win, candidate, init)
+        const res = await fetchRomRouteAttempt(
+          (target, requestInit) => origFetch!.call(win, target, requestInit),
+          candidate,
+          init,
+          () => ctx.live(),
+        )
         if (res.status >= 400) {
           void res.body?.cancel().catch(() => {})
           if (res.status >= 500 || res.status === 429) {
@@ -1878,12 +1898,17 @@ function installNetTap(
           lastError = new TypeError(`备用线路 HTTP ${res.status}`)
           continue
         }
+        if (init?.signal?.aborted && ctx.live()) recoveredAfterEngineTimeout.add(res)
         diagLog('adapter', 'warn', `[download] ${safeHost(url)} ${firstFailureText}，引擎直取改走 ${safeHost(candidate)}`)
         return res
       } catch (error) {
         lastError = error
-        if ((error as { name?: unknown } | null)?.name !== 'TypeError') break
-        try { recordRomRouteFailure(candidate, 'network') } catch { /* 同上 */ }
+        const name = (error as { name?: unknown } | null)?.name
+        if (!ctx.live() || !['TypeError', 'AbortError', 'TimeoutError'].includes(String(name))) break
+        // 新的超时 signal 已和原请求分离；若原请求在一次普通 TypeError / HTTP 故障后才被取消，
+        // 那是调用方停止了这局，不能顺势再开下一条线路。只有引擎自己先超时才继续恢复。
+        if (init?.signal?.aborted && !recoveringEngineTimeout) break
+        try { recordRomRouteFailure(candidate, name === 'TimeoutError' || name === 'AbortError' ? 'timeout' : 'network') } catch { /* 同上 */ }
       }
     }
     throw lastError
@@ -1927,7 +1952,7 @@ function installNetTap(
    * 正文持续滴流时，从同一对象的另一条线路用 Range 接着下（见 slowBodyRescue.ts，2026-11-30《拳皇 2003》neogeo.zip 23KB/s）。
    * 只管引擎直取的整份 ROM / BIOS（GET、200、未压缩、有总长、没带 Range），核心与分片下载各有自己的机制。
    */
-  const withSlowBodyRescue = (url: string, res: Response, init: RequestInit | undefined): Response => {
+  const withSlowBodyRescue = (url: string, res: Response, init: RequestInit | undefined, engineTimeoutRecovered = false): Response => {
     if (!res.body || res.status !== 200 || !critical(url) || !isHttpRequest(url)) return res
     if ((init?.method || 'GET').toUpperCase() !== 'GET' || init?.body) return res
     const requestHeaders = new Headers(init?.headers ?? undefined)
@@ -1956,11 +1981,11 @@ function installNetTap(
       },
       openAlternate: async (offset, signal) => {
         for (const candidate of candidates) {
-          if (!ctx.live() || signal.aborted || init?.signal?.aborted) return null
+          if (!ctx.live() || signal.aborted || (init?.signal?.aborted && !engineTimeoutRecovered)) return null
           const controller = new AbortController()
           const stop = () => controller.abort()
           signal.addEventListener('abort', stop, { once: true })
-          init?.signal?.addEventListener('abort', stop, { once: true })
+          if (!engineTimeoutRecovered) init?.signal?.addEventListener('abort', stop, { once: true })
           const timer = setTimeout(stop, 6_000)
           try {
             const alt = await origFetch!.call(win, candidate, {
@@ -1977,7 +2002,7 @@ function installNetTap(
           } finally {
             clearTimeout(timer)
             signal.removeEventListener('abort', stop)
-            init?.signal?.removeEventListener('abort', stop)
+            if (!engineTimeoutRecovered) init?.signal?.removeEventListener('abort', stop)
           }
         }
         return null
@@ -2012,7 +2037,7 @@ function installNetTap(
         return res
       }
       if (!coreDataKey) {
-        try { res = withSlowBodyRescue(url, res, init) } catch { /* 包不上就照常读原线路 */ }
+        try { res = withSlowBodyRescue(url, res, init, recoveredAfterEngineTimeout.has(res)) } catch { /* 包不上就照常读原线路 */ }
       }
       // 先在原始响应流上记首字节；必校验响应会先被校验器完整读取，放在后面的进度流里会误记成“首字节”。
       if (phase === 'rom' && isHttpRequest(url) && res.body) {
