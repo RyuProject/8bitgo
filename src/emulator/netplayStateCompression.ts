@@ -123,3 +123,26 @@ export function selectNetplayStateUploadBody(raw: Uint8Array, compressed: Blob, 
     ? compressed
     : raw
 }
+
+/**
+ * 压缩只是节省上行流量的优化，不应成为存档上传的单点故障。
+ * 移动浏览器可能有 CompressionStream 但在分配、流关闭或 Blob 收集时失败；
+ * 服务端接受上限内的原始快照，所以退回原字节仍能保存，只是多用一些带宽。
+ */
+export async function prepareNetplayStateUploadBody(
+  raw: Uint8Array,
+  maxBytes = MAX_NETPLAY_STATE_BYTES,
+): Promise<Blob | Uint8Array> {
+  if (typeof CompressionStream !== 'function') return raw
+  try {
+    const compressor = new CompressionStream('gzip') as unknown as TransformStream<
+      Uint8Array<ArrayBufferLike>,
+      Uint8Array<ArrayBuffer>
+    >
+    const stream = streamNetplayStateBytes(raw).pipeThrough(compressor)
+    const compressed = await new Response(stream).blob()
+    return selectNetplayStateUploadBody(raw, compressed, maxBytes)
+  } catch {
+    return raw
+  }
+}

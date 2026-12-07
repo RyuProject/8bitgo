@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { gzipSync } from 'node:zlib'
 import { createNetplayStateUploadQueue, netplayStateFingerprint } from '../src/emulator/netplayStateUpload.ts'
-import { decodeNetplayStateBytes, readStreamWithLimit, selectNetplayStateUploadBody, streamNetplayStateBytes } from '../src/emulator/netplayStateCompression.ts'
+import { decodeNetplayStateBytes, prepareNetplayStateUploadBody, readStreamWithLimit, selectNetplayStateUploadBody, streamNetplayStateBytes } from '../src/emulator/netplayStateCompression.ts'
 import { restoreNetplayState } from '../src/emulator/netplayStateRestore.ts'
 import { createRequestTimeout, RequestTimeoutError, withRequestTimeout } from '../src/services/requestTimeout.ts'
 
@@ -115,6 +115,26 @@ const selectedCompressedTwo = selectNetplayStateUploadBody(smallState, new Blob(
 assert.ok(selectedCompressedOne instanceof Blob && selectedCompressedTwo instanceof Blob, '确定性策略都选择压缩包')
 assert.deepEqual(new Uint8Array(await selectedCompressedOne.arrayBuffer()), new Uint8Array(await selectedCompressedTwo.arrayBuffer()), '压缩策略对同一份快照内容确定')
 assert.ok(selectNetplayStateUploadBody(smallState, new Blob([compressedState])) instanceof Blob, '确实变小的存档继续走 gzip，节省上行流量')
+const nativeCompressionStream = globalThis.CompressionStream
+try {
+  globalThis.CompressionStream = class {
+    constructor() { throw new Error('mobile compression allocation failed') }
+  }
+  assert.equal(await prepareNetplayStateUploadBody(smallState), smallState,
+    '浏览器压缩器存在但初始化失败时仍应上传合法原始存档')
+  globalThis.CompressionStream = class {
+    constructor() {
+      // 真实 TransformStream 让 pipeThrough 正常接管，再模拟弱设备压缩期间出错。
+      return new TransformStream({ transform() { throw new Error('mobile compression stream failed') } })
+    }
+  }
+  assert.equal(await prepareNetplayStateUploadBody(smallState), smallState,
+    '压缩流处理或收集失败时仍应上传合法原始存档')
+} finally {
+  globalThis.CompressionStream = nativeCompressionStream
+}
+assert.ok(await prepareNetplayStateUploadBody(smallState) instanceof Blob,
+  '正常压缩可用时继续发送更小的 gzip 存档')
 let noiseSeed = 0x12345678
 const noisyState = new Uint8Array(4096)
 for (let i = 0; i < noisyState.length; i++) {
@@ -227,7 +247,9 @@ const uploadStateStart = service.indexOf('export async function uploadState')
 const uploadStateEnd = service.indexOf('\nexport ', uploadStateStart + 1)
 const uploadStateBody = service.slice(uploadStateStart, uploadStateEnd)
 assert.match(uploadStateBody, /x-netplay-state-revision/, '存档上传必须携带单调版本以防网络乱序覆盖')
-assert.match(uploadStateBody, /streamNetplayStateBytes\(state\)/, '大存档压缩必须直接使用原字节流，避免 Blob 整份复制')
+assert.match(uploadStateBody, /prepareNetplayStateUploadBody\(state/, '上传必须通过有原始存档退路的压缩策略')
+const compressionSource = readFileSync(new URL('../src/emulator/netplayStateCompression.ts', import.meta.url), 'utf8')
+assert.match(compressionSource, /streamNetplayStateBytes\(raw\)/, '大存档压缩必须直接使用原字节流，避免 Blob 整份复制')
 
 const pageData = readFileSync(new URL('../src/services/pageData.ts', import.meta.url), 'utf8')
 assert.match(pageData, /PAGE_DATA_TIMEOUT_MS = 20_000/, '页面数据必须有上限，不能让骨架屏永久等待')

@@ -16,7 +16,7 @@ import { fallbackAfterErrors } from './sseFallback'
 import { getCurrentUser } from './authSession'
 import { getToken, TOKEN_CHANGED_EVENT } from './api'
 import { createRequestTimeout } from './requestTimeout'
-import { decodeNetplayStateBytes, MAX_NETPLAY_STATE_BYTES, readStreamWithLimit, selectNetplayStateUploadBody, streamNetplayStateBytes } from '@/emulator/netplayStateCompression'
+import { decodeNetplayStateBytes, MAX_NETPLAY_STATE_BYTES, prepareNetplayStateUploadBody, readStreamWithLimit } from '@/emulator/netplayStateCompression'
 import type { Presence } from './presence'
 import { netplayGameId } from '../../shared/netplay-game-id.js'
 import { NETPLAY_URL, netplayEnabled } from './roomFlags'
@@ -332,16 +332,7 @@ export async function uploadState(
       return res.ok
     }
     let body: Blob | Uint8Array = state
-    if (typeof CompressionStream === 'function') {
-      // 不先把 WASM 导出的存档复制进 Blob；移动设备上大存档压缩时少留一份完整副本。
-      const compressor = new CompressionStream('gzip') as unknown as TransformStream<
-        Uint8Array<ArrayBufferLike>,
-        Uint8Array<ArrayBuffer>
-      >
-      const stream = streamNetplayStateBytes(state).pipeThrough(compressor)
-      const compressed = await new Response(stream).blob()
-      body = selectNetplayStateUploadBody(state, compressed, MAX_NETPLAY_STATE_BYTES)
-    }
+    body = await prepareNetplayStateUploadBody(state, MAX_NETPLAY_STATE_BYTES)
     const size = body instanceof Blob ? body.size : body.byteLength
     const res = await fetch(url, {
       method: 'POST',
