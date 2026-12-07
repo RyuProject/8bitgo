@@ -558,6 +558,8 @@ try {
   performance.now = realPerformanceNow
 }
 ok(floodFence === 'userid taken', `同一连接的 ack 栅栏确认 80 条信令已排空（${floodFence}）`)
+// 入站 ack 只证明服务端已处理完前面的帧；转发是在另一条 socket 上投递，慢机器上仍可能晚一个事件循环到达。
+await waitFor(() => sigGot >= 40)
 ok(sigGot === 40, `访客突发最多 40 条信令（收到 ${sigGot}）`)
 await sleep(1100)
 let renegGot = 0
