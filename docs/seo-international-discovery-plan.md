@@ -1,12 +1,16 @@
 # 8BitGo 国际搜索与 AI 可发现性方案
 
-更新日期：2026-12-04
+更新日期：2026-12-07
 
 目标：让玩家用自己的语言、游戏名、平台、类型和版本信息找到真正能玩的游戏；让搜索引擎与 AI 抓取器能直接读懂页面、语言、可玩版本和实体关系。
 
 ## 先看结论
 
 - **《1944（1943 改版）》无效标签清理（2026-12-03，生产已修正）**：生产 `1944-the-loop-master` 绑定简中、日文两份 NES ROM，旧 8 个标签只是 `against`、`backdrop`、`military`、`scrolling`、`set`、`shooter`、`vertically`、`war` 等分词残片。现将标签替换为 9 个完整的英文、简中、日文标题、`1943: The Battle of Midway`、NES 改版和纵向射击词组。写前按标题、简介、游玩量、更新时间、年份、开发者、平台、类型、人数、原标签与两份 ROM 路径逐项保护；PATCH 只改标签，写后 API 回读确认其它字段及 ROM 语言槽不变。公开 API 搜索以 `1943`、`纵向空战射击` 能找到该条目，旧碎片 `against`、`backdrop` 不再命中。简中、日文、英文详情 SSR 均 HTTP 200；标题、H1、OG title 和 `VideoGame.name` 分别使用「1944:征服世界」「1944（『1943』改造版）」和 `1944 (1943 Hack)`，各自 canonical 自指。简中、日文 sitemap 收录；英文页仍可访问，但因没有英语 ROM，不进入英语 sitemap。既有 ROM 审计显示当前文件摘要未匹配 ScreenScraper 所列的目录样本，因此本次标签只沿用本站已核实的《1943》改版说明，不把样本的年份或发行方推广到本站 ROM。[MAME 官方 NES《1943 - The Battle of Midway》目录记录](https://github.com/mamedev/mame/blob/master/hash/nes.xml#L132-L148)、[ScreenScraper NES ROM 目录与版本说明](https://www.screenscraper.fr/romsinfos.php?action=openclosezoneopen&alpha=Z&numpage=0&plateforme=3&zone=helpzone)。内容通过管理 API 即时上线，无需代码部署。
+
+### 2026-12-07 当前生产复核
+
+- **《森林冰火人》英文搜索摘要优先呈现本地合作（2026-12-07，生产内容已更新）**：Bing Webmaster 近 90 天（2026-09-07–12-06）显示 `/games/fireboy-and-watergirl` 有 25.6K 次展示、795 次点击、CTR 3.10%、平均排名 6.24；查询「森林冰火人」有 18.4K 次展示、475 次点击、CTR 2.59%。「双人游戏森林冰火人」与「森林冰火人双人版」分别有 73 和 64 次展示、均无点击。玩家可单人轮流控制两名角色，也可两人共用键盘本地合作；本站不提供在线联机。已将英文简介首段改为 145 字符的完整摘要，先交代 32 关 Flash 解谜、单人 / 同键盘双人和本站不支持在线联机，再展开属性克制、收集与机关玩法；避免让本地双人玩法被误解为本站网络联机。后台保存后，Chrome 直接访问生产英文页已显示新文案。搜索读取器仍返回标注为上月抓取的旧版内容，因此目前只能确认生产正文已更新，搜索摘要尚待 Bing 重抓；后续应复查 URL 检查与 28 / 90 天 CTR。游戏信息参照[官方 FAQ](https://www.fireboynwatergirl.com/?id=3&p=page)和[官方 Forest Temple 页面](https://www.assets.fireboynwatergirl.com/?id=1&p=game)。内容从后台即时生效，无需应用部署。
 
 ### 2026-12-04 当前生产复核
 
