@@ -6,22 +6,24 @@ import { createInputSourceRouter } from '../src/emulator/inputSourceRouter.ts'
 
 assert.equal(gbaFallbackRuntime({ wasmUnavailable: false, webglUnavailable: false }), null,
   '现代浏览器继续走普通 EmulatorJS/WebGL 路径')
-assert.equal(gbaFallbackRuntime({ wasmUnavailable: false, webglUnavailable: true }), 'emulatorjs',
-  '仅缺 WebGL 时使用带 HLE BIOS 的 mGBA 和 Canvas 2D 兼容层')
-assert.equal(gbaFallbackRuntime({ wasmUnavailable: false, webglUnavailable: true, runtimeOverride: 'iodinegba' }), 'iodinegba',
-  '管理员明确固定 IodineGBA 时尊重配置')
+assert.equal(gbaFallbackRuntime({ wasmUnavailable: false, webglUnavailable: true }), 'gbajs2',
+  '仅缺 WebGL 时切到 gbajs2-fix Canvas 2D 核心')
+assert.equal(gbaFallbackRuntime({ wasmUnavailable: false, webglUnavailable: true, runtimeOverride: 'iodinegba' }), 'gbajs2',
+  '无 WebGL 时能力回退优先于旧的 IodineGBA 配置')
 assert.equal(gbaFallbackRuntime({ wasmUnavailable: true, webglUnavailable: false }), 'iodinegba',
   '缺少 WebAssembly 时不能启动 EmulatorJS')
-assert.equal(gbaFallbackRuntime({ wasmUnavailable: true, webglUnavailable: true }), 'iodinegba',
-  '同时缺少两项能力时保留纯 JavaScript 退路')
-assert.equal(gbaFallbackRuntime({ wasmUnavailable: true, webglUnavailable: true, runtimeOverride: 'emulatorjs' }), 'iodinegba',
-  '浏览器不支持 WebAssembly 时能力门禁优先于逐游戏 EmulatorJS 覆盖')
+assert.equal(gbaFallbackRuntime({ wasmUnavailable: true, webglUnavailable: true }), 'gbajs2',
+  '无 WebGL 时 gbajs2-fix 的纯 JavaScript 核心可同时覆盖缺少 WebAssembly 的设备')
+assert.equal(gbaFallbackRuntime({ wasmUnavailable: true, webglUnavailable: true, runtimeOverride: 'emulatorjs' }), 'gbajs2',
+  '无 WebGL 时能力门禁优先于逐游戏 EmulatorJS 覆盖')
 assert.equal(gbaFallbackRuntime({ wasmUnavailable: false, webglUnavailable: false, modernSyntaxUnavailable: true }), 'iodinegba',
-  '有 WebAssembly / WebGL 但解析不了原样发布的 EJS 语法时，改走 legacy 安全的纯 JS GBA')
+  '只有旧语法环境仍走 legacy 安全的 IodineGBA 兼容核心')
 assert.equal(gbaFallbackRuntime({ wasmUnavailable: false, webglUnavailable: false, modernSyntaxUnavailable: true, runtimeOverride: 'emulatorjs' }), 'iodinegba',
   '旧浏览器不能因逐游戏固定 EmulatorJS 而进入必然的语法错误')
 assert.equal(usesBuiltInGbaHleBios('gba', 'mgba'), true,
   'mGBA 的内置 HLE BIOS 应免除常规 GBA 开局对外部 BIOS 的依赖')
+assert.equal(usesBuiltInGbaHleBios('gba', 'gbajs2'), true,
+  'gbajs2-fix 的内置 HLE BIOS 不依赖外部 BIOS 配置')
 assert.equal(usesBuiltInGbaHleBios('gba', 'iodinegba'), false,
   'IodineGBA 仍必须下载并校验平台 BIOS')
 assert.equal(usesBuiltInGbaHleBios('arcade', 'mgba'), false,
@@ -133,5 +135,9 @@ assert.equal(resolveRuntime({ platform: 'gba', ext: 'gba', gbaModernSyntaxUnavai
   '详情页与 ROM 选择最终都应由注册表选中纯 JavaScript GBA 运行时')
 assert.equal(resolveRuntime({ platform: 'gba', ext: 'gba', runtimeOverride: 'emulatorjs', gbaModernSyntaxUnavailable: true })?.id, 'iodinegba',
   '能力不兼容时逐游戏固定的 EmulatorJS 也要让位')
+assert.equal(resolveRuntime({ platform: 'gba', ext: 'gba', gbaWebglUnavailable: true })?.id, 'gbajs2',
+  '只有 WebGL 不可用时，GBA 注册表才选择 gbajs2-fix')
+assert.notEqual(resolveRuntime({ platform: 'gba', ext: 'gba', runtimeOverride: 'gbajs2' })?.id, 'gbajs2',
+  'WebGL 可用时不能由逐游戏配置提前切入 gbajs2-fix')
 
-console.log('✔ GBA fallback：按 WebGL / WebAssembly / 浏览器语法能力选择 mGBA 或 legacy 安全的 IodineGBA')
+console.log('✔ GBA fallback：正常使用 EmulatorJS，仅无 WebGL 时使用 gbajs2-fix')

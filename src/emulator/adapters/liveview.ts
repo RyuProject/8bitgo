@@ -783,7 +783,8 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
       if (destroyed || !session) return false
       try {
         const data = await liveStreamGrant(live.roomId, session)
-        if (destroyed || !streamMode) return false
+        // 事件流断开后可能已经用新 session 进房；旧请求晚到时不能覆盖新票。
+        if (destroyed || !streamMode || streamSession !== session) return false
         srsGrant = data.srsGrant
         srsGrantAt = Date.now()
         srsReady = data.srsReady
@@ -806,7 +807,8 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
           else resolve(payload)
         })
       })
-      if (destroyed) return false
+      // socket 换代后旧 ack 不能覆盖新房间状态；弱网下旧连接的回包可能明显晚于重连。
+      if (destroyed || socket !== s || !s.connected || streamMode) return false
       if (data?.srsGrant) {
         srsGrant = data.srsGrant
         srsGrantAt = Date.now()

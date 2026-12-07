@@ -433,6 +433,8 @@ export interface GameQuery {
   q?: string
   platform?: PlatformId
   genre?: GenreId
+  /** 最大玩家数精确筛选；只接受当前游戏资料支持的 1–4 人值。 */
+  players?: 1 | 2 | 3 | 4
   developer?: string
   multiplayer?: boolean
   coin?: boolean

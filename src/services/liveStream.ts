@@ -276,7 +276,15 @@ export function openLiveStream(
       if (phase !== 1) return
       phase = 2
       stop()
-      handlers.onEnd(reason, replaced)
+      try {
+        // void 回调的实现也可能返回 Promise；同步 try/catch 接不住它后续的拒绝。
+        void Promise.resolve(handlers.onEnd(reason, replaced)).catch((e) => {
+          console.warn('[live] 处理事件流结束回调出错：', e)
+        })
+      } catch (e) {
+        // 结束回调负责排重连，但它的异常不能反过来变成流消费任务的未处理拒绝。
+        console.warn('[live] 处理事件流结束回调出错：', e)
+      }
     }
     // TypeScript 不会把 AbortSignal 的同步回调视为可能改写 phase；用函数读取取消状态，
     // 让流读取 await 之后仍按运行时真实状态停止消费。
@@ -402,7 +410,14 @@ export function openLiveStream(
       }
       if (phase === 0) refuse(new LiveStreamRefused('network', 'event stream ended before welcome'))
       else end('closed')
-    })()
+    })().catch((e) => {
+      // 某些 WebView 的 headers / body / getReader 实现会同步抛错；只包 reader.read() 会让
+      // 这个后台 async 函数变成未处理拒绝，播放器只能等 welcome 看门狗而不能及时回退。
+      if (phase === 2) return
+      const message = e instanceof Error ? e.message : String(e)
+      if (phase === 0) refuse(new LiveStreamRefused(timedOut ? 'timeout' : 'network', message))
+      else end('error')
+    })
   })
 }
 

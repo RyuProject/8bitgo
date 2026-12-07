@@ -1,4 +1,4 @@
-import { useCallback, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { SearchRescue } from '@/components/game/SearchRescue'
 import type { Game, GenreId, PlatformId, SortKey } from '@/types'
@@ -18,7 +18,7 @@ import { gameTitle, genreDesc, genreLabel, platformDesc, platformLabel } from '@
 import { useLang } from '@/services/lang'
 import { ABOVE_FOLD_CARDS, GAME_CARD_IMAGE_SIZES, GameCard } from '@/components/game/GameCard'
 import { Pagination } from '@/components/ui/Pagination'
-import { Button, chipClasses } from '@/components/ui/Button'
+import { Button } from '@/components/ui/Button'
 import { GameGridSkeleton } from '@/components/ui/PageSkeleton'
 import { RomLanguageLinks } from '@/components/game/RomLanguageLinks'
 import { FEATURES } from '@/config/features'
@@ -49,7 +49,7 @@ function countsOf(rows: Array<{ id: string; count: number }> | undefined): Map<s
 
 /**
  * 游戏库页面。所有筛选条件都保存在 URL 查询参数里，方便分享与前进后退：
- *   /games?platform=gba&genre=rpg&q=zelda&sort=rating&multiplayer=1&coin=1&page=2
+ *   /games?platform=gba&genre=rpg&players=2&q=zelda&sort=rating&multiplayer=1&coin=1&page=2
  *
  * 数据由后端按这些条件查好、分好页再回来（见 services/pageData）：
  * 前端不再持有整个游戏库，页面上的总数、页数、筛选项数量全部以后端返回的为准。
@@ -62,10 +62,14 @@ export function GamesPage() {
   const SORTS = sortsFor(t)
 
   const q = params.get('q') ?? ''
+  const [searchText, setSearchText] = useState(q)
+  useEffect(() => setSearchText(q), [q])
   const platformId = (params.get('platform') as PlatformId | null) ?? undefined
   const genreId = (params.get('genre') as GenreId | null) ?? undefined
   const romLanguageParam = params.get('romLanguage')
   const romLanguage = LANGUAGES.some(({ code }) => code === romLanguageParam) ? romLanguageParam ?? undefined : undefined
+  const playersParam = params.get('players')
+  const players = playersParam && /^[1-4]$/.test(playersParam) ? Number(playersParam) as 1 | 2 | 3 | 4 : undefined
   const developer = params.get('developer') ?? undefined
   const multiplayer = params.get('multiplayer') === '1'
   const coin = params.get('coin') === '1'
@@ -73,8 +77,8 @@ export function GamesPage() {
   const sort: SortKey = sortParam && SORT_KEYS.includes(sortParam) ? sortParam : 'popular'
   // 取整：?page=2.5 不该算一个独立页面（后端也按整数分页）
   const page = Math.max(1, Math.trunc(Number(params.get('page') ?? 1)) || 1)
-  const activeFilterCount = [platformId, genreId, romLanguage, developer, multiplayer, coin, q].filter(Boolean).length
-  // 手机首屏优先把游戏露出来；从带筛选的分享链接进入时默认展开，避免条件被藏住。
+  const activeFilterCount = [platformId, genreId, romLanguage, players, developer, multiplayer, coin, q].filter(Boolean).length
+  // 手机首屏只露搜索框与排序；带筛选的分享链接仍默认展开条件，避免条件被藏住。
   const [mobileFiltersOpen, setMobileFiltersOpen] = useState(activeFilterCount > 0)
 
   const platform = platformId ? platformMap[platformId] : undefined
@@ -90,6 +94,7 @@ export function GamesPage() {
     platform: platform?.id,
     genre: genre?.id,
     romLanguage,
+    players,
     developer,
     multiplayer: multiplayer ? 1 : undefined,
     coin: coin ? 1 : undefined,
@@ -145,7 +150,9 @@ export function GamesPage() {
   const platformChips = platforms
     .filter((p) => isPlatformEnabled(p.id) && platformListed(noWasm, p.id))
     .map((p) => ({ ...p, count: platformCounts.get(p.id) }))
-    .filter((p) => (p.count ?? 0) > 0)
+    .sort((a, b) => (b.count ?? 0) - (a.count ?? 0))
+  const romLanguageOptions = LANGUAGES
+    .map(({ code }) => ({ code, count: romLanguageCounts.get(code) }))
     .sort((a, b) => (b.count ?? 0) - (a.count ?? 0))
 
   const title = q
@@ -180,7 +187,7 @@ export function GamesPage() {
    * 而带筛选、带搜索、换过排序的那些仍然统一指回 `/games` —— 它们是同一批游戏的
    * 不同切片，组合数是乘积级的，内链层也只给裸的 `?page=` 输出 href。
    */
-  const plainList = !q && !platformId && !genreId && !romLanguage && !developer && !multiplayer && !coin && sort === 'popular'
+  const plainList = !q && !platformId && !genreId && !romLanguage && !players && !developer && !multiplayer && !coin && sort === 'popular'
   /**
    * SEO 用后端夹过的页码：/games?page=9999 后端回的是最后一页，
    * 用 URL 里的 9999 当 canonical 会生成无穷多个自称 canonical 的重复页（标题还是「第 9999 / 9 页」）。
@@ -197,7 +204,7 @@ export function GamesPage() {
     canonicalPath: paged ? `/games?page=${seoPage}` : '/games',
     // 站内搜索结果没有收录价值（内容随关键词无限组合），但仍允许抓取，
     // 这样 canonical 能被读到，首页 JSON-LD 里的站内搜索框也才验证得过
-    noindex: Boolean(q || romLanguage || state.status === 'error'),
+    noindex: Boolean(q || romLanguage || players || state.status === 'error'),
     jsonLd: [
       // 爬虫拿到的是服务端渲染好的 HTML，那时 list 已经有值；
       // 客户端跳转过来的第一帧列表还没到，先给个空清单，数据回来会重写
@@ -233,7 +240,17 @@ export function GamesPage() {
     setParams(next)
   }
 
-  const hasFilters = Boolean(q || platformId || genreId || romLanguage || developer || multiplayer || coin)
+  const hasFilters = Boolean(q || platformId || genreId || romLanguage || players || developer || multiplayer || coin)
+  const submitSearch = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    // 只在提交时更新 URL，避免用户每敲一个字就重新请求整页结果。
+    set('q', searchText.trim() || null)
+  }
+  const clearAll = () => {
+    setSearchText('')
+    setMobileFiltersOpen(false)
+    setParams(new URLSearchParams())
+  }
 
   return (
     <div className="container-x py-8 sm:py-10">
@@ -251,133 +268,157 @@ export function GamesPage() {
             {platform && <span aria-hidden>{platform.icon}</span>}
             {title}
           </h1>
-          <p className="mt-1 text-sm text-muted">
-            {platform
-              ? platformDesc(t, platform.id, platform.description)
-              : genre
-                ? genreDesc(t, genre.id, genre.description)
-                : list
-                  ? fmt(t.games.total, { n: list.total })
+          {(platform || genre) && (
+            <p className="mt-1 text-sm text-muted">
+              {platform
+                ? platformDesc(t, platform.id, platform.description)
+                : genre
+                  ? genreDesc(t, genre.id, genre.description)
                   : null}
-          </p>
+            </p>
+          )}
         </div>
-        <label className="flex items-center gap-2 text-sm text-muted">
-          {t.games.sortLabel}
-          <select
-            value={sort}
-            onChange={(e) => set('sort', e.target.value)}
-            className="h-9 rounded-lg border border-line bg-surface px-3 text-sm text-fg focus:border-brand focus:outline-none"
-          >
-            {SORTS.map((s) => (
-              <option key={s.key} value={s.key}>
-                {s.label}
-              </option>
-            ))}
-          </select>
-        </label>
       </div>
 
-      {/* 筛选 */}
-      <button
-        type="button"
-        aria-controls="game-library-filters"
-        aria-expanded={mobileFiltersOpen}
-        onClick={() => setMobileFiltersOpen((open) => !open)}
-        className="mt-6 flex min-h-11 w-full items-center justify-between rounded-xl border border-line bg-surface px-4 text-sm font-bold shadow-sm sm:hidden"
-      >
-        <span>⚙️ {t.common.moreFilters.replace(/\s*→\s*$/, '')}</span>
-        <span className="flex items-center gap-2">
-          {activeFilterCount > 0 && (
-            <span className="grid min-w-6 place-items-center rounded-full bg-brand px-1.5 py-0.5 text-xs text-white">
-              {activeFilterCount}
-            </span>
-          )}
-          <span aria-hidden className={cx('transition-transform', mobileFiltersOpen && 'rotate-180')}>⌄</span>
-        </span>
-      </button>
       <div
         id="game-library-filters"
-        className={cx('space-y-3 sm:mt-6 sm:block', mobileFiltersOpen ? 'mt-4' : 'hidden')}
+        className="mt-6 rounded-2xl border border-line bg-surface p-3 shadow-sm sm:p-4"
       >
-        <FilterRow label={t.games.filterPlatform}>
-          <FilterChip active={!platformId} onClick={() => set('platform', null)}>
-            {t.common.all}
-          </FilterChip>
-          {platformChips.map((p) => (
-            <FilterChip
-              key={p.id}
-              active={platformId === p.id}
-              onClick={() => set('platform', platformId === p.id ? null : p.id)}
+        <form
+          role="search"
+          onSubmit={submitSearch}
+          className="grid grid-cols-1 gap-2 lg:grid-cols-4 2xl:grid-cols-[minmax(220px,1.5fr)_repeat(6,minmax(125px,1fr))]"
+        >
+          <div className="flex h-11 min-w-0 overflow-hidden rounded-xl border border-line bg-surface focus-within:border-brand focus-within:ring-2 focus-within:ring-brand/20">
+            <label htmlFor="game-library-search" className="sr-only">{t.topbar.searchPlaceholder}</label>
+            <input
+              id="game-library-search"
+              type="search"
+              value={searchText}
+              onChange={(event) => setSearchText(event.target.value)}
+              placeholder={t.topbar.searchPlaceholder}
+              autoComplete="off"
+              className="min-w-0 flex-1 bg-transparent px-3 text-sm text-fg outline-none placeholder:text-muted"
+            />
+            <button
+              type="submit"
+              aria-label={t.topbar.searchPlaceholder}
+              className="grid w-11 shrink-0 place-items-center bg-brand text-white transition hover:brightness-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/60"
             >
-              {p.icon} {p.shortName}
-              {p.count !== undefined && <span className="opacity-60">{p.count}</span>}
-            </FilterChip>
-          ))}
-        </FilterRow>
-        <FilterRow label={t.games.filterGenre}>
-          <FilterChip active={!genreId} onClick={() => set('genre', null)}>
-            {t.common.all}
-          </FilterChip>
-          {genres.map((g) => {
-            const n = genreCounts.get(g.id)
-            return (
-              <FilterChip
-                key={g.id}
-                active={genreId === g.id}
-                onClick={() => set('genre', genreId === g.id ? null : g.id)}
-              >
-                {g.icon} {genreLabel(t, g.id, g.name)}
-                {n !== undefined && <span>{n}</span>}
-              </FilterChip>
-            )
-          })}
-        </FilterRow>
-        <FilterRow label={t.games.filterRomLanguage}>
-          <FilterChip active={!romLanguage} onClick={() => set('romLanguage', null)}>
-            {t.common.all}
-          </FilterChip>
-          {romLanguageLinks.map(({ code, count }) => (
-            <FilterChip
-              key={code}
-              active={romLanguage === code}
-              onClick={() => set('romLanguage', romLanguage === code ? null : code)}
-            >
-              {romLanguageLabel(lang, code)} <span>{count}</span>
-            </FilterChip>
-          ))}
-        </FilterRow>
-        <FilterRow label={t.games.filterFeature}>
-          <FilterChip active={multiplayer} onClick={() => set('multiplayer', multiplayer ? null : '1')}>
-            {t.games.chipMultiplayer}
-          </FilterChip>
-          {FEATURES.coins && (
-            <FilterChip active={coin} onClick={() => set('coin', coin ? null : '1')}>
-              {t.games.chipCoin}
-            </FilterChip>
-          )}
-          {developer && (
-            <FilterChip active onClick={() => set('developer', null)}>
-              🏢 {developer} ✕
-            </FilterChip>
-          )}
-          {q && (
-            <FilterChip active onClick={() => set('q', null)}>
-              🔍 {q} ✕
-            </FilterChip>
-          )}
-          {hasFilters && (
+              <svg aria-hidden="true" viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2">
+                <circle cx="11" cy="11" r="7" />
+                <path d="m20 20-4-4" />
+              </svg>
+            </button>
+          </div>
+
+          <div className="min-w-0 lg:contents">
             <button
               type="button"
-              onClick={() => setParams(new URLSearchParams())}
-              className="ml-1 text-xs text-muted underline-offset-2 hover:text-fg hover:underline"
+              aria-controls="game-library-filter-options"
+              aria-expanded={mobileFiltersOpen}
+              onClick={() => setMobileFiltersOpen((open) => !open)}
+              className="flex h-11 items-center justify-between rounded-xl border border-line bg-surface px-3 text-sm font-semibold text-fg sm:hidden lg:hidden"
             >
-              {t.games.clearAll}
+              <span>{t.common.moreFilters.replace(/\s*→\s*$/, '')}</span>
+              <span className="flex items-center gap-2">
+                {activeFilterCount > 0 && <span className="grid min-w-5 place-items-center rounded-full bg-brand px-1.5 py-0.5 text-xs text-white">{activeFilterCount}</span>}
+                <span aria-hidden className={cx('transition-transform', mobileFiltersOpen && 'rotate-180')}>⌄</span>
+              </span>
             </button>
-          )}
-        </FilterRow>
+            <div
+              id="game-library-filter-options"
+              className={cx(
+                'grid grid-cols-1 gap-2 sm:grid-cols-2 lg:contents',
+                mobileFiltersOpen ? 'grid' : 'hidden sm:grid',
+              )}
+            >
+              <FilterSelect label={t.games.filterGenre} value={genreId ?? ''} onChange={(value) => set('genre', value || null)}>
+                <option value="">{t.games.filterGenre} · {t.common.all}</option>
+                {genres.map((g) => {
+                  const count = genreCounts.get(g.id)
+                  return <option key={g.id} value={g.id}>{g.icon} {genreLabel(t, g.id, g.name)}{count == null ? '' : ` (${count})`}</option>
+                })}
+              </FilterSelect>
+
+              <FilterSelect label={t.games.filterPlatform} value={platformId ?? ''} onChange={(value) => set('platform', value || null)}>
+                <option value="">{t.games.filterPlatform} · {t.common.all}</option>
+                {platformChips.map((platformOption) => (
+                  <option key={platformOption.id} value={platformOption.id}>
+                    {platformOption.icon} {platformOption.shortName}{platformOption.count == null ? '' : ` (${platformOption.count})`}
+                  </option>
+                ))}
+              </FilterSelect>
+
+              <FilterSelect label={t.games.filterRomLanguage} value={romLanguage ?? ''} onChange={(value) => set('romLanguage', value || null)}>
+                <option value="">{t.games.filterRomLanguage} · {t.common.all}</option>
+                {romLanguageOptions.map(({ code, count }) => (
+                  <option key={code} value={code}>{romLanguageLabel(lang, code)}{count == null ? '' : ` (${count})`}</option>
+                ))}
+              </FilterSelect>
+
+              <FilterSelect label={t.game.players} value={players ? String(players) : ''} onChange={(value) => set('players', value || null)}>
+                <option value="">{t.game.players} · {t.common.all}</option>
+                {[1, 2, 3, 4].map((count) => <option key={count} value={count}>{count}P</option>)}
+              </FilterSelect>
+
+              <FilterSelect label={t.games.chipMultiplayer} value={multiplayer ? '1' : ''} onChange={(value) => set('multiplayer', value || null)}>
+                <option value="">{t.games.chipMultiplayer} · {t.common.all}</option>
+                <option value="1">{t.games.chipMultiplayer}</option>
+              </FilterSelect>
+            </div>
+          </div>
+
+          <FilterSelect label={t.games.sortLabel} value={sort} onChange={(value) => set('sort', value)}>
+            {SORTS.map((option) => <option key={option.key} value={option.key}>{option.label}</option>)}
+          </FilterSelect>
+        </form>
+
+        {(FEATURES.coins || developer || hasFilters) && (
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-3 border-t border-line pt-3">
+            <div className="flex flex-wrap items-center gap-3">
+              {FEATURES.coins && (
+                <label className="inline-flex min-h-8 cursor-pointer items-center gap-2 text-sm text-fg">
+                  <input
+                    type="checkbox"
+                    checked={coin}
+                    onChange={() => set('coin', coin ? null : '1')}
+                    className="h-4 w-4 accent-brand"
+                  />
+                  {t.games.chipCoin}
+                </label>
+              )}
+              {developer && (
+                <button
+                  type="button"
+                  onClick={() => set('developer', null)}
+                  className="rounded-full bg-surface-2 px-3 py-1 text-xs text-muted hover:text-fg"
+                >
+                  🏢 {developer} <span aria-hidden>×</span>
+                </button>
+              )}
+            </div>
+            {hasFilters && (
+              <button
+                type="button"
+                onClick={clearAll}
+                className="text-xs font-semibold text-muted underline-offset-2 hover:text-fg hover:underline"
+              >
+                {t.games.clearAll} <span className="tabular-nums">({activeFilterCount})</span>
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
-      <RomLanguageLinks languages={facets?.romLanguages} className="mt-5" />
+      {romLanguageLinks.length > 0 && (
+        <details className="mt-3 text-sm text-muted">
+          <summary className="w-fit cursor-pointer rounded-md py-1 underline decoration-dotted underline-offset-4 hover:text-fg">
+            {t.games.filterRomLanguage}
+          </summary>
+          <RomLanguageLinks languages={facets?.romLanguages} className="mt-2" />
+        </details>
+      )}
 
       {/* 结果 */}
       {state.status === 'error' ? (
@@ -450,21 +491,29 @@ export function GamesPage() {
   )
 }
 
-function FilterRow({ label, children }: { label: string; children: ReactNode }) {
+function FilterSelect({
+  label,
+  value,
+  onChange,
+  children,
+}: {
+  label: string
+  value: string
+  onChange: (value: string) => void
+  children: ReactNode
+}) {
   return (
-    <div className="flex items-start gap-3">
-      <span className="w-10 shrink-0 pt-2.5 text-xs font-semibold text-muted">{label}</span>
-      {/* gap-y 稍大一些，给立体投影留出呼吸空间 */}
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-2.5">{children}</div>
-    </div>
-  )
-}
-
-function FilterChip({ active, onClick, children }: { active: boolean; onClick: () => void; children: ReactNode }) {
-  return (
-    <button type="button" aria-pressed={active} onClick={onClick} className={chipClasses(active)}>
-      {children}
-    </button>
+    <label className="block min-w-0">
+      <span className="sr-only">{label}</span>
+      <select
+        aria-label={label}
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+        className="h-11 w-full min-w-0 truncate rounded-xl border border-line bg-surface px-3 text-sm text-fg transition-colors focus:border-brand focus:outline-none focus:ring-2 focus:ring-brand/20"
+      >
+        {children}
+      </select>
+    </label>
   )
 }
 

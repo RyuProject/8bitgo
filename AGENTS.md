@@ -1911,6 +1911,8 @@ jsnes 的页面应用层 ping 会随标签页冻结而停止，不能用它判�
 
 客户端建连阶段的 `error` 与 15 秒超时要关闭仍在 `CONNECTING` 的 WebSocket；只拒绝 `connect()` Promise 不会释放浏览器连接，服务端也可能继续占用每 IP / 全站配额。回归：`npm run test:jsnes` 覆盖超时与 error 两条清理路径。
 
+房主离房时服务端会给访客发 `peer-left`，但原始信令实现只在初次连接和显式 `leave` 时启用空闲握手超时；访客若标签页挂起或忽略通知，会一直占连接名额。散房时给被移出房间的访客重新启动同一空闲超时，留出客户端正常关闭窗口；回归 `cd server && npm run test:jsnes-netplay`。
+
 ### 2.23 成人游戏直播的年龄门必须守在服务端
 
 后台标为 `games.adult = 1` 的游戏，直播和游戏本体执行同一条规则：有效注册账号、已填写出生日期、
@@ -2426,6 +2428,14 @@ WebRTC 的 `disconnected` 不保证后面一定会进 `failed`。网络切换时
 SRS 观众事件流断线重连时，收到一次 `welcome` 只证明这次请求往返成功，不能立刻清空退避；
 弱网若反复在首个心跳前断开，会让每位观众一直以最短间隔重连。只有连续收到 3 次服务端 `ping`
 （默认约 30 秒稳定）才重置重试次数。回归：`npm run test:live-stream-client`。
+
+流式响应在 `await reader.read()` 之前也可能失败：旧版 WebView 的 `headers` / `body` / `getReader()`
+实现可能同步抛错。只捕获 `reader.read()` 会让后台异步任务成为未处理拒绝，观众只能等进房看门狗，
+还可能把页面错误诊断污染成无关异常；整个响应消费任务都要有最终 catch，并在 welcome 前按网络故障
+快速回退。`onEnd` 属于调用方回调，同步异常和返回 Promise 的拒绝都必须隔离，避免清理逻辑抛错逃出最终 catch。回归：
+`npm run test:live-stream-client`。
+
+换 SRS 播放票是跨网络的异步操作。事件流断线重连或 socket 改连期间，旧请求可能晚于新 `welcome` / 新 socket 回来；写入 `srsGrant`、`srsReady` 前必须核对请求仍属于当前 session / socket，否则旧票会覆盖新票，弱网下多走一次无效协商和退避。回归仍由 `npm run test:live-stream-client` 的 liveview 接线检查守住。
 
 `captureStream()` 轨结束时，canvas 节点本身可能完全没换；`captureFeed.check()` 要允许在
 **同一块 canvas** 上重建新轨。转发 Worker 在拿走 generator 的 writable 之后每 2 秒报心跳，
@@ -4848,6 +4858,14 @@ E32 头校验才运行它，否则运行 `<代号>`，不运行的那份不写 `
 - **PPSSPP Safari 运行中访问空 viewport 崩溃**（诊断 #4668、#4880）：WebGL context 丢失 / 恢复期间 `getParameter(VIEWPORT)` 可返回 `null`，旧 Emscripten 胶水直接读 `prevViewport[0]`，游戏运行到一段时间后抛 TypeError。修复发布为新实体目录 `public/ppsspp/v0dbfaca/v34/`：尺寸探测先检查返回值存在且有 4 项，不匹配时跳过自动视口重置；同步更新核心 JS 与 host.js 的 SRI、运行时哈希清单、`paths.ts` 代次及旧入口兼容跳转。历史诊断会重算成 `error.ppsspp_viewport_null`。PPSSPP 运行时 URL 不带内容哈希，Cloudflare 忽略查询串，后续改胶水必须新建版本目录，禁止原地改 v34；`guardPspViewportQuery()` 要同时留在构建脚本和换代脚本，并由 `test:ppsspp` 守护 null、短数组、真实 `Int32Array` 与用户自定义视口。
 - **配置页重复项**：全套测试复查发现 `SOCKET_IO_MAX_CONNECTIONS` 和 `_PER_IP` 在 `ENV_MANIFEST` 重复登记，后台会重复展示且 `test:config` 失败；只留字段说明更完整的一份。`package.json` 也有重复的 `test:game-metadata-spec` 键，已删掉重复键，避免脚本选择受 JSON 解析顺序影响。
 - 验收：`npm test` 315/315 通过；`npm run test:j2me`、`test:ppsspp`、`test:startup-diagnostics` 通过；生产构建后的 `scripts/check-ppsspp.mjs --dist` 与 `check-runtime-syntax.mjs --dist` 通过。部署时仍必须由 `deploy/redeploy.sh` 冒烟 NES、CPS1、GBA。
+
+### 2.40.6 2026-12-07 引擎直取 ROM 的 HTTP 5xx 也必须换线
+
+诊断包 #4747–#4836（GBA《火红 / 叶绿》，CN / 3G）显示 `rom.8bitgo.com` / `download.8bitgo.com` 返回 HTTP 502，备用镜像正文也可能停流。旧的 `installNetTap()` 只在 `fetch()` 抛 `TypeError` 时换线；HTTP 502 是正常返回的 `Response`，于是直接交给引擎并判开局失败。现在对引擎直取的 ROM / BIOS 把 5xx 与 429 按线路瞬时故障处理，记录线路失败并按 `alternateRomUrls()` 试同一对象；4xx（尤其 404）仍不换，避免把对象不存在误当线路故障。备用线路全失败时保留首个响应的状态和正文供原诊断链使用，只有换线成功才取消错误响应。核心下载、POST、外部取消和 SHA-256 校验逻辑不变。回归：`npm run test:ejs-download`，其中运行实际 helpers，覆盖 502→502→成功、429、404、失败正文保留和非 ROM 请求拒绝。
+
+### 2.40.7 2026-12-07 信令令牌桶回归要冻结时钟
+
+生产部署的 `test:netplay:hardening` 曾在 80 条突发里偶尔收到 41 条：令牌桶是按单调时钟补充令牌，Socket.IO 在真实时间里处理前 40 条时若超过 25ms，第 41 条已合法补回一枚。产品的 40 条/秒上限没有失效，失效的是测试把「突发桶容量」误当成跨真实调度时间的精确总数。回归现在冻结 `performance.now()`，再用同一 socket 上的 `join-room` ack 栅栏等前面的信令排空，精确断言 40 条；不要放宽产品限制，也不要用 `sleep()` 猜本机事件循环速度。
 
 ## 3. 常用命令
 

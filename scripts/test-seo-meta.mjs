@@ -335,7 +335,7 @@ check('ROM 语言专题页与游戏库筛选共用同一语言条件', () => {
   assert.match(collection, /route !== 'rom-language'/, 'ROM 语言专题页的续页请求不会识别服务端响应')
   assert.match(content, /seg\[0\] === 'rom-language'/, '服务端 SSR / page API 没有解析 ROM 语言专题路径')
   assert.match(repo, /gr_lang\.lang = \? AND CHAR_LENGTH\(TRIM\(gr_lang\.object_key\)\) > 0/, 'ROM 语言专题把通用槽或空槽当成真实语言版本')
-  assert.match(games, /romLanguage,\s*developer,/, '游戏库首屏查询没有包含 ROM 语言筛选')
+  assert.match(games, /romLanguage,\s*(?:players,\s*)?developer,/, '游戏库首屏查询没有包含 ROM 语言筛选')
   assert.match(games, /fetchPageData\('\/games', \{ \.\.\.query, page: nextPage \},\s*signal\)/, '游戏库续页没有复用筛选条件并传递取消信号')
 })
 
@@ -345,7 +345,7 @@ check('目录数据加载失败时不把临时错误页留在搜索索引中', (
   const browse = code('src/pages/BrowsePages.tsx')
   assert.equal((browse.match(/noindex: state\.status === 'error'/g) ?? []).length, 3, '平台、类型与开发商目录错误态都要 noindex')
   const games = code('src/pages/GamesPage.tsx')
-  assert.match(games, /noindex: Boolean\(q \|\| romLanguage \|\| state\.status === 'error'\)/, '游戏库错误态仍可索引')
+  assert.match(games, /noindex: Boolean\(q \|\| romLanguage \|\| (?:players \|\| )?state\.status === 'error'\)/, '游戏库错误态仍可索引')
 })
 
 check('好评/差评票不会伪装成星级结构化评分', () => {

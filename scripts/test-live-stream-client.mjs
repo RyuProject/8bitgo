@@ -165,6 +165,54 @@ await check('流被服务端收尾：onEnd(closed)；最后一帧是 replaced �
   }
 })
 
+await check('onEnd 回调本身抛错：隔离回调故障，不产生未处理 Promise 拒绝', async () => {
+  const unhandled = []
+  const onUnhandled = (reason) => unhandled.push(reason)
+  const originalWarn = console.warn
+  process.on('unhandledRejection', onUnhandled)
+  console.warn = () => {}
+  try {
+    const s = streamResponse()
+    const p = openLiveStream('r1', 'k', {
+      onEvent() {},
+      onEnd() { throw new Error('consumer cleanup failed') },
+    }, { fetchImpl: async () => s.response })
+    s.push(frame('welcome', WELCOME))
+    const conn = await p
+    s.end()
+    await sleep(10)
+    assert.deepEqual(unhandled, [])
+    conn.close()
+  } finally {
+    console.warn = originalWarn
+    process.removeListener('unhandledRejection', onUnhandled)
+  }
+})
+
+await check('onEnd 返回的 Promise 拒绝：隔离异步回调故障，不产生未处理 Promise 拒绝', async () => {
+  const unhandled = []
+  const onUnhandled = (reason) => unhandled.push(reason)
+  const originalWarn = console.warn
+  process.on('unhandledRejection', onUnhandled)
+  console.warn = () => {}
+  try {
+    const s = streamResponse()
+    const p = openLiveStream('r1', 'k', {
+      onEvent() {},
+      async onEnd() { throw new Error('async consumer cleanup failed') },
+    }, { fetchImpl: async () => s.response })
+    s.push(frame('welcome', WELCOME))
+    const conn = await p
+    s.end()
+    await sleep(10)
+    assert.deepEqual(unhandled, [])
+    conn.close()
+  } finally {
+    console.warn = originalWarn
+    process.removeListener('unhandledRejection', onUnhandled)
+  }
+})
+
 await check('被拒：按状态码 / code 抛 LiveStreamRefused；200 却不是事件流也算走不通', async () => {
   const cases = [
     [new Response(JSON.stringify({ error: 'p2p room', code: 'p2p-room' }), { status: 409, headers: { 'content-type': 'application/json' } }), 'p2p-room'],
@@ -195,6 +243,31 @@ await check('等不到 welcome：超时拒绝并真的掐掉请求（服务端�
     (e) => e instanceof LiveStreamRefused && e.code === 'timeout',
   )
   assert.equal(signal.aborted, true)
+})
+
+await check('浏览器流读取接口同步抛错：立即按网络故障回退，不能留下未处理拒绝', async () => {
+  const unhandled = []
+  const onUnhandled = (reason) => unhandled.push(reason)
+  process.on('unhandledRejection', onUnhandled)
+  try {
+    const brokenResponse = {
+      ok: true,
+      status: 200,
+      headers: { get: () => 'text/event-stream; charset=utf-8' },
+      body: { getReader() { throw new TypeError('ReadableStream reader unavailable') } },
+    }
+    await assert.rejects(
+      openLiveStream('r1', 'k', { onEvent() {}, onEnd() {} }, {
+        fetchImpl: async () => brokenResponse,
+        welcomeTimeoutMs: 50,
+      }),
+      (e) => e instanceof LiveStreamRefused && e.code === 'network' && /reader unavailable/.test(e.message),
+    )
+    await sleep(10)
+    assert.deepEqual(unhandled, [], '异步响应处理必须自己收尾，不能等看门狗或污染全局错误诊断')
+  } finally {
+    process.removeListener('unhandledRejection', onUnhandled)
+  }
 })
 
 await check('播放器取消尚未 welcome 的事件流：立即中止请求并结束等待', async () => {
@@ -653,6 +726,18 @@ await check('SRS 房的协作连接换一轮不能清掉画面状态（不然好
 await check('换票 / 催主播回 404 就重新进房（welcome 里带新票）', () => {
   assert.match(view, /e instanceof LiveStreamCallError && e\.status === 404[^\n]*restartStream\(\)/)
   assert.match(view, /status === 404[^\n]*restartStream\(\)/)
+})
+
+await check('过期事件流或旧 socket 的换票回包不能覆盖新房间的播放状态', () => {
+  const grantStart = view.indexOf('const refreshSrsGrant = async')
+  const grantEnd = view.indexOf('const scheduleSrsRetry', grantStart)
+  const grant = view.slice(grantStart, grantEnd)
+  const streamStart = grant.indexOf('if (streamMode) {')
+  const socketStart = grant.indexOf('const s = socket', streamStart)
+  const streamGrant = grant.slice(streamStart, socketStart)
+  assert.match(streamGrant, /streamSession !== session\) return false[\s\S]*?srsGrant = data\.srsGrant/)
+  const socketGrant = grant.slice(socketStart)
+  assert.match(socketGrant, /socket !== s \|\| !s\.connected \|\| streamMode\) return false[\s\S]*?if \(data\?\.srsGrant\)/)
 })
 
 await check('liveStream.ts：令牌只走请求头 / 请求体，不用 EventSource', () => {

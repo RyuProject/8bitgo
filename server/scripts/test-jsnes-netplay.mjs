@@ -280,4 +280,34 @@ perSocketGuest.close()
 await Promise.all([perSocketHost, perSocketGuest].map((ws) => new Promise((resolve) => ws.once('close', resolve))))
 await new Promise((resolve) => perSocketWss.close(resolve))
 await new Promise((resolve) => perSocketServer.close(resolve))
+
+// 房主离开后恶意或挂起的访客可能忽略 peer-left；必须重新进入空闲握手时限，释放连接名额。
+const orphanApp = express()
+const orphanServer = createServer(orphanApp)
+const orphanWss = attachJsnesNetplay(orphanServer, ['https://8bitgo.com'], {
+  heartbeatMs: 1_000,
+  joinTimeoutMs: 120,
+})
+await new Promise((resolve) => orphanServer.listen(0, '127.0.0.1', resolve))
+const orphanBase = `ws://127.0.0.1:${orphanServer.address().port}/jsnes-netplay`
+const departingHost = await connectAt(orphanBase)
+send(departingHost, { type: 'host' })
+const orphanRoom = await next(departingHost)
+const idleGuest = await connectAt(orphanBase)
+send(idleGuest, { type: 'join', roomId: orphanRoom.roomId })
+assert.equal((await next(idleGuest)).type, 'joined')
+const hostDeparture = next(idleGuest)
+departingHost.close()
+await new Promise((resolve) => departingHost.once('close', resolve))
+assert.equal((await hostDeparture).type, 'peer-left')
+assert.equal(idleGuest.readyState, WebSocket.OPEN, '服务端通知离房后仍留一段短暂客户端清理时间')
+const orphanClose = await new Promise((resolve) => idleGuest.once('close', (code, reason) => resolve({ code, reason: reason.toString() })))
+assert.equal(orphanClose.code, 1008, '房主离开后未退出的访客最终按空闲握手超时回收')
+for (let attempt = 0; attempt < 50 && orphanWss.clients.size > 0; attempt++) {
+  await new Promise((resolve) => setTimeout(resolve, 2))
+}
+assert.equal(orphanWss.clients.size, 0, '孤儿访客被回收后释放全站连接配额')
+await new Promise((resolve) => orphanWss.close(resolve))
+await new Promise((resolve) => orphanServer.close(resolve))
+
 console.log('jsnes 信令自测通过：来源限制、协议校验、同房转发、聚合速率、跨房拦截、半开回收与清理')

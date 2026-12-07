@@ -1829,33 +1829,40 @@ function installNetTap(
   /**
    * 小卡带（NES / GB / GBA）与 BIOS 由引擎直取，旧逻辑一条线路连接失败就整局失败，播放器原地重试三次都打同一个域名。
    * 2026-11-30～12-01 香港 iOS（rom.8bitgo.com，Load failed）与澳洲 Edge（cn-assets，Failed to fetch）各连失败数次，
-   * 而同一对象的其它线路正常。这里只在网络层失败（TypeError，不含取消）时按 alternateRomUrls 换同一对象的另一条线路：
-   * 路径与 romv 相同，SHA-256 清单按路径取，校验照旧。HTTP 状态错误（含 404）不换：那是对象本身的结论。
+   * 而同一对象的其它线路正常。网络层断开，以及线路返回 5xx / 429 时，按 alternateRomUrls 换同一对象的另一条线路；
+   * 404 等 4xx 仍不换：那是对象本身的结论。路径与 romv 相同，SHA-256 清单按路径取，校验照旧。
    */
-  const romFailoverUrls = (url: string, init: RequestInit | undefined, error: unknown): string[] => {
-    // ⚠️ 引擎的 fetch 在 iframe 里，抛的是 iframe realm 的 TypeError：`instanceof Error` 恒为 false，只能按 name 认。
-    if ((error as { name?: unknown } | null)?.name !== 'TypeError') return []
+  const romFailoverUrls = (url: string, init: RequestInit | undefined, failure: unknown): string[] => {
+    // ⚠️ 引擎的 fetch 在 iframe 里，TypeError 跨 realm 不能 instanceof；HTTP 5xx / 429 是可换线的瞬时线路故障。
+    const status = Number((failure as { status?: unknown } | null)?.status)
+    const serverFailure = status >= 500 || status === 429
+    if (!serverFailure && (failure as { name?: unknown } | null)?.name !== 'TypeError') return []
     if (init?.signal?.aborted) return []
     const method = (init?.method || 'GET').toUpperCase()
     if (method !== 'GET' || init?.body) return []
     if (!critical(url) || !isHttpRequest(url)) return []
     let absolute: string
     try { absolute = new URL(url, win.document.baseURI).href } catch { return [] }
-    try { recordRomRouteFailure(absolute, 'network') } catch { /* 记分板只影响后续排序 */ }
-    return alternateRomUrls(absolute)
+    try { recordRomRouteFailure(absolute, serverFailure ? 'server' : 'network') } catch { /* 记分板只影响后续排序 */ }
+    return rankRomRoutes(alternateRomUrls(absolute))
   }
   const fetchRomFailover = async (url: string, candidates: string[], init: RequestInit | undefined, firstError: unknown): Promise<Response> => {
     let lastError = firstError
+    const firstStatus = Number((firstError as { status?: unknown } | null)?.status)
+    const firstFailureText = firstStatus >= 500 || firstStatus === 429 ? `HTTP ${firstStatus}` : '网络连接失败'
     for (const candidate of candidates) {
       if (!ctx.live()) break
       try {
         const res = await origFetch!.call(win, candidate, init)
         if (res.status >= 400) {
           void res.body?.cancel().catch(() => {})
+          if (res.status >= 500 || res.status === 429) {
+            try { recordRomRouteFailure(candidate, 'server') } catch { /* 线路分数不能影响开局 */ }
+          }
           lastError = new TypeError(`备用线路 HTTP ${res.status}`)
           continue
         }
-        diagLog('adapter', 'warn', `[download] ${safeHost(url)} 连接失败，引擎直取改走 ${safeHost(candidate)}`)
+        diagLog('adapter', 'warn', `[download] ${safeHost(url)} ${firstFailureText}，引擎直取改走 ${safeHost(candidate)}`)
         return res
       } catch (error) {
         lastError = error
@@ -1864,6 +1871,37 @@ function installNetTap(
       }
     }
     throw lastError
+  }
+  /**
+   * 引擎直取会把 HTTP 5xx / 429 当作最终响应，而不是抛异常；只拦截这类瞬时线路错误换同对象重取。
+   * 备用线路全失败时保留原响应，让既有失败诊断拿到真实状态和正文；成功时才取消原错误响应。
+   */
+  const fetchRomWithFailover = async (
+    input: RequestInfo | URL,
+    url: string,
+    init: RequestInit | undefined,
+    coreDataKey: string | null,
+  ): Promise<Response> => {
+    let res: Response
+    try {
+      res = await origFetch!.call(win, input as RequestInfo, init)
+    } catch (error) {
+      const candidates = ctx.live() && !coreDataKey ? romFailoverUrls(url, init, error) : []
+      if (!candidates.length) throw error
+      return fetchRomFailover(url, candidates, init, error)
+    }
+
+    if (res.status < 500 && res.status !== 429) return res
+    const candidates = ctx.live() && !coreDataKey ? romFailoverUrls(url, init, res) : []
+    if (!candidates.length) return res
+    try {
+      const fallback = await fetchRomFailover(url, candidates, init, res)
+      try { void res.body?.cancel().catch(() => {}) } catch { /* 错误响应若不能取消，也不能丢掉已经拿到的有效备用响应 */ }
+      return fallback
+    } catch (error) {
+      diagLog('adapter', 'warn', `[download] ${safeHost(url)} HTTP ${res.status}，备用线路均未恢复：`, error)
+      return res
+    }
   }
   const W = win as unknown as {
     Response?: typeof Response
@@ -1943,11 +1981,7 @@ function installNetTap(
       }
       if (phase === 'rom' && ctx.live()) ctx.onRomLoadStart?.()
       reportRomNetworkStage(url, 'start')
-      let res = await origFetch.call(win, input as RequestInfo, init).catch((error: unknown) => {
-        const failover = ctx.live() && !coreDataKey ? romFailoverUrls(url, init, error) : []
-        if (!failover.length) throw error
-        return fetchRomFailover(url, failover, init, error)
-      })
+      let res = await fetchRomWithFailover(input, url, init, coreDataKey)
       let responseUrl = res.url || url
       if (!res.url && url) {
         // 相对地址按 iframe 文档解析成绝对地址；srcdoc 的 base 是外层游戏页，空串或相对串都会被 XHR 兜底误取成那一页。
