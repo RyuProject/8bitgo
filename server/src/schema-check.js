@@ -39,6 +39,10 @@ export const EXPECTED_COLUMNS = [
   { table: 'sockdrive_conversion_jobs', column: 'resolved_executable', why: '恢复 ZIP 内唯一定位的启动程序路径，避免发布后绑定错误 EXE' },
   { table: 'sockdrive_conversion_jobs', column: 'expected_object_key', why: '转换期间 ROM 换包时阻止误绑定旧流式盘' },
   { table: 'sockdrive_conversion_jobs', column: 'target_object_key', why: '完整回退包与流式盘原子绑定到同一语言槽' },
+  { table: 'ai_game_import_jobs', column: 'staging_deleted_at', why: '标记 AI 入库私有暂存文件已清理，避免任务重试时误删或长期占用空间' },
+  { table: 'ai_game_import_tokens', column: 'created_by_label', why: '记录后台口令签发凭据时的身份类型；created_by 为空时仍能审计来源' },
+  { table: 'ai_game_import_jobs', column: 'reviewer_label', why: '后台口令审核没有用户主键时仍保留审核身份类型' },
+  { table: 'ai_game_import_reviews', column: 'reviewer_label', why: '审核流水在后台口令路径下也保留身份说明' },
   { table: 'games', column: 'dos_extras', why: 'DOS 附加文件（资料片 / 补丁）清单；缺了后台保存的附加文件会静默丢失' },
   { table: 'games', column: 'dos_extras_label', why: '可选资料片在开始界面上的名字；缺了开关上只剩「加载扩展包」，玩家不知道那几百 MB 是什么' },
   { table: 'games', column: 'dos_extras_label_en', why: '资料片名字的英文版；缺了非中文界面的玩家会在一句英文里看到一个中文名' },
@@ -105,6 +109,10 @@ export const EXPECTED_COLUMNS = [
  * 加新表的迁移时同步往这里补一条。
  */
 export const EXPECTED_TABLES = [
+  { table: 'ai_game_import_tokens', why: 'AI ROM 入库的可撤销服务凭据；缺表时无法安全签发 AI 上传权限' },
+  { table: 'ai_game_import_jobs', why: 'AI ROM 入库任务状态与审核队列；缺表时任务无法恢复或安全发布' },
+  { table: 'ai_game_import_assets', why: 'AI ROM / 封面暂存文件清单；缺表时无法核对摘要、续传或绑定对象' },
+  { table: 'ai_game_import_reviews', why: 'AI 游戏发布审核流水；缺表时无法留存谁批准或驳回了内容' },
   { table: 'game_rom_submissions', why: '用户 ROM 投稿队列；缺表时个人中心投稿与后台审核不可用' },
   { table: 'game_rom_submission_files', why: '用户 ROM 投稿文件清单；缺表时暂存对象无法完成上传或审核' },
   { table: 'game_rom_submission_reviews', why: '用户 ROM 审核留痕；缺表时管理员审核动作无法保存' },

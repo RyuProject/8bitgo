@@ -1955,7 +1955,7 @@ export function EmulatorPlayer({
   }, [romUrl, shouldProbeNes])
 
   /*
-    开局前检查运行时能力：NES 改走 jsnes，GB/GBC 改走 binjgb；GBA 无 WebAssembly 时改走 IodineGBA，仅无 WebGL 时保留 mGBA 并启用软件画面层。
+    开局前检查运行时能力：NES 改走 jsnes，GB/GBC 改走 binjgb；GBA 只有无 WebGL 时改走 gbajs2-fix，其他正常环境继续用 EmulatorJS。
     放在 effect 里而不是渲染时算：SSR 没有 document，渲染时算会让首屏和水合选出不同的引擎。
   */
   const [webglProbe, setWebglProbe] = useState<{ platform: PlatformId; ready: boolean; unavailable: boolean }>(
@@ -1980,12 +1980,13 @@ export function EmulatorPlayer({
       const fallback = platform.id === 'nes'
         ? 'jsnes'
         : platform.id === 'gba'
-          ? !webAssemblyAvailable() || gbaNeedsLegacyRuntime || runtime === 'iodinegba' ? 'IodineGBA（纯 JavaScript）' : 'mGBA（Canvas 2D）'
+          ? noWebgl ? 'gbajs2-fix（Canvas 2D）' : 'IodineGBA（纯 JavaScript）'
           : !webAssemblyAvailable() ? 'binjgb（纯 JavaScript 构建）' : 'binjgb'
       const why = noWebgl ? '建不出 WebGL' : !webAssemblyAvailable() ? '没有 WebAssembly' : '太旧（不支持类字段 / ?. / ??）'
       console.warn(`[8bitgo/runtime] 这个浏览器${why}，${platform.id.toUpperCase()} 改用 ${fallback}`)
     }
-    setWebglProbe({ platform: platform.id, ready: true, unavailable: missing })
+    // 这个字段只代表 WebGL 本身是否可用；WebAssembly / 新语法缺失由各自的回退条件处理。
+    setWebglProbe({ platform: platform.id, ready: true, unavailable: noWebgl })
   }, [platform.id, runtime, shouldProbeNoWebgl])
 
   const currentNesProbe = nesProbe.url === romUrl ? nesProbe : undefined
@@ -2173,9 +2174,11 @@ export function EmulatorPlayer({
         : (targetPlatform === 'gb' || targetPlatform === 'gbc') && runtime.id === 'binjgb' &&
           (webglUnavailable || !webAssemblyAvailable())
           ? { kind: 'runtime', from: 'emulatorjs', to: 'binjgb', reason: 'browser-capability' }
-          : targetPlatform === 'gba' && runtime.id === 'iodinegba' &&
-            (webglUnavailable || !webAssemblyAvailable() || !modernRuntimeSyntaxSupported())
-            ? { kind: 'runtime', from: 'emulatorjs', to: 'iodinegba', reason: 'browser-capability' }
+          : targetPlatform === 'gba' && runtime.id === 'gbajs2' && webglUnavailable
+            ? { kind: 'runtime', from: 'emulatorjs', to: 'gbajs2', reason: 'browser-capability' }
+            : targetPlatform === 'gba' && runtime.id === 'iodinegba' &&
+              (!webAssemblyAvailable() || !modernRuntimeSyntaxSupported())
+              ? { kind: 'runtime', from: 'emulatorjs', to: 'iodinegba', reason: 'browser-capability' }
             : targetPlatform === 'flash' && runtime.id === 'awayfl' && awayflChoice.use
               ? { kind: 'runtime', from: 'ruffle', to: 'awayfl', reason: 'wasm-unavailable' }
               : null
@@ -2886,11 +2889,14 @@ export function EmulatorPlayer({
         // 已经跑起来了就不管了：这时候换引擎等于把玩家的进度扔掉，而游戏明明在跑
         if (ready) return
         const ruledOut = [...(session.ruledOut ?? []), session.runtime.id]
-        // NES 的 EmulatorJS 必须有 WebGL。jsnes 明确拒绝 ROM 后，若当前环境没有 WebGL，
-        // 通用候选表里的 EmulatorJS 只是注定失败的第二跳；直接报告环境限制，避免循环重开。
+        const gbaEmulatorJsUnavailable = session.platform === 'gba' &&
+          (webglUnavailable || !webAssemblyAvailable() || !modernRuntimeSyntaxSupported())
+        // NES / GBA 的 EmulatorJS 需要 WebGL，GBA 还需要 WebAssembly 与新版语法。
+        // 纯 JS 核心拒绝 ROM 后若 EJS 条件不满足，就不把玩家切回注定失败的引擎。
         const next = runtimesFor(session.platform).find((r) =>
           canAutoFallbackRuntime(session.platform, extOf(session.game), r, ruledOut) &&
-          !(session.platform === 'nes' && webglUnavailable && r.id === 'emulatorjs'),
+          !(session.platform === 'nes' && webglUnavailable && r.id === 'emulatorjs') &&
+          !(gbaEmulatorJsUnavailable && r.id === 'emulatorjs'),
         )
         console.warn(
           `[8bitgo/runtime] ${session.runtime.id} 跑不了这份 ROM（${reason}）` +

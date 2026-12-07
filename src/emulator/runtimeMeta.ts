@@ -127,14 +127,26 @@ export const binjgbMeta: Runtime = {
 
 export const iodineGbaMeta: Runtime = {
   id: 'iodinegba',
-  name: 'IodineGBA',
-  description: 'GBA 纯 JavaScript 备用核心（需要 GBA BIOS）',
+  name: 'IodineGBA cable compatibility',
+  description: '仅用于旧浏览器兼容与 GBA 电缆联机',
   extensions: ['gba', 'agb', 'bin', 'zip'],
-  // 只在 GBA 浏览器没有 WebAssembly 时由兼容策略接管。
+  // 这份核心保留给无 WebAssembly / 旧语法浏览器与现有电缆联机，不进入常规引擎选择列表。
   priority: 4,
   available: () => true,
-  supports: (platform) => platform === 'gba',
-  engineLabel: () => 'IodineGBA · Canvas 2D',
+  supports: () => false,
+  engineLabel: () => 'GBA link compatibility',
+}
+
+export const gbajs2Meta: Runtime = {
+  id: 'gbajs2',
+  name: 'gbajs2-fix',
+  description: 'GBA 纯 JavaScript 核心，仅在浏览器不支持 WebGL 时自动使用',
+  extensions: ['gba', 'agb', 'bin', 'zip'],
+  priority: 4,
+  available: () => true,
+  // 仅由缺少 WebGL 的浏览器能力回退策略使用，不允许逐游戏配置绕过自动选择规则。
+  supports: () => false,
+  engineLabel: () => 'gbajs2-fix · Canvas 2D',
 }
 
 export const j2meMeta: Runtime = {
@@ -286,6 +298,7 @@ export const runtimeMetas: Record<Runtime['id'], Runtime> = {
   html5: html5Meta,
   jsnes: jsnesMeta,
   binjgb: binjgbMeta,
+  gbajs2: gbajs2Meta,
   iodinegba: iodineGbaMeta,
   j2me: j2meMeta,
   jsdos: jsdosMeta,

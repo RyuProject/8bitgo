@@ -36,6 +36,7 @@ assert.equal(b.runtimeRunsWithoutWasm('jsnes', 'https://assets.8bitgo.com/roms/n
 assert.equal(b.runtimeRunsWithoutWasm('jsnes', { name: 'smb.nes' }), true, '本地文件')
 assert.equal(b.runtimeRunsWithoutWasm('emulatorjs', 'x.nes'), false)
 assert.equal(b.runtimeRunsWithoutWasm('binjgb', 'x.gb'), true, 'binjgb 没有 WebAssembly 时用纯 JS 构建')
+assert.equal(b.runtimeRunsWithoutWasm('gbajs2', 'x.gba'), true, 'gbajs2-fix 不依赖 WebAssembly')
 for (const id of ['liveview', 'cloudgame', 'html5']) assert.equal(b.runtimeRunsWithoutWasm(id, 'x'), true, id)
 {
   // romPack 不能在模块顶层 import zstd-wasm：它的胶水求值时就碰 WebAssembly，没有就抛 ReferenceError，
@@ -79,7 +80,7 @@ for (const id of ['liveview', 'cloudgame', 'html5']) assert.equal(b.runtimeRunsW
 }
 
 // 哪些运行时要求新浏览器：经 Vite 转译的几个不要求
-for (const id of ['jsnes', 'iodinegba', 'liveview', 'cloudgame', 'html5']) assert.equal(b.runtimeNeedsModernBrowser(id), false, id)
+for (const id of ['jsnes', 'gbajs2', 'iodinegba', 'liveview', 'cloudgame', 'html5']) assert.equal(b.runtimeNeedsModernBrowser(id), false, id)
 for (const id of ['emulatorjs', 'ruffle', 'binjgb', 'jsdos', 'j2me', 'webretro', 'play', 'ppsspp', 'dolphin']) assert.equal(b.runtimeNeedsModernBrowser(id), true, id)
 
 // 接线
@@ -132,7 +133,7 @@ function minEs(src) {
   return Infinity
 }
 const FLOOR = 2022
-const files = ['public/emulatorjs/emulator.min.js', 'public/emulatorjs/loader.js', 'public/binjgb/binjgb.js', 'public/iodinegba/iodinegba.js']
+const files = ['public/emulatorjs/emulator.min.js', 'public/emulatorjs/loader.js', 'public/binjgb/binjgb.js', 'public/iodinegba/iodinegba.js', 'public/gbajs2/gbajs2.js']
 const ruffleDir = readdirSync(path.join(root, 'public/ruffle')).filter((d) => d.startsWith('v')).sort().pop()
 if (ruffleDir) files.push(`public/ruffle/${ruffleDir}/ruffle.js`)
 for (const f of files) {
@@ -140,6 +141,7 @@ for (const f of files) {
   const v = minEs(read(f))
   assert.ok(v <= FLOOR, `${f} 需要 ES${v}，超过了 browserSupport.ts 的下限 ES${FLOOR}`)
   if (f === 'public/iodinegba/iodinegba.js') assert.ok(v <= 2015, `IodineGBA 必须保留 legacy 语法，实际需要 ES${v}`)
+  if (f === 'public/gbajs2/gbajs2.js') assert.ok(v <= 2015, `gbajs2-fix 必须保留 legacy 语法，实际需要 ES${v}`)
 }
 // 核心胶水封在 7z 里：有 bsdtar（macOS 自带）就抽一个核心核对，没有就跳过
 let checkedCore = false

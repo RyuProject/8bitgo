@@ -240,6 +240,12 @@ function gameFilterParts(q = {}, { omitPlatform = false, omitGenre = false, omit
   // 联机专区只能列出服务端真的允许开房的游戏。历史脏数据可能勾了联机却仍是 1 人，
   // 只筛 multiplayer 会把一个注定失败的「创建房间」入口送到首页和联机游戏库。
   if (q.multiplayer) where.push('g.multiplayer = 1 AND g.players >= 2')
+  // 玩家人数按后台保存的最大人数精确筛选；限定 1–4，避免任意值进入 SQL 参数并保证选项和资料模型一致。
+  const players = Number(q.players)
+  if (Number.isInteger(players) && players >= 1 && players <= 4) {
+    where.push('g.players = ?')
+    params.push(players)
+  }
   if (q.coin) where.push('g.coin_reward > 0')
   // 字母索引只认 A-Z，拼进 LIKE 的模式固定是「单字母 + %」。
   if (q.letter) {
@@ -367,7 +373,7 @@ export async function romLanguageCounts(q = {}) {
 
 /**
  * 列表查询。
- * @param {object} q { platform, genre, developer, multiplayer, coin, q, sort, page, pageSize, includeHidden, excludeAdult, requiresWindows }
+ * @param {object} q { platform, genre, players, developer, multiplayer, coin, q, sort, page, pageSize, includeHidden, excludeAdult, requiresWindows }
  * @returns {Promise<{items, total, page, pageSize, totalPages}>}
  */
 export async function listGames(q = {}) {
@@ -928,6 +934,11 @@ async function persistGame(slug, game, createOnly) {
 /** 原子新增：slug 已存在时由唯一索引拒绝，绝不覆盖旧游戏。 */
 export async function createGame(slug, game) {
   return persistGame(slug, game, true)
+}
+
+/** 在调用方事务里新增游戏；用于让“游戏记录”和入库任务的发布状态原子提交。 */
+export async function createGameInTransaction(run, slug, game) {
+  return persistGameWithRun(run, slug, game, true)
 }
 
 /**

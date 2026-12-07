@@ -15,6 +15,7 @@ const LOADERS: Record<RuntimeId, () => Promise<RuntimeMount>> = {
   html5: () => import('./adapters/html5').then((module) => module.mount),
   jsnes: () => import('./adapters/jsnes').then((module) => module.mount),
   binjgb: () => import('./adapters/binjgb').then((module) => module.mount),
+  gbajs2: () => import('./adapters/gbajs2').then((module) => module.mount),
   iodinegba: () => import('./adapters/iodinegba').then((module) => module.mount),
   j2me: () => import('./adapters/j2me').then((module) => module.mount),
   jsdos: () => import('./adapters/jsdos').then((module) => module.mount),

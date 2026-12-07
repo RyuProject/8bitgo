@@ -401,6 +401,7 @@ export async function loadForRoute(pathname, search) {
     const q = {
       platform: qs('platform'), genre: qs('genre'), developer: qs('developer'),
       romLanguage: qs('romLanguage'),
+      players: qs('players'),
       multiplayer: qs('multiplayer') === '1', coin: qs('coin') === '1',
       q: qs('q'), sort: qs('sort'), page: qs('page'), letter: qs('letter'), platforms: visiblePlatforms, gameSlugs,
     }

@@ -13,13 +13,13 @@
  * 合起来下限是 Chrome 80、Safari 14、Firefox 74。更老的浏览器（Android 旧 WebView、iOS 12–13、
  * 内核较老的应用内浏览器）页面打得开，点开始后却在 iframe / Worker 里静默语法错误，只剩看门狗超时。
  * 转译这些产物不现实（核心胶水封在 7z 包里、随核心一起更新），所以：
- *   - NES 改走 jsnes（随 Vite 打包，legacy 包里已经转译过）；GBA 改走 legacy 安全的 IodineGBA；
+ *   - NES 改走 jsnes（随 Vite 打包，legacy 包里已经转译过）；GBA 旧语法环境改走 legacy 安全的 IodineGBA；
  *   - 其余没有兼容引擎的运行时开局前说清楚「浏览器太旧，请更新」，不去下载几十 MB 再失败。
  */
 import type { RuntimeId } from './types'
 
 /** 随站点代码一起经 Vite 转译、在 legacy 包里也能跑的运行时 */
-const LEGACY_SAFE_RUNTIMES: ReadonlySet<RuntimeId> = new Set<RuntimeId>(['jsnes', 'iodinegba', 'liveview', 'cloudgame', 'html5'])
+const LEGACY_SAFE_RUNTIMES: ReadonlySet<RuntimeId> = new Set<RuntimeId>(['jsnes', 'gbajs2', 'iodinegba', 'liveview', 'cloudgame', 'html5'])
 
 export function runtimeNeedsModernBrowser(id: RuntimeId): boolean {
   return !LEGACY_SAFE_RUNTIMES.has(id)
@@ -65,11 +65,11 @@ export function webAssemblyAvailable(): boolean {
  * 这一局在没有 WebAssembly 的浏览器里起得来吗。
  * jsnes 是纯 JS；8BG 外壳在没有 WebAssembly 时改用纯 JS 的 fzstd 解压（romPack.ts），所以本站的 NES 游戏照样能玩。
  * GB/GBC 的 binjgb 没有 WebAssembly 时自动换成它的纯 JavaScript 构建（public/binjgb/binjgb-js.js）；
- * GBA 没有 WebAssembly 时使用 IodineGBA 纯 JavaScript 核心（需要已配置的 GBA BIOS）。
+ * GBA 无 WebGL 时使用 gbajs2-fix 纯 JavaScript 核心；没有 WebAssembly / 旧语法时使用 IodineGBA。
  * 直播观看、云游戏只收视频，不需要。
  * 其余核心（EmulatorJS、js-dos、Ruffle …）本身就是 WebAssembly；Flash 仅验证名单中的游戏可由 AwayFL 回退。
  */
 export function runtimeRunsWithoutWasm(id: RuntimeId, _game?: File | string): boolean {
   // 网页游戏各有各的实现，纯 JS 的不少：让它自己试，别一刀切挡住
-  return id === 'jsnes' || id === 'binjgb' || id === 'iodinegba' || id === 'awayfl' || id === 'liveview' || id === 'cloudgame' || id === 'html5'
+  return id === 'jsnes' || id === 'binjgb' || id === 'gbajs2' || id === 'iodinegba' || id === 'awayfl' || id === 'liveview' || id === 'cloudgame' || id === 'html5'
 }
