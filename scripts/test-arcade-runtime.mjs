@@ -49,7 +49,7 @@ console.log('\n街机启动链体检')
 const emulatorjsAdapter = await readFile(new URL('../src/emulator/adapters/emulatorjs.ts', import.meta.url), 'utf8')
 await check('EmulatorJS 在 ROM 请求发出前报告阶段开始', () => {
   const fetchAt = emulatorjsAdapter.indexOf('win.fetch = async function')
-  const fetchStart = emulatorjsAdapter.indexOf('let res = await origFetch.call(win, input as RequestInfo, init)', fetchAt)
+  const fetchStart = emulatorjsAdapter.indexOf('let res = await fetchRomWithFailover(input, url, init, coreDataKey)', fetchAt)
   assert.ok(fetchAt >= 0 && fetchStart > fetchAt, '引擎 fetch 探针位置缺失')
   assert.match(emulatorjsAdapter.slice(fetchAt, fetchStart), /const phase = phaseOf\(url\)[\s\S]*phase === 'rom' && ctx\.live\(\)[\s\S]*ctx\.onRomLoadStart\?\.\(\)/,
     'ROM 计时必须早于原始 fetch，包含首字节等待')
@@ -527,7 +527,7 @@ await check('核心实际读取只记录自托管核心数据文件且不同核�
 
 await check('EmulatorJS 核心实际读取复用原 fetch 流，不复制或额外请求正文', () => {
   const fetchAt = emulatorjsAdapter.indexOf('win.fetch = async function')
-  const fetchStart = emulatorjsAdapter.indexOf('let res = await origFetch.call(win, input as RequestInfo, init)', fetchAt)
+  const fetchStart = emulatorjsAdapter.indexOf('let res = await fetchRomWithFailover(input, url, init, coreDataKey)', fetchAt)
   const firstByte = emulatorjsAdapter.indexOf("ctx.onCoreLoadEvent?.('first-byte', coreDataKey)", fetchStart)
   const complete = emulatorjsAdapter.indexOf("ctx.onCoreLoadEvent?.('complete', coreDataKey)", firstByte)
   assert.ok(fetchAt >= 0 && fetchStart > fetchAt, '核心下载必须走现有 fetch 探针')

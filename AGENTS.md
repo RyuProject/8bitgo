@@ -4859,6 +4859,10 @@ E32 头校验才运行它，否则运行 `<代号>`，不运行的那份不写 `
 - **配置页重复项**：全套测试复查发现 `SOCKET_IO_MAX_CONNECTIONS` 和 `_PER_IP` 在 `ENV_MANIFEST` 重复登记，后台会重复展示且 `test:config` 失败；只留字段说明更完整的一份。`package.json` 也有重复的 `test:game-metadata-spec` 键，已删掉重复键，避免脚本选择受 JSON 解析顺序影响。
 - 验收：`npm test` 315/315 通过；`npm run test:j2me`、`test:ppsspp`、`test:startup-diagnostics` 通过；生产构建后的 `scripts/check-ppsspp.mjs --dist` 与 `check-runtime-syntax.mjs --dist` 通过。部署时仍必须由 `deploy/redeploy.sh` 冒烟 NES、CPS1、GBA。
 
+### 2.40.6 2026-12-07 引擎直取 ROM 的 HTTP 5xx 也必须换线
+
+诊断包 #4747–#4836（GBA《火红 / 叶绿》，CN / 3G）显示 `rom.8bitgo.com` / `download.8bitgo.com` 返回 HTTP 502，备用镜像正文也可能停流。旧的 `installNetTap()` 只在 `fetch()` 抛 `TypeError` 时换线；HTTP 502 是正常返回的 `Response`，于是直接交给引擎并判开局失败。现在对引擎直取的 ROM / BIOS 把 5xx 与 429 按线路瞬时故障处理，记录线路失败并按 `alternateRomUrls()` 试同一对象；4xx（尤其 404）仍不换，避免把对象不存在误当线路故障。备用线路全失败时保留首个响应的状态和正文供原诊断链使用，只有换线成功才取消错误响应。核心下载、POST、外部取消和 SHA-256 校验逻辑不变。回归：`npm run test:ejs-download`，其中运行实际 helpers，覆盖 502→502→成功、429、404、失败正文保留和非 ROM 请求拒绝。
+
 ## 3. 常用命令
 
 ```bash
