@@ -440,7 +440,11 @@ export function GameForm({
     ...Object.keys(form.dosSockdrives ?? {}),
   ])].filter((code) => !(ROM_LANGS as readonly string[]).includes(code)).sort()
   const allRomLangs: RomSlotLang[] = [...ROM_LANGS, ...customRomLangs]
-  // SEO 简介只给实际绑定了 ROM 的语言开输入框；zh-Hans / en 继续使用上面的固定简介字段。
+  // 繁体 UI 没有繁体 ROM 时也会渲染独立页面，必须允许单独编辑简介，不能把简体文案当作繁体 SEO 文案。
+  const localizedDescriptionLanguages = allRomLangs.filter((lang) =>
+    lang !== 'zh-Hans' && lang !== 'en' && (lang === 'zh-Hant' || Boolean(form.roms?.[lang]?.trim())),
+  )
+  // 标题框仍严格跟随实际 ROM 语言；描述字段的繁体例外不应让无 ROM 的游戏冒出繁体标题框。
   const localizedRomLanguages = allRomLangs.filter((lang) =>
     lang !== 'zh-Hans' && lang !== 'en' && Boolean(form.roms?.[lang]?.trim()),
   )
@@ -2436,10 +2440,12 @@ export function GameForm({
         )}
       </Field>
 
-      {localizedRomLanguages.map((language) => {
-        const hasLocalizedRoute = (ROM_LANGS as readonly string[]).includes(language)
+      {localizedDescriptionLanguages.map((language) => {
+        const hasSiteLanguage = LANGUAGES.some(({ code }) => code === language)
+        const hasLanguageRom = Boolean(form.roms?.[language]?.trim())
+        const isTraditionalUiOnly = language === 'zh-Hant' && !hasLanguageRom
         const isTranslating = translatingLanguage === language
-        const canUseVolc = hasLocalizedRoute && language !== 'en' && language !== 'zh-Hans'
+        const canUseVolc = hasSiteLanguage && language !== 'en' && language !== 'zh-Hans'
         return (
           <Field key={language} label={`简介（${romLanguageLabel(language)}）`}>
             <div className="mb-1 flex justify-end">
@@ -2460,10 +2466,14 @@ export function GameForm({
               value={form.descriptionLocalized?.[language] ?? ''}
               onChange={(e) => updateLocalizedDescription(language, e.target.value)}
               maxLength={4000}
-              placeholder={form.descriptionI18n?.[language]?.trim() || `为 ${romLanguageLabel(language)} ROM 填写独立简介`}
+              placeholder={form.descriptionI18n?.[language]?.trim() || (isTraditionalUiOnly
+                ? '为繁体中文界面填写独立简介'
+                : `为 ${romLanguageLabel(language)} ROM 填写独立简介`)}
             />
             <p className="mt-1 text-[11px] text-dim">
-              {hasLocalizedRoute
+              {isTraditionalUiOnly
+                ? '用于繁体中文界面的游戏详情与 SEO；即使本游戏没有繁体 ROM，也可以维护此文案。播放器仍按已有 ROM 语言回退。留空时沿用繁体自动译文，再回退到简体中文。灰色占位文字仅供参考，不会保存。'
+                : hasSiteLanguage
                 ? '用于对应语言的游戏详情与 SEO。请只写该 ROM 版本可核验的内容；地区/修订、多人或无线功能、改版特性不确定时不要写成事实。留空时使用英文简介，没有英文简介时回退中文。灰色占位文字仅供参考，不会保存。'
                 : '此语言码目前没有独立站点语言页面；简介会保存，待站点开放对应语言路由后用于 SEO。'}
             </p>
