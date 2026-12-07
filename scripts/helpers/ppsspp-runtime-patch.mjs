@@ -17,6 +17,8 @@ const loadMessageNeedle = 'worker.postMessage({cmd:"load",handlers,wasmMemory,wa
 const loadMessageReplacement = 'var rangeBrokerPort=worker.__8bitgoRangeBrokerPort;var loadMessage={cmd:"load",handlers,wasmMemory,wasmModule};if(rangeBrokerPort)loadMessage.rangeBrokerPort=rangeBrokerPort;worker.__8bitgoRangeBrokerPort=null;worker.postMessage(loadMessage,rangeBrokerPort?[rangeBrokerPort]:[])'
 const loadHandlerNeedle = 'if(cmd==="load"){let messageQueue=[];'
 const loadHandlerReplacement = 'if(cmd==="load"){globalThis.__8bitgoRangeBrokerPort=msgData.rangeBrokerPort||null;let messageQueue=[];'
+const viewportNeedle = 'var prevViewport=canvas.GLctxObject.GLctx.getParameter(2978);autoResizeViewport=prevViewport[0]===0&&prevViewport[1]===0&&prevViewport[2]===canvas.width&&prevViewport[3]===canvas.height'
+const viewportReplacement = 'var prevViewport=canvas.GLctxObject.GLctx.getParameter(2978);autoResizeViewport=prevViewport!=null&&prevViewport.length>=4&&prevViewport[0]===0&&prevViewport[1]===0&&prevViewport[2]===canvas.width&&prevViewport[3]===canvas.height'
 
 const assertSource = (source) => {
   if (!source.includes(marker)) throw new Error('PPSSPP 预读源码缺少安装标记')
@@ -89,4 +91,21 @@ export function installPspRangeBrokerPorts(runtimeScript) {
     .replace(pthreadWorkerNeedle, pthreadWorkerReplacement)
     .replace(loadMessageNeedle, loadMessageReplacement)
     .replace(loadHandlerNeedle, loadHandlerReplacement)
+}
+
+/**
+ * WebGL context 丢失或刚恢复时，getParameter(VIEWPORT) 在部分 Safari 版本会返回 null。
+ * 这里只用该值判断是否需要跟随调整视口；无效值应跳过自动调整，不能崩掉整个模拟器。
+ */
+export function guardPspViewportQuery(runtimeScript) {
+  if (runtimeScript.includes('prevViewport!=null&&prevViewport.length>=4')) {
+    if (!runtimeScript.includes('var prevViewport=canvas.GLctxObject.GLctx.getParameter(2978);')) {
+      throw new Error('PPSSPP 视口保护标记存在，但原始查询代码不完整')
+    }
+    return runtimeScript
+  }
+  if (runtimeScript.split(viewportNeedle).length !== 2) {
+    throw new Error('无法唯一定位 PPSSPP WebGL 视口查询；Emscripten 升级后需要重新取证')
+  }
+  return runtimeScript.replace(viewportNeedle, viewportReplacement)
 }

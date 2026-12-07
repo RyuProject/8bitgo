@@ -14,7 +14,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpat
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
-import { installPspRangeBrokerPorts, installPspRangeReadAhead } from './helpers/ppsspp-runtime-patch.mjs'
+import { guardPspViewportQuery, installPspRangeBrokerPorts, installPspRangeReadAhead } from './helpers/ppsspp-runtime-patch.mjs'
 
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)))
 const VERSION = '0dbfaca'
@@ -346,12 +346,16 @@ try {
     readFileSync(RANGE_READ_AHEAD_SOURCE, 'utf8'),
   )
   runtimeScript = installPspRangeBrokerPorts(runtimeScript)
+  runtimeScript = guardPspViewportQuery(runtimeScript)
   writeFileSync(runtimeScriptPath, runtimeScript)
 } catch (error) {
   fail(`无法接入 PSP 顺序预读：${error instanceof Error ? error.message : String(error)}`)
 }
 if (!runtimeScript.includes('pthreadMainJs=_scriptName') || !runtimeScript.includes('new Worker(pthreadMainJs')) {
   fail('PPSSPPSDL.js 缺少 Emscripten 5 自身 Worker 启动标记，PROXY_TO_PTHREAD 可能没有生效')
+}
+if (!runtimeScript.includes('prevViewport!=null&&prevViewport.length>=4')) {
+  fail('PPSSPPSDL.js 缺少 WebGL context loss 时的空视口保护')
 }
 if (!runtimeScript.includes('createOffscreenFramebuffer') || !runtimeScript.includes('renderViaOffscreenBackBuffer')) {
   fail('PPSSPPSDL.js 缺少 OffscreenFramebuffer 回退；不支持 Worker WebGL 的浏览器将无法呈现')

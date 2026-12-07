@@ -527,6 +527,20 @@ export function buildSitemapIndex({
 }
 
 /**
+ * 通配 DNS 会把未配置的子域送到主站源站。搜索引擎探测这些 host 时，若各自拿到一份
+ * HTTP 200 的 sitemap 索引，就会把同一组主站 URL 当成多个 sitemap 来源反复处理。
+ * 主站和大陆 EdgeOne 入口共用这份索引；其他 host 统一回到规范 sitemap。
+ */
+export function sitemapRedirectTarget(hostname, siteUrl = publicSiteUrl()) {
+  const host = String(hostname || '').trim().toLowerCase().replace(/\.$/, '')
+  if (!host || host === 'localhost' || host === '127.0.0.1' || host === '[::1]') return null
+  const origin = new URL(siteUrl)
+  const canonicalHost = origin.hostname.toLowerCase()
+  if (host === canonicalHost || host === `cn.${canonicalHost}`) return null
+  return `${origin.origin}/sitemap.xml`
+}
+
+/**
  * 算出哪几门语言的 games / posts sitemap 里真的有 URL，好让索引不去列空文件。
  *
  * ⚠️ **失败方向必须是「全列」。** 少列一门语言 = 那门语言整个从搜索引擎视野里消失；
@@ -570,8 +584,13 @@ async function langsWithContent() {
   }
 }
 
-export async function sitemapIndex(_req, res, next) {
+export async function sitemapIndex(req, res, next) {
   try {
+    const redirectTarget = sitemapRedirectTarget(req?.hostname)
+    if (redirectTarget) {
+      res.setHeader('Cache-Control', CACHE.meta)
+      return res.redirect(301, redirectTarget)
+    }
     const [gameRows, postRows, collectionRows, langs] = await Promise.all([
       query(`SELECT MAX(COALESCE(updated_at, created_at, added_at)) AS latest FROM games WHERE hidden = 0${ENABLED_PLATFORM_SQL}`),
       query('SELECT MAX(COALESCE(updated_at, created_at)) AS latest FROM posts WHERE published = 1'),

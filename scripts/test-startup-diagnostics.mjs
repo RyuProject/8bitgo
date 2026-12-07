@@ -344,6 +344,41 @@ const read = (p) => readFileSync(new URL(`../${p}`, import.meta.url), 'utf8')
   })
   assert.equal(oldPspTimeoutSample.diagnostics.diagnosis.signals[0], 'error.ppsspp_stream_timeout',
     '读回旧的 PSP 通用超时现场时，应采用已验证的流式挂盘专属诊断')
+  const pspViewportFailure = diagnoseStartupFailure({
+    event: 'failed', runtime: 'ppsspp', platform: 'psp',
+    detail: "TypeError: null is not an object (evaluating 'prevViewport[0]')",
+  })
+  assert.deepEqual(
+    { code: pspViewportFailure.code, phase: pspViewportFailure.phase, confidence: pspViewportFailure.confidence, signal: pspViewportFailure.signals[0] },
+    { code: 'runtime_trap', phase: 'runtime', confidence: 'high', signal: 'error.ppsspp_viewport_null' },
+    'Safari PPSSPP 空 viewport 崩溃必须从 unknown 提升为精确运行时诊断',
+  )
+  const oldPspViewportSample = shapeSample({
+    id: '4880', event: 'failed', runtime: 'ppsspp', platform: 'psp', payload: JSON.stringify({
+      v: 1, capture: { level: 'full' }, reason: "TypeError: null is not an object (evaluating 'prevViewport[0]')",
+      diagnosis: { code: 'unknown', label: '原因未能自动识别', phase: 'unknown', confidence: 'low', signals: ['no_specific_signal'] },
+    }),
+  })
+  assert.equal(oldPspViewportSample.diagnostics.diagnosis.signals[0], 'error.ppsspp_viewport_null',
+    '旧 Safari 现场读回后台时也应显示具体的 viewport 修复点')
+  const j2meJarBadName = diagnoseStartupFailure({
+    event: 'failed', runtime: 'j2me', platform: 'j2me',
+    diagnostics: { resources: [{ n: '8bitgo.com/j2me/jar/%E4%BB%99%E5%89%91.jar', i: 'fetch', at: 100, st: 400 }] },
+  })
+  assert.deepEqual(
+    { code: j2meJarBadName.code, confidence: j2meJarBadName.confidence, signal: j2meJarBadName.signals[0], artifact: j2meJarBadName.artifact },
+    { code: 'network_http', confidence: 'medium', signal: 'resource.j2me_jar_http_400', artifact: 'http-400' },
+    'J2ME JAR 代理拒绝应从泛化 HTTP 错误细分，且不凭状态码猜具体原因',
+  )
+  const oldJ2meJarBadName = shapeSample({
+    id: '4891', event: 'failed', runtime: 'j2me', platform: 'j2me', payload: JSON.stringify({
+      v: 1, capture: { level: 'full' }, reason: 'CheerpJ 与备用运行时都无法启动',
+      resources: [{ n: '8bitgo.com/j2me/jar/%E4%BB%99%E5%89%91.jar', i: 'fetch', at: 100, st: 400 }],
+      diagnosis: { code: 'network_http', label: '资源请求返回 HTTP 错误', phase: 'network', confidence: 'medium', signals: ['resource.http_status'], artifact: 'http-400' },
+    }),
+  })
+  assert.equal(oldJ2meJarBadName.diagnostics.diagnosis.signals[0], 'resource.j2me_jar_http_400',
+    '已保存的 J2ME HTTP 400 现场也应显示具体资源路径')
   assert.notEqual(diagnoseStartupFailure({ event: 'failed', runtime: 'emulatorjs', platform: 'gba', detail: 'GBA ROM failed to load' }).code, 'bios_config',
     '普通 GBA ROM 故障不能被误判成平台 BIOS 配置错误')
   assert.equal(diagnoseStartupFailure({

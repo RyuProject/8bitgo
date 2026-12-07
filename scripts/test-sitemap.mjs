@@ -24,6 +24,7 @@ import {
   hasIndexableGameLanguage,
   hasLocalizedBody,
   hasLocalizedPostBody,
+  sitemapRedirectTarget,
 } from '../server/src/routes/sitemaps.js'
 import { shouldIndexCollection } from '../shared/collection-seo.js'
 
@@ -339,6 +340,24 @@ console.log('\n── 索引：没内容的语言别列进去 ──')
   })
   check('⭐ 查询抛了也回 null（全列），不能让索引塌成空的', () => {
     assert.match(src, /gamesLangs: null, postsLangs: null/)
+  })
+}
+
+console.log('\n── sitemap 规范 host ──')
+{
+  const sitemap = 'https://8bitgo.com/sitemap.xml'
+  check('未配置的通配子域重定向到唯一 sitemap', () => {
+    assert.equal(sitemapRedirectTarget('jenkins.8bitgo.com', 'https://8bitgo.com'), sitemap)
+    assert.equal(sitemapRedirectTarget('z8w5yxqx6s3k2320.8bitgo.com', 'https://8bitgo.com'), sitemap)
+  })
+  check('主站与 EdgeOne 入口继续直接提供 sitemap', () => {
+    assert.equal(sitemapRedirectTarget('8bitgo.com', 'https://8bitgo.com'), null)
+    assert.equal(sitemapRedirectTarget('cn.8bitgo.com', 'https://8bitgo.com'), null)
+  })
+  check('未知 Host 不会成为重定向目标，本地开发仍可访问', () => {
+    assert.equal(sitemapRedirectTarget('attacker.example', 'https://8bitgo.com'), sitemap)
+    assert.equal(sitemapRedirectTarget('localhost', 'https://8bitgo.com'), null)
+    assert.equal(sitemapRedirectTarget('', 'https://8bitgo.com'), null)
   })
 }
 

@@ -461,10 +461,11 @@ export const PPSSPP_PATH: string = asDir(import.meta.env.VITE_PPSSPP_PATH)
   2026-11-28 v29：无测速 API 时先关闭投机预读，真实吞吐低于 1 Mbps 后仅保留一个滚动块；首个实测前 Range 至少留 90 秒，避免 pthread 的虚高 4G 估值反复截断弱网首块。
   2026-11-28 v30：移动浏览器明确打开 PPSSPP 触控键、关闭闲置自动隐藏并设置竖屏布局；手机开局最多一条预读、慢速实测后保持单路，首块与低速分片至少允许 120 秒。
   2026-11-28 v33：Chromium 的 DedicatedWorker 没有 SharedWorker 构造器，而且 BroadcastChannel 不能传 pthread 的 SharedArrayBuffer；页面 Broker 通过 Emscripten load 消息给每个 pthread 分发独立 MessagePort，合并同一 Range。
+  2026-12-07 v34：Safari 在 WebGL context 丢失/恢复时可能让 getParameter(VIEWPORT) 返回 null；尺寸探测跳过空值，避免游戏运行中被 resize 回调崩溃。
 */
-export const PPSSPP_RUNTIME_GENERATION = 'v33'
+export const PPSSPP_RUNTIME_GENERATION = 'v34'
 /** PPSSPP 核心胶水、Wasm、data 与桥同代原子发布，防止弱网重试时混用不同读盘实现。 */
-export const PPSSPP_CORE_ASSET_GENERATION = 'v33'
+export const PPSSPP_CORE_ASSET_GENERATION = 'v34'
 export const PPSSPP_RUNTIME_PATH: string = PPSSPP_PATH
   ? asDir(`${PPSSPP_PATH}${PPSSPP_RUNTIME_GENERATION}`)
   : ''

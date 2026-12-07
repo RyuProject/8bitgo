@@ -288,6 +288,10 @@ export function diagnoseStartupFailure({ event, runtime, platform, detail, elaps
   if (has(/out of memory|cannot allocate wasm|wasm memory.*(?:alloc|fail)|allocation failed|内存不足|无法分配.*内存/)) {
     return withCore(hit('memory', 'WebAssembly 内存分配失败', 'runtime', 'high', 'error.wasm_memory'))
   }
+  // Safari 的 WebGL context 丢失 / 恢复时，getParameter(VIEWPORT) 可返回 null；旧 PSP 胶水索引它会在游戏运行中崩溃。
+  if (runtime === 'ppsspp' && has(/null is not an object.{0,120}prevviewport\s*\[\s*0\s*\]/)) {
+    return hit('runtime_trap', 'PPSSPP 画布视口状态异常', 'runtime', 'high', 'error.ppsspp_viewport_null')
+  }
   if (has(/glctx|webglcontextlost|webgl.*(?:unavailable|not supported|failed|error|could not|unable)|(?:failed|error|unable|cannot).*webgl|无法创建.*webgl|不支持.*webgl|webgl.*(?:失败|不可用)/)) {
     return hit('webgl', 'WebGL 初始化失败或不可用', 'graphics', 'high', 'error.webgl')
   }
@@ -424,6 +428,11 @@ export function diagnoseStartupFailure({ event, runtime, platform, detail, elaps
   })
   const failedHost = String(failedResource?.n ?? '').split('/')[0].toLowerCase()
   const failedFirstParty = failedHost === '8bitgo.com' || failedHost.endsWith('.8bitgo.com')
+  const failedPath = String(failedResource?.n ?? '').replace(/^https?:\/\/[^/]+/i, '').replace(/^[^/]+(?=\/)/, '')
+  if (failedResource && failedFirstParty && Number(failedResource.st) === 400 &&
+      /^\/j2me\/jar\//i.test(failedPath)) {
+    return { ...hit('network_http', 'J2ME 游戏 JAR 请求返回 HTTP 400', 'network', 'medium', 'resource.j2me_jar_http_400'), artifact: 'http-400' }
+  }
   if (failedResource && failedFirstParty && /\[ROM\]|\/roms\//i.test(String(failedResource.n ?? ''))) {
     return { ...hit('rom_download', 'ROM 请求返回 HTTP 错误', 'rom_download', 'high', 'resource.rom_http_status'), artifact: `http-${Number(failedResource.st)}` }
   }
@@ -642,6 +651,8 @@ function diagnosisEvidencePriority(diagnosis) {
     'error.rom_integrity_manifest': 110,
     'error.gba_bios_download': 110,
     'error.ppsspp_stream_timeout': 105,
+    'error.ppsspp_viewport_null': 95,
+    'resource.j2me_jar_http_400': 95,
     'error.j2me_upload': 95,
     'error.j2me_api_unsupported': 100,
     'error.global_redeclaration': 100,
