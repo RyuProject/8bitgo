@@ -3,7 +3,6 @@ import { createHash, randomUUID } from 'node:crypto'
 import { query, queryOne, withTransaction } from './db.js'
 import { createGameInTransaction } from './games-repo.js'
 import { invalidateContent } from './content.js'
-import { queueGameSearchPush } from './search-push.js'
 import { issueAiGameImportPartCredential } from './ai-game-import-upload.js'
 import { gameSubmissionWorkerConfig as workerConfig } from './game-submission-cleanup.js'
 import { romUploadSigningSecret } from './rom-upload-credential.js'
@@ -252,11 +251,6 @@ export async function createImportJob({ tokenId, body, idempotencyKey }) {
   if (await queryOne("SELECT id FROM ai_game_import_jobs WHERE slug = ? AND status NOT IN ('rejected','failed','expired') LIMIT 1", [slug])) {
     fail(409, 'slug_pending', '已有任务正在处理这个 slug；先完成、拒绝或撤回原任务')
   }
-  const [quota] = await query(`SELECT
-      SUM(status IN ('draft','uploading','validating','needs_review','ready','publishing')) AS open_jobs,
-      SUM(created_at >= DATE_SUB(NOW(), INTERVAL 1 DAY)) AS daily_jobs
-    FROM ai_game_import_jobs WHERE actor_key = ?`, [actorKey])
-  if (Number(quota?.open_jobs || 0) >= 20 || Number(quota?.daily_jobs || 0) >= 100) fail(429, 'job_quota_exceeded', '该 AI 凭据的待处理任务或每日任务数已达上限')
   try {
     await withTransaction(async (run) => {
       await run(`INSERT INTO ai_game_import_jobs
@@ -716,7 +710,8 @@ async function publishJob(claim, job, assets) {
     genres: job.metadata.genres, year: job.metadata.year, developer: job.metadata.developers.join(', '),
     description: descriptions['zh-Hans'], descriptionEn: descriptions.en,
     descriptionLocalized: Object.fromEntries(Object.entries(descriptions).filter(([language]) => !['zh-Hans', 'en'].includes(language))),
-    tags: job.metadata.tags, roms, cover: cover?.final_key, hidden: false, icon: '🎮',
+    // AI 审核只负责把完整条目放进游戏管理；公开上架由管理员再手动确认。
+    tags: job.metadata.tags, roms, cover: cover?.final_key, hidden: true, icon: '🎮',
     addedAt: new Date().toISOString().slice(0, 10), players: 1, multiplayer: false,
   }
   const done = await withTransaction(async (run) => {
@@ -728,7 +723,6 @@ async function publishJob(claim, job, assets) {
   })
   if (done) {
     invalidateContent()
-    try { queueGameSearchPush(game) } catch (error) { console.warn('[ai-game-import] 搜索推送排队失败：', error?.message || error) }
     void cleanupStaging(job.id).catch((error) => console.warn('[ai-game-import] 发布后暂存清理会重试：', error?.message || error))
   }
 }
