@@ -10,7 +10,11 @@
 
 ### 2026-12-07 当前生产复核
 
-- **《森林冰火人》英文搜索摘要优先呈现本地合作（2026-12-07，生产内容已更新）**：Bing Webmaster 近 90 天（2026-09-07–12-06）显示 `/games/fireboy-and-watergirl` 有 25.6K 次展示、795 次点击、CTR 3.10%、平均排名 6.24；查询「森林冰火人」有 18.4K 次展示、475 次点击、CTR 2.59%。「双人游戏森林冰火人」与「森林冰火人双人版」分别有 73 和 64 次展示、均无点击。玩家可单人轮流控制两名角色，也可两人共用键盘本地合作；本站不提供在线联机。已将英文简介首段改为 145 字符的完整摘要，先交代 32 关 Flash 解谜、单人 / 同键盘双人和本站不支持在线联机，再展开属性克制、收集与机关玩法；避免让本地双人玩法被误解为本站网络联机。后台保存后，Chrome 直接访问生产英文页已显示新文案。搜索读取器仍返回标注为上月抓取的旧版内容，因此目前只能确认生产正文已更新，搜索摘要尚待 Bing 重抓；后续应复查 URL 检查与 28 / 90 天 CTR。游戏信息参照[官方 FAQ](https://www.fireboynwatergirl.com/?id=3&p=page)和[官方 Forest Temple 页面](https://www.assets.fireboynwatergirl.com/?id=1&p=game)。内容从后台即时生效，无需应用部署。
+- **《森林冰火人》英文搜索摘要优先呈现本地合作（2026-12-07，生产内容已更新）**：Bing Webmaster 近 90 天（2026-09-07–12-06）显示 `/games/fireboy-and-watergirl` 有 25.6K 次展示、795 次点击、CTR 3.10%、平均排名 6.24；查询「森林冰火人」有 18.5K 次展示、478 次点击、CTR 2.58%。「双人游戏森林冰火人」与「森林冰火人双人版」分别有 113 次展示、1 次点击和 81 次展示、0 次点击（CTR 分别为 0.88% 和 0%）。玩家可单人轮流控制两名角色，也可两人共用键盘本地合作；本站不提供在线联机。已将英文简介首段改为 145 字符的完整摘要，先交代 32 关 Flash 解谜、单人 / 同键盘双人和本站不支持在线联机，再展开属性克制、收集与机关玩法；避免让本地双人玩法被误解为本站网络联机。后台保存后，Chrome 直接访问生产英文页已显示新文案。搜索读取器仍返回标注为上月抓取的旧版内容，因此目前只能确认生产正文已更新，搜索摘要尚待 Bing 重抓；后续应复查 URL 检查与 28 / 90 天 CTR。游戏信息参照[官方 FAQ](https://www.fireboynwatergirl.com/?id=3&p=page)和[官方 Forest Temple 页面](https://www.assets.fireboynwatergirl.com/?id=1&p=game)。内容从后台即时生效，无需应用部署。
+
+- **GSC / Bing 指标与抓取覆盖报表（2026-12-07，用户提供数据已复核）**：近 90 天 GSC Web 搜索有 463 次点击、4,944 次展示、CTR 9.4%、平均排名 10.4；索引报告的 All known pages 为 213 已索引、3,052 未索引，其中「已抓取但未索引」有 2,286 条 all-known URL、580 条已提交 URL。Bing Webmaster 2026-09-07 至 12-06 有 1.4K 次点击、37.2K 次展示、CTR 3.73%；Site Explorer 导出只有 26 条 URL 样本，不能作为全站索引清单。报表已用于筛选页面 / 查询词机会；高展示低 CTR 页面应逐页核对标题、简介首段、可玩版本与搜索意图，不按索引总量批量改写。
+
+- **《狂扁小朋友》搜索意图与事实校正（2026-12-07，生产内容已更新）**：Bing 近 90 天 `/games/dad-n-me` 有 1.3K 次展示、34 次点击、CTR 2.63%、平均排名 6.57；查询「狂扁小朋友」有 953 次展示、20 次点击、CTR 2.10%、平均排名 6.51。中文页原简介先写英文名，且把 2006 年 IGF 最佳网页浏览器游戏奖决选入围误写成获奖。现已重排中英文简介，先显示本地中文名和本站提供英文版、浏览器游玩与按键方式；将 IGF 说法更正为 finalist / 入围，并同步校正标签。保存后已在生产中文、英文详情页核实。来源：[Newgrounds 原始游戏与署名 / 按键](https://www.newgrounds.com/portal/view/254456/format/flash?emulate=flash)、[IGF 2006 决选名单](https://igf.com/article/2006-igf-main-competition-finalists-announced/)。内容通过后台即时生效，无需应用部署。
 
 ### 2026-12-04 当前生产复核
 
@@ -268,7 +272,7 @@
 - **生产部署与 SSH 入口复核（2026-11-28 12:48 UTC）**：通过 `ssh root@38.76.186.225` 登录生产机，`/var/www/8bitgo` 位于 `main` 分支、当前提交 `b158d0b0`，`8bitgo.service` 健康检查 `/api/health` 返回成功。与 `origin/main` 对比，应用代码没有差异；剩余差异仅为本计划的三笔文档提交，因此无需为文档更新重启线上服务。需要发布代码时，登录后执行 `cd /var/www/8bitgo && ./deploy/redeploy.sh`；该入口已在 `AGENTS.md` 留档，勿将 SSH 私钥或口令写入仓库。
 - **授权发布结果（2026-11-28 13:17 UTC）**：使用上面的 SSH 地址与 `./deploy/redeploy.sh` 完成生产发布；最终生产仓库为 `721c2426`，包含本计划的 SSH 记录提交 `866e32e`。构建检查、数据库迁移、服务健康检查均通过，NES `super-mario-bros`、CPS1 `cadillacs-and-dinosaurs`、GBA `pokemon-sapphire` 均达到 `game_playable`，显示首帧并收到首次输入；部署日志记录“部署完成”，备份已上传 R2。期间其他会话也排队发布，部署锁按顺序串行执行；最终 `721c2426` 已通过完整冒烟。
 - **联机事实文案发布结果（2026-11-28 14:04 UTC）**：SEO/UI 修正提交 `deaa92d` 已进入生产主线；在其后续主线 `44bc94ea` 上执行官方 `./deploy/redeploy.sh` 完成部署。构建、迁移和健康检查通过；NES `super-mario-bros`、CPS1 `cadillacs-and-dinosaurs`、GBA `pokemon-sapphire` 均通过开局冒烟并收到首次输入。八种语言详情 SSR、中文与英文 `VideoGame` JSON-LD 已逐项核对，本站联机状态与简介均与实际能力一致。14:20 UTC 只读 SSH 复核时生产主线已前进到 `a5e6a530`（包含 `deaa92d`），`/api/health` 的数据库检查为 true。
-- **站长侧指标仍缺数据源**：Search Console、Bing Webmaster、Cloudflare/WAF 日志仍未接入，所以真实收录、查询曝光、验证爬虫状态和边缘缓存清理结果未知。普通 UA 或伪装搜索 UA 的 HTTP 200 不能证明真实搜索爬虫已通过。
+- **站长侧指标仍缺数据源（截至 2026-11-28）**：Search Console、Bing Webmaster、Cloudflare/WAF 日志仍未接入，所以真实收录、查询曝光、验证爬虫状态和边缘缓存清理结果未知。普通 UA 或伪装搜索 UA 的 HTTP 200 不能证明真实搜索爬虫已通过。
 - **抓取入口与首屏性能仍需持续监控**：11-26 的巡检读到 robots 与 sitemap，但两次遇到不同语言 sitemap 的 `fetch failed`；这没有收到失败 HTTP 状态，应继续区分公网链路抖动与源站响应故障。此前 PSI / CrUX 的性能记录仍是定位线索，需用更新后的真实用户数据复测，不能把旧报告视为本次部署效果。
 
 **最近一次代码改进**：首页与目录首图优先级、按玩家数隐藏不适用的 2P 键位、稳定的 VideoGame 实体 ID、逐语言内容覆盖报告、Unicode 站内搜索分词和公网抓取巡检都已进入生产主分支；当前生产服务健康。之后新增的内容质量问题应按确切 ROM 版本和可信来源处理，不以批量翻译或原作资料替代本站版本核验。
@@ -598,15 +602,15 @@ Google 不使用 `meta keywords` 作为排名捷径。关键词应体现在准�
 1. 元数据缺口目前已完成本轮来源复核：`cat-mario-flash` 缺年份和开发者，`gold-miner-2-player` 与 `1944-the-loop-master` 缺开发者。开发者字段继续留空；出现能与本站文件匹配的 ROM 哈希、说明书或版权信息后再补，不把投稿人、档案来源、原作开发商或发行方写成改版作者。旧计划中的“8 款”已过期；Kartboard、Pokecatch、腾讯 Flash 小游戏和 Game Store Simulator 的已核实字段均已补齐。
 2. `/collections` 当前共 17 个公开合集，其中 13 个详情页 noindex，但它们仍可供玩家访问。Cloudflare 已能读取已验证搜索爬虫分类；目前没有证据显示合集目录消耗了显著抓取资源，因此暂时保留完整目录链接，后续结合 Search Console / Bing 的索引与点击数据再评估，不代作者改写合集描述。
 3. 生产 `seo:coverage -- --review` 当前报告无待办；新增或替换 ROM 后再复核对应语言的标题、简介和 ROM 绑定。
-4. 连接 Search Console / Bing Webmaster 的只读数据源，取近 3 个月按国家、查询词、落地页、语言和设备拆分的表现与索引状态；同时检查生成式 AI 表现报告是否可用，并继续从 Cloudflare 取真实爬虫状态码、从 EdgeOne 服务商侧确认真实大陆爬虫分类与边缘结果。
+4. 使用已收到并复核的近 90 天 GSC / Bing 表现、索引、站点地图与 Site Explorer 报表，选择代表性「已抓取但未编入索引」详情页核对 GSC URL Inspection / Bing URL 检查结果，并逐页比较内容、canonical、内链与 sitemap；另检查 GSC / Bing 的生成式 AI 表现报告是否可用，并从 EdgeOne 服务商侧确认真实大陆爬虫分类与边缘 / WAF 结果。
 5. 更新 PSI 报告并用 Search Console 路由级 CWV 与真实页面布局位移记录定位 CLS；实验室 CLS=0 不能替代真实用户数据。
 6. 对 Googlebot、Bingbot、OAI-SearchBot 等搜索抓取与 GPTBot 等训练抓取分别核验 robots 意图、CDN/WAF 状态和站长偏好；搜索引用抓取与模型训练政策分开记录。Microsoft 从 2027-02-01 起按重新抓取结果执行新偏好；生产是否使用旧 `NoArchive` / `NoCache` 尚未核验，若使用且希望原有限制继续生效，按 2027-03-01 过渡截止日期处理。
 
 ## 尚需站长侧证据
 
-截至 2026-12-04，生产只读 `seo:coverage -- --todo --limit 12` 报告为 661 款公开游戏、1,309 个具备对应语言 ROM 的详情页，标题和简介覆盖均为 100%，无标题 / 简介待补项。`pokemon-firered` 的德、西、法、意、日、繁中六个生产 SSR 页面均与对应本地化标题匹配；《黄金矿工双人版》当前 SSR 与结构化数据为 2008 年、同屏本地双人，旧搜索结果摘要尚未同步，简中与英文规范 URL 已获 IndexNow 接收。另一条《Taiko Web》已从公开详情和 sitemap 退役。百度推送本轮返回 `over quota`。Cloudflare SQL 已提供真实 `Search Engine Crawler` 分类，最近 24 小时发现 Bingbot / YandexBot 请求畸形 `%3F&__cdn=cn` 路径，精准 301 已部署；部署后已验证两种爬虫均收到畸形路径 301 并访问规范 URL 获得 200。Cloudflare 抽样计数为加权估算，`clientRefererHost` 字段当前无读取权限，引用来源未知。EdgeOne 公网别名路径已能读取 robots、26 份 sitemap 与抽样 SSR 页面，并由巡检器分别检查主站与大陆边缘；但供应商侧真实大陆爬虫分类 / WAF 状态尚未读取。Search Console、Bing Webmaster、百度搜索资源平台仍未连接。生产 Nginx 使用默认访问日志格式，记录的是边缘代理地址与 User-Agent；其中 Nginx 侧 User-Agent 本身不能确认真实爬虫身份，但 Cloudflare 已验证分类可用于该地区请求分析。当前仍未验证实际收录量、重复 / 抓取失败 URL、查询词、生成式 AI 报告和真实爬虫的 WAF 放行状态。
+截至 2026-12-04，生产只读 `seo:coverage -- --todo --limit 12` 报告为 661 款公开游戏、1,309 个具备对应语言 ROM 的详情页，标题和简介覆盖均为 100%，无标题 / 简介待补项。`pokemon-firered` 的德、西、法、意、日、繁中六个生产 SSR 页面均与对应本地化标题匹配；《黄金矿工双人版》当前 SSR 与结构化数据为 2008 年、同屏本地双人，旧搜索结果摘要尚未同步，简中与英文规范 URL 已获 IndexNow 接收。另一条《Taiko Web》已从公开详情和 sitemap 退役。百度推送本轮返回 `over quota`。Cloudflare SQL 已提供真实 `Search Engine Crawler` 分类，最近 24 小时发现 Bingbot / YandexBot 请求畸形 `%3F&__cdn=cn` 路径，精准 301 已部署；部署后已验证两种爬虫均收到畸形路径 301 并访问规范 URL 获得 200。Cloudflare 抽样计数为加权估算，`clientRefererHost` 字段当前无读取权限，引用来源未知。EdgeOne 公网别名路径已能读取 robots、26 份 sitemap 与抽样 SSR 页面，并由巡检器分别检查主站与大陆边缘；但供应商侧真实大陆爬虫分类 / WAF 状态尚未读取。Search Console 与 Bing Webmaster 的近 90 天报表已通过用户导出和登录态只读面板复核，但尚未建立 API 数据源连接；百度搜索资源平台仍未连接。生产 Nginx 使用默认访问日志格式，记录的是边缘代理地址与 User-Agent；其中 Nginx 侧 User-Agent 本身不能确认真实爬虫身份，但 Cloudflare 已验证分类可用于该地区请求分析。已确认搜索表现、查询词和索引总量；代表性未索引 URL 的详细检查、生成式 AI 表现报告可用情况，以及 EdgeOne 供应商侧真实大陆爬虫 / WAF 状态仍待核验。
 
-要完成搜索效果审计，还需要最近 3 个月的 Search Console「效果」与「网页索引」导出、Sitemaps / URL Inspection 代表性结果，以及 Bing Webmaster 的 IndexNow / Site Explorer 状态；导出前移除账号、令牌和用户隐私信息。Cloudflare 侧的真实爬虫分类与状态码现在可以直接读取，不需要额外导出。
+用户提供的近 90 天 GSC「效果 / 网页索引」、Sitemaps、Site Explorer 导出及 Bing Webmaster 性能面板已于 2026-12-07 复核，不需要再次上传。下一步需要的是代表性「已抓取但未编入索引」游戏详情页的 GSC URL Inspection / Bing URL 检查结果，再逐页判断内容、canonical、内链和 sitemap；同时确认 GSC / Bing AI 报告可用性，并向 EdgeOne 供应商核验真实大陆爬虫 / WAF 状态。百度资源平台仍未连接，百度推送曾返回配额已满。
 
 ## 参考标准
 
