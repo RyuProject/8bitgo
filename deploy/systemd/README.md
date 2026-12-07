@@ -28,8 +28,12 @@ sudo ./install-service.sh
 ```
 
 它会：探测当前占着 8788 的进程（确认是 node 才动）→ 按同一个用户和 node 路径写
-`/etc/systemd/system/8bitgo.service` → 停掉裸跑的那个 → `enable --now` →
-轮询 `/api/health` 直到起来。**有 2~5 秒 502**，nginx 侧会立刻恢复。
+`/etc/systemd/system/8bitgo.service` → 安装同名 `.socket` 单元 → 停掉旧进程并把 8788 交给 systemd →
+启动 Node 并轮询 `/api/health`。首次迁移需要短暂转交监听端口；此后重启 Node 时 systemd 仍持有端口，
+新 TCP 连接会在内核队列里等待新进程接手，nginx 不会因端口暂时无人监听而立即返回 502。
+
+这会保住重启期间到来的新连接。已经被旧 Node 接受的 HTTP 请求以及 WebSocket / SSE 长连接仍会随进程退出，
+需要客户端按原有策略重连；这套机制不会把内存中的联机房间迁移到新进程。
 
 自定义：
 
@@ -67,3 +71,4 @@ journalctl -u 8bitgo --since "-1h" | grep -i error
 ```
 
 部署流程也跟着变：`npm run build` 之后用 `systemctl restart 8bitgo`，不要再 `kill` + `nohup`。
+直接重启服务时要让 `.socket` 保持 active；不要只停掉 `.socket` 再重启服务，否则 Node 会因端口已释放而无法按激活模式启动。

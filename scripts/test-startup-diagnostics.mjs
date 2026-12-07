@@ -718,6 +718,31 @@ const read = (p) => readFileSync(new URL(`../${p}`, import.meta.url), 'utf8')
     { code: 'timeout', label: 'HTML5 游戏入口页面未确认加载', signal: 'stage.html5_entry_pending' },
     '没有 iframe_loaded / download_complete 的现场不能声称游戏页面已加载（#4154）',
   )
+  const html5LoadedWithoutStageLog = diagnoseStartupFailure({
+    event: 'timeout', runtime: 'page', platform: 'html5', elapsedMs: 126_032,
+    detail: '连续 120 秒没有启动进度或可玩信号',
+    diagnostics: {
+      timeline: [
+        { t: 0, e: 'start_click' }, { t: 24, e: 'iframe_loaded' },
+        { t: 25, e: 'download_complete' }, { t: 126_032, e: 'timeout' },
+      ],
+      logs: [],
+    },
+  })
+  assert.deepEqual(
+    { code: html5LoadedWithoutStageLog.code, label: html5LoadedWithoutStageLog.label, signal: html5LoadedWithoutStageLog.signals[0] },
+    { code: 'timeout', label: '网页游戏页面已加载，但尚未确认可玩', signal: 'stage.html5_starting' },
+    'HTML5 timeout 在缺少阶段日志时仍应依据 iframe load 事件分类',
+  )
+  const html5NetworkFailure = diagnoseStartupFailure({
+    event: 'timeout', runtime: 'page', platform: 'html5', detail: 'TypeError: Failed to fetch',
+    diagnostics: { timeline: [{ t: 0, e: 'iframe_loaded' }] },
+  })
+  assert.deepEqual(
+    { code: html5NetworkFailure.code, signal: html5NetworkFailure.signals[0] },
+    { code: 'network_failure', signal: 'error.network' },
+    '明确的 HTML5 网络异常优先于等待可玩信号的超时分类',
+  )
   const unknownRuntimeCompletion = diagnoseStartupFailure({
     event: 'slow_start', platform: 'arcade', elapsedMs: 20_000,
     detail: '等待游戏可玩状态超时',

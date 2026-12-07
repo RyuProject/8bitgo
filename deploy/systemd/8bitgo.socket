@@ -1,0 +1,13 @@
+# Managed by 8BitGo deploy/redeploy.sh and install-service.sh.
+# systemd 持有 nginx 使用的本机监听端口，Node 重启时仍可接收并排队新的 HTTP 连接。
+[Unit]
+Description=8BitGo HTTP listener
+
+[Socket]
+ListenStream=127.0.0.1:8788
+Accept=no
+Backlog=4096
+NoDelay=true
+
+[Install]
+WantedBy=sockets.target

@@ -12,8 +12,9 @@
 #   - 抓取入口每个请求最多重试一次；robots / sitemap 状态独立告警，不冒充已验证爬虫测试；
 #   - 持续故障每 SMOKE_WATCH_REMIND_SEC（默认 2 小时）提醒一次；恢复时发一条「已恢复」；
 #   - 巡检自己跑不起来（退出码 2：Chrome 没了、脚本出错）每天最多报一次；
-#   - 部署进行中跳过（与 deploy/redeploy.sh 共用 /run/lock/8bitgo-deploy.lock）：构建期间 dist 是半新的、
-#     重启有几秒 502，那时巡检只会误报；反过来巡检在跑时部署会等它结束，部署脚本也不会在巡检中途被替换。
+#   - 部署进行中跳过（与 deploy/redeploy.sh 共用 /run/lock/8bitgo-deploy.lock）：构建期间 dist 是半新的，
+#     首次转交监听端口也可能有短暂空档；常规 Node 重启时新连接由 socket 排队，已建立的实时连接仍会断开。
+#     反过来巡检在跑时部署会等它结束，部署脚本也不会在巡检中途被替换。
 #
 # 安装：见 deploy/smoke-watch/README.md（systemd timer，每 15 分钟）。
 set -uo pipefail

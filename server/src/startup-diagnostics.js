@@ -461,6 +461,17 @@ export function diagnoseStartupFailure({ event, runtime, platform, detail, elaps
     return hit('timeout', 'ROM 已下载，仍在等待游戏可玩状态', 'startup', 'medium', 'event.timeout')
   }
 
+  if (event === 'timeout' && (runtime === 'html5' || platform === 'html5')) {
+    // HTML5 现场可能缺少 starting 阶段日志，但 iframe 的 load 漏斗事件仍能说明入口文档是否到达。
+    // 只按这个可观测边界归类：没有 iframe_loaded 时不能猜成具体 CDN、脚本或游戏代码故障。
+    const html5DocumentLoaded = Array.isArray(diagnostics?.timeline) && diagnostics.timeline.some((row) =>
+      row?.e === 'iframe_loaded' || row?.e === 'download_complete')
+    if (!html5DocumentLoaded) {
+      return hit('timeout', 'HTML5 游戏入口页面未确认加载', 'startup', 'medium', 'stage.html5_entry_pending')
+    }
+    return hit('timeout', '网页游戏页面已加载，但尚未确认可玩', 'startup', 'medium', 'stage.html5_starting')
+  }
+
   const lastStage = stage.toLowerCase()
   if (/rom/.test(lastStage) && /download|下载|讀取|读取|descarg|télécharg|herunterlad|ダウンロード/.test(lastStage)) {
     return hit('rom_download', 'ROM 下载或读取停滞', 'rom_download', 'medium', 'stage.rom')

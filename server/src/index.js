@@ -1,6 +1,7 @@
 import 'dotenv/config'
 import express from 'express'
 import { createServer } from 'node:http'
+import { listenWithSystemdSocket } from './systemd-socket-listener.js'
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import cors from 'cors'
@@ -839,7 +840,9 @@ if (/^(1|true|yes|on)$/i.test(process.env.IPX_ENABLED || '')) {
   }
 }
 
-httpServer.listen(PORT, () => {
+listenWithSystemdSocket(httpServer, {
+  port: PORT,
+  onListening: () => {
   console.log(`8BitGo API 已启动：http://127.0.0.1:${PORT}`)
   if (isRomPackConfigured()) console.log('[rom-pack] 8BG 数据密钥已配置')
   else console.warn('[rom-pack] 未配置 ROM_PACK_SECRET：旧 ROM 仍可玩，但 8BG 打包与播放不可用')
@@ -948,4 +951,5 @@ httpServer.listen(PORT, () => {
     console.warn('  ****************************************************************')
     console.warn('')
   }
+  },
 })

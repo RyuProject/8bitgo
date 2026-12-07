@@ -23,9 +23,21 @@ const source = readFileSync(redeploy, 'utf8')
 const restartStep = source.slice(source.indexOf('步骤 7/7'))
 assert.ok(
   restartStep.indexOf('systemctl daemon-reload') >= 0 &&
-    restartStep.indexOf('systemctl daemon-reload') < restartStep.indexOf('systemctl restart "$UNIT"'),
+    restartStep.indexOf('systemctl daemon-reload') < restartStep.indexOf('restart_service_for_checkout'),
   '重启前必须重新加载 systemd 单元，避免部署后的单元文件仍被旧配置覆盖',
 )
+const socketRestart = source.slice(source.indexOf('restart_service_for_checkout() {'), source.indexOf('\nrollback() {'))
+assert.match(socketRestart, /systemctl is-active --quiet "\$SOCKET_UNIT"/, '已启用时复用 systemd 持有的监听端口')
+assert.ok(socketRestart.indexOf('systemctl stop "$UNIT"') < socketRestart.indexOf('systemctl start "$SOCKET_UNIT"'),
+  '首次迁移必须先释放 Node 端口，再启动 socket unit')
+assert.match(socketRestart, /fallback_to_direct_listener/, '首次切换失败时必须能恢复直连监听')
+assert.match(source, /Environment=BITGO_REQUIRE_SYSTEMD_SOCKET=1/, '生产 unit 必须拒绝静默退回端口直连')
+const socketUnit = readFileSync(join(root, 'deploy/systemd/8bitgo.socket'), 'utf8')
+assert.match(socketUnit, /ListenStream=127\.0\.0\.1:8788/, 'socket unit 只绑定 nginx 使用的本机地址')
+const installService = readFileSync(join(root, 'deploy/systemd/install-service.sh'), 'utf8')
+assert.equal(spawnSync('bash', ['-n', join(root, 'deploy/systemd/install-service.sh')], { encoding: 'utf8' }).status, 0,
+  'systemd 安装脚本语法正确')
+assert.match(installService, /systemctl start "\$SOCKET_UNIT"/, '首次安装也必须先交给 systemd 持有监听端口')
 const sourcedAt = source.indexOf('lib/npm-ci-if-changed.sh')
 const step3 = source.indexOf('npm_ci_if_changed "$REPO_DIR"')
 assert.ok(sourcedAt > 0 && step3 > sourcedAt, 'redeploy.sh 必须先载入判据再调用 npm_ci_if_changed')

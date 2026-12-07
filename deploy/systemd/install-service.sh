@@ -16,15 +16,36 @@ set -euo pipefail
 
 UNIT_NAME="${UNIT_NAME:-8bitgo}"
 APP_DIR="${APP_DIR:-/var/www/8bitgo/server}"
+REPO_DIR="${REPO_DIR:-$(cd "$(dirname "$APP_DIR")" && pwd)}"
 HEALTH="${HEALTH:-http://127.0.0.1:8788/api/health}"
 NOFILE="${NOFILE:-65535}"
+SOCKET_UNIT="${UNIT_NAME}.socket"
+SOCKET_SOURCE="$REPO_DIR/deploy/systemd/8bitgo.socket"
+SOCKET_FILE="/etc/systemd/system/${SOCKET_UNIT}"
+SOCKET_DROPIN="/etc/systemd/system/${UNIT_NAME}.service.d/30-8bitgo-socket-activation.conf"
+SOCKET_MARKER="# Managed by 8BitGo deploy/redeploy.sh and install-service.sh."
 
 [ "$(id -u)" -eq 0 ] || { echo "要 root：sudo $0"; exit 1; }
 [ -f "$APP_DIR/src/index.js" ] || { echo "❌ $APP_DIR/src/index.js 不存在，用 APP_DIR=... 指对路径"; exit 1; }
 
 echo "── 先看现在是谁在跑 ──"
-OLD_PID="$( (ss -lptnH 'sport = :8788' 2>/dev/null || true) | grep -oP 'pid=\K[0-9]+' | head -1 || true)"
+SOCKET_ACTIVE=0
+systemctl is-active --quiet "$SOCKET_UNIT" && SOCKET_ACTIVE=1 || true
+if [ "$SOCKET_ACTIVE" = "1" ]; then
+  # socket activation 时 ss 显示的监听者是 systemd；它不是要迁移的裸 Node 进程。
+  OLD_PID=""
+else
+  OLD_PID="$( (ss -lptnH 'sport = :8788' 2>/dev/null || true) | grep -oP 'pid=\K[0-9]+' | head -1 || true)"
+fi
 RUN_USER=root
+
+[ -f "$SOCKET_SOURCE" ] || { echo "❌ 缺少 $SOCKET_SOURCE"; exit 1; }
+if [ -e "$SOCKET_FILE" ] && ! grep -Fq "$SOCKET_MARKER" "$SOCKET_FILE"; then
+  echo "❌ 已有非 8BitGo 管理的 $SOCKET_FILE，拒绝覆盖"; exit 1
+fi
+if [ -e "$SOCKET_DROPIN" ] && ! grep -Fq "$SOCKET_MARKER" "$SOCKET_DROPIN"; then
+  echo "❌ 已有非 8BitGo 管理的 $SOCKET_DROPIN，拒绝覆盖"; exit 1
+fi
 
 # ── 找 node ──
 # ⚠️ 顺序有讲究。`command -v node` 放在**最后**，因为 sudo 会按 /etc/sudoers 的
@@ -112,11 +133,25 @@ SyslogIdentifier=$UNIT_NAME
 WantedBy=multi-user.target
 UNIT
 
+install -m 0644 "$SOCKET_SOURCE" "$SOCKET_FILE"
+mkdir -p "$(dirname "$SOCKET_DROPIN")"
+cat > "$SOCKET_DROPIN" <<UNIT
+$SOCKET_MARKER
+[Unit]
+Requires=$SOCKET_UNIT
+After=$SOCKET_UNIT
+
+[Service]
+Environment=BITGO_REQUIRE_SYSTEMD_SOCKET=1
+UNIT
+
 systemctl daemon-reload
 echo "已写入 /etc/systemd/system/${UNIT_NAME}.service"
 
 echo
-echo "── 切换（有 2~5 秒 502，nginx 会立刻恢复）──"
+echo "── 切换监听端口 ──"
+# 首次切换必须先释放旧 Node 持有的端口；已经由 systemd 持有时，只重启服务，新连接会在队列里等新进程。
+systemctl stop "$UNIT_NAME" 2>/dev/null || true
 if [ -n "$OLD_PID" ]; then
   kill "$OLD_PID" 2>/dev/null || true
   for _ in 1 2 3 4 5 6 7 8 9 10; do
@@ -125,7 +160,29 @@ if [ -n "$OLD_PID" ]; then
   done
   kill -9 "$OLD_PID" 2>/dev/null || true
 fi
-systemctl enable --now "$UNIT_NAME"
+systemctl enable "$SOCKET_UNIT"
+if [ "$SOCKET_ACTIVE" != "1" ]; then
+  if ! systemctl start "$SOCKET_UNIT"; then
+    echo "❌ socket listener 启动失败，恢复直连监听"
+    rm -f "$SOCKET_DROPIN"
+    systemctl disable --now "$SOCKET_UNIT" >/dev/null 2>&1 || true
+    rm -f "$SOCKET_FILE"
+    systemctl daemon-reload
+    systemctl start "$UNIT_NAME" || { echo "❌ 直连服务也未能启动，查看 journalctl -u $UNIT_NAME"; exit 1; }
+    exit 1
+  fi
+fi
+systemctl enable "$UNIT_NAME"
+if ! systemctl start "$UNIT_NAME"; then
+  echo "❌ 服务启动失败，恢复直连监听"
+  rm -f "$SOCKET_DROPIN"
+  systemctl daemon-reload
+  systemctl disable --now "$SOCKET_UNIT" >/dev/null 2>&1 || true
+  rm -f "$SOCKET_FILE"
+  systemctl daemon-reload
+  systemctl start "$UNIT_NAME" || { echo "❌ 直连服务也未能启动，查看 journalctl -u $UNIT_NAME"; exit 1; }
+  exit 1
+fi
 
 echo "── 等它起来 ──"
 for i in $(seq 1 20); do

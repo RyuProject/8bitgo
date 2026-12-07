@@ -13,7 +13,7 @@
 #
 # 定时（systemd timer）默认每天 04:15 跑一次 —— 不是 00:00。原因：
 #   对中文用户为主的站点，00:00 北京时间是夜猫子活跃期，还和日期切换/缓存刷新叠在一起；
-#   而重启有 2~5s 的 502。低峰通常在 04:00~05:00。
+#   socket activation 会让重启期间的新请求排队，但已经接入的 WebSocket / SSE 会断开；低峰仍更适合发布和排查。
 #   想改回 00:00：把 timer 里的 OnCalendar 改成 *-*-* 00:00:00 即可。
 #
 # 两个开关（环境变量，timer 里可设）：
@@ -66,7 +66,7 @@ case "$BACKUP_SIZE_DROP_RETRY_DELAY" in
 esac
 
 # 部署锁：同一时刻只允许一个部署；定时开局巡检（deploy/smoke-watch）拿同一把锁，部署中它会跳过，
-# 它在跑时这里等它结束（最多 15 分钟）—— 免得构建期间半新的 dist / 重启的几秒 502 被巡检误报。
+# 它在跑时这里等它结束（最多 15 分钟）—— 免得构建期间半新的 dist / 首次监听迁移窗口被巡检误报。
 DEPLOY_LOCK_FILE="${DEPLOY_LOCK_FILE:-/run/lock/8bitgo-deploy.lock}"
 if command -v flock >/dev/null; then
   exec 8>"$DEPLOY_LOCK_FILE" || die "打不开部署锁 $DEPLOY_LOCK_FILE"
@@ -117,6 +117,93 @@ ps2_headers_ok() {
   return 0
 }
 
+SOCKET_UNIT="${UNIT}.socket"
+SOCKET_UNIT_SOURCE="$REPO_DIR/deploy/systemd/8bitgo.socket"
+SOCKET_UNIT_FILE="/etc/systemd/system/${UNIT}.socket"
+SOCKET_DROPIN_FILE="/etc/systemd/system/${UNIT}.service.d/30-8bitgo-socket-activation.conf"
+SOCKET_MANAGED_MARKER="# Managed by 8BitGo deploy/redeploy.sh and install-service.sh."
+
+supports_socket_activation() {
+  [ -f "$SOCKET_UNIT_SOURCE" ] && [ -f "$SERVER_DIR/src/systemd-socket-listener.js" ]
+}
+
+install_socket_activation_files() {
+  supports_socket_activation || { log "新版本缺少 systemd socket activation 文件"; return 1; }
+  if [ -e "$SOCKET_UNIT_FILE" ] && ! grep -Fq "$SOCKET_MANAGED_MARKER" "$SOCKET_UNIT_FILE"; then
+    log "已有非 8BitGo 管理的 $SOCKET_UNIT_FILE，拒绝覆盖"
+    return 1
+  fi
+  if [ -e "$SOCKET_DROPIN_FILE" ] && ! grep -Fq "$SOCKET_MANAGED_MARKER" "$SOCKET_DROPIN_FILE"; then
+    log "已有非 8BitGo 管理的 $SOCKET_DROPIN_FILE，拒绝覆盖"
+    return 1
+  fi
+  install -m 0644 "$SOCKET_UNIT_SOURCE" "$SOCKET_UNIT_FILE" || return 1
+  mkdir -p "$(dirname "$SOCKET_DROPIN_FILE")" || return 1
+  cat > "$SOCKET_DROPIN_FILE" <<UNIT
+$SOCKET_MANAGED_MARKER
+[Unit]
+Requires=$SOCKET_UNIT
+After=$SOCKET_UNIT
+
+[Service]
+Environment=BITGO_REQUIRE_SYSTEMD_SOCKET=1
+UNIT
+}
+
+remove_socket_activation_files() {
+  if [ -e "$SOCKET_DROPIN_FILE" ]; then
+    grep -Fq "$SOCKET_MANAGED_MARKER" "$SOCKET_DROPIN_FILE" || {
+      log "保留非 8BitGo 管理的 $SOCKET_DROPIN_FILE"
+      return 1
+    }
+    rm -f "$SOCKET_DROPIN_FILE" || return 1
+  fi
+  systemctl daemon-reload || return 1
+  if [ -e "$SOCKET_UNIT_FILE" ]; then
+    grep -Fq "$SOCKET_MANAGED_MARKER" "$SOCKET_UNIT_FILE" || {
+      log "保留非 8BitGo 管理的 $SOCKET_UNIT_FILE"
+      return 1
+    }
+    systemctl disable --now "$SOCKET_UNIT" >/dev/null 2>&1 || true
+    rm -f "$SOCKET_UNIT_FILE" || return 1
+    systemctl daemon-reload || return 1
+  fi
+}
+
+fallback_to_direct_listener() {
+  log "socket activation 未能启动，恢复原有直连监听配置"
+  remove_socket_activation_files || return 1
+  systemctl restart "$UNIT"
+}
+
+restart_service_for_checkout() {
+  if ! supports_socket_activation; then
+    remove_socket_activation_files || return 1
+    systemctl restart "$UNIT"
+    return $?
+  fi
+
+  systemctl enable "$SOCKET_UNIT" || return 1
+  if systemctl is-active --quiet "$SOCKET_UNIT"; then
+    # 常规发布：systemd 持续持有 8788，重启 Node 时新连接暂存在监听队列。
+    systemctl restart "$UNIT"
+    return $?
+  fi
+
+  # 首次切换时旧 Node 已经占住 8788，必须先停它才能把监听权交给 systemd。
+  # 这是一次性迁移窗口；后续发布不再释放端口。
+  systemctl stop "$UNIT" || return 1
+  if ! systemctl start "$SOCKET_UNIT"; then
+    fallback_to_direct_listener || return 1
+    return 1
+  fi
+  if ! systemctl start "$UNIT"; then
+    fallback_to_direct_listener || return 1
+    return 1
+  fi
+  return 0
+}
+
 rollback() {
   log "回滚：恢复 ${BEFORE_COMMIT} 并重新构建"
   # 注意：npm ci 已经在上面按「新提交」装过了，这里直接 checkout 旧提交 + 重建。
@@ -130,7 +217,11 @@ rollback() {
     return
   fi
   ( cd "$SERVER_DIR" && npm run migrate ) || log "⚠️ 回滚迁移失败（破坏性迁移无法自动还原）"
-  systemctl restart "$UNIT" || { log "⚠️ 回滚重启失败，需人工介入"; notify "🔴 回滚失败，需人工介入" "回滚后 systemctl restart $UNIT 失败"$'\n'"$(deploy_context)"; return; }
+  if supports_socket_activation; then
+    install_socket_activation_files || { log "⚠️ 回滚 socket activation 配置失败，需人工介入"; return; }
+  fi
+  systemctl daemon-reload || { log "⚠️ 回滚 systemd daemon-reload 失败，需人工介入"; return; }
+  restart_service_for_checkout || { log "⚠️ 回滚重启失败，需人工介入"; notify "🔴 回滚失败，需人工介入" "回滚后 8BitGo 服务未能重启"$'\n'"$(deploy_context)"; return; }
   if health_ok; then
     log "✅ 已回滚到 ${BEFORE_COMMIT}"
     notify "⚠️ 部署失败，已自动回滚" "${ROLLBACK_REASON:-新版本没通过发布检查}"$'\n'"已回滚到 ${BEFORE_COMMIT}，线上恢复健康。"$'\n'"$(deploy_context)"
@@ -273,8 +364,16 @@ log "── 步骤 6/7  数据库迁移 ──"
 
 # ── 7. 重启 + 健康检查 ──
 log "── 步骤 7/7  重启 $UNIT + 健康检查 ──"
+if supports_socket_activation; then
+  install_socket_activation_files || die "安装 systemd socket activation 配置失败"
+fi
 systemctl daemon-reload || die "systemctl daemon-reload 失败"
-systemctl restart "$UNIT" || die "systemctl restart 失败"
+if ! restart_service_for_checkout; then
+  log "⚠️ 服务重启失败，回滚到 ${BEFORE_COMMIT}"
+  ROLLBACK_REASON="服务重启失败"
+  rollback
+  exit 1
+fi
 if health_ok && ps2_headers_ok; then
   # 页面在 Cloudflare 边缘缓存一天（见 server/src/edge-purge.js），新前端要靠这一步立刻生效。
   # 清失败不回滚：站点是好的，只是旧 HTML 要等过期（旧哈希资源仍保留在 dist，不会白屏）。
