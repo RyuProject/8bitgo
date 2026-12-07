@@ -2435,6 +2435,8 @@ SRS 观众事件流断线重连时，收到一次 `welcome` 只证明这次请�
 快速回退。`onEnd` 属于调用方回调，同步异常和返回 Promise 的拒绝都必须隔离，避免清理逻辑抛错逃出最终 catch。回归：
 `npm run test:live-stream-client`。
 
+换 SRS 播放票是跨网络的异步操作。事件流断线重连或 socket 改连期间，旧请求可能晚于新 `welcome` / 新 socket 回来；写入 `srsGrant`、`srsReady` 前必须核对请求仍属于当前 session / socket，否则旧票会覆盖新票，弱网下多走一次无效协商和退避。回归仍由 `npm run test:live-stream-client` 的 liveview 接线检查守住。
+
 `captureStream()` 轨结束时，canvas 节点本身可能完全没换；`captureFeed.check()` 要允许在
 **同一块 canvas** 上重建新轨。转发 Worker 在拿走 generator 的 writable 之后每 2 秒报心跳，
 超时则回退到原始轨：不是每种 Worker/GPU 卡死都会发 `onerror`。

@@ -728,6 +728,18 @@ await check('换票 / 催主播回 404 就重新进房（welcome 里带新票）
   assert.match(view, /status === 404[^\n]*restartStream\(\)/)
 })
 
+await check('过期事件流或旧 socket 的换票回包不能覆盖新房间的播放状态', () => {
+  const grantStart = view.indexOf('const refreshSrsGrant = async')
+  const grantEnd = view.indexOf('const scheduleSrsRetry', grantStart)
+  const grant = view.slice(grantStart, grantEnd)
+  const streamStart = grant.indexOf('if (streamMode) {')
+  const socketStart = grant.indexOf('const s = socket', streamStart)
+  const streamGrant = grant.slice(streamStart, socketStart)
+  assert.match(streamGrant, /streamSession !== session\) return false[\s\S]*?srsGrant = data\.srsGrant/)
+  const socketGrant = grant.slice(socketStart)
+  assert.match(socketGrant, /socket !== s \|\| !s\.connected \|\| streamMode\) return false[\s\S]*?if \(data\?\.srsGrant\)/)
+})
+
 await check('liveStream.ts：令牌只走请求头 / 请求体，不用 EventSource', () => {
   assert.ok(!/new EventSource/.test(lib), 'EventSource 带不了请求头，令牌只能进 URL')
   assert.match(lib, /Authorization: `Bearer \$\{token\}`/)
