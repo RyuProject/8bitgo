@@ -21,9 +21,15 @@ assert.match(routes, /requireAbility\('games:review'\)/,
 assert.match(docs, /不受每日任务数或待处理任务数限制/,
   '接口文档必须清楚说明任务数不封顶')
 assert.match(api, /cover: cover\?\.final_key, hidden: true/,
-  'AI 审批入库后必须默认下架，等待管理员在游戏管理手动上架')
+  'AI 自动入库后必须默认下架，等待管理员在游戏管理手动上架')
 assert.doesNotMatch(api, /queueGameSearchPush/,
   '下架状态的 AI 入库游戏不能提前推送给外部搜索引擎')
+assert.match(api, /status IN \('validating','publishing','ready'\)/,
+  '旧任务的 ready 状态必须自动恢复入库，不再卡在单独审批接口')
+assert.match(api, /errors\.length \? 'needs_review' : 'publishing'/,
+  '资料和文件校验通过后必须自动开始入库')
+assert.match(api, /status = 'imported'/,
+  'AI 游戏进入后台但仍下架时必须使用不会误导的 imported 状态')
 assert.match(gamesRoute, /includeHidden:\s*wantAll/,
   '管理员全量游戏列表接口必须包含下架游戏')
 assert.match(gamesRepo, /q\.status === 'hidden'\) where\.push\('g\.hidden = 1'\)/,
@@ -32,7 +38,7 @@ assert.match(gamesAdmin, /useState<Status>\('all'\)/,
   '游戏管理默认显示全量上下架状态')
 assert.match(gamesAdmin, /g\.hidden \? '上架' : '下架'/,
   '游戏管理需能直接手动上架下架')
-assert.match(docs, /「游戏管理」列表中并保持下架/,
-  '入库文档必须说明默认下架及手动上架流程')
+assert.match(docs, /自动把游戏加入「游戏管理」列表并保持下架/,
+  '入库文档必须说明自动显示、默认下架及手动上架流程')
 
-console.log('AI 入库任务数无限制，且通过审核后在游戏管理中保持下架：权限、体积限制与手动上架流程通过')
+console.log('AI 入库任务数无限制，校验通过后自动进入游戏管理并保持下架：权限、体积限制与手动上架流程通过')

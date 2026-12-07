@@ -298,7 +298,7 @@ export async function getImportJob(id, { actorKey = null, review = false } = {})
 }
 
 export async function listImportJobs({ actorKey = null, status = '', cursor = '', limit = 50 } = {}) {
-  const allowed = new Set(['draft', 'uploading', 'validating', 'needs_review', 'ready', 'publishing', 'published', 'rejected', 'failed', 'expired'])
+  const allowed = new Set(['draft', 'uploading', 'validating', 'needs_review', 'ready', 'publishing', 'imported', 'published', 'rejected', 'failed', 'expired'])
   if (status && !allowed.has(status)) fail(400, 'invalid_status', '任务状态筛选无效')
   const safeLimit = Math.max(1, Math.min(100, Number(limit) || 50))
   const conditions = []; const params = []
@@ -552,13 +552,15 @@ export async function deleteImportJob(id, actorKey) {
 async function claimJob() {
   return withTransaction(async (run) => {
     const rows = await run(`SELECT id, status FROM ai_game_import_jobs
-      WHERE status IN ('validating','publishing') AND (lease_until IS NULL OR lease_until < NOW())
+      WHERE status IN ('validating','publishing','ready') AND (lease_until IS NULL OR lease_until < NOW())
       ORDER BY updated_at ASC LIMIT 1 FOR UPDATE`)
     if (!rows.length) return null
     const id = rows[0].id
+    // 旧版的 ready 任务原本等单独审核接口批准；现在校验通过即自动入库为下架条目。
+    const status = rows[0].status === 'ready' ? 'publishing' : rows[0].status
     const owner = randomUUID()
-    await run('UPDATE ai_game_import_jobs SET lease_owner = ?, lease_until = DATE_ADD(NOW(), INTERVAL 30 MINUTE), validation_attempts = validation_attempts + 1 WHERE id = ?', [owner, id])
-    return { id, owner, status: rows[0].status }
+    await run('UPDATE ai_game_import_jobs SET status = ?, lease_owner = ?, lease_until = DATE_ADD(NOW(), INTERVAL 30 MINUTE), validation_attempts = validation_attempts + 1 WHERE id = ?', [status, owner, id])
+    return { id, owner, status }
   })
 }
 
@@ -674,10 +676,10 @@ async function validateJob(claim) {
     const report = { version: 1, checkedAt: new Date().toISOString(), errors, warnings,
       checks: { metadata: true, fileLength: assets.length === assets.filter((asset) => asset.size_bytes > 0).length,
         sha256: assets.length === verifiedCount, coverDimensions: !errors.some((error) => assets.find((asset) => asset.id === error.assetId)?.role === 'cover'),
-        emulatorBoot: false }, recommendation: errors.length ? '修正失败文件后重试校验' : '仅在人工确认授权来源、模拟器配置和实际开局后批准' }
+        emulatorBoot: false }, recommendation: errors.length ? '修正失败文件后重试校验' : '游戏已自动加入游戏管理并保持下架；请人工核对授权来源、模拟器配置和实际开局后再手动上架' }
     await query(`UPDATE ai_game_import_jobs SET status = ?, validation_report = ?, lease_owner = NULL, lease_until = NULL,
       expires_at = DATE_ADD(NOW(), INTERVAL ${errors.length ? 14 : 30} DAY)
-      WHERE id = ? AND lease_owner = ?`, [errors.length ? 'needs_review' : 'ready', JSON.stringify(report), claim.id, claim.owner])
+      WHERE id = ? AND lease_owner = ?`, [errors.length ? 'needs_review' : 'publishing', JSON.stringify(report), claim.id, claim.owner])
     return
   }
   if (claim.status === 'publishing') await publishJob(claim, job, assets)
@@ -718,7 +720,7 @@ async function publishJob(claim, job, assets) {
     const current = await run('SELECT status, lease_owner FROM ai_game_import_jobs WHERE id = ? FOR UPDATE', [job.id])
     if (!current.length || current[0].status !== 'publishing' || current[0].lease_owner !== claim.owner) return false
     await createGameInTransaction(run, job.slug, game)
-    await run(`UPDATE ai_game_import_jobs SET status = 'published', published_at = NOW(), lease_owner = NULL, lease_until = NULL WHERE id = ?`, [job.id])
+    await run(`UPDATE ai_game_import_jobs SET status = 'imported', published_at = NOW(), lease_owner = NULL, lease_until = NULL WHERE id = ?`, [job.id])
     return true
   })
   if (done) {
@@ -786,12 +788,13 @@ export async function startAiGameImportQueue() {
 
 async function cleanupStaging(jobId) {
   const job = await queryOne('SELECT status, slug, expires_at, staging_deleted_at FROM ai_game_import_jobs WHERE id = ?', [jobId])
-  if (!job || job.staging_deleted_at || !['published', 'rejected', 'failed', 'expired'].includes(job.status)) return false
-  if (job.status !== 'published' && new Date(job.expires_at).getTime() > Date.now()) return false
+  const imported = ['imported', 'published'].includes(job?.status)
+  if (!job || job.staging_deleted_at || !(imported || ['rejected', 'failed', 'expired'].includes(job.status))) return false
+  if (!imported && new Date(job.expires_at).getTime() > Date.now()) return false
   const assets = await query('SELECT staging_key, final_key FROM ai_game_import_assets WHERE job_id = ?', [jobId])
   const keys = new Set(assets.map((asset) => asset.staging_key))
   // 发布在多对象复制期间失败时，任务专属目标 key 可能已有孤儿对象；数据库确认没有游戏行后一起回收。
-  if (job.status !== 'published' && !await queryOne('SELECT id FROM games WHERE slug = ? LIMIT 1', [job.slug])) {
+  if (!imported && !await queryOne('SELECT id FROM games WHERE slug = ? LIMIT 1', [job.slug])) {
     for (const asset of assets) keys.add(asset.final_key)
   }
   const worker = workerConfig()
@@ -820,7 +823,7 @@ async function cleanupStaging(jobId) {
 async function cleanupExpiredImportStaging() {
   await query(`UPDATE ai_game_import_jobs SET status = 'expired' WHERE status IN ('draft','uploading','needs_review','ready','failed') AND expires_at <= NOW()`)
   const rows = await query(`SELECT id FROM ai_game_import_jobs WHERE staging_deleted_at IS NULL
-    AND (status = 'published' OR (status IN ('rejected','failed','expired') AND expires_at <= NOW()))
+    AND (status IN ('imported','published') OR (status IN ('rejected','failed','expired') AND expires_at <= NOW()))
     ORDER BY updated_at ASC LIMIT 25`)
   let cleaned = 0
   for (const row of rows) if (await cleanupStaging(row.id)) cleaned++
