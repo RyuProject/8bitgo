@@ -1916,6 +1916,8 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
       }
       if (err?.code === 'full') return fail(rt.liveFull)
       if (err?.code === 'adult') return fail(fmt(rt.liveFailed, { msg: err.message }))
+      // welcome 是房间基线；回调失败后连接已主动关闭，不能把它当普通断网无限重试。
+      if (err?.code === 'handler') return fail(fmt(rt.liveFailed, { msg: err.message }))
       // 事件流名额满了 / 服务端不认这条路了：改连 socket.io，照样能看
       if (err?.code === 'busy' || err?.code === 'unsupported' || err?.code === 'p2p-room') {
         void switchToSocket('fallback')

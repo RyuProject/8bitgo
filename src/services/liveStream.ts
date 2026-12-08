@@ -90,6 +90,7 @@ export type LiveStreamFailure =
   | 'busy'
   | 'network'
   | 'timeout'
+  | 'handler'
 
 export class LiveStreamRefused extends Error {
   readonly code: LiveStreamFailure
@@ -343,7 +344,19 @@ export function openLiveStream(
         try {
           handlers.onWelcome?.(welcome, connection)
         } catch (e) {
-          console.warn('[live] 处理 welcome 出错：', e)
+          // welcome 是整份房间基线；吞掉回调异常会让 Promise 报成功，但名单、会话或播放票可能没装好。
+          console.warn('[live] 应用 welcome 失败，关闭事件流：', e)
+          phase = 2
+          clearTimeout(welcomeTimer)
+          stop()
+          let detail = 'unknown handler error'
+          try {
+            detail = e instanceof Error ? e.message : String(e)
+          } catch {
+            /* 即便回调抛出带坏 toString 的对象，也必须让进房 Promise 结束。 */
+          }
+          reject(new LiveStreamRefused('handler', `live welcome handler failed: ${detail.slice(0, 200)}`))
+          return
         }
         // 回调里可能已经主动 close() 了（调用方发现这条已经过时）
         if (phase !== 1) {

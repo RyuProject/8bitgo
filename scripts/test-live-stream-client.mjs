@@ -95,6 +95,7 @@ await check('拒绝原因归类：哪些退回 socket、哪些直接报错', () 
   assert.equal(new LiveStreamRefused('room-not-found', '').fallback, false)
   assert.equal(new LiveStreamRefused('full', '').fallback, false)
   assert.equal(new LiveStreamRefused('adult', '').fallback, false)
+  assert.equal(new LiveStreamRefused('handler', '').fallback, false, '房间基线应用失败不能被伪装成网络退路')
   for (const c of ['p2p-room', 'unsupported', 'busy', 'network', 'timeout']) assert.equal(new LiveStreamRefused(c, '').fallback, true, c)
 })
 
@@ -149,6 +150,35 @@ await check('welcome 同步应用，早于同一个数据块里紧跟着的事�
   s.end()
   await sleep(10)
   assert.ok(!order.some(([e]) => e === 'end'), '主动 close() 之后不能再回调 onEnd（否则会被当成断线去重连）')
+})
+
+await check('welcome 快照回调失败：拒绝半初始化房间并释放事件流', async () => {
+  const originalWarn = console.warn
+  console.warn = () => {}
+  try {
+    for (const thrown of [
+      new Error('snapshot apply failed'),
+      { toString() { throw new Error('unprintable callback error') } },
+    ]) {
+      const s = streamResponse()
+      const ended = []
+      let requestSignal
+      const pending = openLiveStream('r1', 'k', {
+        onWelcome() { throw thrown },
+        onEvent() {},
+        onEnd: (reason) => ended.push(reason),
+      }, {
+        fetchImpl: async (_url, init) => { requestSignal = init.signal; return s.response },
+      })
+      s.push(frame('welcome', WELCOME))
+      await assert.rejects(pending, (error) => error instanceof LiveStreamRefused && error.code === 'handler' &&
+        (thrown instanceof Error ? /snapshot apply failed/.test(error.message) : /unknown handler error/.test(error.message)))
+      assert.equal(requestSignal.aborted, true, '快照未应用时必须关闭响应流，释放服务端观众名额')
+      assert.deepEqual(ended, [], '尚未成功接管房间时不应触发断线重连回调')
+    }
+  } finally {
+    console.warn = originalWarn
+  }
 })
 
 await check('流被服务端收尾：onEnd(closed)；最后一帧是 replaced 时带上 replaced=true', async () => {
@@ -751,6 +781,8 @@ await check('liveview：事件流一次失败后仍会排下一轮重连（先�
   assert.ok(body.length > 0, '找不到 reconnectStream')
   // scheduleStreamReconnect 在 streamConnecting 为真时直接返回；catch 里排重连之前必须先清掉它
   assert.match(body, /streamConnecting = false\s*\n\s*scheduleStreamReconnect\(\)/)
+  assert.match(body, /err\?\.code === 'handler'\) return fail\(fmt\(rt\.liveFailed, \{ msg: err\.message \}\)\)/,
+    '房间基线应用失败是终态，不能把已关闭的半初始化流当成断网循环重试')
   assert.match(view, /const scheduleStreamReconnect = [\s\S]*?streamConnecting/, '守卫仍在，避免并发重连')
 })
 

@@ -2445,6 +2445,8 @@ SRS 观众事件流断线重连时，收到一次 `welcome` 只证明这次请�
 快速回退。`onEnd` 属于调用方回调，同步异常和返回 Promise 的拒绝都必须隔离，避免清理逻辑抛错逃出最终 catch。回归：
 `npm run test:live-stream-client`。
 
+事件流第一帧 `welcome` 是房间基线，调用方必须同步应用名单、会话和播放票后才能处理后续增量。若 `onWelcome` 抛错，关闭并拒绝这次进房、上报运行失败；吞掉异常后仍 resolve 会留下拿不到有效房间状态的半初始化观众。普通 `onEvent` 是独立增量，仍应隔离单个回调异常。回归：`npm run test:live-stream-client`。
+
 换 SRS 播放票是跨网络的异步操作。事件流断线重连或 socket 改连期间，旧请求可能晚于新 `welcome` / 新 socket 回来；写入 `srsGrant`、`srsReady` 前必须核对请求仍属于当前 session / socket，否则旧票会覆盖新票，弱网下多走一次无效协商和退避。回归仍由 `npm run test:live-stream-client` 的 liveview 接线检查守住。
 
 `captureStream()` 轨结束时，canvas 节点本身可能完全没换；`captureFeed.check()` 要允许在
@@ -2530,6 +2532,7 @@ coop / no-source / live-ended，每 10 秒一帧 ping。换票、催主播、发
 - SRS 房里那条点对点连接只装 2P 协作通道。`freshPc` 换它时**不能**清画面状态（`gotFrame`），否则每次协作通道重来一轮，
   20 秒后 `srsRecover` 会把好好的拉流拆掉重拉。
 - 事件流观众也受 `sseGuard` 的总量 / 单 IP 名额约束（600 / 20）。超了回 503，客户端改走 socket，照样能看。
+- `welcome` 是一次性房间基线，必须同步应用后才能收后续增量；应用回调抛错时要关闭事件流并让进房失败，不能只记日志后仍 resolve，否则页面会留下拿不到会话 / 播放票的半初始化观众。
 
 回归：`cd server && npm run test:live-stream`（真 HTTP + socket.io 主播）、`npm run test:live-stream-client`
 （解析器、拒绝归类、小请求；端到端用浏览器那份客户端代码连真服务端；liveview 接线）。
