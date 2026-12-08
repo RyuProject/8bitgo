@@ -46,7 +46,7 @@ import { sendChatWithAck, type ChatSendResult } from '../chatSend'
 import { usableVideoSize } from '../videoTuning'
 import { COOP_CHANNEL, encode as encodeCoop, parse as parseCoop } from '../coopSeat'
 import { isTyping } from '../hotkeyBridge'
-import { inboundRtpByteCounts, isVideoRtpStat, LiveCandidateRouteTracker, selectedCandidatePairInfo } from '../liveStats'
+import { inboundRtpByteCounts, isVideoRtpStat, LiveCandidateRouteTracker, observeLiveCandidateRoute, selectedCandidatePairInfo } from '../liveStats'
 
 export type LiveViewState = 'connecting' | 'watching' | 'reconnecting' | 'host-away' | 'ended' | 'error'
 
@@ -651,7 +651,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
       const candidate = selectedCandidatePairInfo(stats)
       const rttMs = candidate.rttMs
       // 浏览器可能在新 PeerConnection 里复用相同的统计 ID；换路消息在 DataChannel 真正接收前保留待发。
-      const routeChanged = candidateRouteTracker.observe(activePc, candidate.id, rttMs)
+      const routeChanged = observeLiveCandidateRoute(transport, candidateRouteTracker, activePc, candidate.id, rttMs)
       if (!linkBaselineReady) {
         lastPkts = { received, lost, bytes, mediaBytes: inboundBytes.totalBytes, decoded, at: now }
         linkBaselineReady = true

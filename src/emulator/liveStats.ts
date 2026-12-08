@@ -107,3 +107,15 @@ export class LiveCandidateRouteTracker {
     if (sent) this.pending = false
   }
 }
+
+/** SRS 观看端的 ICE 路径只用于本地抖动缓冲，不会回报给主播的点对点画质控制。 */
+export function observeLiveCandidateRoute(
+  transport: 'p2p' | 'srs',
+  tracker: LiveCandidateRouteTracker,
+  connection: object,
+  pairId: string | undefined,
+  rttMs: number,
+): boolean {
+  if (transport === 'srs') return false
+  return tracker.observe(connection, pairId, rttMs)
+}

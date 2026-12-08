@@ -7,7 +7,7 @@ import {
   tuningForLiveTier,
 } from '../src/emulator/liveAdaptiveQuality.ts'
 import { applyTuning } from '../src/emulator/videoTuning.ts'
-import { inboundRtpByteCounts, isAudioRtpStat, isVideoRtpStat, LiveCandidateRouteTracker, selectedCandidatePairId, selectedCandidatePairInfo, selectedCandidateRttMs } from '../src/emulator/liveStats.ts'
+import { inboundRtpByteCounts, isAudioRtpStat, isVideoRtpStat, LiveCandidateRouteTracker, observeLiveCandidateRoute, selectedCandidatePairId, selectedCandidatePairInfo, selectedCandidateRttMs } from '../src/emulator/liveStats.ts'
 
 let passed = 0
 const check = (name, fn) => {
@@ -91,6 +91,16 @@ check('同一 PeerConnection 换 ICE 路径后等到新路径 RTT 再通知', ()
   tracker.observe(pc, 'CP_1', 45)
   assert.equal(tracker.observe(pc, 'CP_2', 0), false)
   assert.equal(tracker.observe(pc, 'CP_2', 310), true)
+})
+
+check('SRS 的 ICE 换路不会触发或污染点对点质量反馈', () => {
+  const tracker = new LiveCandidateRouteTracker()
+  const oldSrsPc = {}
+  const newSrsPc = {}
+  assert.equal(observeLiveCandidateRoute('srs', tracker, oldSrsPc, 'srs-old', 45), false)
+  assert.equal(observeLiveCandidateRoute('srs', tracker, newSrsPc, 'srs-new', 720), false)
+  assert.equal(observeLiveCandidateRoute('p2p', tracker, newSrsPc, 'p2p-first', 720), false, '切到 P2P 后必须从实际 P2P 路径建立基线')
+  assert.equal(observeLiveCandidateRoute('p2p', tracker, {}, 'p2p-after-reconnect', 760), true, 'P2P 真换路仍需重建 RTT 基线')
 })
 
 check('普通网络波动要连续两轮才降档', () => {
