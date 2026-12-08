@@ -16,6 +16,18 @@ export function isRetryableImportError(error) {
   return error?.retryable === true
 }
 
+/** 已带 requestId / requestSignature 的 R2 完成请求可幂等重放；短退避能接住合并成功但响应丢失的情况。 */
+export async function retryImportOperation(operation, { attempts = 3, wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)) } = {}) {
+  const maxAttempts = Math.max(1, Math.min(5, Math.trunc(Number(attempts) || 1)))
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    try { return await operation() }
+    catch (error) {
+      if (!isRetryableImportError(error) || attempt + 1 >= maxAttempts) throw error
+      await wait(Math.min(4000, 500 * (2 ** attempt)))
+    }
+  }
+}
+
 /** 部署重启时只恢复整份报告都由临时 R2 读错误组成的旧任务，避免绕过真正的文件校验错误。 */
 export function isTransientValidationReport(report) {
   let value = report

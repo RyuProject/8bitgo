@@ -7,7 +7,7 @@ import { issueAiGameImportPartCredential } from './ai-game-import-upload.js'
 import { gameSubmissionWorkerConfig as workerConfig } from './game-submission-cleanup.js'
 import { romUploadSigningSecret } from './rom-upload-credential.js'
 import {
-  importRetryDelayMinutes, isRetryableImportError, isTransientStorageStatus,
+  importRetryDelayMinutes, isRetryableImportError, isTransientStorageStatus, retryImportOperation,
   isTransientValidationReport, retryableImportError,
 } from './ai-game-import-retry.js'
 import { ENABLED_PLATFORM_IDS } from '../../shared/site-taxonomy.js'
@@ -483,13 +483,28 @@ export async function completeUpload(id, assetId, actorKey, parts) {
     fail(400, 'invalid_parts', '分片必须从 1 开始连续排列，并包含每片返回的 ETag')
   }
   const worker = workerConfig()
-  const complete = await workerRequest(worker, `/${encodeKey(asset.staging_key)}?uploadId=${encodeURIComponent(asset.upload_id)}`, {
+  const completePath = `/${encodeKey(asset.staging_key)}?uploadId=${encodeURIComponent(asset.upload_id)}`
+  const completeOptions = {
     method: 'POST', timeoutMs: ASSET_TRANSFER_TIMEOUT_MS, headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ parts, size: Number(asset.size_bytes), requestId: asset.id, requestSignature: asset.request_signature,
       marker: asset.upload_marker, integrityRequired: false }),
+  }
+  // R2 偶发在已合并或正在合并时返回 503；同一 uploadId + 请求签名可安全重放，避免 AI 客户端断线后遗留“上传中”。
+  const complete = await retryImportOperation(() => workerRequest(worker, completePath, completeOptions))
+  const head = await retryImportOperation(async () => {
+    let response
+    try {
+      response = await fetch(`${worker.url}/${encodeKey(asset.staging_key)}`, { method: 'HEAD', headers: { Authorization: `Bearer ${worker.token}` },
+        cache: 'no-store', signal: AbortSignal.timeout(30_000) })
+    } catch (error) {
+      throw retryableImportError('存储对象确认请求暂时失败', { status: 503, code: 'worker_head_unavailable', cause: error })
+    }
+    if (isTransientStorageStatus(response.status)) {
+      await response.body?.cancel().catch(() => {})
+      throw retryableImportError(`存储对象确认暂时失败（${response.status}）`, { status: 503, code: 'worker_head_unavailable' })
+    }
+    return response
   })
-  const head = await fetch(`${worker.url}/${encodeKey(asset.staging_key)}`, { method: 'HEAD', headers: { Authorization: `Bearer ${worker.token}` },
-    cache: 'no-store', signal: AbortSignal.timeout(30_000) })
   if (!head.ok || Number(head.headers.get('content-length')) !== Number(asset.size_bytes)) fail(502, 'uploaded_object_mismatch', '上传后文件长度校验失败')
   const etag = head.headers.get('etag')
   if (!etag || etag !== complete.etag) fail(502, 'uploaded_object_changed', '存储对象版本校验失败')
