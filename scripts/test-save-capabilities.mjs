@@ -36,6 +36,7 @@ const ok = (condition, message) => {
 
 console.log('── Dolphin 统一存档链 ──')
 ok(asSaveRuntime('dolphin') === 'dolphin', '前端白名单收 Dolphin')
+ok(asSaveRuntime('binjgb') === 'binjgb', '前端白名单收 GB/GBC 的 binjgb 即时存档')
 ok(MAX_CLOUD_SAVE_BYTES === 10 * 1024 * 1024, '云端单份存档限制为 10 MiB')
 
 const keyed = dolphinVersionSaveSlug('super-mario-galaxy', '7e38409')
@@ -78,12 +79,13 @@ const longVariant = emulatorVariantSaveSlug(`${'long-rom-'.repeat(24)}a`, 'en', 
 ok(longVariant.length <= 160 && longVariant.endsWith('~rom-en'), '极端长 slug 的语言变体也不会被服务端拒绝')
 const player = readFileSync(new URL('../src/emulator/EmulatorPlayer.tsx', import.meta.url), 'utf8')
 ok(
-  /runtime\.id === 'emulatorjs' \|\| runtime\.id === 'jsnes' \|\| runtime\.id === 'jsdos' \|\| runtime\.id === 'dolphin'/.test(player),
-  'DOS / Sockdrive 与 Dolphin 也复用语言隔离，不能只保护掌机快照',
+  /runtime\.id === 'emulatorjs' \|\| runtime\.id === 'jsnes' \|\| runtime\.id === 'binjgb' \|\| runtime\.id === 'jsdos' \|\| runtime\.id === 'dolphin'/.test(player),
+  'GB/GBC、DOS / Sockdrive 与 Dolphin 复用语言隔离，不能只保护掌机快照',
 )
 
 console.log('\n── 工具栏归档坐标与远程存档边界 ──')
 const tools = readFileSync(new URL('../src/emulator/EmulatorTools.tsx', import.meta.url), 'utf8')
+const cloudSaves = readFileSync(new URL('../src/components/profile/CloudSaves.tsx', import.meta.url), 'utf8')
 const windowsSave = readFileSync(new URL('../src/lib/jsdosBundle.ts', import.meta.url), 'utf8')
 const ekaSave = readFileSync(new URL('../src/emulator/adapters/eka2l1.ts', import.meta.url), 'utf8')
 ok(
@@ -101,5 +103,7 @@ ok(/!handle\.loadState \|\| saveBusyRef\.current/.test(tools), '没有读档 API
 ok(/assertImportFileSize\(file\)/.test(tools) && !/localSaveByteLimit|archiveLimit/.test(tools), '本地文件导入没有应用层大小上限')
 ok(!/WINDOWS_GUEST_SAVE_MAX_BYTES|assertWindowsGuestSaveSize/.test(windowsSave), 'Windows 客体本地文件存档没有应用层大小上限')
 ok(/idbGet\(key\)/.test(ekaSave) && /idbPut\(key, data\)/.test(ekaSave) && !/MAX_LOCAL_SAVE_CHARS/.test(ekaSave), 'EKA2L1 本地存档使用二进制 IndexedDB，不受 localStorage 大小限制')
+ok(/s\.runtime === 'jsnes' \|\| s\.runtime === 'binjgb' \|\| s\.runtime === 'jsdos'/.test(cloudSaves), '云存档列表把 binjgb 的语言变体链接回正确游戏')
+ok(/s\.runtime === 'emulatorjs' \|\| s\.runtime === 'binjgb' \|\| s\.runtime === 'play'/.test(cloudSaves), '云存档列表把 binjgb slot 9 标为游戏内电池存档')
 
 console.log(`\n全部通过 ✅  共 ${passed} 项`)

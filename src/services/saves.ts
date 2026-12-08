@@ -27,7 +27,7 @@ import { RequestTimeoutError, withRequestTimeout } from './requestTimeout'
 export { getSaveTarget, setSaveTarget, type SaveTarget }
 
 /** 存档属于哪个引擎。格式不通用，所以必须分开存 */
-export type SaveRuntime = 'emulatorjs' | 'jsdos' | 'cloudgame' | 'jsnes' | 'ruffle' | 'webretro' | 'j2me' | 'html5' | 'ppsspp' | 'dolphin' | 'play'
+export type SaveRuntime = 'emulatorjs' | 'jsdos' | 'cloudgame' | 'jsnes' | 'binjgb' | 'ruffle' | 'webretro' | 'j2me' | 'html5' | 'ppsspp' | 'dolphin' | 'play'
 
 /** 存档存在哪儿 */
 export type SaveWhere = 'cloud' | 'local'
@@ -55,6 +55,7 @@ const SAVE_RUNTIMES: ReadonlySet<string> = new Set([
   'jsdos',
   'cloudgame',
   'jsnes',
+  'binjgb',
   'ruffle',
   'webretro',
   'j2me',

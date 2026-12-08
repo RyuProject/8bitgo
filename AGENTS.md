@@ -394,7 +394,8 @@ EmulatorJS 把 ROM 写在文件系统根目录（`callMain(["/" + fileName])`）
 - **GB/GBC 建不出 WebGL 时改走 binjgb**：备用核心固定使用 Canvas 2D，不依赖 WebGL；有 WebGL 时仍使用 Gambatte。
   运行时先读 ROM，再载入自托管 `/binjgb/` 的 JS/WASM；支持 MBC1 / MBC1M / MMM01 / MBC2 / MBC3 / MBC5 / HuC1，
   其它卡带类型或损坏 ROM 明确报错。输入复用站内键盘、屏幕手柄和物理手柄；即时存档走 binjgb 状态格式，
-  普通 SRAM 使用独立本地键与现有 slot 9 云同步；导入的电池数据长度必须与卡带匹配。MBC3 RTC 卡带不写入
+  工具栏与云端使用独立的 `binjgb` 运行时坐标，避免覆盖 EmulatorJS 状态；多语言 ROM 仍按语言隔离。普通 SRAM
+  使用独立本地键与现有 slot 9 云同步；导入的电池数据长度必须与卡带匹配。MBC3 RTC 卡带不写入
   Gambatte 的云存档，避免把 RTC 格式交叉覆盖；binjgb 的 WebAssembly 接口只暴露外部 RAM，RTC 时钟不跨设备同步。
   升级 binjgb 必须换 `BINJGB_BUILD` 并更新
   `public/binjgb/UPSTREAM.md` 中的上游 commit，**同时重跑 `node scripts/build-binjgb-js.mjs`**：浏览器没有 WebAssembly 时

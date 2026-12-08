@@ -50,7 +50,7 @@ function identityOf(s: SaveMeta): { gameSlug: string; romLang?: RomSlotLang } {
     const nds = parseNdsVariantSaveSlug(parsePsxChdSaveSlug(parseFbneoLowmemSaveSlug(parseFbneoWofcnSaveSlug(s.gameSlug))))
     return nds.romLang ? nds : parseEmulatorVariantSaveSlug(nds.gameSlug)
   }
-  if (s.runtime === 'jsnes' || s.runtime === 'jsdos') return parseEmulatorVariantSaveSlug(s.gameSlug)
+  if (s.runtime === 'jsnes' || s.runtime === 'binjgb' || s.runtime === 'jsdos') return parseEmulatorVariantSaveSlug(s.gameSlug)
   if (s.runtime === 'dolphin') {
     const dolphin = parseDolphinVersionSaveSlug(s.gameSlug)
     return parseEmulatorVariantSaveSlug(dolphin.gameSlug)
@@ -227,7 +227,7 @@ export function CloudSaves() {
                   <p className="mt-0.5 truncate text-xs text-muted">
                     {isLocal ? t.account.savesLocalGame : platform ? platformLabel(t, platform, platform) : s.runtime}
                     {' · '}
-                    {(s.runtime === 'emulatorjs' || s.runtime === 'play') && s.slot === BATTERY_SAVE_SLOT ? t.account.savesBattery : fmt(t.account.savesSlot, { n: s.slot })}
+                    {(s.runtime === 'emulatorjs' || s.runtime === 'binjgb' || s.runtime === 'play') && s.slot === BATTERY_SAVE_SLOT ? t.account.savesBattery : fmt(t.account.savesSlot, { n: s.slot })}
                     {identity.romLang ? ` · ${romLanguageLabel(identity.romLang)}` : ''}
                     {' · '}
                     {formatBytes(s.size)}
