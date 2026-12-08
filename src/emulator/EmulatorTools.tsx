@@ -8,6 +8,7 @@
  */
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
 import type { Capability, RuntimeHandle, RuntimeId, ScreenLayoutState } from './types'
+import type { PlatformId } from '@/types'
 import type { GbaVideoMode } from './gbaVideo'
 import { layoutToken, showsTouchScreen } from './dualScreen'
 import { canRecord, downloadBlob, mediaFileName, startRecording, MAX_RECORD_MS, type Recorder } from './recorder'
@@ -34,6 +35,9 @@ import { cx } from '@/lib/format'
 import { DOS_MOUSE_SENSITIVITY_DEFAULT, dosMouseSpeedMultiplier } from './dosMouse'
 import { decodeSaveArchive, encodeSaveArchive, encodeSaveArchiveBlob, maxSaveArchiveBytes } from './saveEnvelope'
 import { analyzeNesRamTrace } from './nesRamTraceAnalysis'
+import { fetchNesLeaderboard, nesLeaderboardAvailable as nesLeaderboardApiAvailable, submitNesScore, type NesLeaderboardResult } from '@/services/nesLeaderboard'
+import { ApiError, getToken } from '@/services/api'
+import { openAuthModal } from '@/services/authModal'
 
 interface Props {
   handle: RuntimeHandle | null
@@ -45,6 +49,7 @@ interface Props {
   catalogSlug?: string
   /** 哪个引擎 —— 内存快照和 DOS 变更包不通用，必须分开存 */
   runtimeId?: RuntimeId
+  platform?: PlatformId
   /** 只有用户显式添加 ?nesRamTrace=1 且当前运行 NES/FCEUmm 时才打开 RAM 采样工具。 */
   nesRamTrace?: boolean
   /**
@@ -102,7 +107,8 @@ const BTN = 'inline-flex h-11 min-w-11 items-center justify-center gap-1 rounded
 const BTN_ON = 'border-brand bg-brand-soft text-brand-hover'
 const NES_RAM_TRACE_DURATION_MS = 30_000
 const NES_RAM_TRACE_INTERVAL_MS = 250
-const NES_RAM_TRACE_MAX_BYTES = 64 * 1024
+const NES_RAM_TRACE_MAX_BYTES = 8 * 1024
+const NES_RAM_TRACE_MAX_LABELS = 16
 
 interface NesRamTraceSample {
   atMs: number
@@ -241,6 +247,7 @@ type PlayerIconName =
   | 'wand-magic-sparkles'
   | 'gamepad'
   | 'camera'
+  | 'trophy'
   | 'stop'
   | 'circle'
   | 'ellipsis'
@@ -265,7 +272,7 @@ export function EmulatorTools(props: Props) {
 
 type ReadyProps = Omit<Props, 'handle'> & { handle: RuntimeHandle }
 
-function ReadyEmulatorTools({ handle, caps, gameName, gameSlug, catalogSlug, runtimeId, nesRamTrace, dosSaveHint,
+function ReadyEmulatorTools({ handle, caps, gameName, gameSlug, catalogSlug, runtimeId, platform, nesRamTrace, dosSaveHint,
   screenLayout, stageRef, onRestart, saveRequest = 0, className }: ReadyProps) {
   const t = useT()
   const lang = useLang()
@@ -335,7 +342,7 @@ function ReadyEmulatorTools({ handle, caps, gameName, gameSlug, catalogSlug, run
   const [paused, setPaused] = useState(false)
   const [volume, setVolume] = useState(handle?.volume ?? 1)
   const [muted, setMuted] = useState(false)
-  const [panel, setPanel] = useState<'volume' | 'gamepad' | 'gbaVideo' | 'fsSave' | 'fsLoad' | 'nesRamTrace' | null>(null)
+  const [panel, setPanel] = useState<'volume' | 'gamepad' | 'gbaVideo' | 'fsSave' | 'fsLoad' | 'nesRamTrace' | 'nesLeaderboard' | null>(null)
   /**
    * handle 走 ref 给快捷键那个 effect 用。
    *
@@ -404,6 +411,17 @@ function ReadyEmulatorTools({ handle, caps, gameName, gameSlug, catalogSlug, run
   const nesRamTraceAvailable = Boolean(nesRamTrace && runtimeId === 'emulatorjs' && handle.readSystemRam)
   const nesRamTraceAvailableRef = useRef(nesRamTraceAvailable)
   nesRamTraceAvailableRef.current = nesRamTraceAvailable
+  const nesLeaderboardEnabled = Boolean(
+    platform === 'nes' && runtimeId === 'emulatorjs' && catalogSlug &&
+    handle.readNesScore && handle.readNesRomSha256,
+  )
+  const [nesLeaderboardRomHash, setNesLeaderboardRomHash] = useState<string | null>(null)
+  const [nesLeaderboardScore, setNesLeaderboardScore] = useState<string | null>(null)
+  const [nesLeaderboardData, setNesLeaderboardData] = useState<NesLeaderboardResult | null>(null)
+  const [nesLeaderboardLoading, setNesLeaderboardLoading] = useState(false)
+  const [nesLeaderboardSubmitting, setNesLeaderboardSubmitting] = useState(false)
+  const [nesLeaderboardError, setNesLeaderboardError] = useState('')
+  const [nesLeaderboardNotice, setNesLeaderboardNotice] = useState('')
 
   // 存档归档需要「哪个引擎 + 哪个游戏」两个坐标；缺一个就只能走文件导入导出。
   // ⚠️ 必须过 asSaveRuntime 白名单，不能直接把 RuntimeId 断言成 SaveRuntime ——
@@ -507,6 +525,10 @@ function ReadyEmulatorTools({ handle, caps, gameName, gameSlug, catalogSlug, run
     const capture = nesRamTraceRef.current
     const score = nesRamTraceScore.trim()
     if (!capture || !score) return
+    if (capture.labels.length >= NES_RAM_TRACE_MAX_LABELS) {
+      say(tt.nesRamTraceLabelLimit)
+      return
+    }
     const sampleIndex = captureNesRamSnapshot()
     if (sampleIndex === null) {
       say(tt.nesRamTraceReadFail)
@@ -538,6 +560,80 @@ function ReadyEmulatorTools({ handle, caps, gameName, gameSlug, catalogSlug, run
     }
     downloadBlob(new Blob([JSON.stringify(payload)], { type: 'application/json' }), mediaFileName(gameName, 'nes-ram-trace.json'))
   }
+
+  const submitCurrentNesScore = async () => {
+    if (!catalogSlug || !nesLeaderboardRomHash || !nesLeaderboardScore || !nesLeaderboardData?.supported || nesLeaderboardSubmitting) return
+    if (!getToken()) {
+      setNesLeaderboardError(tt.nesLeaderboardLogin)
+      openAuthModal()
+      return
+    }
+    setNesLeaderboardError('')
+    setNesLeaderboardNotice('')
+    setNesLeaderboardSubmitting(true)
+    try {
+      const result = await submitNesScore(catalogSlug, nesLeaderboardRomHash, nesLeaderboardScore)
+      setNesLeaderboardData(result)
+      setNesLeaderboardNotice(tt.nesLeaderboardSubmitted)
+    } catch (error) {
+      if (error instanceof ApiError && (error.status === 401 || error.status === 403)) {
+        setNesLeaderboardError(tt.nesLeaderboardLogin)
+        openAuthModal()
+      } else {
+        setNesLeaderboardError(error instanceof ApiError && error.status === 429
+          ? tt.nesLeaderboardRateLimited
+          : error instanceof ApiError && error.status === 409
+            ? tt.nesLeaderboardUnsupported
+            : tt.nesLeaderboardUnavailable)
+      }
+    } finally {
+      setNesLeaderboardSubmitting(false)
+    }
+  }
+
+  useEffect(() => {
+    if (panel !== 'nesLeaderboard' || !nesLeaderboardEnabled || !catalogSlug) return
+    const controller = new AbortController()
+    let active = true
+    setNesLeaderboardRomHash(null)
+    setNesLeaderboardData(null)
+    setNesLeaderboardError('')
+    setNesLeaderboardNotice('')
+    setNesLeaderboardLoading(true)
+    const refreshScore = () => setNesLeaderboardScore(handle.readNesScore?.() ?? null)
+    refreshScore()
+    const timer = window.setInterval(refreshScore, 1000)
+    void (async () => {
+      const hash = await handle.readNesRomSha256?.() ?? null
+      if (!active) return
+      setNesLeaderboardRomHash(hash)
+      if (!hash) {
+        setNesLeaderboardError(tt.nesLeaderboardUnsupported)
+        setNesLeaderboardLoading(false)
+        return
+      }
+      if (!nesLeaderboardApiAvailable()) {
+        setNesLeaderboardError(tt.nesLeaderboardUnavailable)
+        setNesLeaderboardLoading(false)
+        return
+      }
+      const result = await fetchNesLeaderboard(catalogSlug, hash, controller.signal)
+      if (active) setNesLeaderboardData(result)
+    })().catch((error) => {
+      if (active && !controller.signal.aborted) {
+        setNesLeaderboardError(error instanceof ApiError && error.status === 429
+          ? tt.nesLeaderboardRateLimited
+          : tt.nesLeaderboardUnavailable)
+      }
+    }).finally(() => {
+      if (active) setNesLeaderboardLoading(false)
+    })
+    return () => {
+      active = false
+      controller.abort()
+      window.clearInterval(timer)
+    }
+  }, [panel, handle, catalogSlug, nesLeaderboardEnabled, tt.nesLeaderboardUnavailable, tt.nesLeaderboardUnsupported, tt.nesLeaderboardRateLimited])
 
   // 换游戏 / 卸载时把状态清干净，别让上一局的「暂停中」留在界面上
   useEffect(() => {
@@ -1244,6 +1340,7 @@ function ReadyEmulatorTools({ handle, caps, gameName, gameSlug, catalogSlug, run
     caps.has('screenshot') ||
     caps.has('record') ||
     nesRamTraceAvailable ||
+    nesLeaderboardEnabled ||
     Boolean(handle.setMouseInvert) ||
     Boolean(handle.setMouseSensitivity) ||
     Boolean(handle.setGbaVideoMode)
@@ -1445,6 +1542,22 @@ function ReadyEmulatorTools({ handle, caps, gameName, gameSlug, catalogSlug, run
           </button>
         )}
 
+        {nesLeaderboardEnabled && (
+          <button
+            type="button"
+            className={cx(BTN, panel === 'nesLeaderboard' && BTN_ON)}
+            onClick={() => {
+              setPanel(panel === 'nesLeaderboard' ? null : 'nesLeaderboard')
+              setMore(false)
+            }}
+            title={tt.nesLeaderboard}
+            aria-label={tt.nesLeaderboard}
+            aria-expanded={panel === 'nesLeaderboard'}
+          >
+            <PlayerIcon name="trophy" fallback="🏆" loaded={fontAwesomeLoaded} />
+          </button>
+        )}
+
         {caps.has('record') && (
           <button
             type="button"
@@ -1566,6 +1679,61 @@ function ReadyEmulatorTools({ handle, caps, gameName, gameSlug, catalogSlug, run
             )}
           </p>
         </div>
+      )}
+
+      {panel === 'nesLeaderboard' && nesLeaderboardEnabled && (
+        <section
+          className="absolute bottom-full left-0 z-20 mb-2 grid w-80 max-w-[calc(100vw-2rem)] gap-2 rounded-lg border border-line bg-surface p-3 text-sm shadow-lg"
+          aria-label={tt.nesLeaderboardTitle}
+        >
+          <div>
+            <p className="font-semibold text-fg">{tt.nesLeaderboardTitle}</p>
+            <p className="mt-1 text-xs text-muted">{tt.nesLeaderboardHint}</p>
+          </div>
+          <div className="flex items-center justify-between rounded-md bg-surface-2 px-2.5 py-2">
+            <span className="text-muted">{tt.nesLeaderboardCurrent}</span>
+            <strong className="tabular-nums text-fg">{nesLeaderboardScore ?? '—'}</strong>
+          </div>
+          {nesLeaderboardLoading && <p className="text-muted" aria-live="polite">{tt.nesLeaderboardLoading}</p>}
+          {nesLeaderboardError && <p className="text-red-400" role="status">{nesLeaderboardError}</p>}
+          {!nesLeaderboardLoading && !nesLeaderboardError && nesLeaderboardData && !nesLeaderboardData.supported && (
+            <p className="text-muted">{tt.nesLeaderboardUnsupported}</p>
+          )}
+          {nesLeaderboardData?.supported && (
+            <>
+              {!nesLeaderboardScore && <p className="text-muted">{tt.nesLeaderboardNoScore}</p>}
+              <ol className="grid max-h-56 gap-1 overflow-y-auto" aria-label={tt.nesLeaderboardTitle}>
+                {nesLeaderboardData.entries.map((entry) => (
+                  <li key={`${entry.place}-${entry.nickname}`} className={cx('flex items-center gap-2 rounded px-2 py-1.5', entry.mine && 'bg-brand-soft')}>
+                    <span className="w-7 shrink-0 text-right tabular-nums text-muted">{entry.place}.</span>
+                    <span className="min-w-0 flex-1 truncate text-fg">{entry.nickname}</span>
+                    <strong className="shrink-0 tabular-nums text-fg">{entry.score}</strong>
+                  </li>
+                ))}
+              </ol>
+              {!nesLeaderboardData.entries.length && <p className="text-muted">{tt.nesLeaderboardEmpty}</p>}
+              {nesLeaderboardData.mine && !nesLeaderboardData.entries.some((entry) => entry.mine) && (
+                <p className="rounded bg-brand-soft px-2 py-1.5 text-fg">
+                  {tt.nesLeaderboardMine}: #{nesLeaderboardData.mine.place} · {nesLeaderboardData.mine.score}
+                </p>
+              )}
+              {nesLeaderboardNotice && <p className="text-live" role="status">{nesLeaderboardNotice}</p>}
+              <button
+                type="button"
+                className={BTN}
+                disabled={!nesLeaderboardScore || nesLeaderboardLoading || nesLeaderboardSubmitting}
+                onClick={() => void submitCurrentNesScore()}
+              >
+                {nesLeaderboardSubmitting ? tt.nesLeaderboardLoading : tt.nesLeaderboardSubmit}
+              </button>
+            </>
+          )}
+          {nesLeaderboardRomHash && (
+            <p className="truncate text-[10px] text-muted" title={nesLeaderboardRomHash}>
+              SHA-256: {nesLeaderboardRomHash}
+            </p>
+          )}
+        </section>
       )}
 
       {panel === 'gbaVideo' && handle.setGbaVideoMode && (

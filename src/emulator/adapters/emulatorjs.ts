@@ -69,7 +69,8 @@ import { ensureParentDir } from '../fsWrite'
 import { canonicalMameRomset } from '../mameRomset'
 import { fastForwardBoot, mameBootFastForwardFrames } from '../mameBootSkip'
 import { ejsInputDefaultOptions, nesVirtualPad, repairEjsSeats, restoredButtonIds } from '../ejsSeats'
-import { hashNesRomInFs } from '../nesScore'
+import { createNesScoreReader, hashNesRomInFs } from '../nesScore'
+import { NES_SCORE_PROFILES } from '@/data/nesScoreProfiles'
 import { identifyKnownMameArcadeMedia, mameDiskSatisfies, readMameChdHeader, type MameArcadeDiskProfile } from '@/lib/mameArcadeMedia'
 import { identifyNamcoMameSet, type NamcoMameMatch } from '@/lib/namcoMameSets'
 import {
@@ -94,7 +95,7 @@ import { ndsAudioLatencyMs } from '../ndsAudio'
 import { disposeNdsWfcRuntime, installNdsWfcRuntime, isWorldAtWarNdsRomHeader, loadNdsWfcSettings, ndsWfcMacAddress, prepareNdsWfcSession, saveNdsWfcSettings } from '../ndsWfc'
 import { FBNEO_LOWMEM_CORE } from '../fbneoLowmem'
 import { PSX_LOWMEM_CORE } from '../psxLowmem'
-import type { SystemRamReader } from '../libretroMemory'
+import { createSystemRamReader } from '../libretroMemory'
 import { canAllocateWasmMemory, preflightPagesFor, WASM_PAGE_BYTES } from '../ejsCoreMemory'
 import {
   NDS_PERFORMANCE_SAMPLE_MS,
@@ -757,10 +758,6 @@ interface EjsNetplay {
 }
 interface EjsGameManager {
   getState: () => Uint8Array
-  /** FCEUmm 的 Libretro system RAM 快照读取；每次返回复制后的字节，不暴露 WASM 堆视图。 */
-  readSystemRam?: SystemRamReader
-  /** 当前 ROM 的系统 RAM 上分数配置命中后提供的只读解码入口。 */
-  readNesScore?: () => string | null
   /** EmulatorJS 的光盘控制封装；M3U 多盘游戏可在运行中切换当前盘。 */
   getDiskCount?: () => number
   getCurrentDisk?: () => number
@@ -795,6 +792,7 @@ interface EjsGameManager {
    */
   Module?: {
     HEAPU8?: Uint8Array
+    EmulatorJSGetMemoryData?: (region: string) => Uint8Array | undefined
     cwrap?: (
       name: string,
       returnType: string,
@@ -6864,23 +6862,51 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     window.setTimeout(tearDown, 1500)
   }
 
+  const nesScoreReaders = new WeakMap<EjsGameManager, ReturnType<typeof createNesScoreReader>>()
+  const nesScoreReaderFor = (manager: EjsGameManager) => {
+    let reader = nesScoreReaders.get(manager)
+    if (reader) return reader
+    const frameWindow = iframe.contentWindow as (Window & Record<string, unknown>) | null
+    const frameMemoryReader = frameWindow?.EmulatorJSGetMemoryData as ((region: string) => Uint8Array | undefined) | undefined
+    const moduleMemoryReader = manager.Module?.EmulatorJSGetMemoryData
+    const memoryReader = moduleMemoryReader?.bind(manager.Module) ?? frameMemoryReader?.bind(frameWindow)
+    const memoryModule = {
+      get HEAPU8() { return manager.Module?.HEAPU8 },
+      cwrap: manager.Module?.cwrap?.bind(manager.Module),
+      ...(memoryReader ? { EmulatorJSGetMemoryData: memoryReader } : {}),
+    }
+    const readSystemRam = createSystemRamReader(memoryModule)
+    reader = createNesScoreReader({
+      gameSlug: options.catalogSlug ?? '',
+      profiles: NES_SCORE_PROFILES,
+      readSystemRam: () => readSystemRam(),
+      readRomSha256: () => {
+        const fs = manager.FS
+        if (!fs || typeof fs.readFile !== 'function' || !manager.fileName) return Promise.resolve(null)
+        return hashNesRomInFs({ readFile: fs.readFile.bind(fs) }, manager.fileName, frameWindow?.crypto?.subtle)
+      },
+    })
+    nesScoreReaders.set(manager, reader)
+    return reader
+  }
+
   return {
     caps,
     destroy,
     ...(options.platform === 'nes' && core === 'fceumm'
       ? {
           readSystemRam(offset?: number, length?: number) {
-            return emuOf()?.gameManager?.readSystemRam?.(offset, length) ?? null
+            const manager = emuOf()?.gameManager
+            const reader = manager ? nesScoreReaderFor(manager) : null
+            return reader?.readSystemRam(offset, length) ?? null
           },
           readNesScore() {
-            return emuOf()?.gameManager?.readNesScore?.() ?? null
+            const manager = emuOf()?.gameManager
+            return manager ? nesScoreReaderFor(manager).read() : null
           },
           readNesRomSha256() {
             const manager = emuOf()?.gameManager
-            const fs = manager?.FS
-            if (!fs || typeof fs.readFile !== 'function' || !manager.fileName) return Promise.resolve(null)
-            const frameWindow = iframe.contentWindow as (Window & Record<string, unknown>) | null
-            return hashNesRomInFs({ readFile: fs.readFile.bind(fs) }, manager.fileName, frameWindow?.crypto?.subtle)
+            return manager ? nesScoreReaderFor(manager).readRomSha256() : Promise.resolve(null)
           },
         }
       : {}),

@@ -49,4 +49,20 @@ assert.equal(await hashNesRomInFs({ readFile: () => iframeRom }, 'sample.nes', w
 assert.equal(await hashNesRomInFs({ readFile: () => { throw new Error('not found') } }, 'missing.nes', webcrypto.subtle), null)
 assert.equal(await hashNesRomInFs({ readFile: () => rom }, '../escape.nes', webcrypto.subtle), null, '路径异常不能读取 MEMFS 外的内容')
 
+const reader = await import('../src/emulator/nesRamTraceAnalysis.ts')
+const traceSamples = [
+  new Uint8Array([0x01, 0x00]),
+  new Uint8Array([0x02, 0x00]),
+  new Uint8Array([0x03, 0x00]),
+].map((bytes) => ({ ramHex: [...bytes].map((byte) => byte.toString(16).padStart(2, '0')).join('') }))
+assert.equal(reader.analyzeNesRamTrace(
+  [{ score: '1', sampleIndex: 0 }, { score: '2', sampleIndex: 1 }], traceSamples,
+).status, 'invalid-labels', '少于三个画面分数的样本不能生成地址候选')
+assert.equal(reader.analyzeNesRamTrace(
+  [{ score: '1', sampleIndex: 0 }, { score: '1', sampleIndex: 1 }, { score: '1', sampleIndex: 2 }], traceSamples,
+).status, 'insufficient-labels', '三个样本仍需覆盖三个不同的显示分数')
+assert.equal(reader.analyzeNesRamTrace(
+  [{ score: '1', sampleIndex: 0 }, { score: '2', sampleIndex: 1 }, { score: '3', sampleIndex: 2 }], traceSamples,
+).status, 'scanned')
+
 console.log('[ok] NES 分数按游戏与 ROM SHA-256 精确匹配，支持二进制 / BCD / 数字字节 / ASCII 解码并安全拒绝坏配置')

@@ -918,6 +918,24 @@ CREATE TABLE IF NOT EXISTS game_ratings (
   CONSTRAINT chk_rating_vote CHECK (vote IN (0, 1))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+-- NES 社区榜：成绩只按已核实的裸 ROM SHA-256 配置开放，每个账号 / ROM 只保留个人最高分。
+-- 浏览器提交的 RAM 分数属于玩家自报；若未来需要认证榜，必须在服务器重放输入或验证回放。
+CREATE TABLE IF NOT EXISTS nes_score_entries (
+  id            BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  game_id       BIGINT UNSIGNED NOT NULL,
+  rom_sha256    CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  user_id       VARCHAR(40) NOT NULL,
+  score         DECIMAL(39,0) NOT NULL,
+  score_display VARCHAR(39) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  created_at    TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  updated_at    TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  UNIQUE KEY uniq_nes_score_user_rom (game_id, rom_sha256, user_id),
+  KEY idx_nes_score_ranking (game_id, rom_sha256, score DESC, id ASC),
+  CONSTRAINT fk_nse_game FOREIGN KEY (game_id) REFERENCES games(id) ON DELETE CASCADE,
+  CONSTRAINT fk_nse_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+  CONSTRAINT chk_nse_score_nonnegative CHECK (score >= 0)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 -- ---------------------------------------------------------------------------
 -- 合集：注册用户自己建的游戏清单，目前一律公开
 -- ---------------------------------------------------------------------------

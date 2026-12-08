@@ -6324,6 +6324,7 @@ export function EmulatorPlayer({
               gameSlug={saveSlug}
               catalogSlug={session?.platform === 'nes' && typeof session.game === 'string' ? gameSlugRef.current : undefined}
               runtimeId={session?.runtime.id ?? activeRuntime?.id}
+              platform={session?.platform}
               nesRamTrace={Boolean(
                 typeof window !== 'undefined' &&
                 new URLSearchParams(window.location.search).get('nesRamTrace') === '1' &&

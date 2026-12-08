@@ -1607,7 +1607,7 @@ const patches = [
   },
 ]
 
-const TABLES = ['games', 'posts', 'users', 'volunteer_games', 'volunteer_posts', 'favorites', 'recents', 'saves', 'flash_save_slots', 'flash_save_kv', 'flash_save_seqs', 'login_codes', 'platform_bios', 'game_plays', 'game_startup_events', 'game_startup_diagnostics', 'ai_hotfixes', 'psp_conversion_jobs', 'sockdrive_conversion_jobs', 'developers', 'friend_links', 'friend_link_hits', 'game_comments', 'game_ratings', 'oauth_apps', 'open_rom_samples', 'oauth_save_daily_usage', 'game_rom_submissions', 'game_rom_submission_files', 'game_rom_submission_reviews', 'ai_game_import_tokens', 'ai_game_import_jobs', 'ai_game_import_assets', 'ai_game_import_reviews']
+const TABLES = ['games', 'posts', 'users', 'volunteer_games', 'volunteer_posts', 'favorites', 'recents', 'saves', 'flash_save_slots', 'flash_save_kv', 'flash_save_seqs', 'login_codes', 'platform_bios', 'game_plays', 'game_startup_events', 'game_startup_diagnostics', 'ai_hotfixes', 'psp_conversion_jobs', 'sockdrive_conversion_jobs', 'developers', 'friend_links', 'friend_link_hits', 'game_comments', 'game_ratings', 'nes_score_entries', 'oauth_apps', 'open_rom_samples', 'oauth_save_daily_usage', 'game_rom_submissions', 'game_rom_submission_files', 'game_rom_submission_reviews', 'ai_game_import_tokens', 'ai_game_import_jobs', 'ai_game_import_assets', 'ai_game_import_reviews']
 
 try {
   /*

@@ -30,9 +30,11 @@ export interface NesRamTraceAnalysis {
 
 const TRACE_SHA256 = '0'.repeat(64)
 const MAX_REPORTED_CANDIDATES = 24
+const MAX_TRACE_LABELS = 16
+const MAX_ANALYZED_RAM_BYTES = 8 * 1024
 
 function parseRamHex(value: string): Uint8Array | null {
-  if (value.length % 2 !== 0 || !/^[\da-f]*$/i.test(value)) return null
+  if (value.length % 2 !== 0 || value.length > MAX_ANALYZED_RAM_BYTES * 2 || !/^[\da-f]*$/i.test(value)) return null
   const bytes = new Uint8Array(value.length / 2)
   for (let i = 0; i < bytes.length; i += 1) bytes[i] = Number.parseInt(value.slice(i * 2, i * 2 + 2), 16)
   return bytes
@@ -78,15 +80,15 @@ export function analyzeNesRamTrace(
     return [{ score, ram }]
   })
   const distinctScores = new Set(validLabels.map((label) => label.score)).size
-  if (validLabels.length !== labels.length || validLabels.length < 2) {
+  if (labels.length > MAX_TRACE_LABELS || validLabels.length !== labels.length || validLabels.length < 3) {
     return { status: 'invalid-labels', distinctScores, labelsUsed: validLabels.length, exactCandidateCount: 0, exactCandidatesTruncated: false, candidates: [] }
   }
-  if (distinctScores < 2) {
+  if (distinctScores < 3) {
     return { status: 'insufficient-labels', distinctScores, labelsUsed: validLabels.length, exactCandidateCount: 0, exactCandidatesTruncated: false, candidates: [] }
   }
 
   const ramLength = validLabels[0].ram.length
-  if (validLabels.some((label) => label.ram.length !== ramLength)) {
+  if (ramLength > MAX_ANALYZED_RAM_BYTES || validLabels.some((label) => label.ram.length !== ramLength)) {
     return { status: 'invalid-labels', distinctScores, labelsUsed: validLabels.length, exactCandidateCount: 0, exactCandidatesTruncated: false, candidates: [] }
   }
 

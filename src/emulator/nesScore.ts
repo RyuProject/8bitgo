@@ -21,6 +21,23 @@ export interface NesScoreFileSystem {
   readFile: (path: string) => Uint8Array
 }
 
+export interface NesScoreReaderOptions {
+  gameSlug: string
+  profiles: readonly NesScoreProfile[]
+  readRomSha256: () => Promise<string | null>
+  readSystemRam: (offset?: number, length?: number) => Uint8Array | null
+}
+
+export interface NesScoreReader {
+  /** 共享 ROM 哈希请求；工具栏取版本与读取分数不能各自重复复制 / 哈希 ROM。 */
+  readRomSha256: () => Promise<string | null>
+  readSystemRam: (offset?: number, length?: number) => Uint8Array | null
+  /** 第一次调用会异步完成 ROM 精确匹配；未知版本会永久安全关闭。 */
+  prepare: () => Promise<NesScoreProfile | null>
+  /** 只读取当前 RAM，不在每帧重新哈希 ROM。 */
+  read: () => string | null
+}
+
 /** ROM 指纹读取仅对已配置游戏启用，避免给其它 NES 游戏增加拷贝或启动开销。 */
 export const MAX_NES_SCORE_ROM_BYTES = 16 * 1024 * 1024
 
@@ -83,6 +100,50 @@ export async function hashNesRomInFs(
     return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('')
   } catch {
     return null
+  }
+}
+
+/**
+ * 把昂贵的 ROM 指纹计算限制为每局最多一次，并将分数读数保持为同步、低成本 RAM 快照。
+ * 未知版本只返回 null，不回退到同名游戏或相似 ROM 的地址配置。
+ */
+export function createNesScoreReader(options: NesScoreReaderOptions): NesScoreReader {
+  let hashPromise: Promise<string | null> | null = null
+  let profilePromise: Promise<NesScoreProfile | null> | null = null
+  let selectedProfile: NesScoreProfile | null = null
+  const readRomSha256 = () => {
+    if (!hashPromise) {
+      hashPromise = Promise.resolve().then(options.readRomSha256).catch(() => null)
+    }
+    return hashPromise
+  }
+  const prepare = () => {
+    if (!profilePromise) {
+      profilePromise = readRomSha256().then((hash) => {
+        selectedProfile = hash ? findNesScoreProfile(options.profiles, options.gameSlug, hash) : null
+        return selectedProfile
+      }).catch(() => {
+        selectedProfile = null
+        return null
+      })
+    }
+    return profilePromise
+  }
+  return {
+    readRomSha256,
+    readSystemRam: options.readSystemRam,
+    prepare,
+    read() {
+      if (!selectedProfile) {
+        void prepare()
+        return null
+      }
+      try {
+        return decodeNesScore(options.readSystemRam(), selectedProfile)
+      } catch {
+        return null
+      }
+    },
   }
 }
 

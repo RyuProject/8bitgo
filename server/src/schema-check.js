@@ -114,6 +114,7 @@ export const EXPECTED_TABLES = [
   { table: 'ai_game_import_assets', why: 'AI ROM / 封面暂存文件清单；缺表时无法核对摘要、续传或绑定对象' },
   { table: 'ai_game_import_reviews', why: 'AI 游戏发布审核流水；缺表时无法留存谁批准或驳回了内容' },
   { table: 'game_rom_submissions', why: '用户 ROM 投稿队列；缺表时个人中心投稿与后台审核不可用' },
+  { table: 'nes_score_entries', why: 'NES 账号最高分榜；缺表时已绑定 ROM 的分数提交会 500' },
   { table: 'game_rom_submission_files', why: '用户 ROM 投稿文件清单；缺表时暂存对象无法完成上传或审核' },
   { table: 'game_rom_submission_reviews', why: '用户 ROM 审核留痕；缺表时管理员审核动作无法保存' },
   { table: 'platform_bios', why: '平台级 BIOS' },

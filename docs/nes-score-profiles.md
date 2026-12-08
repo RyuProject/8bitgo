@@ -1,6 +1,6 @@
 # NES 分数布局配置
 
-配置表位于 `src/data/nesScoreProfiles.ts` 的 `NES_SCORE_PROFILES`。每行对应一个游戏的一份**确切 ROM 版本**；运行时用游戏 slug 和核心实际载入的裸 ROM SHA-256 双重匹配。地址不会从同名游戏或相邻 ROM 修订版继承。
+配置表是仓库根目录的 `shared/nes-score-profiles.json`，前端和服务端共用同一份白名单。每行对应一个游戏的一份**确切 ROM 版本**；运行时用游戏 slug 和核心实际载入的裸 ROM SHA-256 双重匹配。地址不会从同名游戏或相邻 ROM 修订版继承。
 
 运行时读取接口是 `RuntimeHandle.readSystemRam(offset?, length?)`（原始 RAM 快照）和 `RuntimeHandle.readNesScore()`（匹配配置后的十进制字符串）；它们是前端运行时 API，不是 HTTP API。未确认分数布局前，可用玩家工具栏的 RAM 采样面板导出带画面分数标记的本地 JSON。
 
@@ -12,10 +12,16 @@
 
 1. 官方游戏页会预填 slug；本地 ROM 请填站内正式 slug，暂时不知道可留空。
 2. 在「画面上显示的分数」输入当前可见分数，再开始采样。这个初值会和第一份 RAM 快照配对。
-3. 分数变化后输入新分数并点「记录当前分数」。尽量采到至少三个不同分数值；只有一个值或分数从未变化时，AI 不能可靠排除生命数、计时器等字段。
+3. 分数变化后输入新分数并点「记录当前分数」。至少标记三个不同的画面分数；扫描器拒绝少于三个不同值的样本，以减少把生命数、计时器等误认成分数的机会。
 4. 停止或等 30 秒结束后下载 JSON，并把文件交给分析助手。
 
-JSON 中 `samples` 是按时间记录的完整 RAM 十六进制快照；`labels` 的 `sampleIndex` 指向分数标记时额外采集的快照。`candidateScan` 会把标记样本逐字节扫描，列出按常见编码完全或部分解码匹配的候选、每个候选的原始字节和解码值；它只用于缩小 AI 的搜索范围，不能单凭命中发布配置。通常 NES/FCEUmm system RAM 是 2048 字节；实际长度写在 `ramBytes`。如果 `romSha256` 为 `null`，该次 ROM 指纹读取失败，先不要发布配置。
+JSON 中 `samples` 是按时间记录的完整 RAM 十六进制快照；`labels` 的 `sampleIndex` 指向分数标记时额外采集的快照。`candidateScan` 会把标记样本逐字节扫描，列出按常见编码完全或部分解码匹配的候选、每个候选的原始字节和解码值；它只用于缩小 AI 的搜索范围，不能单凭命中发布配置。通常 NES/FCEUmm system RAM 是 2048 字节；实际长度写在 `ramBytes`。采样工具最多保存 8 KiB RAM，并限制最多 16 个分数标签，避免生成过大的文件或在浏览器主线程长时间扫描。如果 `romSha256` 为 `null`，该次 ROM 指纹读取失败，先不要发布配置。
+
+## 怎么绑定分数地址
+
+`byteOffsets` 是 **Libretro system RAM 起点开始的 0-based 字节偏移**，不是游戏卡带的 CPU 地址、ROM 文件偏移，也不是存档文件位置。例如候选为 `[160, 161, 162]`，就写成 `[0xa0, 0xa1, 0xa2]`。如果手上只有调试器里的 CPU 地址（如 `$00A0`），必须先确认它落在 FCEUmm 导出的 system RAM 区间内；地址镜像、扩展 RAM 或映射 bank 不能直接照抄。允许跳过不相关字节，按真实承载分数的 RAM 偏移递增填写。
+
+确认样本时需要同时看三件事：多个不同显示分数能按同一种编码还原；分数保持不变时该字段也保持不变；重新开始、分数减少或进入结算时它仍代表“当前分数”，而不是最高分、生命数或累计值。没有达到这个证据门槛，就先不加配置。
 
 ## 字段
 
@@ -36,17 +42,19 @@ JSON 中 `samples` 是按时间记录的完整 RAM 十六进制快照；`labels`
 
 ## 配置行模板
 
-把下面对象加进 `NES_SCORE_PROFILES` 数组。尖括号是占位符，不能原样发布；地址与编码都要由游戏内分数变化的 RAM 样本确认。
+把下面对象加进 `shared/nes-score-profiles.json` 数组。尖括号是占位符，不能原样发布；地址与编码都要由游戏内分数变化的 RAM 样本确认。文件必须是合法 JSON（不写尾逗号、注释或 TS 类型）。
 
-```ts
+```json
 {
-  gameSlug: '<站内游戏 slug>',
-  romSha256: '<裸 ROM 的 64 位小写 SHA-256>',
-  version: '<地区 / 修订版>',
-  byteOffsets: [0x00, 0x01],
-  encoding: { kind: 'packed-bcd', byteOrder: 'little', nibbleOrder: 'high-first' },
-},
+  "gameSlug": "<站内游戏 slug>",
+  "romSha256": "<裸 ROM 的 64 位小写 SHA-256>",
+  "version": "<地区 / 修订版>",
+  "byteOffsets": [0, 1],
+  "encoding": { "kind": "packed-bcd", "byteOrder": "little", "nibbleOrder": "high-first" }
+}
 ```
+
+服务端和客户端都会要求 slug 与 ROM SHA-256 精确命中且配置唯一。每局 ROM 哈希只算一次；哈希失败、地址越界或字节编码不合法时都不读分、不提交。排行榜要求登录，每个账号在每个 ROM 修订版只保留个人最高分；玩家提交的成绩是浏览器自报，不能视为服务器认证的防作弊成绩。
 
 未知配置、重复配置、非法 BCD / 数字字节、ROM 指纹不匹配或 RAM 越界都会返回 `null`，不影响游戏运行。分数以字符串返回，避免大整数精度损失和前导零丢失。
 
