@@ -6116,8 +6116,12 @@ export function EmulatorPlayer({
             barPinned.current = true
             barPoke.current?.()
           }}
-          onPointerLeave={() => {
-            barPinned.current = false
+          onPointerLeave={(e) => {
+            /*
+              原生 select 的选项弹窗不属于页面 DOM：打开时指针会离开工具栏，但焦点仍可能留在 select 上。
+              若这里无条件解除钉住，2.5 秒后工具栏会连同正在操作的下拉框一起淡出。
+            */
+            barPinned.current = e.currentTarget.contains(document.activeElement)
             barPoke.current?.()
           }}
           onFocus={() => {
@@ -6125,7 +6129,11 @@ export function EmulatorPlayer({
             barPoke.current?.()
           }}
           onBlur={(e) => {
-            if (e.currentTarget.contains(e.relatedTarget as Node | null)) return
+            const next = e.relatedTarget
+            if (
+              (next instanceof Node && e.currentTarget.contains(next)) ||
+              e.currentTarget.contains(document.activeElement)
+            ) return
             barPinned.current = false
             barPoke.current?.()
           }}

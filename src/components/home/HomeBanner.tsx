@@ -172,7 +172,9 @@ function Banner({ className, games }: { className?: string; games?: Game[] }) {
 
   /** 轮换序号，只增不减。取模拿当前那款，减去层数就是卡堆里压着的那几款 */
   const [seq, setSeq] = useState(0)
-  const [paused, setPaused] = useState(false)
+  const [pointerOver, setPointerOver] = useState(false)
+  const [focusWithin, setFocusWithin] = useState(false)
+  const paused = pointerOver || focusWithin
 
   useEffect(() => {
     // 只有一款可转的时候别起定时器：动画会原地重放，看着像闪
@@ -240,10 +242,21 @@ function Banner({ className, games }: { className?: string; games?: Game[] }) {
       )}
       // 指针移上来或者键盘焦点进来就停下。自动轮换的内容必须能停，
       // 否则读到一半标题就换了 —— 想点那张封面时它也正好被抛走
-      onMouseEnter={() => setPaused(true)}
-      onMouseLeave={() => setPaused(false)}
-      onFocusCapture={() => setPaused(true)}
-      onBlurCapture={() => setPaused(false)}
+      onMouseEnter={() => setPointerOver(true)}
+      onMouseLeave={() => setPointerOver(false)}
+      onFocusCapture={() => setFocusWithin(true)}
+      onBlurCapture={(event) => {
+        /*
+          悬停和键盘焦点是两种独立的暂停理由。焦点从卡片里的一个链接移到另一个时，
+          不能因为先收到 blur 就恢复轮换，否则正在操作的卡片会自己换走。
+        */
+        const next = event.relatedTarget
+        if (
+          (next instanceof Node && event.currentTarget.contains(next)) ||
+          event.currentTarget.contains(document.activeElement)
+        ) return
+        setFocusWithin(false)
+      }}
     >
       <div className="pixel-grid absolute inset-0 opacity-40 [mask-image:linear-gradient(to_right,black,transparent)]" aria-hidden />
 
