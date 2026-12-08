@@ -251,12 +251,19 @@ export async function createImportJob({ tokenId, body, idempotencyKey }) {
     if (asset.role === 'rom') asset.finalKey = `roms/${slug}/${asset.language}/${asset.id}/${asset.originalName}`
     else asset.finalKey = `covers/${slug}-${asset.id}.${asset.extension}`
   }
-  const requestHash = sha256(stable({ schema: body.schema, game: { slug, platform }, metadata: clean.metadata, evidence: clean.evidence,
-    assets: assets.map(({ role, language, region, originalName, size, expectedSha256, source }) => ({ role, language, region, originalName, size, expectedSha256, source })) }))
+  const requestHashForLanguages = (languageOf) => sha256(stable({ schema: body.schema, game: { slug, platform }, metadata: clean.metadata, evidence: clean.evidence,
+    assets: assets.map((asset, index) => ({ role: asset.role, language: asset.role === 'rom' ? languageOf(asset, body.assets[index]) : null,
+      region: asset.region, originalName: asset.originalName, size: asset.size, expectedSha256: asset.expectedSha256, source: asset.source })) }))
+  const requestHash = requestHashForLanguages((asset) => asset.language)
+  // 旧客户端用 * / 空值表示通用 ROM；兼容它们对未完成任务使用原 Idempotency-Key 重试。
+  const legacyGenericRequestHash = requestHashForLanguages((asset, raw) => {
+    const rawLanguage = String(raw.language ?? '').trim()
+    return asset.language === 'en' && (!rawLanguage || rawLanguage === '*') ? '*' : asset.language
+  })
   const actorKey = `token:${tokenId}`
   const prior = await queryOne('SELECT id, request_hash FROM ai_game_import_jobs WHERE actor_key = ? AND idempotency_key = ?', [actorKey, idempotencyKey])
   if (prior) {
-    if (prior.request_hash !== requestHash) fail(409, 'idempotency_conflict', '相同 Idempotency-Key 已用于不同内容')
+    if (prior.request_hash !== requestHash && prior.request_hash !== legacyGenericRequestHash) fail(409, 'idempotency_conflict', '相同 Idempotency-Key 已用于不同内容')
     return getImportJob(prior.id, { actorKey })
   }
   if (await queryOne('SELECT slug FROM games WHERE slug = ? LIMIT 1', [slug])) fail(409, 'slug_exists', '正式游戏库里已存在这个 slug')

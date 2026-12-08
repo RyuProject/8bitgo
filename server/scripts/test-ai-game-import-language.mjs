@@ -25,9 +25,13 @@ assert.throws(() => aiImportRomSlots([{ role: 'rom', language: 'invalid', final_
 
 const service = readFileSync(new URL('../src/ai-game-import.js', import.meta.url), 'utf8')
 assert.match(service, /canonicalAiImportRomLanguage\(raw\.language\)/, '新任务必须在校验边界将通用槽归入 en')
+assert.ok(service.indexOf('canonicalAiImportRomLanguage(raw.language)') < service.indexOf('const slot = `${role}:${language || \'\'}`'),
+  '归一化必须先于槽位去重，避免 * 与 en 绕过重复检查')
 assert.match(service, /roms\/\$\{platform\}\/\$\{language\}\/\$\{id\}/, '暂存对象使用正式语言目录')
 assert.match(service, /roms\/\$\{slug\}\/\$\{asset\.language\}\/\$\{asset\.id\}/, '正式对象使用正式语言目录')
 assert.match(service, /aiImportRomSlots\(promotedAssets\)/, '旧任务发布时也必须折叠通用槽')
+assert.match(service, /legacyGenericRequestHash/, '旧客户端重试时仍须匹配旧版通用槽幂等摘要')
+assert.match(service, /prior\.request_hash !== legacyGenericRequestHash/, '旧通用任务应允许用原幂等键恢复')
 assert.doesNotMatch(service, /language === '\*' \? 'shared'/, '新任务不能再写入 shared ROM 目录')
 assert.match(service, /assets\.filter\(\(asset\) => asset\.role === 'rom'\)\.length !== 1/, '街机只校验单 ROM，不能强制通用语言槽')
 
