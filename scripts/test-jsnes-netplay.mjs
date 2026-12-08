@@ -6,6 +6,7 @@ import assert from 'node:assert/strict'
 import path from 'node:path'
 import { readFileSync } from 'node:fs'
 import { build } from 'esbuild'
+import { NES } from 'jsnes'
 
 const built = await build({
   stdin: {
@@ -444,6 +445,53 @@ for (const [input, expected] of [[-3, 0], [2.9, 2], [99, 8], [Number.NaN, 2]]) {
   guest.close()
 }
 
+// 真实 jsnes NROM 存档经过两层 JSON 后，12 KiB 的原始片会膨胀到 13 KiB 接收门限之外。
+{
+  const romBytes = new Uint8Array(16 + 0x4000 + 0x2000)
+  romBytes.set([0x4e, 0x45, 0x53, 0x1a, 1, 1])
+  const nes = new NES()
+  nes.loadROM(Buffer.from(romBytes).toString('binary'))
+  const sourceState = nes.toJSON()
+  const sourceChars = JSON.stringify(sourceState).length
+  assert.ok(sourceChars > 500_000, '回归样本应包含真实 jsnes 的大块 PPU/CPU 状态')
+
+  let hostReady = 0
+  let guestReady = 0
+  let appliedChars = 0
+  const sentLengths = []
+  const host = new JsnesNetplay(baseOptions({
+    captureInitialState: () => sourceState,
+    onReady: () => hostReady++,
+  }))
+  const guest = new JsnesNetplay(baseOptions({
+    seat: 1,
+    applyInitialState: (state) => { appliedChars = JSON.stringify(state).length },
+    onReady: () => guestReady++,
+  }))
+  const a = new FakeDataChannel()
+  const b = new FakeDataChannel()
+  a.peer = b
+  b.peer = a
+  for (const channel of [a, b]) {
+    const send = channel.send.bind(channel)
+    channel.send = (message) => {
+      sentLengths.push(message.length)
+      send(message)
+    }
+  }
+  host.bindDc(a)
+  guest.bindDc(b)
+  a.open()
+  b.open()
+  for (let i = 0; i < 300 && (!hostReady || !guestReady); i++) await tick()
+  assert.equal(hostReady, 1)
+  assert.equal(guestReady, 1, '真实 jsnes 初始状态必须成功同步，访客不能因分片体积退出')
+  assert.equal(appliedChars, sourceChars, '访客应完整收到房主状态')
+  assert.ok(Math.max(...sentLengths) <= 25 * 1024, '双重 JSON 封装后的任一消息都要低于移动端安全上限')
+  host.close()
+  guest.close()
+}
+
 // 适配器启动帧循环失败不能留下“ready 但冻屏”的房间；应通知双方并撤销本地就绪状态。
 {
   let hostError = ''
@@ -554,14 +602,14 @@ for (const [input, expected] of [[-3, 0], [2.9, 2], [99, 8], [Number.NaN, 2]]) {
   guest.close()
 }
 
-// 数据通道只传很小的输入或 12 KiB 存档块；拒绝超大消息，避免坏包占满移动端主线程。
+// 数据通道只传很小的输入或有界状态块；拒绝超过序列化预算的坏包，避免占满移动端主线程。
 {
   let error = ''
   const peer = new JsnesNetplay(baseOptions({ onError: (message) => { error = message } }))
   const channel = new FakeDataChannel()
   peer.bindDc(channel)
   channel.open()
-  channel.onmessage?.({ data: ' '.repeat(20_000) })
+  channel.onmessage?.({ data: ' '.repeat(25 * 1024 + 1) })
   assert.match(error, /消息超过安全大小限制/)
   assert.equal(channel.readyState, 'closed')
   peer.close()

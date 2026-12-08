@@ -114,10 +114,15 @@ const SIGNAL_HEARTBEAT_MS = 25_000
 const SIGNAL_HEARTBEAT_TIMEOUT_MS = 10_000
 /** 可靠数据通道可能一直重传；输入帧卡住时不能只看 connectionState 就无限冻住。 */
 const REMOTE_INPUT_TIMEOUT_MS = 25_000
+/**
+ * 分片是 JSON 字符串里的另一段 JSON；外层 stringify 会再次转义内层的引号和反斜线。
+ * 12 KiB 的原始片在真实 jsnes 状态里会膨胀到 14 KiB，超过接收端的消息上限并让访客秒退。
+ * 上限按两倍转义空间计算，保留 12 KiB 原始片，避免弱网下把可靠通道的消息数翻倍。
+ */
 const STATE_CHUNK_CHARS = 12 * 1024
 const MAX_STATE_CHARS = 8 * 1024 * 1024
-/** 状态以 12 KiB 小块发送，限制单条消息可避免坏对端在移动端触发大块 JSON 解析。 */
-const MAX_DATA_MESSAGE_CHARS = STATE_CHUNK_CHARS + 1024
+/** 包括 JSON 二次转义后的余量；发送端会按序列化结果再次硬校验。 */
+const MAX_DATA_MESSAGE_CHARS = STATE_CHUNK_CHARS * 2 + 1024
 const MAX_REMOTE_FRAMES = 600
 /** 锁步双方最多只会因输入缓冲和网络排队短暂错开；拒收远期帧，避免脏包撑满缓存。 */
 const MAX_REMOTE_FRAME_LEAD = 120
@@ -632,7 +637,13 @@ export class JsnesNetplay {
       return false
     }
     try {
-      this.dc.send(JSON.stringify(data))
+      const message = JSON.stringify(data)
+      // 除接收端外，发送端也守同一条实测字符上限；以后改协议字段时不再靠接收方发现超长包。
+      if (message.length > MAX_DATA_MESSAGE_CHARS) {
+        this.fail(new Error('联机消息超过安全大小限制'), false)
+        return false
+      }
+      this.dc.send(message)
       return true
     } catch (error) {
       // RTCDataChannel.send 在切网、缓冲区满或关闭竞态时会同步抛错；不能让异常逃出
