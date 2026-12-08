@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <meta name="theme-color" content="#11131a">
+    <meta name="description" content="在浏览器中运行文曲星 NC1020 模拟器，体验兼容固件中的 LAVA 与 BASIC 软件。固件和应用由你从本机选择，不会上传。">
+    <title>文曲星 LAVA / BASIC 浏览器模拟器 · 8BitGo</title>
+    <link rel="stylesheet" href="./wqx.css">
+  </head>
+  <body>
+    <main class="page-shell">
+      <header class="topbar">
+        <a class="brand" href="/" aria-label="返回 8BitGo 首页"><span class="brand-mark">8</span><span>8BitGo</span></a>
+        <span class="topbar-label">浏览器试玩</span>
+      </header>
+
+      <section class="intro" aria-labelledby="page-title">
+        <p class="eyebrow">WQX · LAVA / BASIC</p>
+        <h1 id="page-title">文曲星 LAVA / BASIC 模拟器</h1>
+        <p class="intro-copy">这是 NC1020 硬件模拟器，可在兼容固件中运行 LAVA 与 BASIC 软件。它需要你从设备备份的系统固件；实际兼容性取决于所选固件。</p>
+      </section>
+
+      <section class="setup-card" id="setup-card" aria-labelledby="setup-title">
+        <div class="section-heading">
+          <div>
+            <p class="step-label">开始前准备</p>
+            <h2 id="setup-title">选择本机文件</h2>
+          </div>
+          <span class="local-badge"><span></span>仅在本机读取</span>
+        </div>
+
+        <div class="firmware-grid">
+          <label class="file-field" for="rom-file">
+            <span class="file-step">01 · 系统 ROM</span>
+            <strong>NC1020 固件</strong>
+            <span class="file-hint">原始 .rom 文件，大小 12 MiB</span>
+            <span class="file-select" id="rom-file-name">选择文件</span>
+            <input id="rom-file" type="file" accept=".rom,application/octet-stream">
+          </label>
+          <label class="file-field" for="nor-file">
+            <span class="file-step">02 · NOR 闪存</span>
+            <strong>NC1020 闪存备份</strong>
+            <span class="file-hint">原始 .nor 文件，大小 512 KiB</span>
+            <span class="file-select" id="nor-file-name">选择文件</span>
+            <input id="nor-file" type="file" accept=".nor,application/octet-stream">
+          </label>
+        </div>
+
+        <label class="game-field" for="game-files">
+          <span class="game-field-copy"><strong>应用 / 游戏文件（可选）</strong><small>可选 LAVA .lav / .pac、BASIC .bas 等文件；单个不超过 16 MiB。</small></span>
+          <span class="file-select secondary" id="game-file-name">添加应用或游戏</span>
+          <input id="game-files" type="file" multiple>
+        </label>
+        <ul class="game-list" id="game-list" aria-live="polite"></ul>
+
+        <p class="privacy-note">本站不附带设备固件或游戏 ROM。你选择的文件不会发送到 8BitGo，也不会写入 R2。</p>
+        <button class="start-button" id="start-button" type="button" disabled>启动文曲星</button>
+        <p class="status" id="status" role="status" aria-live="polite">选择 NC1020 的 .rom 与 .nor 固件后即可启动。</p>
+      </section>
+
+      <section class="play-card" id="play-card" hidden aria-label="文曲星模拟器">
+        <div class="play-heading">
+          <div><p class="step-label">NC1020</p><h2>模拟器</h2></div>
+          <button class="small-button" id="fullscreen-button" type="button">全屏</button>
+        </div>
+        <p class="status" id="play-status" role="status" aria-live="polite">正在准备模拟器……</p>
+        <div class="screen-frame" id="screen-frame">
+          <canvas id="canvas" tabindex="0" aria-label="文曲星屏幕"></canvas>
+        </div>
+        <div class="keyboard-heading"><strong>触屏按键</strong><span>也可使用电脑键盘</span></div>
+        <div class="touch-keyboard" id="touch-keyboard" aria-label="文曲星触屏键盘"></div>
+        <div class="game-help" id="game-help" hidden>
+          <strong>导入的应用 / 游戏文件</strong>
+          <p>启动进入文曲星系统后，按 <kbd>`</kbd> 打开模拟器命令行，输入对应命令并回车，再从文曲星文件管理器打开应用或游戏。</p>
+          <ul id="game-commands"></ul>
+        </div>
+        <details class="log-details">
+          <summary>启动信息</summary>
+          <pre id="log" aria-live="polite"></pre>
+        </details>
+      </section>
+
+      <footer class="page-footer">
+        <span>NC2000/1020Emu · GPL-3.0</span>
+        <a href="https://github.com/wangyu-/NC2000" target="_blank" rel="noreferrer">查看模拟器源码</a>
+      </footer>
+    </main>
+    <script type="module" src="./wqx.js"></script>
+  </body>
+</html>
