@@ -133,6 +133,8 @@ const EARLY_ROUTE_STALL_MS = 1_500
 const ALTERNATE_ROUTE_SAMPLE_BYTES = 64 * 1024
 const ALTERNATE_ROUTE_MIN_SAMPLE_BYTES = ROUTE_MIN_SAMPLE_BYTES
 const ALTERNATE_ROUTE_SAMPLE_TIMEOUT_MS = 1_500
+/** 64 KiB 在约 0.3 Mbps 的弱网要近两秒；留出 RTT 和抖动，免得把可用备用线路记成未测出。 */
+const WEAK_NETWORK_ALTERNATE_ROUTE_SAMPLE_TIMEOUT_MS = 3_500
 /** 首次线路探测没结果时，只有首片又多收了 512 KiB 才允许复测一次。 */
 const ALTERNATE_ROUTE_REPROBE_BYTES = 512 * 1024
 const ALTERNATE_ROUTE_MAX_PROBES = 2
@@ -1116,6 +1118,13 @@ export function alternateRouteReprobeThresholdBytes(hints: ChunkNetworkHints = {
     : ALTERNATE_ROUTE_REPROBE_BYTES
 }
 
+/** 弱网探针只多等到够读满 64 KiB；它与当前 ROM 流并行，不延长正常网络或主流等待。 */
+export function alternateRouteSampleTimeoutMs(hints: ChunkNetworkHints = {}): number {
+  return firstRangeSampleBytes(hints) === WEAK_NETWORK_FIRST_RANGE_SAMPLE_BYTES
+    ? WEAK_NETWORK_ALTERNATE_ROUTE_SAMPLE_TIMEOUT_MS
+    : ALTERNATE_ROUTE_SAMPLE_TIMEOUT_MS
+}
+
 const monotonicNow = () => typeof performance !== 'undefined' ? performance.now() : Date.now()
 
 export const abortableDelay = (ms: number, signal?: AbortSignal) =>
@@ -1591,7 +1600,7 @@ async function blobWithProgressGuarded(url: string, opts: GuardedFetchOptions, g
     const timer = setTimeout(() => {
       timedOut = true
       controller.abort()
-    }, ALTERNATE_ROUTE_SAMPLE_TIMEOUT_MS)
+    }, alternateRouteSampleTimeoutMs(networkHints))
     // 记分只计正文时间；比较时另保留整个请求耗时，防止正文在 fetch 交出响应前已被浏览器缓冲。
     let startedAt = monotonicNow()
     const requestStartedAt = startedAt

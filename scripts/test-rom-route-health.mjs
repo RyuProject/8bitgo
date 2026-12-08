@@ -41,7 +41,10 @@ globalThis.window = {
 }
 
 const health = await import('../src/services/romRouteHealth.ts')
-const { fetchBlobWithProgress, sameObjectRoutes, routeHeadersHedgeDelayMs, alternateRouteReprobeThresholdBytes } = await import('../src/emulator/loadProgress.ts')
+const {
+  fetchBlobWithProgress, sameObjectRoutes, routeHeadersHedgeDelayMs,
+  alternateRouteReprobeThresholdBytes, alternateRouteSampleTimeoutMs,
+} = await import('../src/emulator/loadProgress.ts')
 const { classifyRomRoute } = await import('../src/services/romHostConfig.ts')
 const {
   probeRom, clearRomProbeCache, ROM_PROBE_HEDGE_MS, ROM_PROBE_CACHE_MAX_ENTRIES, ROM_PROBE_MISS_TTL_MS,
@@ -128,12 +131,12 @@ await check('同一线路测速结论不会把后续游戏改写成第一个 ROM
   assert.equal(selections, 1)
 })
 /** 一个 206 回应；pieceDelay > 0 时正文分 4 段慢慢给，且能被中止 */
-function rangeResponse(size, range, { pieceDelay = 0, signal, etag } = {}) {
+function rangeResponse(size, range, { pieceDelay = 0, pieceBytes, signal, etag } = {}) {
   const m = /bytes=(\d+)-(\d+)/.exec(range)
   const start = Number(m[1])
   const end = Math.min(Number(m[2]), size - 1)
   const bytes = bodyFor(start, end)
-  const step = Math.ceil(bytes.length / 4)
+  const step = pieceBytes ?? Math.ceil(bytes.length / 4)
   let at = 0
   const body = new ReadableStream({
     async pull(controller) {
@@ -371,6 +374,9 @@ await check('弱网备用线路复测不再额外等 512 KiB', async () => {
   assert.equal(alternateRouteReprobeThresholdBytes({ effectiveType: '3g' }), 128 * 1024, '3G 用一个弱网首样本就复测')
   assert.equal(alternateRouteReprobeThresholdBytes({ downlinkMbps: 1.2 }), 128 * 1024, '已知低带宽同样缩短复测')
   assert.equal(alternateRouteReprobeThresholdBytes({ effectiveType: '4g', downlinkMbps: 12 }), 512 * 1024, '普通快网保留较长间隔，避免探测噪声')
+  assert.equal(alternateRouteSampleTimeoutMs({ effectiveType: '3g', downlinkMbps: 1.35 }), 3500, '3G 给低速备用线路足够时间读满 64 KiB')
+  assert.equal(alternateRouteSampleTimeoutMs({ effectiveType: '4g', downlinkMbps: 12 }), 1500, '高速网络不增加探测等待')
+  assert.equal(alternateRouteSampleTimeoutMs({ saveData: true, effectiveType: '4g' }), 1500, '省流量模式不延长被禁用的额外探测')
   const src = readFileSync(new URL('../src/emulator/loadProgress.ts', import.meta.url), 'utf8')
   assert.match(src, /routeSampleBytes - alternateProbeBytes < alternateReprobeThresholdBytes/,
     '分片重测闸门必须使用按网络能力计算的阈值')
@@ -894,6 +900,64 @@ await check('响应头已到但正文停滞时，短暂等待后改测同对象�
   assert.equal(primaryAborted, true, '备用测速成功后应立即停止停滞的首片')
   assert.ok(alternateCalls >= 2, '应完成一次备用测速并从备用线路续开')
   assert.ok(elapsed < 4_000, `不应等到 30 秒下载看门狗（${elapsed}ms）`)
+})
+
+await check('弱网慢备用线路能在扩展预算内读满测速样本，主 ROM 流保持可取消', async () => {
+  const chunk = 1 << 20
+  const size = 2 * chunk
+  let primaryAborted = false
+  let alternateCalls = 0
+  const fetchImpl = async (url, init) => {
+    if (hostOf(url) === 'b.test') {
+      alternateCalls++
+      // 64 KiB 分四段约 2.2 秒送完：超过旧 1.5 秒预算，但符合 3G 下约 0.24 Mbps 的真实采样。
+      return rangeResponse(size, init.headers.Range, {
+        signal: init.signal,
+        pieceDelay: alternateCalls === 1 ? 550 : 0,
+        pieceBytes: alternateCalls === 1 ? 16 * 1024 : undefined,
+      })
+    }
+    const range = /bytes=(\d+)-(\d+)/.exec(init.headers.Range)
+    const start = Number(range[1])
+    const end = Math.min(Number(range[2]), size - 1)
+    const body = new ReadableStream({
+      pull() {
+        return new Promise((_, reject) => {
+          if (init.signal.aborted) {
+            primaryAborted = true
+            reject(abortError())
+          } else {
+            init.signal.addEventListener('abort', () => {
+              primaryAborted = true
+              reject(abortError())
+            }, { once: true })
+          }
+        })
+      },
+    })
+    return {
+      ok: true,
+      status: 206,
+      headers: headers({ 'content-range': `bytes ${start}-${end}/${size}`, 'content-length': String(end - start + 1) }),
+      body,
+    }
+  }
+  const started = Date.now()
+  const blob = await fetchBlobWithProgress('https://a.test/weak-slow-alternate.zip?romv=1', {
+    fetchImpl,
+    chunkBytes: chunk,
+    routeHealth: true,
+    maxConcurrency: 1,
+    retries: 0,
+    stallMs: 5_500,
+    alternateUrls: ['https://b.test/weak-slow-alternate.zip?romv=1'],
+    networkHints: { effectiveType: '3g', downlinkMbps: 1.35, rttMs: 250 },
+  })
+  const elapsed = Date.now() - started
+  expectExact(await readAll(blob), size)
+  assert.equal(primaryAborted, true, '确认更快后应释放停滞的主线路请求')
+  assert.ok(alternateCalls >= 2, '测速通过后整片应从备用线路重新获取')
+  assert.ok(elapsed < 5_000, `备用线路应在弱网探测预算内接管，实际 ${elapsed}ms`)
 })
 
 await check('首片早期采样只做预取，正式并发按完整分片吞吐校正', async () => {
