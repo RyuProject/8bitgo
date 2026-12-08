@@ -339,7 +339,6 @@ export const EJS_WEBGL2_DEFAULT_CORES: ReadonlySet<string> = new Set([
   'desmume2015',
   'mame-current',
   'mednafen_psx_hw',
-  'melonds',
   'melondsds',
   'mupen64plus_next',
   'pcsx_rearmed',
@@ -368,7 +367,9 @@ export function ejsCoreNeedsWebgl2(core: string): boolean {
 
 /**
  * NDS 开局选核心时考虑 WebGL2：新核心没有 legacy 构建，只有 WebGL1 的浏览器改用旧 melonDS
- * （`melonds-compat` → `melonds-legacy-wasm.data`，即时存档单独一档）。其余情况原样返回。
+ * （`melonds-compat` → `melonds-legacy-wasm.data`，即时存档单独一档）。旧核心报告必须标成
+ * `defaultWebGL2: false`，否则引擎会忽略已有的 legacy 包，仍下载 WebGL2 包并再次失败。
+ * 其余情况原样返回。
  */
 export function ndsCoreForWebgl2(core: string | null | undefined, hasWebgl2: boolean): string | null {
   if (hasWebgl2) return null

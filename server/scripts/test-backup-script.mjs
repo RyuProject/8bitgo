@@ -218,7 +218,12 @@ check('⚠️ 口令不进命令行（ps 里看得见就等于泄露给同机所
   const r = run(e)
   assert.equal(r.code, 0, r.out)
   const args = (r.out.match(/ARGS=.*/) || [''])[0]
-  assert.ok(!args.includes('pw'), `口令出现在了 mysqldump 的参数里：${args}`)
+  // 临时文件名是随机的，偶尔也可能包含「pw」；只按真实参数边界识别口令，避免路径子串误报。
+  const argv = args.replace(/^ARGS=/, '').trim().split(/\s+/).filter(Boolean)
+  const passwordArg = argv.some((arg, index) =>
+    arg === 'pw' || arg === '-ppw' || arg === '--password=pw' ||
+    ((arg === '-p' || arg === '--password') && argv[index + 1] === 'pw'))
+  assert.ok(!passwordArg, `口令出现在了 mysqldump 的参数里：${args}`)
   assert.match(args, /--defaults-extra-file=/, '没走 defaults-extra-file')
 })
 

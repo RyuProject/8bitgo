@@ -90,7 +90,7 @@ export const EJS_CORE_VERSIONS: Readonly<Record<string, string>> = Object.freeze
   "cores/metadata/mednafen_psx.json": "f4482a45dd960c55",
   "cores/metadata/mednafen_psx_hw.json": "60957e14c1c0b9a9",
   "cores/metadata/mednafen_wswan.json": "47abb197c89d5af5",
-  "cores/metadata/melonds.json": "568f4ca9e4fb6ca8",
+  "cores/metadata/melonds.json": "7e366291331b0f8e",
   "cores/metadata/melondsds.json": "785190a7a4059dbc",
   "cores/metadata/mgba.json": "08219f6c855a9d99",
   "cores/metadata/mupen64plus_next.json": "270105553cec57fd",

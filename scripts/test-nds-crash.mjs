@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { isNdsBareAbort, isNdsWasmCrash, ndsCrashFallbackCore, shouldRememberNdsCoreFailure } from '../src/emulator/ndsCrash.ts'
 import { NDS_MODERN_CORE_BUILD, ndsRomIdentity, rememberNdsCoreFailure, rememberedNdsCore } from '../src/emulator/ndsCorePreference.ts'
-import { EJS_WEBGL2_ONLY_CORES, ejsCoreNeedsWebgl2, emulatorJsCoreForGame, NDS_COMPAT_CORE, ndsCoreForWebgl2 } from '../src/emulator/paths.ts'
+import { EJS_WEBGL2_ONLY_CORES, ejsCoreNeedsWebgl2, emulatorJsCoreDataFile, emulatorJsCoreForGame, NDS_COMPAT_CORE, ndsCoreForWebgl2 } from '../src/emulator/paths.ts'
 import { readdirSync } from 'node:fs'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
@@ -129,6 +129,10 @@ assert.match(copier, /for \(const c of PRESERVED_CORES\)/)
     .map((f) => f.slice(0, -'-wasm.data'.length)).filter((c) => !files.has(`${c}-legacy-wasm.data`)).sort()
   assert.deepEqual(noLegacy, [...EJS_WEBGL2_ONLY_CORES].sort(), 'EJS_WEBGL2_ONLY_CORES 必须与 cores/ 里缺 legacy 构建的核心一致')
   assert.ok(files.has('melonds-legacy-wasm.data'), '兼容核心必须有 WebGL1 构建')
+  const compatReport = JSON.parse(readFileSync(join(cores, 'reports/melonds.json'), 'utf8'))
+  assert.equal(compatReport.options?.defaultWebGL2, false, 'WebGL1 兼容核心报告必须让引擎选择 legacy 包')
+  assert.equal(emulatorJsCoreDataFile(NDS_COMPAT_CORE), 'melonds-legacy-wasm.data', '兼容核心预热和诊断必须指向 WebGL1 包')
+  assert.equal(emulatorJsCoreDataFile('melondsds'), 'melondsds-wasm.data', '正常 NDS 核心继续使用 WebGL2 包')
   for (const core of [undefined, null, 'nds', 'melonds', 'melondsds']) {
     assert.equal(ndsCoreForWebgl2(core, false), NDS_COMPAT_CORE, `${core} 无 WebGL2 时换兼容核心`)
     assert.equal(ndsCoreForWebgl2(core, true), null, `${core} 有 WebGL2 时不换`)
