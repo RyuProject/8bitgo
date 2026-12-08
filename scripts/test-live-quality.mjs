@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import {
   initialLiveQualityState,
   observeLiveQuality,
+  shouldAcceptLiveQualityFeedback,
   tuningForLiveTier,
 } from '../src/emulator/liveAdaptiveQuality.ts'
 import { applyTuning } from '../src/emulator/videoTuning.ts'
@@ -19,6 +20,14 @@ const check = (name, fn) => {
 const good = { loss: 0.002, rttMs: 45, fps: 30, kbps: 1400 }
 const bad = { loss: 0.06, rttMs: 520, fps: 17, kbps: 430 }
 const severe = { loss: 0.18, rttMs: 1100, fps: 8, kbps: 120 }
+
+check('弱网恢复时换路反馈可越过普通冷却，且换路提示仍单独限流', () => {
+  assert.equal(shouldAcceptLiveQualityFeedback(2_000, 1_000, 0, true), true, '换路提示不能被刚收到的普通样本吞掉')
+  assert.equal(shouldAcceptLiveQualityFeedback(2_500, 2_000, 2_000, true), false, '已收一份换路提示后仍受独立冷却保护')
+  assert.equal(shouldAcceptLiveQualityFeedback(2_500, 2_000, 0, false), false, '普通反馈仍遵守 3 秒总限额')
+  assert.equal(shouldAcceptLiveQualityFeedback(5_000, 2_000, 2_000, false), true, '普通反馈冷却期结束后恢复接收')
+  assert.equal(shouldAcceptLiveQualityFeedback(5_500, 5_000, 2_000, true), true, '独立换路限额已过时，新换路可优先上报')
+})
 
 check('兼容只提供 mediaType 的 WebRTC 实现', () => {
   assert.equal(isVideoRtpStat({ type: 'inbound-rtp', mediaType: 'video' }, 'inbound-rtp'), true)

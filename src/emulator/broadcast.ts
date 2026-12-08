@@ -33,6 +33,7 @@ import { COOP_CHANNEL, createSeatGate, encode as encodeCoop, parse as parseCoop,
 import { isDualScreen } from './dualScreen'
 import { createCaptureFeed, probeCapture, type CaptureFeed, type SourceResolver } from './captureFeed'
 import {
+  shouldAcceptLiveQualityFeedback,
   initialLiveQualityState,
   observeLiveQuality,
   tuningForLiveTier,
@@ -618,6 +619,8 @@ export async function startBroadcast(options: BroadcastOptions): Promise<Broadca
     feedbackConsumedAt: number
     /** 回报最多每 3 秒收一份，避免恶意页面用 DataChannel 给主播主线程灌 JSON。 */
     feedbackAcceptedAt: number
+    /** 换路提示走优先通道，但单独保留 3 秒限额，防止伪造提示绕过反馈预算。 */
+    routeChangeFeedbackAcceptedAt: number
     /** 给主播质量面板算真实发送码率；第一次采样只建立基线。 */
     sentVideoBytes?: number
     sentVideoAt?: number
@@ -797,9 +800,11 @@ export async function startBroadcast(options: BroadcastOptions): Promise<Broadca
       const control = mightBeQuality ? parseCoop(ev.data) : null
       if (control?.t === 'q') {
         const now = Date.now()
-        if (now - entry.feedbackAcceptedAt < 3_000) return
+        const routeChanged = control.routeChanged === true
+        if (!shouldAcceptLiveQualityFeedback(now, entry.feedbackAcceptedAt, entry.routeChangeFeedbackAcceptedAt, routeChanged)) return
         entry.feedback = { loss: control.loss, rttMs: control.rtt, fps: control.fps, kbps: control.kbps, routeChanged: control.routeChanged, at: now }
         entry.feedbackAcceptedAt = now
+        if (routeChanged) entry.routeChangeFeedbackAcceptedAt = now
         return
       }
       // ⚠️ 身份用 entry.id 现取，不能闭包捕获创建时的 viewerId：观众信令重连后
@@ -955,6 +960,7 @@ export async function startBroadcast(options: BroadcastOptions): Promise<Broadca
         quality: initialLiveQualityState(),
         feedbackConsumedAt: 0,
         feedbackAcceptedAt: 0,
+        routeChangeFeedbackAcceptedAt: 0,
       }
       peers.set(viewerId, entry)
 

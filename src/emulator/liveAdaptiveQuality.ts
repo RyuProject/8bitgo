@@ -52,6 +52,21 @@ export interface LiveQualityObservation {
   sample?: ViewerNetworkSample
 }
 
+/**
+ * 画质统计平时每 3 秒接收一次；切网提示必须能越过普通反馈冷却，否则手机恢复网络时，
+ * 有序 DataChannel 可能把旧反馈与换路提示挤在同一小段时间送达，随后换路提示会被丢弃。
+ * 换路提示仍单独限为每 3 秒最多一份，避免对端用它绕过低频反馈预算。
+ */
+export function shouldAcceptLiveQualityFeedback(
+  now: number,
+  feedbackAcceptedAt: number,
+  routeChangeAcceptedAt: number,
+  routeChanged: boolean,
+): boolean {
+  if (now - feedbackAcceptedAt >= 3_000) return true
+  return routeChanged && (routeChangeAcceptedAt <= 0 || now - routeChangeAcceptedAt >= 3_000)
+}
+
 const BAD_LOSS = 0.03
 const SEVERE_LOSS = 0.10
 const GOOD_LOSS = 0.01
