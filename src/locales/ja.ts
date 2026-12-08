@@ -1631,7 +1631,7 @@ const ja: Translation = {
     stateRestoreFailed: 'セーブを適用できませんでした。読み込み前のゲーム状態に戻しました。',
     stateRollbackFailed: '読み込みに失敗し、元の状態にも戻せませんでした。続行する前にゲームを再起動してください。',
     stateLoadMultiplayerBlocked: 'マルチプレイ中はセーブを読み込めません。先にルームを退出してください。',
-    stateLoadRejected: 'エミュレーターコアがこのステートを受け付けませんでした',
+    stateLoadSubmitted: 'ステートをエミュレーターに送信しました。保存時の画面に戻らない場合は、ROM がステートと一致しているか確認してください。',
     webretroDesc: 'RetroArch のブラウザ移植。melonDS コアでニンテンドー DS を動かします（要セルフホスト）',
     playDesc: 'PlayStation 2 エミュレーター Play! のブラウザ版。実験的で互換性は限られ、セルフホストが必要です',
     playNotDeployed: 'PS2 ランタイムが未配置です（VITE_PLAY_PATH）。PS2 ゲームはまだ動かせません',

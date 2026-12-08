@@ -1694,7 +1694,7 @@ const it: Translation = {
     stateRestoreFailed: 'Impossibile applicare il salvataggio; il gioco è stato ripristinato allo stato precedente.',
     stateRollbackFailed: 'Caricamento non riuscito e stato precedente non ripristinabile. Riavvia il gioco prima di continuare.',
     stateLoadMultiplayerBlocked: 'Durante il multigiocatore non si può caricare un salvataggio. Esci prima dalla stanza.',
-    stateLoadRejected: "Il core dell'emulatore ha rifiutato questo salvataggio di stato",
+    stateLoadSubmitted: 'Salvataggio inviato all’emulatore. Se il gioco non torna allo stato salvato, verifica che la ROM corrisponda al salvataggio.',
     webretroDesc: 'RetroArch portato in WebAssembly; esegue il Nintendo DS con il core melonDS. Da ospitare in proprio.',
     playDesc: 'Play!, un emulatore PlayStation 2 compilato per il browser. Sperimentale: compatibilità limitata, da ospitare in proprio.',
     playNotDeployed: 'Il runtime PS2 non è stato installato (VITE_PLAY_PATH), quindi i giochi PS2 non partono ancora.',

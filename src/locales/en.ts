@@ -1693,7 +1693,7 @@ const en: Translation = {
     stateRestoreFailed: 'The save could not be applied; your game was restored to its state before loading.',
     stateRollbackFailed: 'Loading failed and the previous game state could not be restored. Restart the game before continuing.',
     stateLoadMultiplayerBlocked: 'Loading a save is disabled during multiplayer. Leave the room first.',
-    stateLoadRejected: 'The emulator core rejected this save state',
+    stateLoadSubmitted: 'Save state sent to the emulator. If the game does not return to the saved screen, check that the ROM matches the save.',
     webretroDesc: 'RetroArch compiled to WebAssembly; runs Nintendo DS on the melonDS core. Self-hosted.',
     playDesc: 'Play!, a PlayStation 2 emulator compiled for the browser. Experimental: limited compatibility, self-hosted.',
     playNotDeployed: 'The PS2 runtime is not deployed (VITE_PLAY_PATH), so PS2 games cannot run yet.',

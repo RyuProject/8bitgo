@@ -564,10 +564,12 @@ const EXIT_UNMOUNT_FROM =
 const EXIT_UNMOUNT_TO =
   'this.toggleMainLoop(0),setTimeout(()=>{try{this.Module.abort()}catch(t){console.warn(t)}},1e3)'
 
-/** 接管存档必须读到核心的成功位；原版 GameManager 丢弃 load_state 的返回值，坏快照会被当作已恢复。 */
+/** GameManager.loadState 的公开行为是无返回值；RetroArch 包装函数的数字返回值不能当作核心是否已恢复。 */
 const GAME_STATE_LOAD_FROM =
   ',this.functions.loadState("game.state",0),setTimeout(()=>{try{this.FS.unlink("game.state")}catch(t){}},5e3)}'
 const GAME_STATE_LOAD_TO =
+  ';this.functions.loadState("game.state",0);setTimeout(()=>{try{this.FS.unlink("game.state")}catch(t){}},5e3)}'
+const GAME_STATE_LOAD_BAD_TO =
   ';const e=this.functions.loadState("game.state",0);setTimeout(()=>{try{this.FS.unlink("game.state")}catch(t){}},5e3);return!!e}'
 
 /** 联机输入只能排进有限帧窗；访客并不消费 inputsData，缓存房主广播会让数组永久增长。 */
@@ -896,11 +898,12 @@ const GROUPS = [
     ],
   },
   {
-    name: '读档返回核心成功状态',
+    name: '读档沿用引擎无返回值接口',
     patches: [[GAME_STATE_LOAD_FROM, GAME_STATE_LOAD_TO]],
+    legacy: (to) => to === GAME_STATE_LOAD_TO ? GAME_STATE_LOAD_BAD_TO : undefined,
     hint: [
-      '在 GameManager.loadState 里保留 load_state 的布尔结果；retro_unserialize=false 时接管方必须停止开房。',
-      '错误存档若被当成成功，接管玩家会从旧进度继续并覆盖房主存档。',
+      '保留 GameManager.loadState 的无返回值行为；底层 load_state 的数字状态并不代表存档是否已恢复。',
+      '同核心生成的 melonDS 状态返回 0 仍可恢复画面，不能把 0 转成 false 后误报读档失败。',
     ],
   },
   {

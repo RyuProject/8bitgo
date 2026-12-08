@@ -767,7 +767,7 @@ interface EjsGameManager {
   getFrameNum?: () => number
   toggleFastForward?: (on: number) => void
   setFastForwardRatio?: (ratio: number) => void
-  loadState: (state: Uint8Array) => boolean
+  loadState: (state: Uint8Array) => unknown
   /**
    * 让 RetroArch 往 /screenshot.png 写一张**核心原生像素**的截图。当前引擎返回 Promise（轮询那个文件，
    * 文件一直不出现就一直等）；更老的版本直接返回字节。见 handle.screenshot 为什么只拿它兜底。
@@ -4111,7 +4111,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
       syncGuarded.add(np)
     }
 
-    // 接手别人的房间：核心必须明确确认恢复成功；否则继续开房会把旧进度写回服务器。
+    // 接手别人的房间：先提交房主状态；底层数值返回值不可靠，只有同步异常才代表提交失败。
     if (cfg.initialState) {
       const stateManager = emu?.gameManager
       const restoreError = restoreNetplayState(stateManager, cfg.initialState)
@@ -7037,12 +7037,12 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
       const gm = emuOf()?.gameManager
       if (!gm?.loadState) throw new Error(rt.ejsInitFailed)
       try {
-        // 用户上传的即时存档即使校验通过，核心仍可能因 ROM / 核心状态不匹配而拒绝；返回 false 时要明确反馈。
-        if (!restoreEjsState(gm, new Uint8Array(data))) throw new Error(rt.stateLoadRejected)
+        if (!restoreEjsState(gm, new Uint8Array(data))) throw new Error(rt.stateBad)
       } catch (e) {
         if (options.platform === 'nds' && isNdsWasmCrash('', e)) reportCoreCrash(e instanceof Error ? e.message : String(e), wasmCrashStack(e))
         throw e
       }
+      return rt.stateLoadSubmitted
     },
     /*
       ⚠️ 绝不能直接 canvas.toBlob：EmulatorJS 的画布是 WebGL2、没开 preserveDrawingBuffer，浏览器合成完一帧

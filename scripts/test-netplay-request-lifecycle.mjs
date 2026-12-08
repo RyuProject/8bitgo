@@ -12,14 +12,14 @@ const until = async (condition) => {
   assert.ok(condition(), '异步上传队列应在有限时间内推进')
 }
 
-// 只有 EmulatorJS 明确返回成功才允许接管；未抛异常的 false/undefined 也必须挡住。
+// EmulatorJS 的底层数字返回值不可靠；仅校验请求可提交，空状态、缺少方法或同步异常仍须拦截。
 {
   const state = new Uint8Array([1, 2, 3])
   let received = null
   assert.equal(restoreNetplayState({ loadState: (value) => { received = value; return true } }, state), null)
   assert.equal(received, state, '接管必须把服务端还原的原始状态交给核心')
-  assert.match(restoreNetplayState({ loadState: () => false }, state), /未确认载入/, '核心拒绝存档时必须失败关闭')
-  assert.match(restoreNetplayState({ loadState: () => undefined }, state), /未确认载入/, '旧引擎丢弃返回值时也不能误报成功')
+  assert.equal(restoreNetplayState({ loadState: () => false }, state), null, '底层 0 不代表异步状态恢复失败')
+  assert.equal(restoreNetplayState({ loadState: () => undefined }, state), null, '旧版公开接口无返回值时仍应提交接管')
   assert.match(restoreNetplayState({ loadState: () => { throw new Error('bad state') } }, state), /bad state/)
   assert.match(restoreNetplayState({ loadState: () => true }, new Uint8Array()), /存档为空/)
   assert.match(restoreNetplayState({}, state), /加载器不可用/)
@@ -264,7 +264,7 @@ assert.match(adapter, /createNetplayStateUploadQueue\(/, '房间存档上传使�
 assert.match(adapter, /uploadQueue\.submit\(fp, state, force\)/, '只在队列确认成功后记录上传指纹')
 assert.match(adapter, /createNetplayStateUploadQueue\(\(state, keepalive, revision\) =>/, '上传适配器必须把队列版本传入服务请求')
 assert.doesNotMatch(adapter, /lastFingerprint\s*=\s*fp/, '请求发出前不能把存档误记成已托管')
-const takeoverRestoreStart = adapter.indexOf('// 接手别人的房间：核心必须明确确认恢复成功')
+const takeoverRestoreStart = adapter.indexOf('// 接手别人的房间：先提交房主状态')
 const takeoverRestoreEnd = adapter.indexOf('// 观众：', takeoverRestoreStart)
 const takeoverRestoreBody = adapter.slice(takeoverRestoreStart, takeoverRestoreEnd)
 assert.match(takeoverRestoreBody, /if \(cfg\.initialState\)/, '接手存档存在时必须执行恢复，而不是跳过')
@@ -273,19 +273,20 @@ assert.match(takeoverRestoreBody, /if \(restoreError\)/, '空存档、缺少加�
 assert.match(takeoverRestoreBody, /failNetplay\(rt\.netplayStateRestoreFailed\)/, '存档加载失败必须告知玩家并停止开房')
 assert.equal((takeoverRestoreBody.match(/return/g) || []).length, 1, '任何恢复失败都必须在开房前返回')
 const ejsEngine = readFileSync(new URL('../public/emulatorjs/emulator.min.js', import.meta.url), 'utf8')
-assert.ok(ejsEngine.includes('this.functions.loadState("game.state",0);setTimeout(()=>{try{this.FS.unlink("game.state")}catch(t){}},5e3);return!!e'), 'EmulatorJS 必须将核心 retro_unserialize 成功位返回给适配器')
+assert.ok(ejsEngine.includes('this.functions.loadState("game.state",0);setTimeout(()=>{try{this.FS.unlink("game.state")}catch(t){}},5e3)}'), 'EmulatorJS loadState 应沿用无返回值接口')
+assert.ok(!ejsEngine.includes('return!!e'), '底层 load_state 的数字返回值不能被当作恢复成功位')
 const loadStateStart = ejsEngine.indexOf('loadState(t){try{this.FS.unlink("game.state")')
 const loadStateEnd = ejsEngine.indexOf('}screenshot()', loadStateStart)
 assert.ok(loadStateStart >= 0 && loadStateEnd > loadStateStart, '必须能从实际引擎产物中定位 GameManager.loadState')
 const loadStateMethod = ejsEngine.slice(loadStateStart, loadStateEnd + 1)
 const engineLoadState = new Function('setTimeout', `return ({${loadStateMethod}}).loadState`)(() => 1)
-for (const [coreResult, expected] of [[1, true], [0, false], [undefined, false]]) {
+for (const coreResult of [1, 0, undefined]) {
   const manager = {
     FS: { unlink() {}, writeFile() {} },
     clearEJSResetTimer() {},
     functions: { loadState: () => coreResult },
   }
-  assert.equal(engineLoadState.call(manager, new Uint8Array([1])), expected, `核心读档返回 ${String(coreResult)} 时必须保留真实状态`)
+  assert.equal(engineLoadState.call(manager, new Uint8Array([1])), undefined, `核心读档返回 ${String(coreResult)} 时引擎仍应保持无返回值契约`)
 }
 
 // 输入帧只能留在房主当前帧附近；访客不消费 inputsData，收下房主回声只会永久涨内存。

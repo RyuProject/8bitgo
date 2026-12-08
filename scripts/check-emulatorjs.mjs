@@ -88,10 +88,10 @@ if (!js.includes('this.functions.saveStateInfo()')) {
   )
 }
 
-if (!js.includes('this.functions.loadState("game.state",0);setTimeout(()=>{try{this.FS.unlink("game.state")}catch(t){}},5e3);return!!e')) {
+if (!js.includes('this.functions.loadState("game.state",0);setTimeout(()=>{try{this.FS.unlink("game.state")}catch(t){}},5e3)}') || js.includes('return!!e')) {
   fail(
-    'emulator.min.js 的 GameManager.loadState 丢弃了核心成功状态 —— 坏接管存档可能被当成成功并覆盖房主进度',
-    'npm run ejspatch；核心 retro_unserialize 返回 false 时必须让联机接管失败关闭',
+    'emulator.min.js 把 GameManager.loadState 的数字返回值误当成布尔成功状态',
+    'npm run ejspatch；EmulatorJS 的公开 loadState 接口无返回值，底层 0 也可能表示有效的异步恢复请求',
   )
 }
 

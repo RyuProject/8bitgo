@@ -1694,7 +1694,7 @@ const de: Translation = {
     stateRestoreFailed: 'Der Spielstand konnte nicht angewendet werden; dein Spiel wurde auf den Zustand vor dem Laden zurückgesetzt.',
     stateRollbackFailed: 'Das Laden ist fehlgeschlagen und der vorherige Zustand konnte nicht wiederhergestellt werden. Starte das Spiel neu.',
     stateLoadMultiplayerBlocked: 'Während einer Mehrspielerpartie kann kein Spielstand geladen werden. Verlasse zuerst den Raum.',
-    stateLoadRejected: 'Der Emulatorkern hat diesen Spielstand abgelehnt',
+    stateLoadSubmitted: 'Spielstand an den Emulator übergeben. Wenn das Spiel nicht zum gespeicherten Stand zurückkehrt, prüfe, ob die ROM zum Spielstand passt.',
     webretroDesc: 'RetroArch als WebAssembly-Portierung; spielt Nintendo DS über den melonDS-Kern. Selbst gehostet.',
     playDesc: 'Play!, ein PlayStation-2-Emulator für den Browser. Experimentell: eingeschränkte Kompatibilität, selbst gehostet.',
     playNotDeployed: 'Die PS2-Laufzeit ist nicht eingerichtet (VITE_PLAY_PATH) — PS2-Spiele lassen sich noch nicht starten.',

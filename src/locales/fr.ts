@@ -1698,7 +1698,7 @@ const fr: Translation = {
     stateRestoreFailed: 'La sauvegarde n’a pas pu être appliquée ; votre partie a été restaurée à son état précédent.',
     stateRollbackFailed: 'Le chargement a échoué et l’état précédent n’a pas pu être restauré. Redémarrez le jeu avant de continuer.',
     stateLoadMultiplayerBlocked: 'Le chargement est désactivé pendant une partie multijoueur. Quittez d’abord la salle.',
-    stateLoadRejected: "Le cœur de l'émulateur a refusé cette sauvegarde d'état",
+    stateLoadSubmitted: 'Sauvegarde transmise à l’émulateur. Si le jeu ne revient pas à l’état enregistré, vérifie que la ROM correspond à la sauvegarde.',
     webretroDesc: 'RetroArch porté en WebAssembly ; fait tourner la Nintendo DS via le cœur melonDS. À héberger soi-même.',
     playDesc: 'Play!, un émulateur PlayStation 2 compilé pour le navigateur. Expérimental : compatibilité limitée, à héberger soi-même.',
     playNotDeployed: 'Le moteur PS2 n’est pas déployé (VITE_PLAY_PATH) : impossible de lancer des jeux PS2 pour l’instant.',
