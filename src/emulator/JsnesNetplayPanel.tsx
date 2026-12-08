@@ -175,7 +175,7 @@ export function JsnesNetplayPanel({ handle, gameSlug, gameName, initialRoomId = 
               </span>
             </div>
             <p className="text-xs text-neutral-400">
-              输入延迟越大越稳、但越不跟手。本地同网建议 0–2，跨网建议 3–5。
+              双方会统一使用较大的设置值。弱网或跨网可由任一端调高到 3–8 帧；同网建议 0–2 帧。缓冲越大越稳，但操作延迟也越高。
             </p>
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">

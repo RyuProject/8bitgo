@@ -75,7 +75,7 @@ export interface JsnesNetplayOptions {
   roomId?: string
   /** 0 = 房主（1P），1 = 访客（2P） */
   seat: 0 | 1
-  /** 输入延迟帧数（默认 2）。越大越稳但越不跟手 */
+  /** 本端请求的输入延迟帧数（默认 2）；握手后由房主按双方较大值统一。 */
   bufferFrames?: number
   /** ROM 内容指纹；只看房间号不够，修改版 / 不同语言版混跑一定会失步。 */
   gameId: string
@@ -102,8 +102,8 @@ interface WsSignal {
   [k: string]: unknown
 }
 
-// 4.0 增加双向卡带存档握手；旧页面不能误把它当成房主单向状态同步。
-const PROTOCOL_VERSION = 4
+// 5.0 增加房主权威的输入延迟协商；旧页面没有该握手，不能混用。
+const PROTOCOL_VERSION = 5
 const CONNECT_TIMEOUT_MS = 15_000
 const PEER_TIMEOUT_MS = 25_000
 const DISCONNECT_GRACE_MS = 10_000
@@ -166,6 +166,8 @@ export class JsnesNetplay {
   private closing = false
   private ready = false
   private peerHello = false
+  /** 双方开局前先确定同一输入缓冲；否则访客设置会被静默忽略。 */
+  private bufferNegotiated = false
   /** 只在对端明确声明支持后才使用可选的 ICE 重启信令，兼容旧页面。 */
   private peerSupportsIceRestart = false
   private iceRestartAttempts = 0
@@ -420,18 +422,43 @@ export class JsnesNetplay {
 
   private onData(m: Record<string, unknown>) {
     if (m.kind === 'hello') {
+      if (this.peerHello || this.ready) return this.fail(new Error('对端重复发送联机握手'))
       if (m.version !== PROTOCOL_VERSION) return this.fail(new Error('双方联机协议版本不同，请刷新页面后重试'))
       if (m.gameId !== this.opts.gameId) return this.fail(new Error('双方 ROM 内容不同，不能进行锁步联机'))
       if (Boolean(m.exchangeState) !== Boolean(this.opts.captureOwnState && this.opts.applyPeerState)) {
         return this.fail(new Error('双方联机模式不一致，请刷新页面后重新开房'))
       }
+      if (!Number.isInteger(m.bufferFrames) || Number(m.bufferFrames) < 0 || Number(m.bufferFrames) > 8) {
+        return this.fail(new Error('对端联机输入延迟设置无效'))
+      }
       this.peerSupportsIceRestart = m.iceRestart === true
-      const peerBuffer = Number(m.bufferFrames)
-      if (this.seat === 1 && Number.isInteger(peerBuffer)) this.setBuffer(peerBuffer)
       this.peerHello = true
-      if (this.opts.captureOwnState && this.opts.applyPeerState) void this.sendOwnState()
-      else if (this.seat === 0) void this.sendInitialState()
+      if (this.seat === 0) {
+        // 房主负责确定唯一值；取两端请求的较大值，让弱网玩家可由任一端提高缓冲。
+        this.setBuffer(Math.max(this.bufferFrames, Number(m.bufferFrames)))
+        if (!this.sendData({ kind: 'input-buffer', frames: this.bufferFrames })) return
+        this.bufferNegotiated = true
+        if (this.opts.captureOwnState && this.opts.applyPeerState) void this.sendOwnState()
+        else void this.sendInitialState()
+      }
       return
+    }
+    if (m.kind === 'input-buffer') {
+      const frames = m.frames
+      if (this.seat !== 1 || !this.peerHello || this.ready
+        || !Number.isInteger(frames) || Number(frames) < 0 || Number(frames) > 8) {
+        return this.fail(new Error('房主发送的输入延迟参数无效'))
+      }
+      if (this.bufferNegotiated && this.bufferFrames !== Number(frames)) {
+        return this.fail(new Error('房主重复发送了不同的输入延迟参数'))
+      }
+      this.setBuffer(Number(frames))
+      this.bufferNegotiated = true
+      if (this.opts.captureOwnState && this.opts.applyPeerState) void this.sendOwnState()
+      return
+    }
+    if (m.kind === 'sync-start' && !this.bufferNegotiated) {
+      return this.fail(new Error('输入延迟参数尚未协商'))
     }
     if (m.kind === 'sync-start' && (this.seat === 1 || (this.opts.captureOwnState && this.opts.applyPeerState))) {
       const id = typeof m.id === 'string' ? m.id : ''

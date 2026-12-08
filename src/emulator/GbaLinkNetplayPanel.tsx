@@ -181,7 +181,7 @@ export function GbaLinkNetplayPanel({ handle, gameSlug, gameName, initialRoomId 
                 onChange={(event) => setBufferFrames(Number(event.target.value))} className="flex-1" />
               <span className="w-20 text-right text-neutral-400">延迟 {bufferFrames} 帧</span>
             </div>
-            <p className="text-xs text-neutral-400">延迟越大越稳定，但操作会更迟缓；跨网可尝试 3–5 帧。</p>
+            <p className="text-xs text-neutral-400">双方会统一使用较大的设置值。弱网或跨网可由任一端调高到 3–8 帧；同网建议 0–2 帧。缓冲越大越稳，但操作延迟也越高。</p>
             <div className="flex gap-2">
               <Button onClick={() => start('host')} className="flex-1">创建房间</Button>
               <input value={code} onChange={(event) => setCode(event.target.value)} placeholder="房间号"

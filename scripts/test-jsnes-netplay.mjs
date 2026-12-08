@@ -407,14 +407,21 @@ for (const [input, expected] of [[-3, 0], [2.9, 2], [99, 8], [Number.NaN, 2]]) {
   let hostReady = 0
   let guestReady = 0
   let applied = null
-  const host = new JsnesNetplay(baseOptions({ onReady: () => hostReady++ }))
+  const host = new JsnesNetplay(baseOptions({ bufferFrames: 2, onReady: () => hostReady++ }))
   const guest = new JsnesNetplay(baseOptions({
     seat: 1,
+    bufferFrames: 8,
     applyInitialState: (state) => { applied = state },
     onReady: () => guestReady++,
   }))
   const a = new FakeDataChannel()
   const b = new FakeDataChannel()
+  const hostMessageKinds = []
+  const sendFromHost = a.send.bind(a)
+  a.send = (value) => {
+    hostMessageKinds.push(JSON.parse(value).kind)
+    sendFromHost(value)
+  }
   a.peer = b
   b.peer = a
   host.bindDc(a)
@@ -424,6 +431,10 @@ for (const [input, expected] of [[-3, 0], [2.9, 2], [99, 8], [Number.NaN, 2]]) {
   await tick()
   await tick()
   assert.deepEqual(applied, { cpu: [1, 2, 3], ram: 'state' })
+  assert.equal(host.bufferFrames, 8, '房主要取两端请求的较大输入缓冲')
+  assert.equal(guest.bufferFrames, 8, '访客必须应用房主确认的输入缓冲')
+  assert.ok(hostMessageKinds.indexOf('input-buffer') < hostMessageKinds.indexOf('sync-start'),
+    '房主必须先协商缓冲，再发送初始状态')
   assert.equal(hostReady, 1)
   assert.equal(guestReady, 1)
   assert.equal(host.sendLocal(0, 3), true)
@@ -478,15 +489,25 @@ for (const [input, expected] of [[-3, 0], [2.9, 2], [99, 8], [Number.NaN, 2]]) {
   let guestReady = 0
   let hostPeerState = null
   let guestPeerState = null
+  let hostCapturedBuffer = -1
+  let guestCapturedBuffer = -1
   const host = new JsnesNetplay(baseOptions({
+    bufferFrames: 1,
     onReady: () => hostReady++,
-    captureOwnState: () => ({ tag: 'gba-save', seat: 0, data: 'host-save' }),
+    captureOwnState: () => {
+      hostCapturedBuffer = host.bufferFrames
+      return { tag: 'gba-save', seat: 0, data: 'host-save' }
+    },
     applyPeerState: (state) => { hostPeerState = state },
   }))
   const guest = new JsnesNetplay(baseOptions({
     seat: 1,
+    bufferFrames: 6,
     onReady: () => guestReady++,
-    captureOwnState: () => ({ tag: 'gba-save', seat: 1, data: 'guest-save' }),
+    captureOwnState: () => {
+      guestCapturedBuffer = guest.bufferFrames
+      return { tag: 'gba-save', seat: 1, data: 'guest-save' }
+    },
     applyPeerState: (state) => { guestPeerState = state },
   }))
   const a = new FakeDataChannel()
@@ -500,6 +521,10 @@ for (const [input, expected] of [[-3, 0], [2.9, 2], [99, 8], [Number.NaN, 2]]) {
   for (let i = 0; i < 8; i++) await tick()
   assert.deepEqual(hostPeerState, { tag: 'gba-save', seat: 1, data: 'guest-save' })
   assert.deepEqual(guestPeerState, { tag: 'gba-save', seat: 0, data: 'host-save' })
+  assert.equal(host.bufferFrames, 6, 'GBA 房主按双方最大缓冲同步')
+  assert.equal(guest.bufferFrames, 6, 'GBA 访客按房主值同步')
+  assert.equal(hostCapturedBuffer, 6, 'GBA 房主不得在协商完成前拍摄存档状态')
+  assert.equal(guestCapturedBuffer, 6, 'GBA 访客不得在协商完成前拍摄存档状态')
   assert.equal(hostReady, 1)
   assert.equal(guestReady, 1)
   assert.equal(host.sendLocal(0, 0x201), true)
