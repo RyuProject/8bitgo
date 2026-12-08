@@ -23,6 +23,14 @@ JSON 中 `samples` 是按时间记录的完整 RAM 十六进制快照；`labels`
 
 确认样本时需要同时看三件事：多个不同显示分数能按同一种编码还原；分数保持不变时该字段也保持不变；重新开始、分数减少或进入结算时它仍代表“当前分数”，而不是最高分、生命数或累计值。没有达到这个证据门槛，就先不加配置。
 
+### 已绑定：超级马力欧兄弟（本站英文版）
+
+`super-mario-bros` 的英文 ROM 已按实际交给核心的裸文件计算 SHA-256：`0285563ade3d4cab03231497eb05bb966e9f85ac857e1266fcdde51bb2b020d9`。文件头后的 PRG CRC32 为 `5CF548D3`，与 SMB 标准 PRG 一致；本站 CHR 图像区有改动，因此只给这个完整 SHA-256 对应的英文文件启用，西语和简体中文文件仍保持未配置。
+
+分数地址由该 PRG 的反汇编确认：当前玩家的六位分数从 CPU `$07DD` 开始，最高分另存在 `$07D7`；程序以 0–9 的单字节数字更新并逐位比较 / 复制六位。本站锁定的 FCEUmm 将 2 KiB CPU RAM `$0000–$07FF` 作为 Libretro system RAM 暴露，因此换算成 0-based 偏移为 `[0x7DD, 0x7DE, 0x7DF, 0x7E0, 0x7E1, 0x7E2]`，按高位到低位解码为 `decimal-digits / big`。配置与解码器有回归测试；上线后仍建议用 RAM 采样面板核对一次实际画面分数。
+
+核对资料：本站锁定版 [FCEUmm RAM 导出实现](https://github.com/libretro/libretro-fceumm/blob/e1630de02074801eb96f3bc4ff33f69df9554c69/src/drivers/libretro/libretro.c#L3777-L3818)；[超级马力欧兄弟分数内存布局与逐位更新代码](https://6502disassembly.com/nes-smb/SuperMarioBros.html)。
+
 ## 字段
 
 | 字段 | 含义 |

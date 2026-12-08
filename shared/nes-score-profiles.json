@@ -1,1 +1,9 @@
-[]
+[
+  {
+    "gameSlug": "super-mario-bros",
+    "romSha256": "0285563ade3d4cab03231497eb05bb966e9f85ac857e1266fcdde51bb2b020d9",
+    "version": "本站英文版（PRG CRC32 5CF548D3）",
+    "byteOffsets": [2013, 2014, 2015, 2016, 2017, 2018],
+    "encoding": { "kind": "decimal-digits", "byteOrder": "big" }
+  }
+]

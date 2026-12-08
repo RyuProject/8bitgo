@@ -2,6 +2,7 @@
 /** NES 分数配置：ROM 精确匹配、字节解码和安全失败边界。 */
 import assert from 'node:assert/strict'
 import { createHash, webcrypto } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import { runInNewContext } from 'node:vm'
 import { decodeNesScore, findNesScoreProfile, hashNesRomInFs } from '../src/emulator/nesScore.ts'
 
@@ -18,6 +19,19 @@ assert.equal(findNesScoreProfile([profile({ kind: 'binary', byteOrder: 'little' 
 assert.equal(findNesScoreProfile([profile({ kind: 'binary', byteOrder: 'little' })], 'sample-game', 'b'.repeat(64)), null, '同一游戏的其他 ROM 修订版不能复用旧地址')
 assert.equal(findNesScoreProfile([profile({ kind: 'binary', byteOrder: 'little' })], 'sample-game', 'not-a-hash'), null)
 
+const deployedProfiles = JSON.parse(readFileSync(new URL('../shared/nes-score-profiles.json', import.meta.url), 'utf8'))
+const smbEnglish = findNesScoreProfile(
+  deployedProfiles,
+  'super-mario-bros',
+  '0285563ade3d4cab03231497eb05bb966e9f85ac857e1266fcdde51bb2b020d9',
+)
+assert.deepEqual(smbEnglish?.byteOffsets, [0x7dd, 0x7de, 0x7df, 0x7e0, 0x7e1, 0x7e2])
+assert.deepEqual(smbEnglish?.encoding, { kind: 'decimal-digits', byteOrder: 'big' })
+assert.equal(findNesScoreProfile(deployedProfiles, 'super-mario-bros', 'e6604042003d8c60ee74d776dec475c8b823898edbd95e42db476bebeda04857'), null,
+  '西语改版没有逐一验证 PRG 时不能误用英文版配置')
+assert.equal(findNesScoreProfile(deployedProfiles, 'super-mario-bros', 'e0d5f4a13fbcf73c71a9d027121a3c3d93016929a10f6b499ffe4f553f44e7dc'), null,
+  '简体中文改版没有逐一验证 PRG 时不能误用英文版配置')
+
 const ram = new Uint8Array(0x800)
 ram[0x10] = 0x34
 ram[0x11] = 0x12
@@ -27,6 +41,16 @@ assert.equal(decodeNesScore(ram, profile({ kind: 'packed-bcd', byteOrder: 'littl
 assert.equal(decodeNesScore(ram, profile({ kind: 'packed-bcd', byteOrder: 'little', nibbleOrder: 'low-first' })), '2143')
 assert.equal(decodeNesScore(ram, profile({ kind: 'decimal-digits', byteOrder: 'big' })), null, '十进制数字字节只接受 0–9')
 assert.equal(decodeNesScore(ram, profile({ kind: 'ascii-decimal' })), null, 'ASCII 编码只接受数字字符')
+
+if (smbEnglish) {
+  const smbRam = new Uint8Array(0x800)
+  // 六位高分刻意设成另一组数字，确保读的是当前分数 $07dd-$07e2。
+  smbRam.set([9, 8, 7, 6, 5, 4], 0x7d7)
+  smbRam.set([0, 1, 2, 3, 4, 5], 0x7dd)
+  assert.equal(decodeNesScore(smbRam, smbEnglish), '012345')
+  smbRam[0x7df] = 10
+  assert.equal(decodeNesScore(smbRam, smbEnglish), null, '非法分数字节应安全关闭，而不是显示伪分数')
+}
 
 ram[0x10] = 0x30
 ram[0x11] = 0x37
