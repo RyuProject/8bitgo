@@ -65,6 +65,10 @@ assert.match(source, /expires_at > NOW\(\)/, '已过期的验证任务不能再�
 assert.match(source, /status IN \('validating','publishing'\).*lease_until/s, '租约失效的验证或发布任务必须能按期清理')
 assert.match(source, /const TIMER_MS = 5000/, '空队列继续低频探测，避免空转查询数据库')
 assert.match(source, /let shouldDrain = false[\s\S]*await validateJob\(claim\)\s+shouldDrain = true/, '队列必须区分无任务返回与任务已结算')
-assert.match(source, /if \(shouldDrain\) \{\s+const nextRun = setTimeout\([\s\S]*?\}, 0\)/, '有积压时下一项应立即领取，不额外等待轮询周期')
+assert.match(source, /function scheduleQueueRun\(\)[\s\S]*?\}, 0\)/, '队列连续领取不能再等待轮询周期')
+assert.match(source, /if \(shouldDrain\) scheduleQueueRun\(\)/, '任务结算后要立即排入下一项')
+assert.match(source, /const QUEUE_CONCURRENCY = 2/, 'R2 发布队列最多并行两项，避免无界放大存储压力')
+assert.match(source, /if \(queueActive >= QUEUE_CONCURRENCY\) return/, '队列必须硬性遵守并行上限')
+assert.match(source, /if \(queueActive < QUEUE_CONCURRENCY\) scheduleQueueRun\(\)/, '有余量时应立即补满第二个工作槽')
 
 console.log('✅ AI 入库对 R2 临时故障退避重试；永久文件错误仍停在待审核')

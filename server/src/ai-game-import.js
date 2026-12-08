@@ -42,11 +42,13 @@ const LANGUAGES = new Set(['*', 'zh-Hans', 'zh-Hant', 'en', 'ja', 'ko', 'es', 'f
 const UNKNOWN_TEXT = new Set(['unknown', 'n/a', 'na', 'tba', 'tbd', '未知', '不详', '不明', '-', '—'])
 // 空队列低频探测；队列有积压时，每项完成后立即接下一项，避免每单再空等 5 秒。
 const TIMER_MS = 5000
+// ROM 校验与 R2 提升都是流式/服务端复制；两路足以利用余量，同时限制存储与内存压力。
+const QUEUE_CONCURRENCY = 2
 const ASSET_TRANSFER_TIMEOUT_MS = 2 * 60 * 60 * 1000
 let timer
 let cleanupTimer
 let capabilityRetryTimer
-let queueRunning = false
+let queueActive = 0
 let workerCapabilitiesAt = 0
 let workerCapabilitiesPromise
 
@@ -784,13 +786,22 @@ async function publishJob(claim, job, assets) {
   }
 }
 
+function scheduleQueueRun() {
+  const nextRun = setTimeout(() => {
+    void runQueueOnce().catch((error) => console.error('[ai-game-import] 队列连续领取失败：', error?.message || error))
+  }, 0)
+  nextRun.unref?.()
+}
+
 async function runQueueOnce() {
-  if (queueRunning) return
-  queueRunning = true
+  if (queueActive >= QUEUE_CONCURRENCY) return
+  queueActive++
   let shouldDrain = false
   try {
     const claim = await claimJob()
     if (!claim) return
+    // 当前任务已拿到独占租约，立刻补满另一个槽位；数据库行锁负责跨进程避免重复领取。
+    if (queueActive < QUEUE_CONCURRENCY) scheduleQueueRun()
     const heartbeat = setInterval(() => {
       void query(`UPDATE ai_game_import_jobs SET lease_until = DATE_ADD(NOW(), INTERVAL 30 MINUTE)
         WHERE id = ? AND lease_owner = ?`, [claim.id, claim.owner]).catch((error) => console.warn('[ai-game-import] 任务租约续期失败：', error?.message || error))
@@ -814,13 +825,8 @@ async function runQueueOnce() {
       shouldDrain = true
     } finally { clearInterval(heartbeat) }
   } finally {
-    queueRunning = false
-    if (shouldDrain) {
-      const nextRun = setTimeout(() => {
-        void runQueueOnce().catch((error) => console.error('[ai-game-import] 队列连续领取失败：', error?.message || error))
-      }, 0)
-      nextRun.unref?.()
-    }
+    queueActive--
+    if (shouldDrain) scheduleQueueRun()
   }
 }
 
@@ -853,7 +859,7 @@ export async function startAiGameImportQueue() {
   timer.unref?.()
   cleanupTimer = setInterval(() => void cleanupExpiredImportStaging().catch((error) => console.warn('[ai-game-import] 过期暂存清理失败：', error?.message || error)), 6 * 60 * 60 * 1000)
   cleanupTimer.unref?.()
-  void runQueueOnce()
+  void runQueueOnce().catch((error) => console.error('[ai-game-import] 初始队列领取失败：', error?.message || error))
   void cleanupExpiredImportStaging().catch((error) => console.warn('[ai-game-import] 初次暂存清理失败：', error?.message || error))
 }
 
