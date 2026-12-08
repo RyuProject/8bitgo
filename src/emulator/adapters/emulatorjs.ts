@@ -261,7 +261,7 @@ const EJS_LANG: Record<Lang, string> = {
  * 存档在另一个库（EmulatorJS-states）和我们自己的云存档里，不碰。
  */
 // 2026-12-07：同时清掉旧版遗留的无对象仓库空库，否则引擎缓存每局都报 NotFoundError。
-const EJS_CACHE_GENERATION = '2026-12-07.ejs-empty-cache-db-repair'
+const EJS_CACHE_GENERATION = '2026-12-07.ejs-empty-cache-db-repair.melondsds-core-94d9596a'
 // 浏览器实测已能按片读取，但现有 Beetle WASM 在该样本的完整下载路径也会崩溃；未确认可玩前不能让生产自动进入实验链路。
 const PSX_RANGE_ENABLED = import.meta.env.VITE_PSX_RANGE_ENABLED === '1'
 const EJS_CACHE_PURGED_KEY = '8bitgo.ejs.cachePurged'
