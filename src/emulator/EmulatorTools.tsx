@@ -1092,7 +1092,14 @@ function ReadyEmulatorTools({ handle, caps, gameName, gameSlug, catalogSlug, run
         say(tt.stateLoadMultiplayerBlocked)
         return
       }
-      const note = await handle.loadState(decoded.payload.slice().buffer)
+      // 解包后的 NDS 状态约 20MB，payload 已独占自己的 ArrayBuffer；直接交给同步核心，避免移动端再复制一整份。
+      const payloadBuffer = decoded.payload.buffer
+      const stateBuffer = payloadBuffer instanceof ArrayBuffer
+        && decoded.payload.byteOffset === 0
+        && decoded.payload.byteLength === payloadBuffer.byteLength
+        ? payloadBuffer
+        : decoded.payload.slice().buffer as ArrayBuffer
+      const note = await handle.loadState(stateBuffer)
       say(typeof note === 'string' && note ? note : tt.loadOk)
     } catch (e) {
       say(fmt(tt.loadFail, { msg: e instanceof Error ? e.message : String(e) }))

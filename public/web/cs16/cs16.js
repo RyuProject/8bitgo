@@ -36,6 +36,7 @@ import { decompress as decompressZstd, init as initZstd } from '@bokuweb/zstd-wa
 import zstdWasmBytes from './zstd.wasm'
 import { unpackTarStream } from './tar-stream.js'
 import { createCs16RelayNet, createCs16RoomNet, validRelayServer, validRoomDescriptor } from './cs16-net.js'
+import { createStartupProgressReporter } from './startup-progress.js'
 import {
   MAX_BUFFERED_RESOURCE_BYTES,
   MAX_CATALOG_BYTES,
@@ -45,7 +46,7 @@ import {
 } from './pack-guards.js'
 
 const BASE = '/rodir/'
-const ASSET_VERSION = '20261122-autolive'
+const ASSET_VERSION = '20261209-startup-progress'
 // 清单返回后会换成当前地图的真实压缩体积；这里仅用于清单到达前，避免进度条跳满。
 let expectedProgressBytes = 128 * 1024 * 1024
 // 引擎、客户端库、BOT、字体和 extras 实发约 15MB；留一点余量，别在资源写完时还显示 70%。
@@ -214,6 +215,10 @@ let engineFatalError = null
 let activeRelay = null
 let pendingHostedRoom = null
 let roomHudTimer = 0
+const reportStartupProgress = createStartupProgressReporter({
+  report: () => window.EightBitGoBridge?.reportProgress?.(),
+  shouldReport: () => started && !firstFrameReady && !failureReported,
+})
 
 window.addEventListener('beforeunload', () => { pageUnloading = true; activeRelay?.close() })
 window.addEventListener('pagehide', () => { pageUnloading = true; activeRelay?.close() })
@@ -362,6 +367,7 @@ function guardStream(stream, label, url) {
         window.__probe.net.total += next.value.byteLength
         window.__probe.net.byUrl[key] = (window.__probe.net.byUrl[key] || 0) + next.value.byteLength
         scheduleProgressRender()
+        reportStartupProgress()
         controller.enqueue(next.value)
       } catch (error) {
         void reader.cancel(error).catch(() => {})
@@ -819,6 +825,7 @@ async function writePack(xash, stream, maxTotalBytes) {
       }
     },
     ({ files, bytes }) => {
+      reportStartupProgress()
       if (files % 100 === 0) setPhase(`Extracting assets: ${files} files / ${(bytes / 1048576).toFixed(0)} MB`)
     },
     { maxTotalBytes },

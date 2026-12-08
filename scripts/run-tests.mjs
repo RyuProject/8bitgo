@@ -52,11 +52,13 @@ const AGGREGATES = new Set(['server:test:netplay:all'])
  * 避免并行争用把有效回归误报成超时或吞吐失败。
  */
 const SERIAL = new Set([
+  'test:critical-regressions', // 内含多套墙钟敏感的本机信令测试，和叶子套件并跑会争用事件循环并造成假红
   'server:test:netplay', // 9921
   'server:test:saves', // 9941
   'server:test:backup', // 隔离脚本要反复启动 shell / gzip 子进程，并行争 CPU 时会超出单项上限
   'server:test:presence', // 用真实本机 RTT 判断网络质量，并行负载会把样本推过阈值
   'server:test:netplay:hardening', // 信令突发用 ack 栅栏测真实 Socket.IO 排队，CPU 并发会让队列跨越测试的 2.5 秒确认窗
+  'server:test:jsnes-netplay', // 全站字节令牌桶按真实 1 秒补充；并行调度会把刚好到期的合法包误判为被限流
   'server:test:mail:smtp', // 验证 SMTP 无响应的请求时限，并行调度会污染墙钟断言
   'server:test:ratelimit', // 检查亚毫秒级请求路径耗时，必须避免并行基准互相抢 CPU
   'test:cs15', // 流式校验约 870MB 的真实地图包

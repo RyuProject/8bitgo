@@ -39,6 +39,7 @@ import {
   romCachePutBlob,
 } from '../romCache'
 import { focusFrame, frameGamepads } from '../frameFocus'
+import { restoreEjsState } from '../ejsStateRestore'
 import { installAudioTap, type AudioTap } from '../audioTap'
 import { getT, fmt } from '@/services/i18n'
 import { onCnSite } from '@/services/cnHost'
@@ -7036,7 +7037,8 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
       const gm = emuOf()?.gameManager
       if (!gm?.loadState) throw new Error(rt.ejsInitFailed)
       try {
-        gm.loadState(new Uint8Array(data))
+        // 用户上传的即时存档即使校验通过，核心仍可能因 ROM / 核心状态不匹配而拒绝；返回 false 时要明确反馈。
+        if (!restoreEjsState(gm, new Uint8Array(data))) throw new Error(rt.stateLoadRejected)
       } catch (e) {
         if (options.platform === 'nds' && isNdsWasmCrash('', e)) reportCoreCrash(e instanceof Error ? e.message : String(e), wasmCrashStack(e))
         throw e

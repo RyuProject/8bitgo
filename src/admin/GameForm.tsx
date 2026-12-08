@@ -96,6 +96,7 @@ import {
   type ParsedGameMetadata,
 } from './gameMetadataSpec'
 import { Field, btnClass, inputClass } from './ui'
+import { nesScoreTraceUnavailableReason } from './nesScoreTraceEntry'
 import { RomOpenLink } from './RomOpenLink'
 import { fetchAdminGames, patchGame } from '@/services/store'
 import { api, apiEnabled } from '@/services/api'
@@ -472,6 +473,13 @@ export function GameForm({
     : allRomLangs
 
   const hasUnsavedChanges = () => JSON.stringify({ form, tagsText }) !== initialSnapshot.current
+  const currentGameSlug = slugify(form.slug || form.title)
+  const nesScoreTraceReason = nesScoreTraceUnavailableReason({
+    savedGame: initial,
+    currentGame: form,
+    currentSlug: currentGameSlug,
+    personalLibrary,
+  })
   // 文件选择后会先做本地校验、识别和覆盖确认，活动账本在这些步骤后才开始计数。
   // 保存 / 最小化不能只看账本，否则会把仍在预检的文件当成“没有上传任务”。
   const hasSelectedUploadFiles = () => {
@@ -2172,6 +2180,27 @@ export function GameForm({
                 : <>只有按 <code>8bitgo-play-arcade-v1</code> 目录结构制作的 System 2x6 包才能选 Play!；普通街机 romset 保持自动模式。该包会整包下载到浏览器，至少需要约 1GB 可用内存，不属于按扇区流式启动。</>}
             </p>
           </Field>
+        )}
+        {form.platform === 'nes' && (
+          <div className="col-span-full rounded-lg border border-line bg-surface-2 p-3">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="min-w-0 flex-1">
+                <p className="text-sm font-semibold">NES 分数识别</p>
+                <p className="mt-1 text-xs text-muted">
+                  打开专用采样模式后，开始游戏并用工具栏的「RAM」按钮（手机上在「⋯」里）记录不同分数，再下载候选 JSON。采样页临时使用 EmulatorJS / FCEUmm，不会改动已保存的模拟器设置。
+                </p>
+                <p className="mt-1 text-xs text-dim">候选地址仍需人工核对；核实 ROM SHA-256、地址和编码后，才可加入分数配置。</p>
+              </div>
+              {nesScoreTraceReason
+                ? <span className="max-w-sm text-xs text-dim">{nesScoreTraceReason}</span>
+                : <Link
+                    to={`/games/${encodeURIComponent(initial!.slug)}?nesRamTrace=1`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className={btnClass.secondary}
+                  >打开分数采样页</Link>}
+            </div>
+          </div>
         )}
         {!personalLibrary && <Field label="首页排序">
           <input

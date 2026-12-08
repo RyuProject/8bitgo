@@ -1714,6 +1714,7 @@ export const zhHans = {
     stateRestoreFailed: '存档载入失败，游戏已恢复到读档前的状态。',
     stateRollbackFailed: '读档失败，且无法恢复读档前的状态；请重新开局后再继续。',
     stateLoadMultiplayerBlocked: '联机期间不能载入存档，请先退出房间。',
+    stateLoadRejected: '模拟器核心拒绝载入这份即时存档',
     webretroDesc: 'RetroArch 的浏览器移植，用 melonDS 核心跑任天堂 DS，需自行部署',
     playDesc: 'PlayStation 2 模拟器 Play! 的浏览器版本，**实验性**：兼容性有限，需自行部署',
     playNotDeployed: '尚未部署 PS2 运行时（VITE_PLAY_PATH），暂时无法运行 PS2 游戏',

@@ -1693,6 +1693,7 @@ const es: Translation = {
     stateRestoreFailed: 'No se pudo aplicar el guardado; se restauró el estado anterior del juego.',
     stateRollbackFailed: 'Falló la carga y no se pudo restaurar el estado anterior. Reinicia el juego antes de continuar.',
     stateLoadMultiplayerBlocked: 'No se pueden cargar partidas durante el modo multijugador. Sal de la sala primero.',
+    stateLoadRejected: 'El núcleo del emulador rechazó este estado guardado',
     webretroDesc: 'RetroArch portado a WebAssembly; ejecuta Nintendo DS con el núcleo melonDS. Requiere autoalojamiento.',
     playDesc: 'Play!, un emulador de PlayStation 2 compilado para el navegador. Experimental: compatibilidad limitada, requiere autoalojamiento.',
     playNotDeployed: 'El entorno de PS2 no está desplegado (VITE_PLAY_PATH), así que todavía no se pueden ejecutar juegos de PS2.',
