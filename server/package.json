@@ -12,6 +12,7 @@
     "reset-fake-data": "node scripts/reset-fake-data.mjs",
     "purge:edge-html": "node scripts/purge-edge-html.mjs",
     "test:edge-purge": "node scripts/test-edge-purge.mjs",
+    "test:ai-game-import-language": "node scripts/test-ai-game-import-language.mjs",
     "test:cn-edge": "node scripts/test-cn-edge.mjs",
     "test:download-proxy": "node scripts/test-download-proxy.mjs",
     "test:route-report": "node scripts/test-route-report.mjs",

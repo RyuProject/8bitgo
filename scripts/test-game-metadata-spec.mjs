@@ -90,6 +90,15 @@ assert.equal(request.schema, GAME_METADATA_SCHEMA_ID)
 assert.ok(request.allowed.genres.some(({ id }) => id === 'beat-em-up'), '当前类型白名单随项目 taxonomy 生成')
 assert.ok(request.allowed.genres.some(({ id }) => id === 'simulation'), '新增类型也进入 AI 任务')
 assert.deepEqual(request.allowed.genres, taskInput.genres, 'AI 任务中的类型白名单必须与当前表单 taxonomy 完全一致')
+const legacyGenericTask = JSON.parse(buildGameMetadataTask({
+  ...taskInput,
+  game: { ...taskInput.game, roms: { '*': 'generic.nes', en: 'english.nes', ja: 'japanese.nes' }, rom: '' },
+}, options.requestId).split('机器规格与当前游戏信息：\n').at(-1))
+assert.deepEqual(legacyGenericTask.game.romFiles, [
+  { language: 'en', fileName: 'english.nes' },
+  { language: 'ja', fileName: 'japanese.nes' },
+], 'AI 元数据任务把旧通用 ROM 视作 English，且优先真实 English 槽')
+assert.deepEqual(legacyGenericTask.game.romLanguages, ['en', 'ja'])
 const extraGenre = { id: 'fixture-custom-genre', name: '测试临时分类' }
 const taskWithExtraGenre = buildGameMetadataTask({ ...taskInput, genres: [...taskInput.genres, extraGenre] }, options.requestId)
 const expandedRequest = JSON.parse(taskWithExtraGenre.split('机器规格与当前游戏信息：\n').at(-1))

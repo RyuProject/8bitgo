@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import { createHash, webcrypto } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { runInNewContext } from 'node:vm'
+import { nesScoreTraceUnavailableReason } from '../src/admin/nesScoreTraceEntry.ts'
 import { decodeNesScore, findNesScoreProfile, hashNesRomInFs } from '../src/emulator/nesScore.ts'
 
 const hash = 'a'.repeat(64)
@@ -94,5 +95,28 @@ assert.equal(reader.analyzeNesRamTrace(
 assert.equal(reader.analyzeNesRamTrace(
   [{ score: '1', sampleIndex: 0 }, { score: '2', sampleIndex: 1 }, { score: '3', sampleIndex: 2 }], traceSamples,
 ).status, 'scanned')
+
+const adminEditor = readFileSync(new URL('../src/admin/GameForm.tsx', import.meta.url), 'utf8')
+const detailPage = readFileSync(new URL('../src/pages/GameDetailPage.tsx', import.meta.url), 'utf8')
+const entryRules = readFileSync(new URL('../src/admin/nesScoreTraceEntry.ts', import.meta.url), 'utf8')
+assert.match(adminEditor, /NES 分数识别/, 'NES 编辑器应提供清晰的分数采样入口')
+assert.match(adminEditor, /nesRamTrace=1/, '编辑器入口应直接打开分数采样模式')
+assert.match(adminEditor, /nesScoreTraceUnavailableReason/, '编辑器必须使用采样入口安全门禁')
+assert.match(entryRules, /ROM 有未保存的改动/, '未保存 ROM 时应阻止采样正式页面的旧 ROM')
+assert.match(detailPage, /runtimeOverride: nesRamTraceMode \? 'emulatorjs'/, '采样模式应临时固定 EmulatorJS')
+assert.match(detailPage, /core=\{nesRamTraceMode \? 'fceumm'/, '采样模式应固定可读 NES RAM 的 FCEUmm')
+const editableNes = { slug: 'sample-game', platform: 'nes', hidden: false, roms: { en: 'sample.nes' } }
+assert.equal(nesScoreTraceUnavailableReason({
+  savedGame: editableNes, currentGame: editableNes, currentSlug: 'sample-game', personalLibrary: false,
+}), null, '已保存且公开的 NES 应显示采样入口')
+assert.match(nesScoreTraceUnavailableReason({
+  savedGame: editableNes, currentGame: { ...editableNes, roms: { en: 'new.nes' } }, currentSlug: 'sample-game', personalLibrary: false,
+}) ?? '', /ROM 有未保存的改动/)
+assert.match(nesScoreTraceUnavailableReason({
+  savedGame: { ...editableNes, hidden: true }, currentGame: editableNes, currentSlug: 'sample-game', personalLibrary: false,
+}) ?? '', /下架/)
+assert.match(nesScoreTraceUnavailableReason({
+  currentGame: editableNes, currentSlug: 'sample-game', personalLibrary: false,
+}) ?? '', /先保存并上线/)
 
 console.log('[ok] NES 分数按游戏与 ROM SHA-256 精确匹配，支持二进制 / BCD / 数字字节 / ASCII 解码并安全拒绝坏配置')

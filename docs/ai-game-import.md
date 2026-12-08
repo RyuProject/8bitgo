@@ -58,7 +58,7 @@ Content-Type: application/json
   ],
   "assets": [
     {
-      "role": "rom", "language": "*", "region": "US", "name": "Contra (USA).nes",
+      "role": "rom", "language": "en", "region": "US", "name": "Contra (USA).nes",
       "size": 262160, "sha256": "<64 位小写 SHA-256>",
       "source": { "kind": "licensed", "url": "https://example.org/rom-source", "license": "授权说明或许可编号" }
     },
@@ -73,11 +73,11 @@ Content-Type: application/json
 
 资料必须完整：英文名、简体中文名、至少一个游戏类型、发行年、至少一家开发商、简体中文和英文简介、3–8 个标签；每个资料字段都要有对应的 `evidence` 来源链接。简介每种至少 20 个字符。不能用“未知 / N/A”占位。类型 id 见 `src/data/genres.ts`。文件来源需填写 `owned`、`licensed`、`public-domain`、`generated` 或 `unknown` 以及许可说明；`licensed` / `public-domain` 要附可核对链接，自有来源与 AI 生成素材可用许可说明记录具体来源，不强制要求公开网址；`unknown` 可创建任务，但审核会显示来源未核实警告。
 
-每个任务须有 1–12 个 ROM 文件和且仅有一个封面。ROM 每个最大 5 GiB，任务总计最大 20 GiB；封面须是 300×300 的 `.webp` 或 `.jpg`，且不超过 10 MiB。ROM 语言槽使用 `*`、`zh-Hans`、`zh-Hant`、`en`、`ja`、`ko`、`es`、`fr`、`de`、`it`、`pt-BR`、`ru`、`ar`、`nl`、`pl`、`sv`、`th` 或 `tr`，同一槽只能有一个文件。这个入库接口每个语言槽绑定一个对象；需要 CUE/BIN、CCD/IMG 等多文件轨道的光盘请先转换成 CHD 等单文件格式，避免只上传目录文件后游戏缺音轨或无法启动。
+每个任务须有 1–12 个 ROM 文件和且仅有一个封面。ROM 每个最大 5 GiB，任务总计最大 20 GiB；封面须是 300×300 的 `.webp` 或 `.jpg`，且不超过 10 MiB。ROM 语言槽使用 `zh-Hans`、`zh-Hant`、`en`、`ja`、`ko`、`es`、`fr`、`de`、`it`、`pt-BR`、`ru`、`ar`、`nl`、`pl`、`sv`、`th` 或 `tr`，同一槽只能有一个文件。通用或未标语言的 ROM 请填入 `en`；为兼容旧客户端，提交 `language: "*"` 或省略 `language` 也会自动归入 English 槽，不能再创建独立的通用槽。这个入库接口每个语言槽绑定一个对象；需要 CUE/BIN、CCD/IMG 等多文件轨道的光盘请先转换成 CHD 等单文件格式，避免只上传目录文件后游戏缺音轨或无法启动。
 
 NES 的 `.nes` 必须是完整 iNES 或 NES 2.0 文件，前四个字节应为十六进制 `4E 45 53 1A`（即 `NES` 加结束字节 `0x1A`），并保留后续 12 字节头部。只含 PRG/CHR 数据的裸文件即使扩展名是 `.nes` 也无法可靠开局；不能只重命名，也不能盲目补默认头，因为 mapper、PRG/CHR 尺寸与制式可能不同。上传前应对本地文件检查魔数、长度和 SHA-256；校验失败的任务不会创建游戏记录，也不会写入正式 R2。
 
-街机任务只允许一个 `language: "*"` 的 ROM；文件名会原样用于匹配街机驱动，例如 `kof97.zip`。DOS、HTML5 和 Java 暂不走这个通用流程，因为它们还需额外启动程序、目录绑定或专用 JAR 安装路径；应使用后台手动录入。塞班平台只有在后台已配置 EKA2L1 固件后才接受新任务。
+街机任务只允许一个 ROM；通用街机包请填 `language: "en"`（旧客户端的 `"*"` 也会归入 `en`），文件名会原样用于匹配街机驱动，例如 `kof97.zip`。DOS、HTML5 和 Java 暂不走这个通用流程，因为它们还需额外启动程序、目录绑定或专用 JAR 安装路径；应使用后台手动录入。塞班平台只有在后台已配置 EKA2L1 固件后才接受新任务。
 
 PS2 仍是实验平台；入库接口会标出风险，但不会自动探测生产机的 Play! 文件。只有线上运行时已部署且审核人实机确认能开局后才能批准。
 
