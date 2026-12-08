@@ -72,7 +72,7 @@ console.log('\n── 存档 slug：本地 ROM 的文件名得能存上云 ─�
 
 console.log('\n── 前后端存档运行时白名单 ──')
 ok(saveCoords({ runtime: 'dolphin', slug: 'mario~dolphin-7e38409', slot: 0 }).ok, 'Dolphin 状态可以进入统一云存档')
-ok(!saveCoords({ runtime: 'play', slug: 'game', slot: 0 }).ok, '没有稳定存档 API 的 Play! 仍然拒绝')
+ok(saveCoords({ runtime: 'play', slug: 'game', slot: 9 }).ok, 'Play! PS2 记忆卡快照可进入独立云存档')
 
 console.log('\n── 跨设备乐观锁请求头 ──')
 ok(saveRevisionHeaders({}).versioned === false, '旧客户端不带版本头仍兼容')

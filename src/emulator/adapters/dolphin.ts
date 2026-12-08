@@ -306,8 +306,8 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
       return new Blob([result.bytes], { type: 'application/octet-stream' })
     },
     async loadState(data) {
-      const copy = data.slice(0)
-      await request('load-state', { bytes: copy }, [copy])
+      // RuntimeHandle.loadState 收到的是可转移的独占 buffer；交给 iframe 后无需再复制数百 MB。
+      await request('load-state', { bytes: data }, [data])
     },
     focus() {
       iframe.focus()

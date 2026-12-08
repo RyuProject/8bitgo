@@ -116,10 +116,11 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     'allow-scripts allow-same-origin allow-pointer-lock allow-downloads allow-forms allow-modals',
   )
 
-  const post = (type: string, payload: Record<string, unknown> = {}) => {
+  const post = (type: string, payload: Record<string, unknown> = {}, transfer: Transferable[] = []) => {
     iframe.contentWindow?.postMessage(
       { source: BRIDGE_SOURCE, version: BRIDGE_VERSION, type, ...payload },
       location.origin,
+      transfer,
     )
   }
 
@@ -141,14 +142,19 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     }
   }
 
-  const request = (type: string, payload: Record<string, unknown>, activityTimeoutMs = 0): Promise<unknown> => {
+  const request = (
+    type: string,
+    payload: Record<string, unknown>,
+    activityTimeoutMs = 0,
+    transfer: Transferable[] = [],
+  ): Promise<unknown> => {
     if (destroyed || fatalReported) return Promise.reject(new Error('PPSSPP 会话已经关闭'))
     const id = ++requestId
     return new Promise((resolve, reject) => {
       const entry = { resolve, reject, timeout: null, activityTimeoutMs }
       pending.set(id, entry)
       armPendingTimeout(id, entry)
-      post(type, { ...payload, requestId: id })
+      post(type, { ...payload, requestId: id }, transfer)
     })
   }
 
@@ -640,7 +646,8 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     },
     async loadState(data: ArrayBuffer) {
       if (!data.byteLength) throw new Error('PSP 存档文件是空的')
-      await request('load-state', { data })
+      // 状态由本次读档独占；转移给核心 iframe 可免去 postMessage 的整份 structured clone。
+      await request('load-state', { data }, 0, [data])
     },
     openControls() {
       post('open-controls')

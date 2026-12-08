@@ -186,7 +186,7 @@ function makeBatteryStore(key: string, path: string) {
       if (!data) throw new Error(`电池存档不存在：${name}`)
       return data.slice()
     },
-    writeFile: (name, data) => files.set(name, data.slice()),
+    writeFile: (name, data) => { files.set(name, data.slice()) },
     mkdir: () => {},
   }
 

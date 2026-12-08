@@ -67,7 +67,8 @@ async function checksum(bytes: Uint8Array, algorithm?: 'sha256' | 'fnv1a32'): Pr
     try {
       const subtle = globalThis.crypto?.subtle
       if (subtle) {
-        const digest = await subtle.digest('SHA-256', bytes.slice().buffer)
+        // BufferSource 自带偏移和长度；复制整份 PS1 / Dolphin 状态只为算校验会额外占数百 MB。
+        const digest = await subtle.digest('SHA-256', bytes as unknown as BufferSource)
         return `sha256:${hex(new Uint8Array(digest))}`
       }
     } catch {
@@ -152,24 +153,23 @@ export async function encodeSaveArchiveBlob(
   return new Blob([prefix as BlobPart, payload], { type: 'application/octet-stream' })
 }
 
-export async function decodeSaveArchive(
+function parseArchiveHeader(
   bytes: Uint8Array,
+  archiveBytes: number,
   expected?: Partial<SaveArchiveCoordinate>,
   expectedDetails?: Pick<SaveArchiveDetails, 'core' | 'format' | 'romFingerprint'>,
-): Promise<DecodedSaveArchive> {
-  // 兼容上线前已经存在的云端、本地和手工导出文件。
-  if (!hasMagic(bytes)) return { payload: bytes, header: null }
-  if (bytes.length < PREFIX_BYTES) throw new Error('存档文件头不完整')
-
+): { header: SaveArchiveHeader; payloadOffset: number } {
+  if (archiveBytes < PREFIX_BYTES || bytes.byteLength < PREFIX_BYTES) throw new Error('存档文件头不完整')
   const headerLength = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
     .getUint32(MAGIC.length, true)
-  if (!headerLength || headerLength > MAX_HEADER_BYTES || PREFIX_BYTES + headerLength > bytes.length) {
+  const payloadOffset = PREFIX_BYTES + headerLength
+  if (!headerLength || headerLength > MAX_HEADER_BYTES || payloadOffset > archiveBytes || payloadOffset > bytes.byteLength) {
     throw new Error('存档文件头损坏')
   }
 
   let header: SaveArchiveHeader
   try {
-    header = JSON.parse(new TextDecoder().decode(bytes.subarray(PREFIX_BYTES, PREFIX_BYTES + headerLength))) as SaveArchiveHeader
+    header = JSON.parse(new TextDecoder().decode(bytes.subarray(PREFIX_BYTES, payloadOffset))) as SaveArchiveHeader
   } catch {
     throw new Error('存档文件头无法解析')
   }
@@ -201,10 +201,56 @@ export async function decodeSaveArchive(
   if (expectedDetails?.romFingerprint && header.romFingerprint && expectedDetails.romFingerprint !== header.romFingerprint) {
     throw new Error('这份存档来自不同版本的游戏 ROM')
   }
+  if (header.payloadBytes !== archiveBytes - payloadOffset) throw new Error('存档文件不完整')
+  return { header, payloadOffset }
+}
 
-  const payload = bytes.slice(PREFIX_BYTES + headerLength)
-  if (payload.length !== header.payloadBytes) throw new Error('存档文件不完整')
+async function verifyPayload(payload: Uint8Array, header: SaveArchiveHeader): Promise<void> {
   const algorithm = header.checksum.startsWith('fnv1a32:') ? 'fnv1a32' : 'sha256'
   if ((await checksum(payload, algorithm)) !== header.checksum) throw new Error('存档校验失败，文件可能已损坏')
-  return { payload, header }
+}
+
+export async function decodeSaveArchive(
+  bytes: Uint8Array,
+  expected?: Partial<SaveArchiveCoordinate>,
+  expectedDetails?: Pick<SaveArchiveDetails, 'core' | 'format' | 'romFingerprint'>,
+): Promise<DecodedSaveArchive> {
+  // 兼容上线前已经存在的云端、本地和手工导出文件。
+  if (!hasMagic(bytes)) return { payload: bytes, header: null }
+  const parsed = parseArchiveHeader(bytes, bytes.byteLength, expected, expectedDetails)
+  // 返回视图，避免把大型状态正文再复制一份；调用方应把它当作只读输入。
+  const payload = bytes.subarray(parsed.payloadOffset)
+  await verifyPayload(payload, parsed.header)
+  return { payload, header: parsed.header }
+}
+
+/**
+ * 从玩家选中的大文件读档时先解析小文件头，再只把状态正文读进内存一次。
+ * 旧实现先把整份归档读成 ArrayBuffer，再 slice 出同样大的 payload；PSP / Dolphin
+ * 的大状态会同时占两份内存，移动设备因此可能在读档前就被浏览器杀掉。
+ */
+export async function decodeSaveArchiveBlob(
+  archive: Blob,
+  expected?: Partial<SaveArchiveCoordinate>,
+  expectedDetails?: Pick<SaveArchiveDetails, 'core' | 'format' | 'romFingerprint'>,
+): Promise<DecodedSaveArchive> {
+  if (!archive.size) throw new Error('存档是空的')
+  if (!Number.isSafeInteger(archive.size)) throw new Error('存档文件大小无效')
+
+  const prefix = new Uint8Array(await archive.slice(0, PREFIX_BYTES).arrayBuffer())
+  if (!hasMagic(prefix)) return { payload: new Uint8Array(await archive.arrayBuffer()), header: null }
+  if (prefix.byteLength < PREFIX_BYTES) throw new Error('存档文件头不完整')
+
+  const headerLength = new DataView(prefix.buffer, prefix.byteOffset, prefix.byteLength)
+    .getUint32(MAGIC.length, true)
+  const headerEnd = PREFIX_BYTES + headerLength
+  if (!headerLength || headerLength > MAX_HEADER_BYTES || headerEnd > archive.size) throw new Error('存档文件头损坏')
+
+  const headerBytes = new Uint8Array(headerEnd)
+  headerBytes.set(prefix)
+  headerBytes.set(new Uint8Array(await archive.slice(PREFIX_BYTES, headerEnd).arrayBuffer()), PREFIX_BYTES)
+  const parsed = parseArchiveHeader(headerBytes, archive.size, expected, expectedDetails)
+  const payload = new Uint8Array(await archive.slice(parsed.payloadOffset).arrayBuffer())
+  await verifyPayload(payload, parsed.header)
+  return { payload, header: parsed.header }
 }

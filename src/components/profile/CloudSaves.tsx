@@ -227,7 +227,7 @@ export function CloudSaves() {
                   <p className="mt-0.5 truncate text-xs text-muted">
                     {isLocal ? t.account.savesLocalGame : platform ? platformLabel(t, platform, platform) : s.runtime}
                     {' · '}
-                    {s.runtime === 'emulatorjs' && s.slot === BATTERY_SAVE_SLOT ? t.account.savesBattery : fmt(t.account.savesSlot, { n: s.slot })}
+                    {(s.runtime === 'emulatorjs' || s.runtime === 'play') && s.slot === BATTERY_SAVE_SLOT ? t.account.savesBattery : fmt(t.account.savesSlot, { n: s.slot })}
                     {identity.romLang ? ` · ${romLanguageLabel(identity.romLang)}` : ''}
                     {' · '}
                     {formatBytes(s.size)}

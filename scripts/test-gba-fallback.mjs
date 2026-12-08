@@ -53,6 +53,8 @@ assert.deepEqual(routedKeys.slice(-1), [['l', false]], '触屏松开后才解除
 const read = (path) => readFileSync(new URL(path, import.meta.url), 'utf8')
 const adapter = read('../src/emulator/adapters/emulatorjs.ts')
 const iodine = read('../src/emulator/adapters/iodinegba.ts')
+const gbajs2 = read('../src/emulator/adapters/gbajs2.ts')
+const binjgb = read('../src/emulator/adapters/binjgb.ts')
 const registry = read('../src/emulator/registry.ts')
 const player = read('../src/emulator/EmulatorPlayer.tsx')
 const softwareWebgl = read('../src/emulator/softwareWebgl.ts')
@@ -114,6 +116,30 @@ assert.match(platformBios, /startupRetry[\s\S]*?startupRetry = null/,
   '并发开局共享 BIOS 配置重试，避免弱网时请求放大')
 assert.match(iodine, /binding\.mapLoaded\)\s*\{[\s\S]*?请检查网络后重试[\s\S]*?'runtime'/,
   'BIOS 配置接口暂时不可用时走可重试的运行环境故障')
+
+// GBA 的无 WebAssembly / 无 WebGL 退路没有统一即时状态 API；游戏内 SRAM 必须真落入浏览器存储。
+assert.match(iodine, /localStorage\.getItem\(batteryKey\)/,
+  'IodineGBA 启动前必须读取按 ROM 身份隔离的本地 SRAM')
+assert.match(iodine, /attachSaveExportHandler\([\s\S]*?persistBattery\(\)/,
+  'IodineGBA 核心每次导出 SRAM 后要立即写本地存储')
+assert.match(iodine, /window\.addEventListener\('pagehide', onPageHide\)/,
+  '离页时刷新 IodineGBA SRAM')
+assert.match(gbajs2, /localStorage\.getItem\(batteryKey\)/,
+  'gbajs2-fix 开局前读取本地 SRAM')
+assert.ok(gbajs2.indexOf('localStorage.getItem(batteryKey)') < gbajs2.indexOf('core.runStable()'),
+  'gbajs2-fix 必须在开始运行游戏前写回旧 SRAM')
+assert.match(gbajs2, /saveTimer = window\.setInterval\(updateBattery, 30_000\)/,
+  'gbajs2-fix 定期把核心 SRAM 刷入本地存储')
+assert.match(gbajs2, /window\.addEventListener\('pagehide', updateBattery\)/,
+  'gbajs2-fix 离页与销毁时刷新 SRAM')
+assert.match(binjgb, /localStorage\.getItem\(key\)/,
+  'Binjgb 开局前读本地电池存档')
+assert.match(binjgb, /await seedPromise[\s\S]*?module\.HEAPU8\.set\(savedRam, ptr\)/,
+  'Binjgb 必须在核心开始读外部 RAM 前恢复保存的 SRAM')
+assert.match(binjgb, /batteryTimer = window\.setInterval\(\(\) => \{ void flushBattery\(\) \}, 30_000\)/,
+  'Binjgb 定期刷新 SRAM 并同步到已选的云存档')
+assert.match(binjgb, /window\.addEventListener\('pagehide', onPageHide\)/,
+  'Binjgb 离页时先抓 SRAM 再同步云端')
 
 // 用真实 API 客户端验证：首次网络失败不会被 5 秒退避挡住开局重试，成功的空表与请求失败可区分。
 globalThis.__viteEnv = { VITE_API_URL: 'same-origin' }

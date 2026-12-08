@@ -32,7 +32,8 @@ import { installHotkeys } from './hotkeyBridge'
 import type { HotkeyAction } from '@/services/hotkeys'
 import { cx } from '@/lib/format'
 import { DOS_MOUSE_SENSITIVITY_DEFAULT, dosMouseSpeedMultiplier } from './dosMouse'
-import { decodeSaveArchive, encodeSaveArchive, encodeSaveArchiveBlob } from './saveEnvelope'
+import { decodeSaveArchiveBlob, encodeSaveArchive, encodeSaveArchiveBlob } from './saveEnvelope'
+import { saveStateArrayBuffer } from './saveBuffer'
 import { analyzeNesRamTrace } from './nesRamTraceAnalysis'
 import { fetchNesLeaderboard, nesLeaderboardAvailable as nesLeaderboardApiAvailable, submitNesScore, type NesLeaderboardResult } from '@/services/nesLeaderboard'
 import { ApiError, getToken } from '@/services/api'
@@ -839,15 +840,6 @@ function ReadyEmulatorTools({ handle, caps, gameName, gameSlug, catalogSlug, run
         return
       }
       const bytes = new Uint8Array(await blob.arrayBuffer())
-      const downloadable = saveRuntime && archiveGameKey
-        ? new Blob([
-            await encodeSaveArchive(
-              bytes,
-              { runtime: saveRuntime, gameSlug: archiveGameKey, slot: archiveSlot },
-              handle.saveMetadata,
-            ) as BlobPart,
-          ], { type: 'application/octet-stream' })
-        : blob
       if (archivable && saveRuntime && archiveGameKey) {
         const r = await pushSave(
           saveRuntime,
@@ -871,11 +863,17 @@ function ReadyEmulatorTools({ handle, caps, gameName, gameSlug, catalogSlug, run
         }
         // 云端和浏览器都写不进去（超配额、太大、无痕模式）：
         // 退回下载成文件，总之不能让玩家的进度就这么没了
+        // 只有走到兜底下载时才编码容器；平时上传成功不需要额外复制和校验一份大型快照。
+        const downloadable = await encodeSaveArchiveBlob(
+          blob,
+          { runtime: saveRuntime, gameSlug: archiveGameKey, slot: archiveSlot },
+          handle.saveMetadata,
+        )
         downloadBlob(downloadable, mediaFileName(gameName, handle.saveExt ?? 'state'))
         say(fmt(tt.saveFellBack, { msg: r.error ?? '' }))
         return
       }
-      downloadBlob(downloadable, mediaFileName(gameName, handle.saveExt ?? 'state'))
+      downloadBlob(blob, mediaFileName(gameName, handle.saveExt ?? 'state'))
       say(tt.saveOk)
     } catch (e) {
       say(e instanceof Error && e.message ? e.message : tt.saveFail)
@@ -976,9 +974,8 @@ function ReadyEmulatorTools({ handle, caps, gameName, gameSlug, catalogSlug, run
     setFsSaving(true)
     try {
       assertImportFileSize(file)
-      const archive = new Uint8Array(await file.arrayBuffer())
-      const decoded = await decodeSaveArchive(
-        archive,
+      const decoded = await decodeSaveArchiveBlob(
+        file,
         saveRuntime && archiveGameKey
           ? { runtime: saveRuntime, gameSlug: archiveGameKey, slot: archiveSlot }
           : undefined,
@@ -1080,9 +1077,8 @@ function ReadyEmulatorTools({ handle, caps, gameName, gameSlug, catalogSlug, run
     setSaving(true)
     try {
       assertImportFileSize(file)
-      const archive = new Uint8Array(await file.arrayBuffer())
-      const decoded = await decodeSaveArchive(
-        archive,
+      const decoded = await decodeSaveArchiveBlob(
+        file,
         saveRuntime && archiveGameKey
           ? { runtime: saveRuntime, gameSlug: archiveGameKey, slot: archiveSlot }
           : undefined,
@@ -1092,14 +1088,8 @@ function ReadyEmulatorTools({ handle, caps, gameName, gameSlug, catalogSlug, run
         say(tt.stateLoadMultiplayerBlocked)
         return
       }
-      // 解包后的 NDS 状态约 20MB，payload 已独占自己的 ArrayBuffer；直接交给同步核心，避免移动端再复制一整份。
-      const payloadBuffer = decoded.payload.buffer
-      const stateBuffer = payloadBuffer instanceof ArrayBuffer
-        && decoded.payload.byteOffset === 0
-        && decoded.payload.byteLength === payloadBuffer.byteLength
-        ? payloadBuffer
-        : decoded.payload.slice().buffer as ArrayBuffer
-      const note = await handle.loadState(stateBuffer)
+      // payload 若是云端归档中的视图，只精确复制一次；随后把独占 buffer 交给运行时。
+      const note = await handle.loadState(saveStateArrayBuffer(decoded.payload))
       say(typeof note === 'string' && note ? note : tt.loadOk)
     } catch (e) {
       say(fmt(tt.loadFail, { msg: e instanceof Error ? e.message : String(e) }))
@@ -1138,8 +1128,8 @@ function ReadyEmulatorTools({ handle, caps, gameName, gameSlug, catalogSlug, run
       // 手动读云端则清掉这个一次性暂停标记，重启后仍可正常自动同步。
       if (from === 'local') handle.setCloudAutoSaveMode?.(false, true)
       else handle.setCloudAutoSaveMode?.(false, false, true)
-      // slice() 保证拿到的是一段独立的 buffer，不受原数组偏移影响
-      const note = await handle.loadState(got.data.slice().buffer)
+      // 云端响应可能是归档正文的视图；交接前整理成精确、独占的 buffer，避免适配器再复制一次。
+      const note = await handle.loadState(saveStateArrayBuffer(got.data))
       setArchived({ where: from, updatedAt: got.updatedAt })
       say(typeof note === 'string' && note ? note : fmt(tt.loadFrom, { where: whereLabel(from) }))
     } catch (e) {

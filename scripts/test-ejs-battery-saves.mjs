@@ -279,6 +279,36 @@ await check('玩家存了档 → 带 format 推到 slot 9；推成功后同内�
   assert.equal(pushes.length, 2)
 })
 
+await check('运行时隔离：Play! 记忆卡也走 slot 9，但不读写 EmulatorJS 的云档命名空间', async () => {
+  const calls = []
+  const storage = fakeStore()
+  const sync = createBatterySync('ps2-game', deps({
+    runtime: 'play',
+    storage,
+    fetch: async (...args) => { calls.push(['fetch', ...args.slice(0, 3)]); return null },
+    push: async (...args) => { calls.push(['push', ...args.slice(0, 5)]); return { ok: true, where: 'cloud' } },
+  }))
+  const path = '/data/saves/ps2/memorycards.8bg'
+  const fs = fakeFs({ [path]: bytes(0x38, 0x42, 1, 2) })
+  assert.equal(await sync.apply(fs), 'none')
+  assert.equal(await sync.push(fs, path, 'Play!'), 'pushed')
+  assert.deepEqual(calls[0], ['fetch', 'play', 'ps2-game', BATTERY_SAVE_SLOT])
+  assert.deepEqual(calls[1], ['push', 'play', 'ps2-game', bytes(0x38, 0x42, 1, 2), BATTERY_SAVE_SLOT, 'cloud'])
+  assert.ok([...storage.m.keys()].some((key) => key.startsWith('8bitgo.battery-sync.v1:play:')),
+    'Play! 的云端指纹要和旧 EmulatorJS 键、其它运行时隔离')
+})
+
+await check('兼容旧指纹：EmulatorJS 继续使用上线以来的 localStorage 键', async () => {
+  const storage = fakeStore()
+  const sync = createBatterySync('legacy-ejs', deps({ fetch: async () => null, storage, push: async () => ({ where: 'cloud' }) }))
+  const fs = fakeFs({ '/data/saves/mGBA/legacy-ejs.srm': bytes(0x33) })
+  assert.equal(await sync.apply(fs), 'none')
+  assert.equal(await sync.push(fs, '/data/saves/mGBA/legacy-ejs.srm'), 'pushed')
+  assert.ok([...storage.m.keys()].some((key) => key.startsWith('8bitgo.battery-sync.v1:a'))
+    && ![...storage.m.keys()].some((key) => key.includes(':emulatorjs:')),
+  '原有设备必须继续识别其 EmulatorJS 云同步基线')
+})
+
 await check('开局没读到云端（断网 / 超时）→ 本局只用本地，绝不上传', async () => {
   for (const fetch of [async () => { throw new Error('HTTP 500') }, () => new Promise(() => {})]) {
     let pushed = 0

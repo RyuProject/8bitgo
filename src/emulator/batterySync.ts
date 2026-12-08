@@ -23,6 +23,7 @@
  */
 import { diagLog } from '@/services/startupDiagnostics'
 import { MAX_CLOUD_SAVE_BYTES, cloudSaveOwnerId, cloudSaveOwnerTag, cloudSavesEnabled, fetchCloudSaveStrict, getSaveTarget, pushSave } from '@/services/saves'
+import type { SaveRuntime } from '@/services/saves'
 
 /** 云端 emulatorjs 存档里留给电池存档的那一格（即时存档用 0） */
 export const BATTERY_SAVE_SLOT = 9
@@ -74,8 +75,9 @@ export function batteryRelOf(path: string | undefined | null): string | null {
 
 export interface BatteryFs {
   analyzePath(path: string): { exists: boolean }
+  /** 返回稳定的独立快照；适配器必须在这里复制可变的核心内存视图。 */
   readFile(path: string): Uint8Array
-  writeFile(path: string, data: Uint8Array): void
+  writeFile(path: string, data: Uint8Array): void | Promise<void>
   mkdir(path: string): void
 }
 
@@ -93,6 +95,8 @@ function safeStorage(): KeyValueStore | null {
 }
 
 export interface BatterySyncDeps {
+  /** SRAM 默认属于 EmulatorJS；PS2 Play! 复用同一套安全冲突协议，但用独立 runtime 隔离云端记录。 */
+  runtime: SaveRuntime
   enabled: () => boolean
   /** 绑定开局时的真实账号，避免切号期间把旧账号 SRAM 应用或上传到新账号。 */
   owner: () => string | null
@@ -105,6 +109,7 @@ export interface BatterySyncDeps {
 }
 
 const defaultDeps = (): BatterySyncDeps => ({
+  runtime: 'emulatorjs',
   // 明确选了「只存本地」的玩家不上云；没选过、选了云端的已登录玩家都同步
   enabled: () => cloudSavesEnabled() && getSaveTarget() !== 'local',
   owner: cloudSaveOwnerId,
@@ -132,7 +137,9 @@ export function createBatterySync(saveSlug: string, partial: Partial<BatterySync
   const deps = { ...defaultDeps(), ...partial }
   const ownerAtStart = deps.owner()
   // 同一浏览器的 IDBFS 会跨登录账号共用；指纹也必须按账号隔离，不能拿上个账号的基线判断新账号。
-  const metaKey = `${META_PREFIX}${cloudSaveOwnerTag(ownerAtStart) ?? 'local'}:${saveSlug}`
+  // EmulatorJS 沿用既有 key，避免这次泛化让旧设备把正常同步误判成并发冲突。
+  const runtimeMeta = deps.runtime === 'emulatorjs' ? '' : `${deps.runtime}:`
+  const metaKey = `${META_PREFIX}${runtimeMeta}${cloudSaveOwnerTag(ownerAtStart) ?? 'local'}:${saveSlug}`
   const readLast = (): string | undefined => {
     try {
       return deps.storage?.getItem(metaKey) || undefined
@@ -155,13 +162,14 @@ export function createBatterySync(saveSlug: string, partial: Partial<BatterySync
   let lastHash = readLast()
   let chain: Promise<unknown> = Promise.resolve()
   let failures = 0
+  let oversizeWarned = false
 
   const pulled: Promise<{ ok: true; got: Awaited<ReturnType<typeof fetchCloudSaveStrict>> } | { ok: false }> = on
     ? (() => {
         const ctrl = typeof AbortController === 'function' ? new AbortController() : undefined
         let timer: ReturnType<typeof setTimeout> | undefined
         return Promise.race([
-          deps.fetch('emulatorjs', saveSlug, BATTERY_SAVE_SLOT, ctrl?.signal).then((got) => ({ ok: true as const, got })),
+          deps.fetch(deps.runtime, saveSlug, BATTERY_SAVE_SLOT, ctrl?.signal).then((got) => ({ ok: true as const, got })),
           new Promise<{ ok: false }>((resolve) => {
             timer = setTimeout(() => {
               ctrl?.abort()
@@ -206,7 +214,7 @@ export function createBatterySync(saveSlug: string, partial: Partial<BatterySync
               /* 已存在 */
             }
           }
-          fs.writeFile(path, cloud.data)
+          await fs.writeFile(path, cloud.data)
           lastHash = batteryHash(cloud.data)
           writeLast(lastHash)
           deps.log(`已用云端的游戏内存档（${rel}）`)
@@ -215,7 +223,7 @@ export function createBatterySync(saveSlug: string, partial: Partial<BatterySync
           writeLast(lastHash)
         } else if (decision === 'conflict' && path && cloud) {
           // 两边都变了：留本地（这台设备上刚玩的），云端那份放旁边，不丢
-          fs.writeFile(`${path}.cloud-${deps.now()}.bak`, cloud.data)
+          await fs.writeFile(`${path}.cloud-${deps.now()}.bak`, cloud.data)
           deps.log(`本地与云端的游戏内存档都改过，保留本地，云端那份另存为 ${rel}.cloud-*.bak`)
         }
         if (decision !== 'use-cloud' && decision !== 'conflict') deps.log(`开局决定：${decision}`)
@@ -236,16 +244,24 @@ export function createBatterySync(saveSlug: string, partial: Partial<BatterySync
         let data: Uint8Array
         try {
           if (!fs.analyzePath(savePath).exists) return 'skipped'
-          data = fs.readFile(savePath).slice()
+          // BatteryFs.readFile 已承诺返回独立快照；大型 PS2 记忆卡包不再额外复制整份数据。
+          data = fs.readFile(savePath)
         } catch {
           return 'skipped'
         }
-        if (!data.length || data.length > MAX_CLOUD_SAVE_BYTES) return 'skipped'
+        if (!data.length) return 'skipped'
+        if (data.length > MAX_CLOUD_SAVE_BYTES) {
+          if (!oversizeWarned) {
+            oversizeWarned = true
+            deps.log(`${deps.runtime} 电池存档 ${data.length} 字节超过云端上限 ${MAX_CLOUD_SAVE_BYTES}，本机副本仍保留`)
+          }
+          return 'skipped'
+        }
         const hash = batteryHash(data)
         if (hash === lastHash) return 'unchanged'
         // automatic：开局读到的 revision 丢了（比如中途换了账号）时，服务端版本不能直接拿来当基线覆盖，
         // 由 saves.ts 按冲突停下；pushSave 收到 target='cloud' 时也会把这份待同步档记到当前账号名下。
-        const r = await deps.push('emulatorjs', saveSlug, data, BATTERY_SAVE_SLOT, 'cloud', { format: `${FORMAT_PREFIX}${rel}`, core }, { automatic: true })
+        const r = await deps.push(deps.runtime, saveSlug, data, BATTERY_SAVE_SLOT, 'cloud', { format: `${FORMAT_PREFIX}${rel}`, core }, { automatic: true })
         if (deps.owner() !== ownerAtStart) return 'skipped'
         if (r.where === 'cloud') {
           lastHash = hash

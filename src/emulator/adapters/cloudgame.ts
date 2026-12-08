@@ -23,6 +23,7 @@
  */
 import type { Capability, CaptureSources, MountOptions, RuntimeHandle } from '../types'
 import { getT, fmt } from '@/services/i18n'
+import { createCloudGameSaveAck } from '../cloudGameSaveAck'
 
 export { CLOUDGAME_URL, CLOUDGAME_ZONE, CLOUD_PLATFORM_CORES } from '../paths'
 import { CLOUDGAME_URL, CLOUDGAME_ZONE } from '../paths'
@@ -219,6 +220,12 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
   const send = (t: number, p?: unknown) => {
     if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ t, ...(p !== undefined ? { p } : {}) }))
   }
+  const saveAck = createCloudGameSaveAck(() => {
+    if (ws?.readyState !== WebSocket.OPEN) return false
+    // 官方客户端的 GAME_SAVE 不带 payload；coordinator 按当前连接绑定的 worker 存档。
+    ws.send(JSON.stringify({ t: EP.GAME_SAVE }))
+    return true
+  })
 
   const startGame = () => {
     if (startSent || destroyed) return
@@ -324,6 +331,8 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
 
   const onPacket = (m: Packet) => {
     if (destroyed) return
+    // cloud-game 的 SaveGameResponse 沿用 GAME_SAVE 包型，p="ok" 才表示 worker 已完成写入。
+    if (saveAck.accept(m)) return
     switch (m.t) {
       case EP.INIT:
         setupPeer(m.p as InitPayload | undefined)
@@ -422,6 +431,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
   }
   ws.onclose = () => {
     if (destroyed) return
+    saveAck.stop()
     // 开局前断 = 连不上；开局后断 = 信令掉线，游戏也维持不下去了
     setState('disconnected')
     fail(playing ? rt.cloudDisconnected : fmt(rt.cloudConnectFailed, { msg: CLOUDGAME_URL }))
@@ -531,6 +541,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
   const destroy = () => {
     destroyed = true
     terminal = true
+    saveAck.stop()
     window.clearTimeout(watchdog)
     window.clearTimeout(peerDisconnectTimer)
     peerDisconnectTimer = 0
@@ -595,13 +606,10 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     async saveState() {
       if (!playing || !assignedRoomId) throw new Error(rt.cloudNoSession)
       /**
-       * 信令没连上就别发：send() 在 socket 不 OPEN 时是**静默丢弃**的，而工具栏那边
-       * 见 saveMode === 'remote' 就直接报「已保存到服务器」。手机切后台、网络抖一下，
-       * WebRTC 的画面还在流（所以 playing 仍是 true），存档却一个字节都没发出去，
-       * 玩家满以为存上了，回来发现进度没了。这里挡住，让工具栏走失败提示。
+       * GAME_SAVE 必须等 coordinator 返回 p="ok" 才算成功。send() 只表示 WebSocket
+       * 接受了消息；网络断线、worker 写盘失败或超时都不能让工具栏谎报已保存。
        */
-      if (ws?.readyState !== WebSocket.OPEN) throw new Error(rt.cloudNoSession)
-      send(EP.GAME_SAVE, { room_id: assignedRoomId })
+      await saveAck.save()
       return null
     },
     captureSources(): CaptureSources | null {

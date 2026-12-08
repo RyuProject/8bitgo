@@ -1146,8 +1146,8 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
       }, saveBridgeOrigin)
     },
     async loadState(data: ArrayBuffer) {
-      // 转移给 iframe 后这份 buffer 会被 detach；复制一份，别改掉调用方手里的云存档缓存。
-      await requestSaveBridge('import', data.slice(0))
+      // RuntimeHandle.loadState 交付的是独占 buffer；转移后由游戏页接管，避免大型 ZIP 再复制一份。
+      await requestSaveBridge('import', data)
       saveBridgeReady = false
       caps.delete('saveState')
       options.onCaps?.(caps)

@@ -90,7 +90,7 @@ ok(
   /pushSave\([\s\S]*?saveRuntime,[\s\S]*?archiveGameKey,[\s\S]*?bytes,[\s\S]*?archiveSlot,[\s\S]*?target,[\s\S]*?handle\.saveMetadata/.test(tools),
   '保存使用运行时声明的 archive key + slot',
 )
-ok(/encodeSaveArchive\(/.test(tools) && /decodeSaveArchive\(/.test(tools), '文件导出与导入走通用存档校验容器')
+ok(/encodeSaveArchive\(/.test(tools) && /decodeSaveArchiveBlob\(/.test(tools), '文件导出与分块读入走通用存档校验容器')
 ok(
   /fetchCloudSave\(saveRuntime, archiveGameKey, archiveSlot\)/.test(tools) &&
     /pullLocalSave\(saveRuntime, archiveGameKey, archiveSlot\)/.test(tools),

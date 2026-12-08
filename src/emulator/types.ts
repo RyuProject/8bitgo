@@ -680,7 +680,10 @@ export interface RuntimeHandle {
    * 所以要重开这一局才装得进去。界面必须把这句话说出来，别让玩家以为已经读上了。
    */
   fsImport?: (data: Uint8Array) => Promise<{ ok: boolean; where?: 'cloud' | 'local'; error?: string }>
-  /** 返回一句话时，工具栏用它代替默认的「读档完成」（比如 Flash 要说明游戏被重载了） */
+  /**
+   * 返回一句话时，工具栏用它代替默认的「读档完成」（比如 Flash 要说明游戏被重载了）。
+   * data 是这次读档专用的独占 buffer；适配器可转移给 iframe，调用方不会再读取它。
+   */
   loadState?: (data: ArrayBuffer) => Promise<string | void>
   /** 音量 0~1 */
   /** 引擎当前音量（0~1），工具栏用它初始化滑块，避免显示 100% 实际却是 60% */

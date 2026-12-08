@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict'
 import {
   decodeSaveArchive,
+  decodeSaveArchiveBlob,
   encodeSaveArchive,
   encodeSaveArchiveBlob,
 } from '../src/emulator/saveEnvelope.ts'
@@ -33,6 +34,7 @@ const largeArchive = await encodeSaveArchive(largePayload, coordinate)
 ok((await decodeSaveArchive(largeArchive, coordinate)).payload.length === largePayload.length, '超过 4 MiB 的本地文件存档可完整编码与导入')
 const decoded = await decodeSaveArchive(archive, coordinate)
 ok(Buffer.from(decoded.payload).equals(Buffer.from(payload)), 'payload 原样往返')
+ok(decoded.payload.buffer === archive.buffer && decoded.payload.byteOffset > 0, '内存归档解包只创建正文视图，不复制大型 payload')
 ok(decoded.header?.core === 'snes9x' && decoded.header.build === 'ejs-generation-9', '保留核心与构建代次')
 ok(decoded.header?.createdAt === 1_234 && decoded.header.payloadBytes === payload.length, '保留时间与长度')
 const blobArchive = await encodeSaveArchiveBlob(new Blob([payload]), coordinate, { core: 'snes9x' }, 1_235)
@@ -42,6 +44,16 @@ ok(
     && Buffer.from(blobDecoded.payload).equals(Buffer.from(payload)),
   '大文件 Blob 路径不复制正文也能生成可验证容器',
 )
+const fileBlobDecoded = await decodeSaveArchiveBlob(blobArchive, coordinate)
+ok(
+  fileBlobDecoded.payload.byteLength === payload.byteLength
+    && Buffer.from(fileBlobDecoded.payload).equals(Buffer.from(payload)),
+  'Blob 读档先解析小文件头，再一次性读取正文',
+)
+await rejects(decodeSaveArchiveBlob(blobArchive, { gameSlug: 'another-game' }), /另一款游戏/, 'Blob 读档在读取正文前核对游戏身份')
+await rejects(decodeSaveArchiveBlob(blobArchive.slice(0, -1)), /不完整/, 'Blob 读档拒绝被截断的状态正文')
+const legacyBlob = await decodeSaveArchiveBlob(new Blob([payload]), coordinate)
+ok(legacyBlob.header === null && Buffer.from(legacyBlob.payload).equals(Buffer.from(payload)), '旧格式裸 payload 可从 Blob 直接读取')
 
 console.log('\n── 身份不匹配要在交给模拟器前拦住 ──')
 await rejects(decodeSaveArchive(archive, { runtime: 'ruffle' }), /另一个模拟器/, '拒绝错误运行时')

@@ -41,12 +41,19 @@ import { rankRomRoutes } from '@/services/romRouteHealth'
 import { diagLog } from '@/services/startupDiagnostics'
 import { inspectPlayArcadeBundle, PLAY_ARCADE_BUNDLE_MAX_BYTES, type PlayArcadeBundle } from '@/lib/playArcadeBundle'
 import { preloadVerifiedPlayModule, verifyPlayWasmResponse } from '../playIntegrity'
+import { createPlayMemoryCardPersistence } from '../playMemoryCards'
+import { createPlayMemoryCardBatteryFs, PLAY_MEMORY_CARD_SAVE_PATH } from '../playMemoryCards'
+import { createBatterySync } from '../batterySync'
 
 /** Emscripten 模块工厂（MODULARIZE 构建）。只列我们真正调到的那几样 */
 interface PlayModule {
   HEAPU8: Uint8Array
   FS: {
     mkdir(path: string): void
+    readdir(path: string): string[]
+    stat(path: string): { mode: number }
+    isDir(mode: number): boolean
+    readFile(path: string): Uint8Array
     writeFile(path: string, data: Uint8Array): void
     open(path: string, flags: string): { position?: number }
     write(stream: { position?: number }, data: Uint8Array, offset: number, length: number, position?: number): number
@@ -316,7 +323,39 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
   let readyPoll = 0
   let readyTimeout = 0
   let readyFired = false
+  let memoryCardPersistence: ReturnType<typeof createPlayMemoryCardPersistence> | null = null
+  let memoryCardSyncFs: ReturnType<typeof createPlayMemoryCardBatteryFs> | null = null
+  const memoryCardSync = options.gameSlug ? createBatterySync(options.gameSlug, { runtime: 'play' }) : null
+  let memoryCardSaveTimer = 0
+  let memoryCardCloudTimer = 0
+  let memoryCardSaveWarned = false
   const caps = new Set<Capability>()
+
+  const flushMemoryCards = (pushCloud = true): Promise<void> => {
+    if (!memoryCardPersistence) return Promise.resolve()
+    return memoryCardPersistence.flush().then(async (result) => {
+      if (result === 'failed' && !memoryCardSaveWarned) {
+        memoryCardSaveWarned = true
+        diagLog('adapter', 'warn', 'Play! PS2 记忆卡写入浏览器存储失败；请检查浏览器存储配额与隐私设置')
+      }
+      if (pushCloud && memoryCardSync && memoryCardSyncFs && result !== 'failed') {
+        const syncResult = await memoryCardSync.push(memoryCardSyncFs, PLAY_MEMORY_CARD_SAVE_PATH, 'Play!')
+        if (syncResult === 'stopped') diagLog('adapter', 'warn', 'Play! PS2 记忆卡云同步已因并发冲突停止；本机进度仍保留')
+      }
+    })
+  }
+  const stopMemoryCardAutosave = () => {
+    if (memoryCardSaveTimer) window.clearInterval(memoryCardSaveTimer)
+    memoryCardSaveTimer = 0
+    if (memoryCardCloudTimer) window.clearInterval(memoryCardCloudTimer)
+    memoryCardCloudTimer = 0
+    document.removeEventListener('visibilitychange', onMemoryCardVisibility)
+    window.removeEventListener('pagehide', onMemoryCardPageHide)
+  }
+  const onMemoryCardVisibility = () => {
+    if (document.visibilityState === 'hidden') void flushMemoryCards(true)
+  }
+  const onMemoryCardPageHide = () => { void flushMemoryCards(true) }
 
   const canvas = document.createElement('canvas')
   canvas.width = 640
@@ -343,6 +382,8 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
       else console.warn('[play] 运行中出错：', message)
       return
     }
+    stopMemoryCardAutosave()
+    memoryCardSync?.stop()
     window.clearInterval(readyPoll)
     window.clearTimeout(readyTimeout)
     options.onError?.(message, scope)
@@ -585,6 +626,31 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
       } catch {
         /* 已存在 */
       }
+      // Play! 的 vfs/mc0、vfs/mc1 默认落在 MEMFS；不在 initVm 前恢复，游戏启动时就看不到旧记忆卡。
+      memoryCardPersistence = createPlayMemoryCardPersistence(options.gameSlug, instance.FS)
+      const memoryCardRestore = await memoryCardPersistence.restore()
+      if (memoryCardRestore === 'restored') {
+        diagLog('adapter', 'info', 'Play! 已从浏览器存储恢复 PS2 记忆卡')
+      } else if (memoryCardRestore === 'corrupt') {
+        diagLog('adapter', 'warn', 'Play! 本机 PS2 记忆卡快照无法校验；保留原数据，游戏仍可启动')
+      } else if (memoryCardRestore === 'unavailable') {
+        diagLog('adapter', 'warn', 'Play! 浏览器存储响应超时；本局仍可启动，但记忆卡不会自动恢复')
+      }
+      memoryCardSyncFs = createPlayMemoryCardBatteryFs(memoryCardPersistence)
+      if (memoryCardSync) {
+        const decision = await memoryCardSync.apply(memoryCardSyncFs)
+        if (decision === 'use-cloud') diagLog('adapter', 'info', 'Play! 已从云端恢复 PS2 记忆卡')
+        else if (decision === 'conflict') diagLog('adapter', 'warn', 'Play! 本机与云端 PS2 记忆卡都有新进度；保留本机并另存云端副本')
+        const stored = await memoryCardPersistence.flush()
+        if (stored === 'failed' && !memoryCardSaveWarned) {
+          memoryCardSaveWarned = true
+          diagLog('adapter', 'warn', 'Play! PS2 记忆卡写入浏览器存储失败；请检查浏览器存储配额与隐私设置')
+        }
+      }
+      document.addEventListener('visibilitychange', onMemoryCardVisibility)
+      window.addEventListener('pagehide', onMemoryCardPageHide)
+      memoryCardSaveTimer = window.setInterval(() => { void flushMemoryCards(false) }, 10_000)
+      memoryCardCloudTimer = window.setInterval(() => { void flushMemoryCards(true) }, 30_000)
       if (source) {
         instance.discImageDevice = new StreamingDiscDevice(
           () => module,
@@ -652,6 +718,8 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     } catch (e) {
       window.clearInterval(readyPoll)
       window.clearTimeout(readyTimeout)
+      stopMemoryCardAutosave()
+      memoryCardSync?.stop()
       if (!destroyed) options.onError?.(fmt(rt.playLoadFailed, { msg: e instanceof Error ? e.message : String(e) }), 'runtime')
     }
   }
@@ -673,11 +741,14 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
       requestController.abort()
       window.clearInterval(readyPoll)
       window.clearTimeout(readyTimeout)
+      stopMemoryCardAutosave()
       pad?.stop()
       pad = null
       // 先断开读盘回调再拆模块：StreamingDiscDevice 里那几个 then 可能还在飞，
       // module 置空之后它们会自己什么都不做（见那边的注释）
       module?.pauseMainLoop?.()
+      // flush 会在第一次 await 前同步读取 MEMFS；此时仍保留模块，避免拆机后快照为空。
+      void flushMemoryCards(true).finally(() => memoryCardSync?.stop())
       module = null
       disc?.dispose()
       disc = null
