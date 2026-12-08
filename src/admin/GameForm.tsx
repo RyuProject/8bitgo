@@ -440,6 +440,11 @@ export function GameForm({
     ...Object.keys(form.dosSockdrives ?? {}),
   ])].filter((code) => !(ROM_LANGS as readonly string[]).includes(code)).sort()
   const allRomLangs: RomSlotLang[] = [...ROM_LANGS, ...customRomLangs]
+  const boundLanguageRomCount = Object.values(form.roms ?? {}).filter((key) => key?.trim()).length
+  const hasGenericRom = Boolean(form.rom?.trim())
+  const romBindingStatus = hasGenericRom
+    ? `通用 ROM 已绑定${boundLanguageRomCount ? ` · ${boundLanguageRomCount} 个语言版本` : ' · 所有语言共用'}`
+    : `${boundLanguageRomCount} 个语言 ROM 已绑定`
   // 繁体 UI 没有繁体 ROM 时也会渲染独立页面，必须允许单独编辑简介，不能把简体文案当作繁体 SEO 文案。
   const localizedDescriptionLanguages = allRomLangs.filter((lang) =>
     lang !== 'zh-Hans' && lang !== 'en' && (lang === 'zh-Hant' || Boolean(form.roms?.[lang]?.trim())),
@@ -1486,10 +1491,22 @@ export function GameForm({
             {label}
           </button>
         ))}
+        <span
+          role="status"
+          aria-label="ROM 绑定状态"
+          className={cx(
+            'ml-auto self-center rounded-full px-2 py-1 text-[11px]',
+            hasGenericRom || boundLanguageRomCount ? 'bg-online/10 text-online' : 'bg-surface-2 text-muted',
+          )}
+        >
+          {romBindingStatus}
+        </span>
       </nav>
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 rounded-lg bg-surface-2 px-3 py-2 text-xs" role="status">
         <span><b className="text-fg">{platformMap[form.platform]?.nameZh ?? form.platform}</b></span>
-        <span className="text-muted">{Object.values(form.roms ?? {}).filter((key) => key?.trim()).length || Number(Boolean(form.rom?.trim()))} 个 ROM 槽已绑定</span>
+        <span className={hasGenericRom || boundLanguageRomCount ? 'text-online' : 'text-muted'}>
+          {romBindingStatus}
+        </span>
         {coreOptions.length > 0 && (
           <span className="text-muted">核心：{form.core ? coreOptions.find((option) => option.id === form.core)?.label ?? form.core : '自动适配'}</span>
         )}
@@ -2182,7 +2199,7 @@ export function GameForm({
             <p className="mt-1 text-xs text-muted">选择文件后会先做平台识别与完整性检查，再按文件大小和网络条件选择直传或断点分片。</p>
           </div>
           <span className="rounded-full bg-surface-2 px-2 py-1 text-[11px] text-muted">
-            {Object.values(form.roms ?? {}).filter((key) => key?.trim()).length} 个语言槽已绑定
+            {romBindingStatus}
           </span>
         </header>
       {form.rom?.trim() && (
