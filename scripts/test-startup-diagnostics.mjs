@@ -173,7 +173,7 @@ const read = (p) => readFileSync(new URL(`../${p}`, import.meta.url), 'utf8')
   assert.deepEqual(
     { code: requiredRomManifestFailure.code, label: requiredRomManifestFailure.label, phase: requiredRomManifestFailure.phase,
       confidence: requiredRomManifestFailure.confidence, signal: requiredRomManifestFailure.signals[0] },
-    { code: 'rom_integrity', label: 'ROM / BIOS 完整性清单不可用，下载被安全校验拦截', phase: 'rom_download',
+    { code: 'rom_integrity', label: 'ROM / BIOS 完整性清单无效或不可用，下载被安全校验拦截', phase: 'rom_download',
       confidence: 'high', signal: 'error.rom_integrity_manifest' },
     '必校验 ROM 因清单不可用而被阻断时，不能被归成通用启动超时',
   )
@@ -181,6 +181,20 @@ const read = (p) => readFileSync(new URL(`../${p}`, import.meta.url), 'utf8')
     event: 'failed', runtime: 'emulatorjs', platform: 'arcade',
     diagnostics: { logs: [{ t: 2_000, s: 'page', l: 'warn', m: '[ROM integrity] pgm.zip: 清单暂不可读（SHA-256 清单请求超时）' }] },
   }).code, 'rom_integrity', '可选清单预警本身不能被当作已阻断的必校验 ROM')
+  const invalidIntegrityManifest = diagnoseStartupFailure({
+    event: 'failed', runtime: 'emulatorjs', platform: 'gba', detail: '引擎报错：网络错误',
+    diagnostics: { logs: [
+      { s: 'page', l: 'error', t: 140_941, m: '[emulatorjs] ROM / BIOS SHA-256 校验失败，已阻止加载： RomIntegrityError: Worker 返回的 SHA-256 清单元数据无效' },
+      { s: 'ejs', l: 'error', t: 140_951, m: 'Download error: Download failed: Error: HTTP 422' },
+    ] },
+  })
+  assert.deepEqual(
+    { code: invalidIntegrityManifest.code, label: invalidIntegrityManifest.label, phase: invalidIntegrityManifest.phase,
+      confidence: invalidIntegrityManifest.confidence, signal: invalidIntegrityManifest.signals[0] },
+    { code: 'rom_integrity', label: 'ROM / BIOS 完整性清单无效或不可用，下载被安全校验拦截', phase: 'rom_download',
+      confidence: 'high', signal: 'error.rom_integrity_manifest_invalid' },
+    '真实现场里的无效 SHA-256 清单必须先于通用 ROM 校验失败分类，不能误报 ROM 内容损坏',
+  )
   const emptyIntegrityResponse = diagnoseStartupFailure({
     event: 'failed', runtime: 'emulatorjs', platform: 'arcade',
     detail: 'Emulator error: Network Error (HTTP 422): ROM / BIOS 长度不符：应为 1950045，实际 0',
@@ -925,6 +939,7 @@ const read = (p) => readFileSync(new URL(`../${p}`, import.meta.url), 'utf8')
   const { diagnosisSignalLabel, formatGroupForAi, formatResourceServerTiming, formatSample } = await import('../src/admin/diagnosticsReport.ts')
   assert.equal(diagnosisSignalLabel('stage.html5_entry_pending'), 'HTML5 游戏入口页尚未确认加载', '后台与复制给 AI 都要显示新分类依据的中文说明')
   assert.equal(diagnosisSignalLabel('error.rom_integrity_manifest'), '本站要求校验 ROM / BIOS，但 SHA-256 清单不可用', '后台与复制给 AI 都要解释完整性清单拦截信号')
+  assert.equal(diagnosisSignalLabel('error.rom_integrity_manifest_invalid'), 'ROM / BIOS 的 SHA-256 清单格式无效或版本不匹配', '后台应准确说明是清单元数据问题，不要误报 ROM 内容损坏')
   assert.equal(diagnosisSignalLabel('error.gba_bios_download'), 'EmulatorJS 的 GBA BIOS 文件请求失败')
   assert.equal(diagnosisSignalLabel('error.j2me_upload'), 'Java 本地游戏上传提示伴随明确的网络请求失败')
   assert.equal(formatResourceServerTiming({ workerMs: 18.4, edgeCache: 'HIT' }), 'Worker 响应头 18.4ms · 边缘缓存 HIT', '现场表格和 AI 报告共用 Worker / 边缘缓存格式')

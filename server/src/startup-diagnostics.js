@@ -306,9 +306,13 @@ export function diagnoseStartupFailure({ event, runtime, platform, detail, elaps
   if (platform === 'gba' && runtime === 'iodinegba' && has(/gba bios.{0,120}(?:16\s*kib|required|require|need|not configured|configure|missing|unrecognized|size|大小|配置|未配置|没有|可识别)/)) {
     return hit('bios_config', 'GBA 平台 BIOS 未配置或格式不符', 'platform_config', 'high', 'error.platform_bios_config')
   }
-  // 只有请求方已明确要求校验、但拿不到 SHA-256 清单时才细分；可选清单的普通预警不代表 ROM 被阻断。
-  if (has(/本站要求校验此\s*rom\s*\/\s*bios，但\s*sha-?256\s*清单不可用|(?:required|mandatory).{0,80}(?:rom|bios).{0,80}(?:sha-?256|integrity).{0,80}(?:manifest|清单).{0,60}(?:unavailable|missing|不可用|缺失|timeout|超时)/)) {
-    return hit('rom_integrity', 'ROM / BIOS 完整性清单不可用，下载被安全校验拦截', 'rom_download', 'high', 'error.rom_integrity_manifest')
+  // 只有必校验 ROM 被实际拦截才细分；可选清单的普通预警不代表 ROM 被阻断。
+  // 先认清单无效，再认 ROM 内容损坏：两者日志都含“ROM 校验失败”，但修复方向完全不同。
+  const invalidIntegrityManifest = has(/worker 返回的 sha-?256 清单(?:元数据|分块清单)无效|worker returned (?:invalid|malformed) sha-?256 manifest (?:metadata|blocks?)|清单版本与 rom 地址不一致|integrity manifest (?:metadata|blocks?).{0,24}(?:invalid|malformed)|(?:invalid|malformed).{0,30}(?:sha-?256 )?integrity manifest/)
+  const unavailableRequiredIntegrityManifest = has(/本站要求校验此\s*rom\s*\/\s*bios，但\s*sha-?256\s*清单不可用|(?:required|mandatory).{0,80}(?:rom|bios).{0,80}(?:sha-?256|integrity).{0,80}(?:manifest|清单).{0,60}(?:unavailable|missing|不可用|缺失|timeout|超时)/)
+  if (invalidIntegrityManifest || unavailableRequiredIntegrityManifest) {
+    return hit('rom_integrity', 'ROM / BIOS 完整性清单无效或不可用，下载被安全校验拦截', 'rom_download', 'high',
+      invalidIntegrityManifest ? 'error.rom_integrity_manifest_invalid' : 'error.rom_integrity_manifest')
   }
   // 旧版 EmulatorJS 曾从外部地址取 GBA BIOS；必须同时看到 BIOS 文件名和真实请求失败，不能把并行的网络告警误认成根因。
   const gbaBiosRequestFailed = runtime === 'emulatorjs' && platform === 'gba' && /gba_bios\.bin/i.test(combined) && (
