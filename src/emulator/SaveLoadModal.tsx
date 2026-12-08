@@ -37,6 +37,8 @@ export interface SaveLoadCard {
   disabledNote?: string
   /** 这张卡有没有可读的东西。云端 / 本地没有存档时「加载」就该是灰的 */
   canLoad?: boolean
+  /** 读档按钮被禁用时的具体原因；与仍可用的保存按钮分开说明。 */
+  loadDisabledNote?: string
   /** 这张卡对应的两个快捷键动作 */
   saveKey: HotkeyAction
   loadKey: HotkeyAction
@@ -212,6 +214,11 @@ export function SaveLoadModal({ cards, onClose, busy, hint, legacyRecovery }: Pr
                   <p className={cx('max-w-[22rem] text-sm leading-relaxed', c.disabled ? 'text-dim' : 'text-muted')}>
                     {c.desc}
                   </p>
+                  {c.loadDisabledNote && (
+                    <p className="mt-1 max-w-[22rem] text-xs leading-relaxed text-amber-700 dark:text-amber-300">
+                      {c.loadDisabledNote}
+                    </p>
+                  )}
                   {/*
                     快捷键。两个牌子分别对应这张卡的「读」和「存」，点一下就等下一个按键。
                     摆在卡里而不是收进设置页：玩家想改键的那一刻正好就在这儿。
@@ -243,7 +250,7 @@ export function SaveLoadModal({ cards, onClose, busy, hint, legacyRecovery }: Pr
                     type="button"
                     disabled={c.disabled || busy || c.canLoad === false}
                     onClick={c.onLoad}
-                    title={c.canLoad === false && !c.disabled ? tt.saveLoadNothing : undefined}
+                    title={c.loadDisabledNote ?? (c.canLoad === false && !c.disabled ? tt.saveLoadNothing : undefined)}
                     className="h-9 rounded-full border border-line px-4 text-sm font-semibold transition-colors hover:border-brand hover:text-brand-hover disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:border-line disabled:hover:text-fg"
                   >
                     {tt.load}

@@ -6338,6 +6338,9 @@ export function EmulatorPlayer({
               stageRef={hostRef}
               // DOS 读档 = 原地重开这一局（见 restartSession）
               onRestart={restartSession}
+              manualStateLoadBlocked={Boolean(
+                netplayOn || session?.cloud || joining || matchBusy || jsnesNetplayOpen || gbaLinkNetplayOpen || ipxPanelOpen
+              )}
             />
           </Suspense>
         )}

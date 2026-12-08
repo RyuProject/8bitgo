@@ -20,6 +20,7 @@ import { installPadKeyboard } from '../padKeyboard'
 import type { PadAction, Seat } from '@/services/padKeys'
 import { JsnesNetplay, encodeInput, jsnesRomFingerprint, NETPLAY_ACTIONS, releaseNetplaySeatInputs } from '../jsnesNetplay'
 import type { JsnesNetplaySession } from '../types'
+import { JsnesStateRestoreError, restoreJsnesState } from '../jsnesState'
 
 /**
  * 手柄键 → jsnes 的按键编号（node_modules/jsnes/src/controller.js 的静态常量）。
@@ -1000,6 +1001,8 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     loadState: async (data) => {
       const nes = browser?.nes
       if (!nes) return
+      // 单边读档会把锁步双方的 CPU/PPU 状态分开；任何一侧都必须先离开房间。
+      if (netplay || netplayActive) throw new Error(rt.stateLoadMultiplayerBlocked)
       let file: unknown
       try {
         file = JSON.parse(new TextDecoder().decode(data))
@@ -1034,7 +1037,16 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
       if (from && options.gameName && from !== options.gameName) {
         throw new Error(fmt(rt.stateForeign, { game: from }))
       }
-      nes.fromJSON(state)
+      try {
+        restoreJsnesState(nes, state)
+      } catch (error) {
+        if (error instanceof JsnesStateRestoreError) {
+          if (error.reason === 'invalid') throw new Error(rt.stateShapeBad)
+          if (error.reason === 'restored') throw new Error(rt.stateRestoreFailed)
+          throw new Error(rt.stateRollbackFailed)
+        }
+        throw error
+      }
     },
     // 录声音接在自己插的 gain 上：录到的就是玩家听到的
     captureSources: (): CaptureSources => ({

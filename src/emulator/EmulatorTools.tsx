@@ -81,6 +81,8 @@ interface Props {
   onRestart?: () => void
   /** 内嵌游戏自己的存档按钮发来的请求号；变化一次就打开一次统一存档面板。 */
   saveRequest?: number
+  /** 联机建房、加入或已在房间时不允许本地单边载入状态，以免锁步两端分叉。 */
+  manualStateLoadBlocked?: boolean
   className?: string
 }
 
@@ -273,7 +275,7 @@ export function EmulatorTools(props: Props) {
 type ReadyProps = Omit<Props, 'handle'> & { handle: RuntimeHandle }
 
 function ReadyEmulatorTools({ handle, caps, gameName, gameSlug, catalogSlug, runtimeId, platform, nesRamTrace, dosSaveHint,
-  screenLayout, stageRef, onRestart, saveRequest = 0, className }: ReadyProps) {
+  screenLayout, stageRef, onRestart, saveRequest = 0, manualStateLoadBlocked = false, className }: ReadyProps) {
   const t = useT()
   const lang = useLang()
   const tt = t.player.tools
@@ -360,6 +362,9 @@ function ReadyEmulatorTools({ handle, caps, gameName, gameSlug, catalogSlug, run
   const [saving, setSaving] = useState(false)
   /** state 更新要等下一次渲染；ref 才能挡住同一事件循环里连着进来的两次快捷键。 */
   const saveBusyRef = useRef(false)
+  /** 云端读档 / 文件解码期间房间状态可能变化；异步完成后仍要重新检查。 */
+  const manualStateLoadBlockedRef = useRef(manualStateLoadBlocked)
+  manualStateLoadBlockedRef.current = manualStateLoadBlocked
   const [fsSaving, setFsSaving] = useState(false)
   /** 刚导入过一份存档，面板上要把「重开这一局」那个按钮亮出来 */
   const [fsImported, setFsImported] = useState(false)
@@ -955,6 +960,10 @@ function ReadyEmulatorTools({ handle, caps, gameName, gameSlug, catalogSlug, run
    * 这也是这颗按钮从前唯一的行为。
    */
   const restartNow = () => {
+    if (manualStateLoadBlockedRef.current) {
+      say(tt.stateLoadMultiplayerBlocked)
+      return
+    }
     setPanel(null)
     setFsImported(false)
     if (onRestart) onRestart()
@@ -969,7 +978,7 @@ function ReadyEmulatorTools({ handle, caps, gameName, gameSlug, catalogSlug, run
    * 然后在下一次存档时把刚导入的那份覆盖掉。
    */
   const doFsImport = async (file: File | null | undefined, andRestart = false) => {
-    if (!file || fsSaving) return
+    if (!file || fsSaving || (andRestart && manualStateLoadBlockedRef.current)) return
     setFsSaving(true)
     try {
       assertImportFileSize(file)
@@ -981,6 +990,10 @@ function ReadyEmulatorTools({ handle, caps, gameName, gameSlug, catalogSlug, run
           : undefined,
         handle.saveMetadata,
       )
+      if (andRestart && manualStateLoadBlockedRef.current) {
+        say(tt.stateLoadMultiplayerBlocked)
+        return
+      }
       const r = await handle.fsImport?.(decoded.payload)
       if (!r?.ok) {
         say(fmt(tt.fsImportFailed, { msg: r?.error ?? '' }))
@@ -1068,7 +1081,7 @@ function ReadyEmulatorTools({ handle, caps, gameName, gameSlug, catalogSlug, run
 
   /** 从文件读档 */
   const doLoadFile = async (file: File | null | undefined) => {
-    if (!file || !handle.loadState || saveBusyRef.current) return
+    if (manualStateLoadBlockedRef.current || !file || !handle.loadState || saveBusyRef.current) return
     saveBusyRef.current = true
     setSaving(true)
     try {
@@ -1081,6 +1094,10 @@ function ReadyEmulatorTools({ handle, caps, gameName, gameSlug, catalogSlug, run
           : undefined,
         handle.saveMetadata,
       )
+      if (manualStateLoadBlockedRef.current) {
+        say(tt.stateLoadMultiplayerBlocked)
+        return
+      }
       const note = await handle.loadState(decoded.payload.slice().buffer)
       say(typeof note === 'string' && note ? note : tt.loadOk)
     } catch (e) {
@@ -1100,7 +1117,7 @@ function ReadyEmulatorTools({ handle, caps, gameName, gameSlug, catalogSlug, run
    * 那是重复入口，已经删掉。）
    */
   const loadFrom = async (from: 'cloud' | 'local') => {
-    if (!archivable || !saveRuntime || !archiveGameKey || !handle.loadState || saveBusyRef.current) return
+    if (manualStateLoadBlockedRef.current || !archivable || !saveRuntime || !archiveGameKey || !handle.loadState || saveBusyRef.current) return
     saveBusyRef.current = true
     setSaving(true)
     setSaveModal(false)
@@ -1110,6 +1127,10 @@ function ReadyEmulatorTools({ handle, caps, gameName, gameSlug, catalogSlug, run
         : await pullLocalSave(saveRuntime, archiveGameKey, archiveSlot)
       if (!got) {
         say(tt.saveLoadNothing)
+        return
+      }
+      if (manualStateLoadBlockedRef.current) {
+        say(tt.stateLoadMultiplayerBlocked)
         return
       }
       // HTML5 页面读本地档后会重载 iframe；重载阶段暂停自动云端回填，避免刚选的本地档被云端盖回去。
@@ -1159,7 +1180,8 @@ function ReadyEmulatorTools({ handle, caps, gameName, gameSlug, catalogSlug, run
       desc: tt.saveCardCloudDesc,
       disabled: !toCloud || !archivable,
       disabledNote: toCloud ? undefined : tt.saveNeedLogin,
-      canLoad: Boolean(handle.loadState),
+      canLoad: Boolean(handle.loadState) && !manualStateLoadBlocked,
+      loadDisabledNote: manualStateLoadBlocked ? tt.stateLoadMultiplayerBlocked : undefined,
       onSave: () => {
         setSaveTarget('cloud')
         void doSave('cloud')
@@ -1173,7 +1195,8 @@ function ReadyEmulatorTools({ handle, caps, gameName, gameSlug, catalogSlug, run
       title: tt.saveCardLocal,
       desc: tt.saveCardLocalDesc,
       disabled: !archivable,
-      canLoad: Boolean(handle.loadState),
+      canLoad: Boolean(handle.loadState) && !manualStateLoadBlocked,
+      loadDisabledNote: manualStateLoadBlocked ? tt.stateLoadMultiplayerBlocked : undefined,
       onSave: () => {
         setSaveTarget('local')
         void doSave('local')
@@ -1187,7 +1210,8 @@ function ReadyEmulatorTools({ handle, caps, gameName, gameSlug, catalogSlug, run
       // 文件这一路不需要 archivable：没有 slug 的本地 ROM 也能把存档下载下来带走
       title: tt.saveCardFile,
       desc: tt.saveCardFileDesc,
-      canLoad: Boolean(handle.loadState),
+      canLoad: Boolean(handle.loadState) && !manualStateLoadBlocked,
+      loadDisabledNote: manualStateLoadBlocked ? tt.stateLoadMultiplayerBlocked : undefined,
       onSave: () => {
         setSaveTarget('download')
         void doSave('download')
@@ -1219,11 +1243,11 @@ function ReadyEmulatorTools({ handle, caps, gameName, gameSlug, catalogSlug, run
     }
     const byAction: Record<HotkeyAction, (() => void) | undefined> = {
       'save:cloud': saveCards[0].disabled ? undefined : saveCards[0].onSave,
-      'load:cloud': saveCards[0].disabled ? undefined : saveCards[0].onLoad,
+      'load:cloud': saveCards[0].disabled || saveCards[0].canLoad === false ? undefined : saveCards[0].onLoad,
       'save:local': saveCards[1].disabled ? undefined : saveCards[1].onSave,
-      'load:local': saveCards[1].disabled ? undefined : saveCards[1].onLoad,
+      'load:local': saveCards[1].disabled || saveCards[1].canLoad === false ? undefined : saveCards[1].onLoad,
       'save:file': saveCards[2].onSave,
-      'load:file': saveCards[2].onLoad,
+      'load:file': saveCards[2].canLoad === false ? undefined : saveCards[2].onLoad,
     }
     return installHotkeys(
       stageRef?.current ?? null,
@@ -1386,9 +1410,12 @@ function ReadyEmulatorTools({ handle, caps, gameName, gameSlug, catalogSlug, run
         <button
           type="button"
           className={cx(BTN, panel === 'fsLoad' && BTN_ON)}
+          disabled={manualStateLoadBlocked}
           onClick={() => setPanel(panel === 'fsLoad' ? null : 'fsLoad')}
           title={
-            archived
+            manualStateLoadBlocked
+              ? tt.stateLoadMultiplayerBlocked
+              : archived
               ? `${tt.fsLoad} · ${fmt(tt.fsLoadHave, {
                   where: whereLabel(archived.where, archived.pending),
                   when: timeAgo(archived.updatedAt, lang),
@@ -2078,6 +2105,9 @@ function ReadyEmulatorTools({ handle, caps, gameName, gameSlug, catalogSlug, run
         <div className="absolute bottom-full left-0 z-20 mb-2 w-72 max-w-[calc(100vw-2rem)] rounded-lg border border-line bg-surface px-3 py-2 shadow-lg">
           <p className="font-semibold text-fg">{tt.fsLoad}</p>
           <p className="mt-1 text-muted">{tt.fsLoadWhy}</p>
+          {manualStateLoadBlocked && (
+            <p className="mt-2 rounded-md bg-amber-950/50 px-2 py-1 text-amber-100">{tt.stateLoadMultiplayerBlocked}</p>
+          )}
           {/*
             有存档就把落点和时间摆出来（和 💾 那颗按钮 title 上的是同一份信息）；
             没有就直说，并且标出来 —— 这时候点「读档并重开」只会白白丢掉手上的进度。
@@ -2097,7 +2127,7 @@ function ReadyEmulatorTools({ handle, caps, gameName, gameSlug, catalogSlug, run
           <div className="mt-2 flex flex-wrap gap-2 border-t border-line pt-2">
             <button
               type="button"
-              disabled={fsSaving}
+              disabled={fsSaving || manualStateLoadBlocked}
               className={cx(BTN, 'px-2 border-brand text-brand-hover', fsSaving && 'opacity-60')}
               onClick={restartNow}
             >
@@ -2109,7 +2139,7 @@ function ReadyEmulatorTools({ handle, caps, gameName, gameSlug, catalogSlug, run
             */}
             <button
               type="button"
-              disabled={fsSaving}
+              disabled={fsSaving || manualStateLoadBlocked}
               className={cx(BTN, 'px-2', fsSaving && 'opacity-60')}
               onClick={() => fsLoadFileRef.current?.click()}
             >

@@ -779,13 +779,13 @@ check("panel 状态里有 'fsLoad'", () => assert.match(tools, /'fsSave'\s*\|\s*
 check('📂 按钮按 fsFile 能力显示（只有 js-dos 会报这个能力）', () => {
   const i = tools.indexOf('📂')
   assert.ok(i > 0, '找不到 📂 按钮')
-  // 按钮那一段（往前 700 字符）里必须有 caps.has('fsFile') 这道门
-  assert.match(tools.slice(Math.max(0, i - 700), i), /caps\.has\('fsFile'\)/)
+  // 按钮区带有联机禁用提示，源片段会变长；能力门仍必须包住整个入口。
+  assert.match(tools.slice(Math.max(0, i - 1800), i), /caps\.has\('fsFile'\)/)
 })
 
 check('点 📂 开面板，不是点一下就重开', () => {
   const i = tools.indexOf('📂')
-  const seg = tools.slice(Math.max(0, i - 700), i)
+  const seg = tools.slice(Math.max(0, i - 1800), i)
   assert.match(seg, /setPanel\(panel === 'fsLoad' \? null : 'fsLoad'\)/)
   assert.doesNotMatch(seg, /onClick=\{restartNow\}/, '📂 按钮直接重开了，没有先给警告面板')
 })
@@ -805,6 +805,14 @@ check('读档面板会说现在有没有存档、存在哪儿、什么时候存�
 })
 
 check('「读档并重开」调 restartNow', () => assert.match(panel, /onClick=\{restartNow\}/))
+
+check('联机期间禁止单边载入状态或重启 DOS 房间', () => {
+  assert.match(player, /manualStateLoadBlocked=\{Boolean\([\s\S]{0,300}netplayOn[\s\S]{0,300}session\?\.cloud[\s\S]{0,300}ipxPanelOpen/)
+  assert.match(tools, /if \(manualStateLoadBlockedRef\.current \|\| !file \|\| !handle\.loadState/)
+  assert.match(tools, /if \(manualStateLoadBlockedRef\.current \|\| !archivable/)
+  assert.match(tools, /if \(andRestart && manualStateLoadBlockedRef\.current\)/)
+  assert.match(tools, /disabled=\{fsSaving \|\| manualStateLoadBlocked\}/)
+})
 
 check('读档面板用自己的 fsLoadFileRef，不蹭 💾 面板那个（蹭了会点了没反应）', () => {
   assert.match(panel, /ref=\{fsLoadFileRef\}/)
