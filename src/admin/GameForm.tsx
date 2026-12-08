@@ -2185,6 +2185,16 @@ export function GameForm({
             {Object.values(form.roms ?? {}).filter((key) => key?.trim()).length} 个语言槽已绑定
           </span>
         </header>
+      {form.rom?.trim() && (
+        <div className="flex flex-wrap items-start justify-between gap-3 rounded-lg border border-online/30 bg-online/5 p-3">
+          <div className="min-w-0 flex-1">
+            <p className="text-xs font-semibold text-online">通用 ROM · 所有语言共用</p>
+            <p className="mt-1 break-all font-mono text-xs text-fg">{form.rom.trim()}</p>
+            <p className="mt-1 text-[11px] text-muted">这份 ROM 已实际绑定。下方灰色路径是未绑定语言槽的上传目标提示，不代表已有文件。</p>
+          </div>
+          <RomOpenLink href={romUrlForKey(form.rom.trim())} className={btnClass.secondary}>检查文件</RomOpenLink>
+        </div>
+      )}
       <div className="space-y-3 rounded-xl border border-line p-3">
         <div>
           <p className="text-sm font-semibold">{form.platform === 'arcade' ? '街机 ROM 与启动配置' : 'ROM 文件（按语言）'}</p>
@@ -5355,7 +5365,7 @@ function RomField({
             value={value}
             onChange={(e) => onChange(e.target.value)}
             disabled={busySelecting || progress !== null}
-            placeholder={isHtml5 ? 'https://game.example.com/' : defKey(isFlash ? 'x.swf' : exampleName)}
+            placeholder={isHtml5 ? 'https://game.example.com/' : '未绑定；上传后自动填入'}
           />
           {!isHtml5 && (
             <>
