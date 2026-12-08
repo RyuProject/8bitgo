@@ -6,6 +6,10 @@ import { invalidateContent } from './content.js'
 import { issueAiGameImportPartCredential } from './ai-game-import-upload.js'
 import { gameSubmissionWorkerConfig as workerConfig } from './game-submission-cleanup.js'
 import { romUploadSigningSecret } from './rom-upload-credential.js'
+import {
+  importRetryDelayMinutes, isRetryableImportError, isTransientStorageStatus,
+  isTransientValidationReport, retryableImportError,
+} from './ai-game-import-retry.js'
 import { ENABLED_PLATFORM_IDS } from '../../shared/site-taxonomy.js'
 
 export const AI_IMPORT_MAX_ASSET_BYTES = 5 * 1024 * 1024 * 1024
@@ -432,10 +436,16 @@ async function workerRequest(config, path, options = {}) {
     response = await fetch(`${config.url}${path}`, { ...requestOptions,
       headers: { Authorization: `Bearer ${config.token}`, ...(options.headers || {}) },
       cache: 'no-store', signal: AbortSignal.timeout(timeoutMs) })
-  } catch (error) { throw Object.assign(new Error('存储服务暂时不可用，请稍后重试'), { status: 503, code: 'worker_unavailable', cause: error }) }
-  const text = await response.text().catch(() => '')
+  } catch (error) { throw retryableImportError('存储服务暂时不可用，入库队列将稍后自动重试', { status: 503, code: 'worker_unavailable', cause: error }) }
+  let text = ''
+  try { text = await response.text() }
+  catch (error) { throw retryableImportError('存储服务响应中断，入库队列将稍后自动重试', { status: 503, code: 'worker_response_interrupted', cause: error }) }
   let data = {}; try { data = text ? JSON.parse(text) : {} } catch { /* 避免把上游错误正文回传 */ }
-  if (!response.ok) throw Object.assign(new Error(data.error || `存储服务请求失败（${response.status}）`), { status: response.status >= 500 ? 503 : response.status, code: data.code || 'worker_error' })
+  if (!response.ok) {
+    const details = { status: response.status >= 500 ? 503 : response.status, code: data.code || 'worker_error' }
+    if (isTransientStorageStatus(response.status)) throw retryableImportError(data.error || `存储服务暂时不可用（${response.status}）`, details)
+    throw Object.assign(new Error(data.error || `存储服务请求失败（${response.status}）`), details)
+  }
   return { ...data, _headers: response.headers, _status: response.status }
 }
 
@@ -552,7 +562,8 @@ export async function deleteImportJob(id, actorKey) {
 async function claimJob() {
   return withTransaction(async (run) => {
     const rows = await run(`SELECT id, status FROM ai_game_import_jobs
-      WHERE status IN ('validating','publishing','ready') AND (lease_until IS NULL OR lease_until < NOW())
+      WHERE status IN ('validating','publishing','ready') AND expires_at > NOW()
+        AND (lease_until IS NULL OR lease_until < NOW())
       ORDER BY updated_at ASC LIMIT 1 FOR UPDATE`)
     if (!rows.length) return null
     const id = rows[0].id
@@ -596,32 +607,58 @@ function coverDimensions(bytes, extension) {
 
 async function inspectAsset(job, asset) {
   const config = workerConfig()
-  const response = await fetch(`${config.url}/${encodeKey(asset.staging_key)}`, {
-    headers: { Authorization: `Bearer ${config.token}`, ...(asset.etag ? { 'If-Match': asset.etag } : {}) },
-    cache: 'no-store', signal: AbortSignal.timeout(ASSET_TRANSFER_TIMEOUT_MS),
-  })
-  if (!response.ok || !response.body) throw new Error(`私有暂存文件读取失败（${response.status}）`)
+  let response
+  try {
+    response = await fetch(`${config.url}/${encodeKey(asset.staging_key)}`, {
+      headers: { Authorization: `Bearer ${config.token}`, ...(asset.etag ? { 'If-Match': asset.etag } : {}) },
+      cache: 'no-store', signal: AbortSignal.timeout(ASSET_TRANSFER_TIMEOUT_MS),
+    })
+  } catch (error) {
+    throw retryableImportError('私有暂存文件读取中断，入库队列将稍后自动重试', { status: 503, code: 'staging_read_interrupted', cause: error })
+  }
+  if (!response.ok || !response.body) {
+    const status = response.status
+    await response.body?.cancel().catch(() => {})
+    if (isTransientStorageStatus(status)) {
+      throw retryableImportError(`私有暂存文件读取失败（${status}）`, { status, code: 'staging_read_transient' })
+    }
+    throw new Error(`私有暂存文件读取失败（${status}）`)
+  }
   const hash = createHash('sha256')
   const blockHashes = []
   let blockHash = createHash('sha256')
   let blockLength = 0
   let size = 0
   const prefixChunks = []; let prefixSize = 0
-  for await (const rawChunk of response.body) {
-    const chunk = Buffer.from(rawChunk)
-    size += chunk.length
-    if (size > Number(asset.size_bytes) || size > AI_IMPORT_MAX_ASSET_BYTES) throw new Error('文件实际大小超过任务声明')
-    hash.update(chunk)
-    if (prefixSize < 1024 * 1024) {
-      const sample = chunk.subarray(0, Math.min(chunk.length, 1024 * 1024 - prefixSize))
-      prefixChunks.push(sample); prefixSize += sample.length
+  const reader = response.body.getReader()
+  let streamComplete = false
+  try {
+    while (true) {
+      let part
+      try { part = await reader.read() }
+      catch (error) {
+        throw retryableImportError('私有暂存文件读取流中断，入库队列将稍后自动重试', { status: 503, code: 'staging_stream_interrupted', cause: error })
+      }
+      if (part.done) { streamComplete = true; break }
+      const rawChunk = part.value
+      const chunk = Buffer.from(rawChunk)
+      size += chunk.length
+      if (size > Number(asset.size_bytes) || size > AI_IMPORT_MAX_ASSET_BYTES) throw new Error('文件实际大小超过任务声明')
+      hash.update(chunk)
+      if (prefixSize < 1024 * 1024) {
+        const sample = chunk.subarray(0, Math.min(chunk.length, 1024 * 1024 - prefixSize))
+        prefixChunks.push(sample); prefixSize += sample.length
+      }
+      let offset = 0
+      while (offset < chunk.length) {
+        const take = Math.min(AI_IMPORT_BLOCK_BYTES - blockLength, chunk.length - offset)
+        blockHash.update(chunk.subarray(offset, offset + take)); offset += take; blockLength += take
+        if (blockLength === AI_IMPORT_BLOCK_BYTES) { blockHashes.push(blockHash.digest('hex')); blockHash = createHash('sha256'); blockLength = 0 }
+      }
     }
-    let offset = 0
-    while (offset < chunk.length) {
-      const take = Math.min(AI_IMPORT_BLOCK_BYTES - blockLength, chunk.length - offset)
-      blockHash.update(chunk.subarray(offset, offset + take)); offset += take; blockLength += take
-      if (blockLength === AI_IMPORT_BLOCK_BYTES) { blockHashes.push(blockHash.digest('hex')); blockHash = createHash('sha256'); blockLength = 0 }
-    }
+  } finally {
+    if (!streamComplete) await reader.cancel().catch(() => {})
+    reader.releaseLock()
   }
   if (size !== Number(asset.size_bytes)) throw new Error('文件实际大小与任务声明不符')
   if (blockLength) blockHashes.push(blockHash.digest('hex'))
@@ -669,6 +706,8 @@ async function validateJob(claim) {
         else await query("UPDATE ai_game_import_assets SET status = 'verified', integrity_manifest = ?, error_code = NULL WHERE id = ?", [stored, asset.id])
         verifiedCount++
       } catch (error) {
+        // 503、429 或读取流中断时暂存对象可能完好；留给队列退避重读，不能降成永久待人工修复。
+        if (isRetryableImportError(error)) throw error
         errors.push({ assetId: asset.id, message: String(error.message || error).slice(0, 500) })
         await query("UPDATE ai_game_import_assets SET status = 'uploaded', integrity_manifest = NULL, error_code = ? WHERE id = ?", [String(error.code || 'validation_failed').slice(0, 64), asset.id])
       }
@@ -744,8 +783,9 @@ async function runQueueOnce() {
     catch (error) {
       console.error('[ai-game-import] 队列任务失败', { id: claim.id, status: claim.status, message: String(error.message || error).slice(0, 500) })
       const row = await queryOne('SELECT validation_attempts FROM ai_game_import_jobs WHERE id = ? AND lease_owner = ?', [claim.id, claim.owner])
-      const terminal = Number(row?.validation_attempts) >= 4
-      const retryMinutes = Math.min(30, 2 ** Number(row?.validation_attempts || 1))
+      const retryable = isRetryableImportError(error)
+      const terminal = !retryable && Number(row?.validation_attempts) >= 4
+      const retryMinutes = importRetryDelayMinutes(row?.validation_attempts)
       await query(`UPDATE ai_game_import_jobs SET status = ?, validation_report = JSON_OBJECT('errors', JSON_ARRAY(JSON_OBJECT('message', ?))),
         lease_owner = NULL, lease_until = ${terminal ? 'NULL' : `DATE_ADD(NOW(), INTERVAL ${retryMinutes} MINUTE)`},
         expires_at = IF(?, NOW(), expires_at) WHERE id = ? AND lease_owner = ?`,
@@ -765,7 +805,7 @@ export async function startAiGameImportQueue() {
   try { await ensureAiImportWorkerCapabilities() }
   catch (error) {
     console.warn('[ai-game-import] 队列等待 ROM Worker 能力：', error?.message || error)
-    if (['worker_capability_missing', 'worker_error', 'worker_unavailable'].includes(error?.code)) {
+    if (isRetryableImportError(error) || ['worker_capability_missing', 'worker_error', 'worker_unavailable'].includes(error?.code)) {
       capabilityRetryTimer = setTimeout(() => {
         capabilityRetryTimer = null
         void startAiGameImportQueue().catch((retryError) => console.error('[ai-game-import] 队列能力重试失败：', retryError?.message || retryError))
@@ -778,6 +818,8 @@ export async function startAiGameImportQueue() {
     console.warn('[ai-game-import] 队列未启动：先运行 cd server && npm run migrate', error?.message || error)
     throw error
   })
+  const requeued = await requeueTransientValidationFailures()
+  if (requeued) console.warn(`[ai-game-import] 已恢复 ${requeued} 个因临时 R2 错误停在待审核的任务`)
   timer = setInterval(() => void runQueueOnce().catch((error) => console.error('[ai-game-import] 队列轮询失败：', error?.message || error)), TIMER_MS)
   timer.unref?.()
   cleanupTimer = setInterval(() => void cleanupExpiredImportStaging().catch((error) => console.warn('[ai-game-import] 过期暂存清理失败：', error?.message || error)), 6 * 60 * 60 * 1000)
@@ -821,13 +863,36 @@ async function cleanupStaging(jobId) {
 }
 
 async function cleanupExpiredImportStaging() {
-  await query(`UPDATE ai_game_import_jobs SET status = 'expired' WHERE status IN ('draft','uploading','needs_review','ready','failed') AND expires_at <= NOW()`)
+  await query(`UPDATE ai_game_import_jobs SET status = 'expired'
+    WHERE (status IN ('draft','uploading','needs_review','ready','failed') AND expires_at <= NOW())
+      OR (status IN ('validating','publishing') AND expires_at <= NOW() AND (lease_until IS NULL OR lease_until < NOW()))`)
   const rows = await query(`SELECT id FROM ai_game_import_jobs WHERE staging_deleted_at IS NULL
     AND (status IN ('imported','published') OR (status IN ('rejected','failed','expired') AND expires_at <= NOW()))
     ORDER BY updated_at ASC LIMIT 25`)
   let cleaned = 0
   for (const row of rows) if (await cleanupStaging(row.id)) cleaned++
   return { cleaned }
+}
+
+/** 部署前已被旧逻辑误标为待审核的纯 5xx 任务，恢复后沿用同一暂存对象自动重试。 */
+async function requeueTransientValidationFailures() {
+  let requeued = 0
+  let cursor = ''
+  while (true) {
+    const rows = await query(`SELECT id, validation_report, updated_at FROM ai_game_import_jobs
+      WHERE status = 'needs_review' AND expires_at > NOW() ${cursor ? 'AND id > ?' : ''}
+      ORDER BY id ASC LIMIT 100`, cursor ? [cursor] : [])
+    for (const row of rows) {
+      if (!isTransientValidationReport(row.validation_report)) continue
+      const result = await query(`UPDATE ai_game_import_jobs SET status = 'validating', validation_report = NULL,
+          validation_attempts = 0, lease_owner = NULL, lease_until = NULL, expires_at = DATE_ADD(NOW(), INTERVAL 14 DAY)
+        WHERE id = ? AND status = 'needs_review' AND updated_at = ?`, [row.id, row.updated_at])
+      requeued += Number(result.affectedRows || 0)
+    }
+    if (rows.length < 100) break
+    cursor = rows.at(-1).id
+  }
+  return requeued
 }
 
 export async function mintImportToken({ name, createdBy, createdByLabel = '', expiresInDays = 30 }) {
