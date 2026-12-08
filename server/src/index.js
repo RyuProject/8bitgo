@@ -492,6 +492,16 @@ if (ssrAvailable()) {
     res.sendFile('linux.html', { root: CLIENT_DIR })
   })
 
+  // normalizeUrl 会去掉目录 URL 的尾斜杠，而静态中间件关闭了目录重定向和 index 查找。
+  // 独立文曲星页面因此要像 /linux 一样显式接住 /wqx，避免最终落进 SSR 的 404。
+  app.get('/wqx', (_req, res) => {
+    res.set({
+      'Cache-Control': CACHE.engine,
+      'X-Robots-Tag': 'noindex, nofollow',
+    })
+    res.sendFile('wqx/index.html', { root: CLIENT_DIR })
+  })
+
   /**
    * 旧 PSP 前端曾把运行时目录直接当成 iframe 地址，生成
    * `/ppsspp/v0dbfaca?embed=1&r=2`。static 明确关闭了目录重定向，所以老访客命中缓存
