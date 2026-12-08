@@ -39,11 +39,11 @@ const ok = (condition, message) => {
 }
 
 console.log('── Dolphin 统一存档链 ──')
+ok(localSaveByteLimit('emulatorjs') === MAX_LOCAL_EMULATORJS_SAVE_BYTES, 'EmulatorJS 本地上限容纳 NDS 完整即时状态')
 ok(asSaveRuntime('dolphin') === 'dolphin', '前端白名单收 Dolphin')
 ok(MAX_LOCAL_DOLPHIN_SAVE_BYTES > MAX_LOCAL_PSP_SAVE_BYTES, 'GC / Wii 大状态的本地上限高于 PSP')
 ok(MAX_LOCAL_DOLPHIN_SAVE_BYTES > MAX_SAVE_BYTES, '大状态先保在浏览器，不被 4MB 云配额一起挡掉')
-ok(MAX_LOCAL_EMULATORJS_SAVE_BYTES > MAX_SAVE_BYTES, 'EmulatorJS 的 NDS 大状态本地上限高于 4MB 云配额')
-ok(localSaveByteLimit('emulatorjs') === MAX_LOCAL_EMULATORJS_SAVE_BYTES, 'EmulatorJS 保存与导入共用放宽后的本地上限')
+ok(MAX_LOCAL_EMULATORJS_SAVE_BYTES > 19_744_547, '本地即时状态上限覆盖用户提供的约 19.7MB NDS 状态')
 ok(MAX_SAVE_BYTES === 4 * 1024 * 1024, '放宽本地 NDS 即时状态不改变云端单份 4MB 限制')
 
 const keyed = dolphinVersionSaveSlug('super-mario-galaxy', '7e38409')

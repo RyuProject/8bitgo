@@ -1637,6 +1637,7 @@ const zhHant: Translation = {
     stateRestoreFailed: '存檔載入失敗，遊戲已恢復到讀檔前的狀態。',
     stateRollbackFailed: '讀檔失敗，且無法恢復讀檔前的狀態；請重新開始遊戲後再繼續。',
     stateLoadMultiplayerBlocked: '連線期間無法載入存檔，請先離開房間。',
+    stateLoadRejected: '模擬器核心拒絕載入這份即時存檔',
     webretroDesc: 'RetroArch 的瀏覽器移植，用 melonDS 核心跑任天堂 DS，需自行部署',
     playDesc: 'PlayStation 2 模擬器 Play! 的瀏覽器版本，**實驗性**：相容性有限，需自行部署',
     playNotDeployed: '尚未部署 PS2 執行環境（VITE_PLAY_PATH），暫時無法執行 PS2 遊戲',
