@@ -360,11 +360,21 @@ gamesRouter.get('/:slug/media/:kind', gameMediaProxy)
  * 这里按「没登录」处理而不是单独回一个 reason —— 年龄门本来只有三种未通过原因，
  * 多一种要前端八种语言各加一句文案，而封禁账号需要的结论就是「不能进」。
  */
+/**
+ * 下架游戏只对有内容审核权限的管理员开放私密试玩；公开游戏不必再查一次角色。
+ */
+export function canAccessHiddenGame(hidden, canEdit) {
+  return !hidden || canEdit === true
+}
+
 gamesRouter.get('/:slug/access', optionalUser, async (req, res, next) => {
   try {
     const rows = await query('SELECT adult, hidden FROM games WHERE slug = ? LIMIT 1', [req.params.slug])
     const game = rows[0]
-    if (!game || dbFlag(game.hidden)) return res.status(404).json({ error: '游戏不存在' })
+    if (!game) return res.status(404).json({ error: '游戏不存在' })
+    const hidden = dbFlag(game.hidden)
+    const canEditHidden = hidden ? await hasAbility(req, 'content:edit') : false
+    if (!canAccessHiddenGame(hidden, canEditHidden)) return res.status(404).json({ error: '游戏不存在' })
     const user = req.user?.status === 'banned' ? undefined : req.user
     res.setHeader('Cache-Control', 'no-store')
     res.json(adultAccessVerdict(dbFlag(game.adult), user))

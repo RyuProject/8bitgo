@@ -257,6 +257,32 @@ async function userSubmissionCredential(token, env, now = Date.now()) {
   } catch { return null }
 }
 
+/** 只能给 AI 入库任务上传某一个私有暂存对象的短期凭据；它不能读取、完成分片或删除对象。 */
+async function aiGameImportPartCredential(token, env, now = Date.now()) {
+  const secret = typeof env.ROM_UPLOAD_SIGNING_SECRET === 'string' ? env.ROM_UPLOAD_SIGNING_SECRET.trim() : ''
+  if (secret.length < 32 || typeof token !== 'string' || token.length > 4096) return null
+  const parts = token.split('.')
+  if (parts.length !== 4 || parts[0] !== '8bg3' || !/^\d{9,11}$/.test(parts[1])) return null
+  const expMs = Number(parts[1]) * 1000
+  if (!(expMs > now) || expMs - now > 2 * 3600 * 1000) return null
+  const signature = base64UrlBytes(parts[3])
+  const payloadBytes = base64UrlBytes(parts[2])
+  if (!signature || signature.length !== 32 || !payloadBytes || payloadBytes.length > 2048) return null
+  let payload
+  try { payload = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(payloadBytes)) }
+  catch { return null }
+  const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+  if (!payload || !uuid.test(payload.j || '') || !uuid.test(payload.a || '') ||
+      typeof payload.k !== 'string' || !/^user-submissions\/[0-9a-f-]{36}\/[0-9a-f-]{36}\.[a-z0-9]{1,8}$/i.test(payload.k) ||
+      payload.k !== `user-submissions/${payload.j}/${payload.a}.${payload.k.split('.').pop()}` ||
+      !Number.isSafeInteger(payload.z) || payload.z <= 0 || payload.z > 5 * 1024 * 1024 * 1024) return null
+  try {
+    const valid = await crypto.subtle.verify('HMAC', await signingKey(secret), signature,
+      encoder.encode(parts.slice(0, 3).join('.')))
+    return valid ? { kind: 'ai-import', jobId: payload.j, assetId: payload.a, key: payload.k, size: payload.z } : null
+  } catch { return null }
+}
+
 async function uploadCredentialValid(token, env, now = Date.now()) {
   const secret = typeof env.ROM_UPLOAD_SIGNING_SECRET === 'string' ? env.ROM_UPLOAD_SIGNING_SECRET.trim() : ''
   if (secret.length < 32 || typeof token !== 'string') return false
@@ -857,7 +883,7 @@ async function handleHtml5(request, env, url, context) {
  * Full audit / changed semantics are in AUDIT.md. Public ROM / BIOS responses with a published
  * ETag-bound SHA-256 manifest are marked for verification; newly marked objects fail closed.
  */
-const RESERVED = new Set(['', 'ping', 'list', 'multipart', 'bulk', 'integrity'])
+const RESERVED = new Set(['', 'ping', 'list', 'multipart', 'bulk', 'integrity', 'ai-import-promote'])
 const MULTIPART_PREFIX = '_uploads/'
 const INTEGRITY_PREFIX = '_integrity/'
 const INTEGRITY_BLOCK_BYTES = 2 * 1024 * 1024
@@ -1775,6 +1801,116 @@ async function deleteResponse(env, keys, cors, bulk) {
   }
   return json(bulk ? { ok: true, deleted: result.deleted } : { ok: true, key: keys[0] }, cors)
 }
+/**
+ * 把审核通过的私有暂存对象流式复制到正式 ROM / 封面桶。
+ * Worker 只核对任务票据、ETag 和长度并转发字节，不解析 ROM 或图片内容。
+ */
+async function promoteAiImportObject(request, env, cors) {
+  const body = await readJson(request, 8192)
+  const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+  const slug = String(body.slug || '')
+  const role = body.role === 'cover' ? 'cover' : body.role === 'rom' ? 'rom' : ''
+  const jobId = String(body.jobId || '')
+  const assetId = String(body.assetId || '')
+  const sourceKey = String(body.sourceKey || '')
+  const destinationKey = String(body.destinationKey || '')
+  const sourceEtag = String(body.sourceEtag || '')
+  const sourceSize = Number(body.size)
+  const language = String(body.language || '')
+  const sourceName = sourceKey.split('/').at(-1) || ''
+  const extension = /\.([a-z0-9]{1,8})$/i.exec(sourceName)?.[1]?.toLowerCase() || ''
+  const safeName = (value) => typeof value === 'string' && value.length <= 180 &&
+    /^[\p{L}\p{N}][\p{L}\p{N}._() -]*$/u.test(value) && !value.includes('..')
+  if (!uuid.test(jobId) || !uuid.test(assetId) || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug) || !role ||
+      sourceKey !== `user-submissions/${jobId}/${assetId}.${extension}` || !/^[a-z0-9]{1,8}$/.test(extension) ||
+      !/^"[^"\r\n]{1,250}"$/.test(sourceEtag) || !Number.isSafeInteger(sourceSize) || sourceSize <= 0 ||
+      !env.ROMS || !validKey(destinationKey)) {
+    throw new HttpError(400, 'AI 入库暂存提升参数无效', 'invalid_ai_import_promotion')
+  }
+  const destinationParts = destinationKey.split('/')
+  if (role === 'cover') {
+    if (destinationParts.length !== 2 || destinationParts[0] !== 'covers' ||
+        !new RegExp(`^${slug}-${assetId}\\.${extension}$`, 'i').test(destinationParts[1])) {
+      throw new HttpError(400, '封面目标 key 与任务不匹配', 'invalid_ai_import_promotion')
+    }
+    if (!['webp', 'jpg'].includes(extension)) throw new HttpError(400, '封面暂存必须为 WebP 或 JPEG', 'invalid_ai_import_promotion')
+  } else {
+    const langPart = language === '*' ? 'shared' : language
+    if (!/^[a-zA-Z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/.test(langPart) && langPart !== 'shared') {
+      throw new HttpError(400, 'ROM 语言槽无效', 'invalid_ai_import_promotion')
+    }
+    const expectedPrefix = `roms/${slug}/${langPart}/${assetId}/`
+    const fileName = destinationKey.startsWith(expectedPrefix) ? destinationKey.slice(expectedPrefix.length) : ''
+    if (destinationParts.length !== 5 || !fileName || !safeName(fileName) ||
+        fileName.toLowerCase().split('.').at(-1) !== extension) {
+      throw new HttpError(400, 'ROM 目标 key 与任务不匹配', 'invalid_ai_import_promotion')
+    }
+  }
+
+  const targetBucket = bucketForWrite(env, destinationKey)
+  const currentTarget = await targetBucket.head(destinationKey)
+  const targetMeta = currentTarget?.customMetadata || {}
+  if (currentTarget) {
+    if (currentTarget.size === sourceSize && targetMeta.aiImportJob === jobId && targetMeta.aiImportAsset === assetId &&
+        targetMeta.aiImportSourceKey === sourceKey && targetMeta.aiImportSourceEtag === sourceEtag) {
+      return json({ ok: true, key: destinationKey, size: currentTarget.size, etag: currentTarget.httpEtag, reused: true }, cors)
+    }
+    throw new HttpError(409, '正式对象 key 已被占用，未覆盖已有文件', 'ai_import_destination_exists')
+  }
+
+  const source = await env.ROMS.get(sourceKey, {
+    onlyIf: { etagMatches: integrityEtagVersion(sourceEtag) },
+  })
+  if (!source?.body || source.httpEtag !== sourceEtag || source.size !== sourceSize) {
+    await source?.body?.cancel().catch(() => {})
+    throw new HttpError(412, '私有暂存文件已变化或长度不匹配', 'ai_import_source_changed')
+  }
+  const contentType = role === 'cover' ? (extension === 'webp' ? 'image/webp' : 'image/jpeg') : guessType(destinationKey)
+  const options = {
+    httpMetadata: { contentType, cacheControl: writeCacheControl(env) },
+    customMetadata: {
+      aiImportJob: jobId,
+      aiImportAsset: assetId,
+      aiImportSourceKey: sourceKey,
+      aiImportSourceEtag: sourceEtag,
+    },
+    onlyIf: { etagDoesNotMatch: '*' },
+  }
+  let copied
+  if (typeof FixedLengthStream === 'undefined') {
+    copied = await targetBucket.put(destinationKey, source.body, options)
+  } else {
+    const fixed = new FixedLengthStream(sourceSize)
+    const cancel = new AbortController()
+    let pumpError
+    const pumping = source.body.pipeTo(fixed.writable, { signal: cancel.signal })
+      .catch((error) => { pumpError = error })
+    try {
+      copied = await targetBucket.put(destinationKey, fixed.readable, options)
+      await pumping
+      if (pumpError) throw pumpError
+    } catch (error) {
+      cancel.abort(error)
+      if (!fixed.readable.locked) await fixed.readable.cancel(error).catch(() => {})
+      await pumping
+      throw error
+    }
+  }
+  if (!copied) {
+    const raced = await targetBucket.head(destinationKey)
+    const meta = raced?.customMetadata || {}
+    if (raced?.size === sourceSize && meta.aiImportJob === jobId && meta.aiImportAsset === assetId &&
+        meta.aiImportSourceKey === sourceKey && meta.aiImportSourceEtag === sourceEtag) {
+      return json({ ok: true, key: destinationKey, size: raced.size, etag: raced.httpEtag, reused: true }, cors)
+    }
+    throw new HttpError(409, '正式对象被并发请求占用', 'ai_import_destination_exists')
+  }
+  if (copied.size !== sourceSize) {
+    await targetBucket.delete(destinationKey)
+    throw new HttpError(503, '暂存文件提升后的长度不匹配', 'ai_import_promotion_size_mismatch')
+  }
+  return json({ ok: true, key: destinationKey, size: copied.size, etag: copied.httpEtag, reused: false }, cors)
+}
 async function deterministicMarker(key, uploadId) {
   const bytes = encoder.encode(JSON.stringify([key, uploadId]))
   const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))
@@ -2254,6 +2390,9 @@ async function handle(request, env, url, cors) {
       multipart: true,
       // 制作机在启用自动队列前会检查这两个能力；旧 Worker 不会误接收随后必坏的 Brotli 产物。
       features: { privateStagingRead: true, contentEncodingUpload: true, sockdriveSourceCopy: true,
+        // 队列必须确认 Worker 和源站共用签名密钥，否则上传会在创建任务后才整批失败。
+        aiImportPartCredential: typeof env.ROM_UPLOAD_SIGNING_SECRET === 'string' && env.ROM_UPLOAD_SIGNING_SECRET.trim().length >= 32,
+        aiImportPromotion: true,
         integrityManifest: true, integrityAtomicUpload: true, integrityBackfill: true,
         requireAllRomIntegrity: env.REQUIRE_ALL_ROM_INTEGRITY === 'true' },
       time: new Date().toISOString(),
@@ -2271,11 +2410,18 @@ async function handle(request, env, url, cors) {
   const adminAuthorized = adminOperation ? await authorizedAsync(request, env) : false
   const bearer = /^Bearer\s+(.+)$/i.exec(request.headers.get('Authorization') || '')?.[1]?.trim() || ''
   const scopedCredential = !adminAuthorized && bearer ? await userSubmissionCredential(bearer, env) : null
+  const aiImportCredential = !adminAuthorized && !scopedCredential && bearer
+    ? await aiGameImportPartCredential(bearer, env) : null
   if (userSubmissionPath && ['GET', 'HEAD'].includes(request.method) && !adminAuthorized) {
     // 私有提交对象不暴露是否存在；用户短期上传令牌也没有读取权限。
     return json({ error: 'not found' }, cors, 404)
   }
-  if (adminOperation && !adminAuthorized && !scopedCredential) return json({ error: 'unauthorized' }, cors, 401)
+  if (adminOperation && !adminAuthorized && !scopedCredential && !aiImportCredential) return json({ error: 'unauthorized' }, cors, 401)
+  if (aiImportCredential && (aiImportCredential.key !== path || !userSubmissionPath || request.method !== 'PUT' ||
+      !url.searchParams.has('uploadId') || !markerKeyValid(url.searchParams.get('marker') || '') ||
+      (!url.searchParams.has('partNumber') && !request.headers.has(PART_NUMBER_HEADER)))) {
+    return json({ error: 'credential scope mismatch' }, cors, 403)
+  }
   if (scopedCredential && (scopedCredential.key !== path || !userSubmissionPath ||
       !['PUT', 'POST', 'DELETE'].includes(request.method))) {
     return json({ error: 'credential scope mismatch' }, cors, 403)
@@ -2287,6 +2433,11 @@ async function handle(request, env, url, cors) {
   }
   if (path === 'integrity') return handleIntegrity(request, env, url, cors)
   if (path === 'multipart') return handleMultipartIndex(request, env, url, cors)
+  if (path === 'ai-import-promote') {
+    if (request.method !== 'POST') return methodNotAllowed(cors, 'POST, OPTIONS')
+    if (!adminAuthorized) return json({ error: 'unauthorized' }, cors, 401)
+    return promoteAiImportObject(request, env, cors)
+  }
   if (request.method === 'POST' && !url.search && /^sockdrive-staging\/[a-f0-9-]{16,}\.zip$/i.test(path)) {
     return copyRomToSockdriveStaging(request, env, path, cors)
   }

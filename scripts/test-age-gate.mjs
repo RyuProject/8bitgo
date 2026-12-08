@@ -10,6 +10,7 @@
  * 所以这个测试在 Linux 侧也能跑起来，不用非得回 macOS。
  */
 import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
 import {
   ADULT_AGE,
   MIN_BIRTH_YEAR,
@@ -19,7 +20,7 @@ import {
   parseBirthDate,
 } from '../shared/age.js'
 import { gameApiToPartialRow, gameApiToRow, gameRowToApi, userRowToPublic } from '../server/src/mappers.js'
-import { adultAccessVerdict, dbFlag } from '../server/src/routes/games.js'
+import { adultAccessVerdict, canAccessHiddenGame, dbFlag } from '../server/src/routes/games.js'
 
 const today = new Date(2026, 7, 29, 12)
 
@@ -78,7 +79,17 @@ assert.equal(userRowToPublic({ ...baseRow, birth_date: '2020-01-01' }).adultVeri
 // mysql2 的 DATE 列读出来是 JS Date，不能被 toISOString 的 UTC 偏移挪掉一天
 assert.equal(userRowToPublic({ ...baseRow, birth_date: new Date(2000, 0, 1, 0, 0, 0) }).birthDate, '2000-01-01')
 
-/* ---------------- 3. access 接口的放行判定 ---------------- */
+/* ---------------- 3. 下架游戏的管理员私密试玩 ---------------- */
+
+assert.equal(canAccessHiddenGame(false, false), true, '公开游戏仍可由访客访问')
+assert.equal(canAccessHiddenGame(true, false), false, '普通访客不能通过下架游戏门禁')
+assert.equal(canAccessHiddenGame(true, true), true, '有 content:edit 权限的管理员可以私密试玩')
+
+// helper 必须由实时访问接口实际调用，避免只测到孤立的权限函数。
+const gameRoutes = await readFile(new URL('../server/src/routes/games.js', import.meta.url), 'utf8')
+assert.match(gameRoutes, /canAccessHiddenGame\(hidden, canEditHidden\)/, 'access 路由必须执行下架试玩权限门禁')
+
+/* ---------------- 4. access 接口的放行判定 ---------------- */
 
 // 非成人游戏：谁都能玩，不问登录也不问出生日期
 assert.deepEqual(adultAccessVerdict(false, undefined), { adult: false, allowed: true, reason: null })
