@@ -89,6 +89,13 @@ assert.equal(canAccessHiddenGame(true, true), true, '有 content:edit 权限的�
 const gameRoutes = await readFile(new URL('../server/src/routes/games.js', import.meta.url), 'utf8')
 assert.match(gameRoutes, /canAccessHiddenGame\(hidden, canEditHidden\)/, 'access 路由必须执行下架试玩权限门禁')
 
+// SSR / /api/page 继续给匿名访客缓存公开数据；拿到空详情的管理员必须另走受保护的详情接口，才能在 Play 页面私测。
+const gameDetailPage = await readFile(new URL('../src/pages/GameDetailPage.tsx', import.meta.url), 'utf8')
+assert.match(gameDetailPage, /getAdminApiToken\(\) \|\| getToken\(\)/, '隐藏游戏预览只能在本机有登录凭据时尝试')
+assert.match(gameDetailPage, /api\.get<Game>\(`\/api\/games\/\$\{encodeURIComponent\(slug\)\}`, true\)/, '管理员预览必须走带鉴权的游戏详情接口')
+assert.match(gameDetailPage, /candidate\.slug === slug && candidate\.hidden/, '只接受当前 slug 的下架游戏预览响应')
+assert.match(gameDetailPage, /currentPrivatePreview\?\.pending/, '管理员预览结果回来前不能闪成“游戏不存在”')
+
 /* ---------------- 4. access 接口的放行判定 ---------------- */
 
 // 非成人游戏：谁都能玩，不问登录也不问出生日期
@@ -103,4 +110,4 @@ assert.deepEqual(adultAccessVerdict(true, { birth_date: '2000-01-01' }), { adult
 // 空串 / 0 这类假值不能被当成「填过了」
 assert.equal(adultAccessVerdict(true, { birth_date: '' }).reason, 'birthDate')
 
-console.log('成人内容年龄验证测试通过：生日边界（含闰日 / 年份下限）/ 数据库字段映射 / access 四种放行情形')
+console.log('游戏详情权限测试通过：成人年龄边界 / 下架访问控制 / 管理员 Play 页面私测回退')
