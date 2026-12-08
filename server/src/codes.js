@@ -424,6 +424,8 @@ export async function verifyCode(email, mailPurpose, code, userId = null) {
   if (!(await reserveAttempt(email, purpose))) {
     const cur = await readRec(email, purpose)
     if (cur && cur.expires >= Date.now()) throw new CodeError(429, '错误次数过多，请重新获取验证码')
+    // 过期码不会占到尝试次数；读回确认仍是同一哈希后再删，避免并发新发码被清掉。
+    if (cur) await dropRec(email, purpose, cur.hash)
     throw new CodeError(400, '验证码已过期，请重新获取')
   }
   const rec = await readRec(email, purpose)
