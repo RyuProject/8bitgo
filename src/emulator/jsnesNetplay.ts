@@ -400,8 +400,12 @@ export class JsnesNetplay {
       if (!this.closing) this.fail(new Error('输入通道发生错误'))
     }
     dc.onmessage = (e) => {
-      if (typeof e.data !== 'string' || e.data.length > MAX_DATA_MESSAGE_CHARS) {
-        if (!this.closing) this.fail(new Error('对端联机消息格式错误或超过大小限制'))
+      if (typeof e.data !== 'string') {
+        if (!this.closing) this.fail(new Error('对端联机发送了非文本消息'))
+        return
+      }
+      if (e.data.length > MAX_DATA_MESSAGE_CHARS) {
+        if (!this.closing) this.fail(new Error('对端联机消息超过安全大小限制'))
         return
       }
       if (this.closing) return
@@ -659,6 +663,8 @@ export class JsnesNetplay {
         /* 通道已经断了。 */
       }
     }
+    // fail 会关闭当前房间连接；对端已不再可用，不能让面板继续显示两人在线。
+    this.notifyCallback('玩家数', () => this.opts.onPeerCount?.(1))
     this.notifyCallback('连接状态', () => this.opts.onState?.('failed'))
     try {
       this.opts.onError?.(message)

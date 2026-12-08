@@ -537,8 +537,33 @@ for (const [input, expected] of [[-3, 0], [2.9, 2], [99, 8], [Number.NaN, 2]]) {
   peer.bindDc(channel)
   channel.open()
   channel.onmessage?.({ data: ' '.repeat(20_000) })
-  assert.match(error, /消息格式错误或超过大小限制/)
+  assert.match(error, /消息超过安全大小限制/)
   assert.equal(channel.readyState, 'closed')
+  peer.close()
+}
+
+// 非文本包要给出独立诊断；任何终态错误都应把对端人数还原，避免面板残留“2 人已连接”。
+{
+  let error = ''
+  const players = []
+  const peer = new JsnesNetplay(baseOptions({
+    onPeerCount: (count) => players.push(count),
+    onError: (message) => { error = message },
+  }))
+  const connected = peer.connect()
+  const ws = FakeWebSocket.all.at(-1)
+  ws.open()
+  ws.receive({ type: 'room', roomId: 'room-invalid-payload', seat: 0 })
+  await connected
+  ws.receive({ type: 'peer-joined', guest: 'guest-invalid-payload' })
+
+  const channel = new FakeDataChannel()
+  peer.bindDc(channel)
+  channel.open()
+  channel.onmessage?.({ data: new ArrayBuffer(8) })
+
+  assert.equal(error, '对端联机发送了非文本消息')
+  assert.deepEqual(players, [1, 2, 1], '终态失败后联机面板不能继续显示对端在线')
   peer.close()
 }
 
