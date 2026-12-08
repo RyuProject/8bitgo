@@ -382,12 +382,17 @@ assert.match(metricsSource, /e\.event = 'fallback_failed' AND NOT EXISTS \([\s\S
 assert.match(metricsSource, /MAX\(e\.event = 'fallback_failed'\) = 1 AND MAX\(e\.event = 'fallback_playable'\) = 0/,
   '兜底路线的成功与失败必须互斥，防止单次尝试同时计入两种结局')
 assert.match(metricsSource, /event\.event === 'fallback_started'[\s\S]*ON DUPLICATE KEY UPDATE/, '同一启动的后续兜底跳转必须更新原路线记录')
-assert.match(metricsSource, /elapsed_ms = GREATEST\(COALESCE\(elapsed_ms, 0\), COALESCE\(incoming\.elapsed_ms, 0\)\)/, '迟到的较旧兜底请求不能回滚到较短路线')
-assert.match(metricsSource, /CHAR_LENGTH\(COALESCE\(incoming\.detail, ''\)\) > CHAR_LENGTH\(COALESCE\(detail, ''\)\)/, '相同毫秒内的路线更新只接受更完整的详情')
+assert.match(metricsSource, /elapsed_ms = GREATEST\(COALESCE\(game_startup_events\.elapsed_ms, 0\), COALESCE\(incoming\.elapsed_ms, 0\)\)/, '迟到的较旧兜底请求不能回滚到较短路线，目标表列必须限定以免和 incoming 歧义')
+assert.match(metricsSource, /CHAR_LENGTH\(COALESCE\(incoming\.detail, ''\)\) > CHAR_LENGTH\(COALESCE\(game_startup_events\.detail, ''\)\)/, '相同毫秒内的路线更新只接受更完整的详情，目标列必须限定')
 const fallbackUpsert = metricsSource.match(/const fallbackRouteUpdate = event\.event === 'fallback_started'[\s\S]*?ON DUPLICATE KEY UPDATE([\s\S]*?)`\s*:\s*''/)?.[1] ?? ''
 const fallbackAssignmentOrder = ['runtime = IF(', 'platform = IF(', 'detail = IF(', 'elapsed_ms = GREATEST('].map((assignment) => fallbackUpsert.indexOf(assignment))
 assert.ok(fallbackAssignmentOrder.every((index) => index >= 0), '兜底路线更新必须同步处理 runtime、platform、detail 和 elapsed_ms')
 assert.ok(fallbackAssignmentOrder.every((index, position) => position === 0 || fallbackAssignmentOrder[position - 1] < index), '更新较长路线前要先用旧路线长度判定并更新 runtime/platform，最后更新 detail 和 elapsed_ms')
+for (const column of ['runtime', 'platform', 'detail', 'elapsed_ms']) {
+  assert.match(fallbackUpsert, new RegExp(`game_startup_events\\.${column}`), `目标表 ${column} 必须限定，避免 INSERT SELECT 的 incoming 列同名歧义`)
+}
+assert.match(fallbackUpsert, /CONVERT\(incoming\.runtime USING ascii\)/, '运行时参数转换为目标列 ASCII 字符集，避免 IF 分支字符集冲突')
+assert.match(fallbackUpsert, /CONVERT\(incoming\.platform USING ascii\)/, '平台参数转换为目标列 ASCII 字符集，避免 IF 分支字符集冲突')
 assert.match(metricsSource, /FROM \(\s+SELECT id AS game_id[\s\S]*\) AS incoming/, '兜底更新通过派生表访问新值，不新增 VALUES() 弃用调用')
 assert.match(metricsSource, /const FALLBACK_ROUTE_QUERY = `/, '后台应按启动 attempt 合并兜底路线和结果')
 assert.match(metricsSource, /HAVING MAX\(e\.event = 'fallback_started'\) = 1/, '没有实际兜底开始事件的孤立阶段不能生成路线尝试')

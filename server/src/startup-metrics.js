@@ -189,25 +189,26 @@ export async function recordStartupEvent(slug, raw, country = 'XX') {
   // 同一局每多走一跳兜底，路线详情会变长。保留一个启动级计数，但把路由和最终运行时更新到最新进展。
   // elapsed_ms 作为单调版本，防止较早发出的慢请求晚到后覆盖更完整的后续路线。
   // MySQL 按赋值顺序计算重复键更新：runtime / platform 先读旧路线，detail 更新后，elapsed_ms 最后推进。
+  // INSERT SELECT 的 incoming 和目标表列同名，目标列必须限定；runtime / platform 落库为 ASCII，参数则是 utf8mb4。
   const fallbackRouteUpdate = event.event === 'fallback_started'
     ? `
      ON DUPLICATE KEY UPDATE
        runtime = IF(
-         COALESCE(incoming.elapsed_ms, 0) > COALESCE(elapsed_ms, 0)
-         OR (COALESCE(incoming.elapsed_ms, 0) = COALESCE(elapsed_ms, 0)
-           AND CHAR_LENGTH(COALESCE(incoming.detail, '')) > CHAR_LENGTH(COALESCE(detail, ''))),
-         incoming.runtime, runtime),
+         COALESCE(incoming.elapsed_ms, 0) > COALESCE(game_startup_events.elapsed_ms, 0)
+         OR (COALESCE(incoming.elapsed_ms, 0) = COALESCE(game_startup_events.elapsed_ms, 0)
+           AND CHAR_LENGTH(COALESCE(incoming.detail, '')) > CHAR_LENGTH(COALESCE(game_startup_events.detail, ''))),
+         CONVERT(incoming.runtime USING ascii), game_startup_events.runtime),
        platform = IF(
-         COALESCE(incoming.elapsed_ms, 0) > COALESCE(elapsed_ms, 0)
-         OR (COALESCE(incoming.elapsed_ms, 0) = COALESCE(elapsed_ms, 0)
-           AND CHAR_LENGTH(COALESCE(incoming.detail, '')) > CHAR_LENGTH(COALESCE(detail, ''))),
-         incoming.platform, platform),
+         COALESCE(incoming.elapsed_ms, 0) > COALESCE(game_startup_events.elapsed_ms, 0)
+         OR (COALESCE(incoming.elapsed_ms, 0) = COALESCE(game_startup_events.elapsed_ms, 0)
+           AND CHAR_LENGTH(COALESCE(incoming.detail, '')) > CHAR_LENGTH(COALESCE(game_startup_events.detail, ''))),
+         CONVERT(incoming.platform USING ascii), game_startup_events.platform),
        detail = IF(
-         COALESCE(incoming.elapsed_ms, 0) > COALESCE(elapsed_ms, 0)
-         OR (COALESCE(incoming.elapsed_ms, 0) = COALESCE(elapsed_ms, 0)
-           AND CHAR_LENGTH(COALESCE(incoming.detail, '')) > CHAR_LENGTH(COALESCE(detail, ''))),
-         incoming.detail, detail),
-       elapsed_ms = GREATEST(COALESCE(elapsed_ms, 0), COALESCE(incoming.elapsed_ms, 0))`
+         COALESCE(incoming.elapsed_ms, 0) > COALESCE(game_startup_events.elapsed_ms, 0)
+         OR (COALESCE(incoming.elapsed_ms, 0) = COALESCE(game_startup_events.elapsed_ms, 0)
+           AND CHAR_LENGTH(COALESCE(incoming.detail, '')) > CHAR_LENGTH(COALESCE(game_startup_events.detail, ''))),
+         incoming.detail, game_startup_events.detail),
+       elapsed_ms = GREATEST(COALESCE(game_startup_events.elapsed_ms, 0), COALESCE(incoming.elapsed_ms, 0))`
     : ''
   const fallbackRouteSource = event.event === 'fallback_started'
     ? `SELECT incoming.game_id, incoming.visit_id, incoming.attempt_id, incoming.event,
