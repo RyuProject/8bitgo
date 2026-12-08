@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState } from 'react'
 import { useLocation, useParams, useSearchParams } from 'react-router-dom'
 import { InternalLink } from '@/components/ui/InternalLink'
 import { recordRecent, toggleFavorite, useCurrentUser } from '@/services/auth'
+import { api, apiEnabled, getAdminApiToken, getToken } from '@/services/api'
 import { openAuthModal } from '@/services/authModal'
 import type { RomSlotLang } from '@/config/languages'
 import { dosExecutableForRom, dosSockdriveForRom, dosStartupCommandsForRom, romLangsOf, romUrlForKey, useRomUrl } from '@/services/roms'
@@ -13,7 +14,7 @@ import { requestMatch } from '@/services/matchRequest'
 import { requestIpxHost } from '@/services/ipxRequest'
 import { usePageData, type GameData } from '@/services/pageData'
 import { platformMap, EXPERIMENTAL_PLATFORMS } from '@/data/platforms'
-import type { PlatformId } from '@/types'
+import type { Game, PlatformId } from '@/types'
 import { genreMap } from '@/data/genres'
 import { isPlatformEnabled } from '@/config/platforms'
 import { usePlatformBiosUrl, usePsxBiosUrl } from '@/services/platformBios'
@@ -96,7 +97,30 @@ export function GameDetailPage() {
   // v1 是把整个游戏库拉进内存再 find(slug)，几千款时光是首屏就得下载整个目录
   const state = usePageData<GameData>(`/games/${encodeURIComponent(slug)}`, undefined, 'game', { keepPreviousData: false })
   // data.game 为 null 表示后端确认没有这款游戏；undefined 是「还没拿到」，两者不能混为一谈
-  const game = state.data?.game ?? undefined
+  const [privatePreview, setPrivatePreview] = useState<{ slug: string; game: Game | null; pending: boolean } | null>(null)
+  const hasApiCredential = Boolean(getAdminApiToken() || getToken())
+  useEffect(() => {
+    // /api/page 与 SSR 必须保持匿名缓存，不能把草稿混进公开页面数据；管理员私测单独走有鉴权的详情接口。
+    if (state.status !== 'ready' || state.data?.game || !apiEnabled() || !hasApiCredential) return
+    let cancelled = false
+    setPrivatePreview({ slug, game: null, pending: true })
+    api.get<Game>(`/api/games/${encodeURIComponent(slug)}`, true)
+      .then((candidate) => {
+        // 只有服务端权限检查后返回的隐藏条目能进入私测；不把游客或普通账号的响应当作预览。
+        if (!cancelled && candidate.slug === slug && candidate.hidden) {
+          setPrivatePreview({ slug, game: candidate, pending: false })
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) {
+          setPrivatePreview((current) => current?.slug === slug ? { ...current, pending: false } : current)
+        }
+      })
+    return () => { cancelled = true }
+  }, [slug, state.status, state.data?.game, hasApiCredential])
+  const currentPrivatePreview = privatePreview?.slug === slug ? privatePreview : null
+  const game = state.data?.game ?? currentPrivatePreview?.game ?? undefined
   const related = state.data?.related ?? []
   const developerLogos = state.data?.developerLogos
   /** 每次进入一款游戏只生成一个访问 id；站内切到另一款时必须换，不能把两页串成一条漏斗。 */
@@ -402,7 +426,7 @@ export function GameDetailPage() {
   // 数据是异步来的，游戏还没到手不代表它不存在，否则每次进详情页都会先闪一下 404
   if (!game) {
     if (state.status === 'error') return <LoadError message={state.error} onRetry={state.retry} />
-    if (state.status === 'loading') return <DetailSkeleton platformId={loadingUsesFixedStage ? undefined : loadingPlatformId} />
+    if (state.status === 'loading' || currentPrivatePreview?.pending) return <DetailSkeleton platformId={loadingUsesFixedStage ? undefined : loadingPlatformId} />
     return <NotFoundPage message={t.game.notFoundMsg} />
   }
 
