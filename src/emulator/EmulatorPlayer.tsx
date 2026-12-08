@@ -2114,7 +2114,7 @@ export function EmulatorPlayer({
         ? pspVariantSaveSlug(gameSlugRef.current, romLangRef.current, romLangCountRef.current)
         : targetPlatform === 'nds' && gameSlugRef.current
           ? ndsVariantSaveSlug(gameSlugRef.current, romLangRef.current, romLangsRef.current ?? [])
-          : (runtime.id === 'emulatorjs' || runtime.id === 'jsnes' || runtime.id === 'binjgb' || runtime.id === 'jsdos' || runtime.id === 'dolphin') && gameSlugRef.current
+          : (runtime.id === 'emulatorjs' || runtime.id === 'jsnes' || runtime.id === 'binjgb' || runtime.id === 'gbajs2' || runtime.id === 'jsdos' || runtime.id === 'dolphin') && gameSlugRef.current
             ? emulatorVariantSaveSlug(gameSlugRef.current, romLangRef.current, romLangsRef.current ?? [])
           : gameSlugRef.current
     // 未固定的运行时解析结果仅用于显示 / 恢复上下文；重开时让当前设备重新应用记忆中的安全核心。

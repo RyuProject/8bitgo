@@ -397,6 +397,9 @@ EmulatorJS 把 ROM 写在文件系统根目录（`callMain(["/" + fileName])`）
   工具栏与云端使用独立的 `binjgb` 运行时坐标，避免覆盖 EmulatorJS 状态；多语言 ROM 仍按语言隔离。普通 SRAM
   使用独立本地键与现有 slot 9 云同步；导入的电池数据长度必须与卡带匹配。MBC3 RTC 卡带不写入
   Gambatte 的云存档，避免把 RTC 格式交叉覆盖；binjgb 的 WebAssembly 接口只暴露外部 RAM，RTC 时钟不跨设备同步。
+- **GBA 无 WebGL 时的 gbajs2-fix 支持即时状态存档**：上游 `freeze()` / `defrost()` 覆盖 CPU、MMU、IRQ、IO、SIO、音频和视频状态；
+  站内快照要保真编码数组与 Blob，并把卡带 SRAM 一并写进状态文件。用独立 `gbajs2` 云存档运行时坐标，按 ROM 语言槽隔离；
+  文件头严格校验游戏身份和核心构建号。无 WebAssembly / 旧语法时另走 IodineGBA，那条兼容路径只接入电池存档，没有即时状态 ABI。
   升级 binjgb 必须换 `BINJGB_BUILD` 并更新
   `public/binjgb/UPSTREAM.md` 中的上游 commit，**同时重跑 `node scripts/build-binjgb-js.mjs`**：浏览器没有 WebAssembly 时
   binjgb 改载同一提交的纯 JavaScript 构建 `public/binjgb/binjgb-js.js`（Emscripten 4.0.20，上游 CMake 自带的 `-DWASM=OFF`

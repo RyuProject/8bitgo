@@ -16,6 +16,7 @@ import { isZip, extractRomFromZip } from '@/lib/unzip'
 import { diagLog } from '@/services/startupDiagnostics'
 import { applyPinnedScriptIntegrity } from '../coreAssetIntegrity'
 import { GBAJS2_BUILD, GBAJS2_SHA256 } from '../gbajs2Version'
+import { decodeGbaJs2StateFile, encodeGbaJs2StateFile } from '../gbajs2State'
 
 const BASE = '/gbajs2'
 const MAX_ROM_BYTES = 64 * 1024 * 1024
@@ -51,6 +52,8 @@ interface GbaJs2Core {
   setRom(rom: ArrayBuffer): boolean
   runStable(): void
   pause(): void
+  freeze(): unknown
+  defrost(snapshot: unknown): void
   setSavedata(data: ArrayBuffer | Uint8Array): void
   getSavedataView(): DataView | null
   setLogger?(logger: (level: number, message: unknown) => void): void
@@ -405,6 +408,8 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
       }
       options.onGeometry?.({ width: 240, height: 160 })
       options.onProgress?.({ phase: 'starting', ratio: 1 })
+      caps.add('saveState')
+      options.onCaps?.(caps)
       uninstallKeyboard = installPadKeyboard((action, down, _seat, code) => {
         const button = buttonForAction(action)
         if (button) setKey(button, down, `keyboard:${code}`)
@@ -436,6 +441,50 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
 
   return {
     caps,
+    saveExt: 'gbajs2-state',
+    saveMetadata: { core: 'gbajs2-fix', build: GBAJS2_BUILD, format: 'freeze-defrost-v1' },
+    saveState: async () => {
+      const core = engine
+      if (!core || destroyed) return null
+      const resumeAfter = !paused
+      if (resumeAfter) core.pause()
+      updateBattery()
+      try {
+        return await encodeGbaJs2StateFile(core.freeze(), saveViewBytes(core), identityFor(options), GBAJS2_BUILD)
+      } finally {
+        if (resumeAfter && engine === core && !destroyed) core.runStable()
+      }
+    },
+    loadState: async (data) => {
+      const core = engine
+      if (!core || destroyed) throw new Error('GBA 模拟器尚未就绪')
+      const imported = await decodeGbaJs2StateFile(data, identityFor(options), GBAJS2_BUILD)
+      const snapshot = imported.snapshot as Record<string, unknown>
+      if (!['cpu', 'mmu', 'irq', 'io', 'sio', 'audio', 'video'].every((key) => key in snapshot)) {
+        throw new Error('GBA 即时存档缺少核心状态')
+      }
+
+      const resumeAfter = !paused
+      if (resumeAfter) core.pause()
+      const previousSnapshot = core.freeze()
+      const previousBattery = saveViewBytes(core)
+      try {
+        core.defrost(imported.snapshot)
+        if (imported.battery) core.setSavedata(imported.battery)
+        updateBattery()
+      } catch (error) {
+        try {
+          core.defrost(previousSnapshot)
+          if (previousBattery) core.setSavedata(previousBattery)
+          updateBattery()
+        } catch (restoreError) {
+          diagLog('adapter', 'error', `gbajs2-fix 读档失败后无法恢复当前状态：${restoreError instanceof Error ? restoreError.message : String(restoreError)}`)
+        }
+        throw new Error(`GBA 即时存档无法恢复：${error instanceof Error ? error.message : String(error)}`)
+      } finally {
+        if (resumeAfter && engine === core && !destroyed) core.runStable()
+      }
+    },
     setPaused: (next) => {
       if (!engine || destroyed || paused === next) return
       paused = next

@@ -50,7 +50,7 @@ function identityOf(s: SaveMeta): { gameSlug: string; romLang?: RomSlotLang } {
     const nds = parseNdsVariantSaveSlug(parsePsxChdSaveSlug(parseFbneoLowmemSaveSlug(parseFbneoWofcnSaveSlug(s.gameSlug))))
     return nds.romLang ? nds : parseEmulatorVariantSaveSlug(nds.gameSlug)
   }
-  if (s.runtime === 'jsnes' || s.runtime === 'binjgb' || s.runtime === 'jsdos') return parseEmulatorVariantSaveSlug(s.gameSlug)
+  if (s.runtime === 'jsnes' || s.runtime === 'binjgb' || s.runtime === 'gbajs2' || s.runtime === 'jsdos') return parseEmulatorVariantSaveSlug(s.gameSlug)
   if (s.runtime === 'dolphin') {
     const dolphin = parseDolphinVersionSaveSlug(s.gameSlug)
     return parseEmulatorVariantSaveSlug(dolphin.gameSlug)
