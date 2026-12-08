@@ -24,6 +24,7 @@ const ok = (c, m) => {
 
 const wss = attachIpx({ port: 0, host: '127.0.0.1' })
 await new Promise((r) => wss.on('listening', r))
+ok(wss.address()?.address === '127.0.0.1', '独立中继必须遵守显式监听地址，不能意外暴露到所有网卡')
 const port = wss.address().port
 
 const open = (path, options, targetPort = port) =>

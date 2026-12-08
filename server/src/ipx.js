@@ -306,6 +306,7 @@ export function attachIpxToServer(httpServer, { publicHost = 'ipx', allowedOrigi
 export function attachIpx({ port = IPX_PORT, host = '127.0.0.1', allowedOrigins = ['*'], heartbeatMs = HEARTBEAT_INTERVAL_MS, rateLimit } = {}) {
   const wss = new WebSocketServer({
     port,
+    host,
     handleProtocols,
     maxPayload: MAX_PAYLOAD,
     verifyClient: ({ req }, done) => done(originAllowed(req, allowedOrigins), 403, 'origin denied'),

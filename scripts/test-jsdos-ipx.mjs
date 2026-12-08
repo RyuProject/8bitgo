@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import vm from 'node:vm'
 import { createIpxAlias, jsdosIceEndpoint, parseIpxAddress } from '../src/emulator/ipxAddress.ts'
-import { IpxOperationTimeout, withIpxTimeout } from '../src/emulator/ipxRuntime.ts'
+import { IpxOperationTimeout, registerIpxAliasWithTimeout, withIpxTimeout } from '../src/emulator/ipxRuntime.ts'
 
 assert.deepEqual(parseIpxAddress('123456'), { kind: 'peer', peerId: 123456 })
 assert.deepEqual(parseIpxAddress('4294967295'), { kind: 'peer', peerId: 0xffff_ffff })
@@ -18,7 +18,7 @@ assert.equal(jsdosIceEndpoint('https://api.example/'), 'https://api.example/api/
 
 const adapter = readFileSync(new URL('../src/emulator/adapters/jsdos.ts', import.meta.url), 'utf8')
 assert.match(adapter, /hand_ipx_startserver/, '房主必须触发 js-dos 的 IPX 主机事件')
-assert.match(adapter, /net\.registerAlias\(alias\.alias\)/, '房主必须注册可分享的 P2P 别名')
+assert.match(adapter, /registerIpxAliasWithTimeout\(net, alias\.alias\)/, '房主别名注册必须处理同步异常与迟到成功')
 assert.match(adapter, /networkConnect\(0, String\(peerId\)\)/, '加入时必须把 peer id 交给 js-dos IPX 网络接口')
 assert.match(adapter, /jsdosIceEndpoint\(import\.meta\.env\.VITE_API_URL\)/, 'ICE 请求必须正确支持 same-origin')
 assert.match(adapter, /await ensureIpxNetwork\(current\)/, '单机 DOS 必须能在玩家点击后原地初始化 IPX')
@@ -32,6 +32,38 @@ await assert.rejects(
   IpxOperationTimeout,
   '挂起的 IPX 信令请求必须超时结束',
 )
+
+{
+  let unregistered = 0
+  const network = {
+    registerAlias: async () => {},
+    unregisterAlias() { unregistered++ },
+  }
+  await registerIpxAliasWithTimeout(network, '8bg-register-success')
+  assert.equal(unregistered, 0, '别名注册成功时不能提前撤销房间')
+}
+{
+  let unregistered = 0
+  const network = {
+    registerAlias() { throw new Error('socket is already closed') },
+    unregisterAlias() { unregistered++ },
+  }
+  await assert.rejects(registerIpxAliasWithTimeout(network, '8bg-sync-throw'), /already closed/)
+  assert.equal(unregistered, 1, '别名注册同步抛错时也必须撤销别名，调用方才能安全释放新建网络')
+}
+{
+  let resolveRegistration
+  let unregistered = 0
+  const network = {
+    registerAlias() { return new Promise((resolve) => { resolveRegistration = resolve }) },
+    unregisterAlias() { unregistered++ },
+  }
+  await assert.rejects(registerIpxAliasWithTimeout(network, '8bg-late-register', 5), IpxOperationTimeout)
+  assert.equal(unregistered, 1, '别名注册超时应立即清理，避免留下无人值守的房间号')
+  resolveRegistration()
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  assert.equal(unregistered, 2, '超时后迟到成功还要再次撤销，避免房间别名复活')
+}
 
 const paths = readFileSync(new URL('../src/emulator/paths.ts', import.meta.url), 'utf8')
 const assetVersion = paths.match(/JSDOS_ASSET_VERSION\s*=\s*'([^']+)'/)?.[1]

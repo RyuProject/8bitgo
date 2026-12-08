@@ -87,7 +87,7 @@ import {
 import { JSDOS_ASSET_VERSION, JSDOS_PATH, JSDOS_SCRIPT_INTEGRITY, jsdosBase, markJsdosEdgeFailed, markRuntimeEdgeBad } from '../paths'
 import { onRuntimeEdgeBad } from '../runtimeEdgeRoute'
 import { jsdosIceEndpoint, parseIpxAddress } from '../ipxAddress'
-import { IpxOperationTimeout, withIpxTimeout } from '../ipxRuntime'
+import { IpxOperationTimeout, registerIpxAliasWithTimeout, withIpxTimeout } from '../ipxRuntime'
 import {
   DOS_MOUSE_SENSITIVITY_DEFAULT,
   dosMouseSpeedMultiplier,
@@ -2419,22 +2419,18 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
       if (ipxActive) throw new Error('当前游戏已经加入 IPX 房间')
 
       const net = await ensureIpxNetwork(current)
-      const registration = net.registerAlias(alias.alias)
+      let aliasRegistered = false
       try {
-        await withIpxTimeout(registration, 'IPX 房间注册超时，请检查网络后重试')
+        await registerIpxAliasWithTimeout(net, alias.alias)
+        aliasRegistered = true
         if (destroyed || ci !== current) throw new Error('游戏已关闭，取消 IPX 开房')
         // 复用 js-dos 自带 IPX 主机事件；自建 alias 只负责把访客引到这台 peer。
         current.sendBackendEvent({ type: 'wc-trigger-event', event: 'hand_ipx_startserver' })
         ipxAlias = alias.alias
         ipxActive = true
       } catch (error) {
-        // 超时后别名注册可能迟到；收到迟到成功时再撤销，防止留下无人值守的房间号。
-        if (error instanceof IpxOperationTimeout) {
-          void registration.then(() => {
-            try { net.unregisterAlias(alias.alias) } catch { /* 迟到时网络可能已关闭 */ }
-          }, () => {})
-        }
-        try { net.unregisterAlias(alias.alias) } catch { /* 网络已断开时释放别名无副作用 */ }
+        // 注册 helper 已处理同步失败与超时；这里只撤销成功后遇到的关闭 / 事件派发失败。
+        if (aliasRegistered) try { net.unregisterAlias(alias.alias) } catch { /* 网络已断开时释放别名无副作用 */ }
         current.__8bitgoReleaseIpxNetwork?.()
         throw error
       }
