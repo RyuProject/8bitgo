@@ -40,6 +40,7 @@ const EVIDENCE_FIELDS = new Set(['title', 'titleZh', 'titleLocalized', 'genres',
 const RIGHTS_KINDS = new Set(['owned', 'licensed', 'public-domain', 'generated', 'unknown'])
 const LANGUAGES = new Set(['*', 'zh-Hans', 'zh-Hant', 'en', 'ja', 'ko', 'es', 'fr', 'de', 'it', 'pt-BR', 'ru', 'ar', 'nl', 'pl', 'sv', 'th', 'tr'])
 const UNKNOWN_TEXT = new Set(['unknown', 'n/a', 'na', 'tba', 'tbd', '未知', '不详', '不明', '-', '—'])
+// 空队列低频探测；队列有积压时，每项完成后立即接下一项，避免每单再空等 5 秒。
 const TIMER_MS = 5000
 const ASSET_TRANSFER_TIMEOUT_MS = 2 * 60 * 60 * 1000
 let timer
@@ -786,6 +787,7 @@ async function publishJob(claim, job, assets) {
 async function runQueueOnce() {
   if (queueRunning) return
   queueRunning = true
+  let shouldDrain = false
   try {
     const claim = await claimJob()
     if (!claim) return
@@ -794,7 +796,10 @@ async function runQueueOnce() {
         WHERE id = ? AND lease_owner = ?`, [claim.id, claim.owner]).catch((error) => console.warn('[ai-game-import] 任务租约续期失败：', error?.message || error))
     }, 60_000)
     heartbeat.unref?.()
-    try { await validateJob(claim) }
+    try {
+      await validateJob(claim)
+      shouldDrain = true
+    }
     catch (error) {
       console.error('[ai-game-import] 队列任务失败', { id: claim.id, status: claim.status, message: String(error.message || error).slice(0, 500) })
       const row = await queryOne('SELECT validation_attempts FROM ai_game_import_jobs WHERE id = ? AND lease_owner = ?', [claim.id, claim.owner])
@@ -806,8 +811,17 @@ async function runQueueOnce() {
         expires_at = IF(?, NOW(), expires_at) WHERE id = ? AND lease_owner = ?`,
       [terminal ? 'failed' : claim.status, String(error.message || error).slice(0, 500), terminal, claim.id, claim.owner])
       if (terminal) await cleanupStaging(claim.id).catch((cleanupError) => console.warn('[ai-game-import] 终止任务清理会重试：', cleanupError?.message || cleanupError))
+      shouldDrain = true
     } finally { clearInterval(heartbeat) }
-  } finally { queueRunning = false }
+  } finally {
+    queueRunning = false
+    if (shouldDrain) {
+      const nextRun = setTimeout(() => {
+        void runQueueOnce().catch((error) => console.error('[ai-game-import] 队列连续领取失败：', error?.message || error))
+      }, 0)
+      nextRun.unref?.()
+    }
+  }
 }
 
 export async function startAiGameImportQueue() {

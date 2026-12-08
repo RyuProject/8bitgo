@@ -63,5 +63,8 @@ assert.match(serverSource, /const retryable = retryableErrorResponse\(err\)[\s\S
   '全局错误处理中间件不能把可重试存储错误降成 500')
 assert.match(source, /expires_at > NOW\(\)/, '已过期的验证任务不能再次被队列认领')
 assert.match(source, /status IN \('validating','publishing'\).*lease_until/s, '租约失效的验证或发布任务必须能按期清理')
+assert.match(source, /const TIMER_MS = 5000/, '空队列继续低频探测，避免空转查询数据库')
+assert.match(source, /let shouldDrain = false[\s\S]*await validateJob\(claim\)\s+shouldDrain = true/, '队列必须区分无任务返回与任务已结算')
+assert.match(source, /if \(shouldDrain\) \{\s+const nextRun = setTimeout\([\s\S]*?\}, 0\)/, '有积压时下一项应立即领取，不额外等待轮询周期')
 
 console.log('✅ AI 入库对 R2 临时故障退避重试；永久文件错误仍停在待审核')
