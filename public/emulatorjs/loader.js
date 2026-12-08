@@ -51,14 +51,32 @@ async function loadScript(file) {
 
 function loadStyle(file) {
     return new Promise(function(resolve) {
-        let css = document.createElement("link");
-        css.rel = "stylesheet";
-        css.href = resolvePath(file);
+        const href = resolvePath(file);
+        const preloads = typeof document.querySelectorAll === "function"
+            ? document.querySelectorAll('link[rel="preload"][as="style"]')
+            : [];
+        let css = null;
+        for (const link of preloads) {
+            if (new URL(link.href, document.baseURI).href === href) {
+                css = link;
+                break;
+            }
+        }
+        const adoptingPreload = css !== null;
+        if (!css) css = document.createElement("link");
         css.onload = resolve;
         css.onerror = () => {
             filesMissing(file).then(e => resolve());
         }
-        document.head.appendChild(css);
+        css.rel = "stylesheet";
+        if (adoptingPreload) {
+            // 把预热链接直接升级成样式表，避免重复请求和浏览器的“预加载未使用”告警。
+            css.removeAttribute("as");
+            if (css.sheet) resolve();
+        } else {
+            css.href = href;
+            document.head.appendChild(css);
+        }
     })
 }
 async function filesMissing(file) {

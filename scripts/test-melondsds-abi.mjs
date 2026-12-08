@@ -17,6 +17,11 @@ const build = readFileSync(join(root, 'scripts/build-melondsds-core.mjs'), 'utf8
 
 assert.match(build, /function patchPathGetSizeAbi\(coreDir\)/, '必须修补 path_get_size 的跨 libretro-common 签名冲突')
 assert.match(build, /function patchCore\(coreDir\) \{\n\s*patchPathGetSizeAbi\(coreDir\)/, 'patchCore 一开始就要应用 ABI 补丁')
+assert.match(build, /function patchOptionalInterfaceProbeDiagnostics\(coreDir\)/, '预检回调不支持可选接口时不能报成运行故障')
+assert.match(build, /patchOptionalInterfaceProbeDiagnostics\(coreDir\)/, 'melonDS DS 核心构建必须应用预检日志修复')
+assert.match(build, /retro::_message_interface_version != UINT_MAX/, '消息接口缺失时不能把 UINT_MAX 打成版本号')
+assert.ok(build.includes('libretro-common 文件访问回退'), 'VFS 预检失败仍要保留核心自带文件访问回退')
+assert.match(build, /optionalInterfaceProbeDiagnosticsSuppressed: true/, '核心报告必须记录预检诊断修复')
 for (const site of ['current.size = path_get_size(filePath);', 'path_get_size(firmwarePath.data())', 'path_get_size(wfcSettingsPath.data())']) {
   assert.ok(build.includes(`'${site}'`), `必须替换上游调用点：${site}`)
 }
@@ -73,5 +78,11 @@ if (report.borrowsPersistentRom !== true) {
     '128MiB ROM 要把 WASM 堆撑到约 470MiB，内存紧张的浏览器会裸 Aborted()；请运行 npm run build:melondsds 重新出包。',
   )
 }
+
+assert.equal(
+  report.optionalInterfaceProbeDiagnosticsSuppressed,
+  true,
+  'melonDS DS 仍将只读元数据预检中的可选接口失败误报为运行警告；请重新构建核心',
+)
 
 console.log('melonDS DS 链接 ABI 守卫通过')

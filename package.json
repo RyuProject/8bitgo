@@ -283,7 +283,7 @@
     "test:ejs-script-conflict": "node --experimental-strip-types --import ./scripts/helpers/ts-register.mjs scripts/test-ejs-script-conflict.mjs",
     "test:unzip-legacy": "node --experimental-strip-types --import ./scripts/helpers/ts-register.mjs scripts/test-unzip-legacy-inflate.mjs",
     "test:j2me": "node scripts/test-j2me-name.mjs && node --experimental-strip-types --import ./scripts/helpers/ts-register.mjs scripts/test-j2me.mjs && node --experimental-strip-types --import ./scripts/helpers/ts-register.mjs scripts/test-j2me-m3g.mjs && node scripts/test-j2me-edge.mjs && node scripts/test-j2me-web.mjs",
-    "test:ejs-cores": "node --experimental-strip-types --import ./scripts/helpers/ts-register.mjs scripts/test-ejs-cores.mjs",
+    "test:ejs-cores": "node --experimental-strip-types --import ./scripts/helpers/ts-register.mjs scripts/test-ejs-cores.mjs && node scripts/test-ejs-style-preload.mjs",
     "test:nds-layout": "node --experimental-strip-types --import ./scripts/helpers/ts-register.mjs scripts/test-nds-layout.mjs",
     "test:worker": "npm --prefix worker test",
     "test:r2-upload-client": "node --experimental-strip-types --import ./scripts/helpers/ts-register.mjs scripts/test-r2-upload-client.mjs",

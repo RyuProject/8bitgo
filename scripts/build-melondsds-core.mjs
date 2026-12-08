@@ -290,9 +290,44 @@ function patchBorrowPersistentRom(coreDir) {
   replaceOnce(core, '                _ndsInfo = game[0];', '                _ndsInfo.emplace(game[0], frontendKeepsData(0));')
 }
 
+/**
+ * RetroArch 静态构建会先用只读环境回调探测核心信息，再换成正式回调。
+ * melonDS DS 在 retro_set_environment() 里立刻查询日志、消息版本和 VFS；预检回调
+ * 不提供这些可选接口，核心却把正常回退打印成三条警告。正式回调随后会提供它们，
+ * 即使宿主确实没有某项接口，核心也有 stderr / libretro-common 默认文件访问回退。
+ * 因此只去掉这些“接口不可用”的噪音；核心自己的 ROM、BIOS、WASM 错误仍完整保留。
+ */
+function patchOptionalInterfaceProbeDiagnostics(coreDir) {
+  const environment = join(coreDir, 'src/libretro/environment.cpp')
+  replaceOnce(
+    environment,
+    `    } else if (!retro::_log) {
+        // retro_set_environment might be called multiple times with different callbacks
+        retro::warn("Failed to get log interface");
+    }`,
+    `    } else if (!retro::_log) {
+        // 8BitGo: 预检回调不提供日志接口；fmt_log/vlog 已有 stderr 回退，正式回调稍后会重新配置。
+    }`,
+  )
+  replaceOnce(
+    environment,
+    '    retro::debug("Frontend report a message API version {}", retro::_message_interface_version);',
+    `    // 8BitGo: UINT_MAX 表示当前预检回调没有消息接口；正式回调会重新查询，不打印哨兵值。
+    if (retro::_message_interface_version != UINT_MAX) {
+        retro::debug("Frontend report a message API version {}", retro::_message_interface_version);
+    }`,
+  )
+  replaceOnce(
+    environment,
+    '        warn("Could not get VFS interface {}, falling back to libretro-common defaults", PATH_REQUIRED_VFS_VERSION);',
+    `        // 8BitGo: 预检阶段会正常走 libretro-common 文件访问回退；正式回调稍后重新协商 VFS。`,
+  )
+}
+
 function patchCore(coreDir) {
   patchPathGetSizeAbi(coreDir)
   patchBorrowPersistentRom(coreDir)
+  patchOptionalInterfaceProbeDiagnostics(coreDir)
   /*
     RetroArch 读取 `.opt` 时只接受核心预先声明过的选项值。单纯写入随机 MAC 虽然能在
     文件里回读到，实际上会被回退成 firmware，全站仍共享同一默认地址。melonDS DS
@@ -615,6 +650,8 @@ function packageCore(args, coreDir, startedAt) {
     gpuCaptureFlagsInit: true,
     // GameInfo 借用 RetroArch 的 persistent ROM 缓冲，开局堆里少一整份 ROM
     borrowsPersistentRom: true,
+    // 只读元数据预检回调不再把可选日志 / 消息 / VFS 接口缺失误报成启动警告
+    optionalInterfaceProbeDiagnosticsSuppressed: true,
     // melonDS DS 前端以 -fexceptions 构建，开局错误会显示核心自己的错误画面
     cxxExceptions: 'frontend',
     options: {
