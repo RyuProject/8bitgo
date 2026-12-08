@@ -18127,6 +18127,28 @@ function createCs16RoomNet(room, role, {
   } };
 }
 
+// public/web/cs16/startup-progress.js
+function createStartupProgressReporter({
+  report,
+  shouldReport,
+  now = () => performance.now(),
+  intervalMs = 1e3
+}) {
+  let lastReportAt = -Infinity;
+  return () => {
+    try {
+      if (!shouldReport()) return false;
+      const current = now();
+      if (!Number.isFinite(current) || current - lastReportAt < intervalMs) return false;
+      lastReportAt = current;
+      report();
+      return true;
+    } catch {
+      return false;
+    }
+  };
+}
+
 // public/web/cs16/pack-guards.js
 var MIB = 1024 * 1024;
 var MAX_CATALOG_BYTES = 256 * 1024;
@@ -18179,7 +18201,7 @@ function validatePackCatalog(catalog) {
 
 // public/web/cs16/cs16.js
 var BASE = "/rodir/";
-var ASSET_VERSION = "20261122-autolive";
+var ASSET_VERSION = "20261209-startup-progress";
 var expectedProgressBytes = 128 * 1024 * 1024;
 var AUXILIARY_PROGRESS_BYTES = 16 * 1024 * 1024;
 var Q = new URLSearchParams(location.search);
@@ -18307,6 +18329,10 @@ var engineFatalError = null;
 var activeRelay = null;
 var pendingHostedRoom = null;
 var roomHudTimer = 0;
+var reportStartupProgress = createStartupProgressReporter({
+  report: () => window.EightBitGoBridge?.reportProgress?.(),
+  shouldReport: () => started && !firstFrameReady && !failureReported
+});
 window.addEventListener("beforeunload", () => {
   pageUnloading = true;
   activeRelay?.close();
@@ -18445,6 +18471,7 @@ function guardStream(stream, label, url) {
         window.__probe.net.total += next.value.byteLength;
         window.__probe.net.byUrl[key2] = (window.__probe.net.byUrl[key2] || 0) + next.value.byteLength;
         scheduleProgressRender();
+        reportStartupProgress();
         controller.enqueue(next.value);
       } catch (error) {
         void reader.cancel(error).catch(() => {
@@ -18852,6 +18879,7 @@ async function writePack(xash, stream, maxTotalBytes) {
       }
     },
     ({ files, bytes }) => {
+      reportStartupProgress();
       if (files % 100 === 0) setPhase(`Extracting assets: ${files} files / ${(bytes / 1048576).toFixed(0)} MB`);
     },
     { maxTotalBytes }
