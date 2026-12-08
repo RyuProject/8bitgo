@@ -1401,11 +1401,13 @@ console.log('✅ 首个分片遇到鉴权错误时会阻止并发队列继续上
   }
   assert.equal(part1Finished, true, '首片应在取消前完成')
   let saved
-  for (let attempt = 0; attempt < 100; attempt++) {
-    await new Promise((resolve) => setImmediate(resolve))
+  const saveDeadline = Date.now() + 3000
+  while (Date.now() < saveDeadline) {
     window.dispatchEvent({ type: 'pagehide' })
     saved = listPendingUploads().find((item) => item.key === key)
     if (saved?.parts.some((part) => part.partNumber === 1)) break
+    // 分片确认后还要等摘要 Promise 收尾并排入账本；在整套测试并行时不能用固定轮询次数抢跑。
+    await new Promise((resolve) => setTimeout(resolve, 10))
   }
   assert.ok(saved?.parts.some((part) => part.partNumber === 1), '取消前完成的盘片分片应进入本地续传账本')
   controller.abort()
