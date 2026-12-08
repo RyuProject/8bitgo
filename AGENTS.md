@@ -2194,6 +2194,7 @@ DOSBox-X 配置，都显式写 `[ipx] ipx=true`；DOSBox / DOSBox-X 默认关闭
 离开房间 / 退出游戏后释放。逐游戏高级配置可显式写 `[ipx] ipx=false`；自带 `.jsdos/dosbox.conf` 的预制包继续保留包内配置，
 避免为改一个小配置而复制大型 ROM 包。`server/src/ipx.js` 还必须限制发往每个接收端的 `bufferedAmount`：连接数和单帧大小有限，
 并不代表 `ws.send()` 的 TCP 待写队列有界；慢客户端超过 512 KiB 时只关闭该接收端，不能让广播把服务进程内存拖成无界增长。
+DOS IPX 自己请求 TURN 时也必须像 `src/services/netplay.ts` 一样带分钟桶查询参数：`no-store` 曾被 CDN Cache Everything 覆盖，裸 ICE 地址会把过期凭证交给受限 NAT 的玩家；`npm run test:jsdos-ipx` 守着分钟内共用、跨分钟轮换。
 IPX 中继还必须同时做每 IP、进程级入站限速和房间 / 进程级出站预算；单人房没有出站接收者，不能让分布式发送绕过进程 CPU 预算。出站按广播实际接收人数计算字节和发送次数，否则多 IP 或单个大房间可把一帧放大成大量待发数据。聚合预算超限只丢当前帧，不随机断开同房玩家；`npm --prefix server run test:ipx` 守住跨房间、扇出、恢复和重连场景。
 30 秒 WebSocket ping 与下一轮 pong 检查也要保留：手机睡眠 / 切网留下的半开连接须在约 60 秒内释放，避免占满每 IP 与全站名额。
 
