@@ -21,6 +21,7 @@ import { CACHE, noStore, staticCacheHeaders } from './cache.js'
 import { gzipResponse } from './compress.js'
 import { precompressedStatic } from './precompressed-static.js'
 import { runtimeVersionGuard } from './runtime-version-guard.js'
+import { retryableErrorResponse } from './retryable-error-response.js'
 import { take, takeAnonymous, clientKey } from './rateLimit.js'
 import { authRouter } from './routes/auth.js'
 import { gamesRouter } from './routes/games.js'
@@ -728,6 +729,12 @@ app.use((err, req, res, _next) => {
     // 代理/下载的响应体已经开始后，只能掐断连接；再发送 JSON 会抛 ERR_HTTP_HEADERS_SENT。
     if (!res.destroyed && !res.writableEnded) res.destroy(err)
     return
+  }
+  // AI 入库等弱网写请求会保留续传状态；把可恢复错误降成 500 会让客户端误判为永久失败。
+  const retryable = retryableErrorResponse(err)
+  if (retryable) {
+    res.setHeader('Retry-After', String(retryable.retryAfterSeconds))
+    return res.status(retryable.status).json(retryable.body)
   }
   // body-parser 的超限错误要回 413，不然前端只看到一个含糊的 500
   if (err?.type === 'entity.too.large' || err?.status === 413) {
