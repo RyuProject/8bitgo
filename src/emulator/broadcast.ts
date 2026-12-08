@@ -33,9 +33,9 @@ import { COOP_CHANNEL, createSeatGate, encode as encodeCoop, parse as parseCoop,
 import { isDualScreen } from './dualScreen'
 import { createCaptureFeed, probeCapture, type CaptureFeed, type SourceResolver } from './captureFeed'
 import {
-  shouldAcceptLiveQualityFeedback,
   initialLiveQualityState,
   observeLiveQuality,
+  shouldAcceptLiveQualityFeedback,
   tuningForLiveTier,
   type LiveQualityState,
   type LiveQualityPreference,
@@ -619,7 +619,7 @@ export async function startBroadcast(options: BroadcastOptions): Promise<Broadca
     feedbackConsumedAt: number
     /** 回报最多每 3 秒收一份，避免恶意页面用 DataChannel 给主播主线程灌 JSON。 */
     feedbackAcceptedAt: number
-    /** 换路提示走优先通道，但单独保留 3 秒限额，防止伪造提示绕过反馈预算。 */
+    /** 换路提示有独立冷却，不能被普通反馈的限流窗口丢掉。 */
     routeChangeFeedbackAcceptedAt: number
     /** 给主播质量面板算真实发送码率；第一次采样只建立基线。 */
     sentVideoBytes?: number

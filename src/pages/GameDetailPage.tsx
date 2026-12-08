@@ -441,6 +441,8 @@ export function GameDetailPage() {
   */
   const grindcraftHtml5Url = grindcraftHtml5Entry(game.slug)
   const playerPlatform = grindcraftHtml5Url ? platformMap.html5 : platform
+  // 管理员从 NES 编辑器进入采样模式时，临时固定可读 RAM 的 FCEUmm，不改游戏保存的引擎 / 核心配置。
+  const nesRamTraceMode = playerPlatform.id === 'nes' && searchParams.get('nesRamTrace') === '1'
   // 操作说明必须跟播放器使用同一套“平台 + 实际 ROM 扩展名 + 逐游戏覆盖”解析。
   // 以前这里只拿平台优先级，NES 页面永远显示 jsnes 键位；现在容器包会稳定走 EmulatorJS，
   // 若说明仍写 F2/F4 和 jsnes 2P 键，玩家会以为按键坏了。直链 `.nes` 的 mapper 要到播放器
@@ -451,7 +453,7 @@ export function GameDetailPage() {
       : resolveRuntime({
           platform: platform.id,
           ext: rom.status === 'found' ? extOf(rom.url) : undefined,
-          runtimeOverride: (hotfix.runtime as typeof game.runtime | undefined) ?? game.runtime,
+          runtimeOverride: nesRamTraceMode ? 'emulatorjs' : (hotfix.runtime as typeof game.runtime | undefined) ?? game.runtime,
         }) ?? runtimesFor(platform.id)[0] ?? resolveRuntime(platform.id)!
   /*
     外链 HTML5 游戏自带账号登录只能在顶层页面完成时，给玩家一条「去新标签页登录」的提示。
@@ -633,7 +635,7 @@ export function GameDetailPage() {
                   platform={playerPlatform}
                   gameName={game.title}
                   gameSlug={game.slug}
-                  runtime={grindcraftHtml5Url ? 'html5' : (hotfix.runtime as typeof game.runtime | undefined) ?? game.runtime}
+                  runtime={grindcraftHtml5Url ? 'html5' : nesRamTraceMode ? 'emulatorjs' : (hotfix.runtime as typeof game.runtime | undefined) ?? game.runtime}
                   startupVisitId={startupVisitId}
                   maxPlayers={game.multiplayer ? game.players : 1}
                   invite={invite}
@@ -646,7 +648,7 @@ export function GameDetailPage() {
                 onMatchPlayerChange={setMatchPlayer}
                   icon={game.icon}
                   // 这一款指定的核心（街机尤其需要），以及平台级 BIOS（Neo Geo 缺了起不来）
-                  core={hotfix.core ?? game.core}
+                  core={nesRamTraceMode ? 'fceumm' : hotfix.core ?? game.core}
                   genres={game.genres}
                   arcadeRomData={game.arcadeRomData}
                   arcadeMameDisks={game.arcadeMameDisks}

@@ -69,13 +69,22 @@ function safeRomFileName(value: string): string {
  */
 function buildRequestContext(input: MetadataRequestInput) {
   const game = input.game
-  const romFiles = [
-    ...Object.entries(game.roms ?? {})
-      .filter(([, key]) => Boolean(key?.trim()))
-      .map(([language, key]) => ({ language, fileName: safeRomFileName(key!) }))
-      .filter(({ fileName }) => Boolean(fileName)),
-    ...(game.rom?.trim() && !game.roms?.en?.trim() ? [{ language: 'en', fileName: safeRomFileName(game.rom) }] : []),
-  ].filter(({ fileName }) => Boolean(fileName))
+  const romFilesByLanguage = new Map<string, { language: string; fileName: string }>()
+  for (const [storedLanguage, key] of Object.entries(game.roms ?? {})) {
+    if (!key?.trim()) continue
+    // 旧游戏可能仍用 * 保存通用 ROM；AI 元数据任务只呈现正式语言槽，并优先保留明确的 English ROM。
+    const language = storedLanguage === '*' ? 'en' : storedLanguage
+    const fileName = safeRomFileName(key)
+    if (!fileName) continue
+    if (!romFilesByLanguage.has(language) || storedLanguage === 'en') {
+      romFilesByLanguage.set(language, { language, fileName })
+    }
+  }
+  if (game.rom?.trim() && !romFilesByLanguage.has('en')) {
+    const fileName = safeRomFileName(game.rom)
+    if (fileName) romFilesByLanguage.set('en', { language: 'en', fileName })
+  }
+  const romFiles = [...romFilesByLanguage.values()]
   const romLanguages = [...new Set(romFiles.map(({ language }) => language))]
   const currentDescriptions: Record<string, string> = {
     'zh-Hans': game.description ?? '',

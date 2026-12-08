@@ -82,6 +82,8 @@ export interface SaveMeta {
 export const MAX_SAVE_BYTES = 4 * 1024 * 1024
 /** PSP 的即时状态包含整台掌机内存，浏览器本地允许更大；云端仍守 4MB 的账号配额。 */
 export const MAX_LOCAL_PSP_SAVE_BYTES = 96 * 1024 * 1024
+/** melonDS 的 NDS 即时状态包含整机内存；本地需要高于云端单档限制，才能正常保存并读回。 */
+export const MAX_LOCAL_EMULATORJS_SAVE_BYTES = 64 * 1024 * 1024
 /** DOS 文件差异、Sockdrive 扇区或 Windows 游戏目录差异可能超过普通存档的 4MB。 */
 export const MAX_LOCAL_JSDOS_SAVE_BYTES = 64 * 1024 * 1024
 /** Dolphin 会把整台 GC / Wii 的内存与设备状态写进去；本地要容得下，云端仍守 4MB。 */
@@ -119,6 +121,7 @@ export function localSaveByteLimit(runtime: SaveRuntime): number {
   if (runtime === 'dolphin') return MAX_LOCAL_DOLPHIN_SAVE_BYTES
   if (runtime === 'ppsspp') return MAX_LOCAL_PSP_SAVE_BYTES
   if (runtime === 'jsdos') return MAX_LOCAL_JSDOS_SAVE_BYTES
+  if (runtime === 'emulatorjs') return MAX_LOCAL_EMULATORJS_SAVE_BYTES
   return MAX_SAVE_BYTES
 }
 

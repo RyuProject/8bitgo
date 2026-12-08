@@ -11,6 +11,7 @@ import {
   isTransientValidationReport, retryableImportError,
 } from './ai-game-import-retry.js'
 import { ENABLED_PLATFORM_IDS } from '../../shared/site-taxonomy.js'
+import { aiImportRomSlots, canonicalAiImportRomLanguage } from './ai-game-import-language.js'
 
 export const AI_IMPORT_MAX_ASSET_BYTES = 5 * 1024 * 1024 * 1024
 const AI_IMPORT_MAX_COVER_BYTES = 10 * 1024 * 1024
@@ -190,7 +191,11 @@ function cleanAsset(raw, jobId, seen, platform) {
   const originalName = cleanFileName(raw.name)
   const extension = originalName.includes('.') ? originalName.split('.').at(-1).toLowerCase() : ''
   if (role === 'cover' ? !['webp', 'jpg'].includes(extension) : !ROM_FORMATS[platform]?.includes(extension)) fail(400, 'invalid_asset_extension', `.${extension || '无扩展名'} 不是 ${platform} 平台支持的文件类型`)
-  const language = role === 'rom' ? canonicalLanguage(raw.language) : null
+  const language = role === 'rom' ? canonicalAiImportRomLanguage(raw.language) : null
+  if (role === 'rom' && !language) {
+    const rawLanguage = String(raw.language ?? '').trim()
+    fail(400, 'invalid_language', `不支持 ROM 语言槽：${rawLanguage || '(empty)'}`)
+  }
   const region = role === 'rom' && raw.region ? safeText(raw.region, '发行地区', 32) : null
   const slot = `${role}:${language || ''}`
   if (seen.has(slot)) fail(400, 'duplicate_asset_slot', `重复的文件槽位：${slot}`)
@@ -203,7 +208,7 @@ function cleanAsset(raw, jobId, seen, platform) {
   if (role === 'cover' && !['webp', 'jpg'].includes(extension)) fail(400, 'invalid_cover', '封面必须使用 WebP 或 JPG')
   const finalKey = role === 'cover'
     ? `covers/${id}.${extension}`
-    : `roms/${platform}/${language === '*' ? 'shared' : language}/${id}/${originalName}`
+    : `roms/${platform}/${language}/${id}/${originalName}`
   return {
     id, role, language, region, originalName, extension,
     contentType: extension === 'webp' ? 'image/webp' : extension === 'jpg' ? 'image/jpeg' : 'application/octet-stream',
@@ -239,11 +244,11 @@ export async function createImportJob({ tokenId, body, idempotencyKey }) {
   if (assets.reduce((sum, asset) => sum + asset.size, 0) > AI_IMPORT_MAX_JOB_BYTES) fail(413, 'job_size_limit', '单个任务的所有文件合计不能超过 20 GiB')
   if (assets.filter((asset) => asset.role === 'rom').length < 1 || assets.filter((asset) => asset.role === 'cover').length !== 1) fail(400, 'invalid_assets', '任务须包含至少一个 ROM 和且仅一个封面')
   const arcade = platform === 'arcade'
-  if (arcade && (assets.filter((asset) => asset.role === 'rom').length !== 1 || assets.find((asset) => asset.role === 'rom')?.language !== '*')) {
-    fail(400, 'arcade_rom_identity', '街机 ROM 必须是单个通用 ROM；上传文件名会作为街机驱动识别名保留')
+  if (arcade && assets.filter((asset) => asset.role === 'rom').length !== 1) {
+    fail(400, 'arcade_rom_identity', '街机任务必须只有一个 ROM；上传文件名会作为街机驱动识别名保留')
   }
   for (const asset of assets) {
-    if (asset.role === 'rom') asset.finalKey = `roms/${slug}/${asset.language === '*' ? 'shared' : asset.language}/${asset.id}/${asset.originalName}`
+    if (asset.role === 'rom') asset.finalKey = `roms/${slug}/${asset.language}/${asset.id}/${asset.originalName}`
     else asset.finalKey = `covers/${slug}-${asset.id}.${asset.extension}`
   }
   const requestHash = sha256(stable({ schema: body.schema, game: { slug, platform }, metadata: clean.metadata, evidence: clean.evidence,
@@ -765,7 +770,7 @@ async function publishJob(claim, job, assets) {
   }
   const promotedAssets = await query('SELECT * FROM ai_game_import_assets WHERE job_id = ? ORDER BY role, language', [job.id])
   const cover = promotedAssets.find((asset) => asset.role === 'cover')
-  const roms = Object.fromEntries(promotedAssets.filter((asset) => asset.role === 'rom').map((asset) => [asset.language || '*', asset.final_key]))
+  const roms = aiImportRomSlots(promotedAssets)
   const descriptions = job.metadata?.descriptions || {}
   const game = {
     slug: job.slug, title: job.metadata.title, titleZh: job.metadata.titleZh,

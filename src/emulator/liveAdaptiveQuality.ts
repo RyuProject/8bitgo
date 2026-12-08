@@ -53,9 +53,8 @@ export interface LiveQualityObservation {
 }
 
 /**
- * 画质统计平时每 3 秒接收一次；切网提示必须能越过普通反馈冷却，否则手机恢复网络时，
- * 有序 DataChannel 可能把旧反馈与换路提示挤在同一小段时间送达，随后换路提示会被丢弃。
- * 换路提示仍单独限为每 3 秒最多一份，避免对端用它绕过低频反馈预算。
+ * 画质统计每 3 秒接收一次；ICE 换路提示可越过普通反馈冷却，避免弱网恢复时被旧样本吞掉，
+ * 同时仍受独立 3 秒限额保护，防止对端用换路标记绕过低频反馈预算。
  */
 export function shouldAcceptLiveQualityFeedback(
   now: number,
