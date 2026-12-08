@@ -37,6 +37,8 @@ const content = strip(read('server/src/content.js'))
 const sections = strip(read('src/components/home/sections.tsx'))
 const card = strip(read('src/components/game/GameRankCard.tsx'))
 const home = strip(read('src/pages/HomePage.tsx'))
+const banner = strip(read('src/components/home/HomeBanner.tsx'))
+const carousel = strip(read('src/components/home/FeaturedCarousel.tsx'))
 
 /** 取某个组件函数体（到下一个 export function 为止） */
 const bodyOf = (name) => {
@@ -329,6 +331,24 @@ check('⚠️ types.ts 上 homeRank 的注释也是同一套说法', () => {
   assert.ok(doc.includes(pickedTitle), `注释里没提「${pickedTitle}」`)
   assert.ok(doc.includes(popularTitle), `注释里没提「${popularTitle}」`)
 })
+
+console.log('\n── 首页自动轮播：鼠标与键盘焦点分别暂停 ──')
+
+for (const [name, component] of [
+  ['首页横幅', banner],
+  ['精选游戏轮播', carousel],
+]) {
+  check(`${name}在鼠标悬停或键盘焦点停留时暂停`, () => {
+    assert.match(component, /const \[pointerOver, setPointerOver\] = useState\(false\)/, '没有单独记录鼠标悬停状态')
+    assert.match(component, /const \[focusWithin, setFocusWithin\] = useState\(false\)/, '没有单独记录键盘焦点状态')
+    assert.match(component, /const paused = pointerOver \|\| focusWithin/, '暂停状态没有合并两种独立原因')
+    assert.match(
+      component,
+      /onBlurCapture=\{\(event\) => \{[\s\S]*?event\.relatedTarget[\s\S]*?event\.currentTarget\.contains\(document\.activeElement\)[\s\S]*?setFocusWithin\(false\)/,
+      '内部焦点切换或 relatedTarget 缺失时可能提前恢复轮播',
+    )
+  })
+}
 
 console.log('')
 if (fails.length) {

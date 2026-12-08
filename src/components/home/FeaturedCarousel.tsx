@@ -33,7 +33,9 @@ export function FeaturedCarousel() {
     return game ? [{ meta, game }] : []
   })
   const [index, setIndex] = useState(0)
-  const [paused, setPaused] = useState(false)
+  const [pointerOver, setPointerOver] = useState(false)
+  const [focusWithin, setFocusWithin] = useState(false)
+  const paused = pointerOver || focusWithin
 
   useEffect(() => {
     if (paused || slides.length < 2) return
@@ -48,8 +50,18 @@ export function FeaturedCarousel() {
   return (
     <section
       className="container-x"
-      onMouseEnter={() => setPaused(true)}
-      onMouseLeave={() => setPaused(false)}
+      onMouseEnter={() => setPointerOver(true)}
+      onMouseLeave={() => setPointerOver(false)}
+      onFocusCapture={() => setFocusWithin(true)}
+      onBlurCapture={(event) => {
+        /* 指针离开或焦点在卡片内部移动时，只清除对应的一种暂停状态。 */
+        const next = event.relatedTarget
+        if (
+          (next instanceof Node && event.currentTarget.contains(next)) ||
+          event.currentTarget.contains(document.activeElement)
+        ) return
+        setFocusWithin(false)
+      }}
       aria-roledescription={t.home.carouselAria}
     >
       <div className="relative overflow-hidden rounded-3xl border border-line">

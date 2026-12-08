@@ -182,6 +182,20 @@ check('叠加形态仍然是绝对定位压在画面上（这正是折行代价�
   assert.match(bar, /absolute inset-x-0 bottom-0/, '叠加工具栏不再绝对定位了？这一份的前提需要重审')
 })
 
+check('原生下拉菜单打开时，焦点仍在工具栏就不能触发自动收起', () => {
+  assert.match(src, /if \(!barPinned\.current\) setBarHidden\(true\)/, '自动收起没有检查工具栏是否仍被钉住')
+  assert.match(
+    bar,
+    /onPointerLeave=\{\(e\) => \{[\s\S]*?barPinned\.current = e\.currentTarget\.contains\(document\.activeElement\)/,
+    '指针离开时没有保留仍在工具栏内的焦点；原生 select 弹窗会被一起收起',
+  )
+  assert.match(
+    bar,
+    /onBlur=\{\(e\) => \{[\s\S]*?e\.currentTarget\.contains\(document\.activeElement\)[\s\S]*?\) return/,
+    '焦点切换的 blur 事件没有确认焦点是否仍在工具栏内',
+  )
+})
+
 console.log('\n三、移动端触控命中区')
 
 check('⭐ 工具栏的图标按钮在手机上至少 44×44px', () => {
