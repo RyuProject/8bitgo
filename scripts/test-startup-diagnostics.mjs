@@ -220,6 +220,18 @@ const read = (p) => readFileSync(new URL(`../${p}`, import.meta.url), 'utf8')
     '历史空响应样本应升级为完整性拦截分类')
   assert.notEqual(oldEmptyIntegritySample.signature, '1111111111111111',
     '历史空响应分类升级时必须同步更新错误归组签名')
+  const oldInvalidManifestSample = reclassifyStartupDiagnostic({
+    event: 'failed', runtime: 'emulatorjs', platform: 'gba', payload: JSON.stringify({
+      v: 1, capture: { level: 'full' }, reason: '引擎报错：网络错误',
+      logs: [{ s: 'page', l: 'error', t: 140_941,
+        m: '[emulatorjs] ROM / BIOS SHA-256 校验失败，已阻止加载： RomIntegrityError: Worker 返回的 SHA-256 清单元数据无效' }],
+      diagnosis: { code: 'rom_invalid', label: 'ROM 内容或映射格式异常', phase: 'content', confidence: 'high', signals: ['error.rom_format'] },
+    }),
+  })
+  assert.equal(oldInvalidManifestSample?.diagnostics.diagnosis.signals[0], 'error.rom_integrity_manifest_invalid',
+    '历史无效清单现场的证据优先级必须高于旧 ROM 格式错误分类')
+  assert.notEqual(oldInvalidManifestSample?.signature, undefined,
+    '历史现场重分类后必须重算分组签名')
   assert.notEqual(diagnoseStartupFailure({
     event: 'failed', runtime: 'emulatorjs', platform: 'gba', detail: 'GBA BIOS is required and must be 16 KiB',
   }).code, 'bios_config', '平台 BIOS 专属诊断不能误判其他 GBA 运行时')

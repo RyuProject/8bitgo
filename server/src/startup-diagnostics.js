@@ -662,6 +662,8 @@ const RECOVERY_TEXT = { unconfirmed: '自动刷新后未确认', failed_again: '
 function diagnosisEvidencePriority(diagnosis) {
   const signal = diagnosis?.signals?.[0] ?? ''
   const exact = {
+    // 清单元数据异常可直接指向校验服务，优先于旧版把“ROM 校验失败”粗分成内容损坏的结论。
+    'error.rom_integrity_manifest_invalid': 120,
     'error.rom_integrity_empty': 115,
     'error.rom_integrity_manifest': 110,
     'error.gba_bios_download': 110,
