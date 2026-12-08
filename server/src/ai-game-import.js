@@ -691,6 +691,10 @@ async function inspectAsset(job, asset) {
     if (image.width !== 300 || image.height !== 300) throw new Error(`封面须为 300×300 像素，当前 ${image.width}×${image.height}`)
   } else {
     const signatures = { zip: sample.subarray(0, 2).toString('hex') === '504b', '7z': sample.subarray(0, 6).toString('hex') === '377abcaf271c', nes: sample.subarray(0, 4).toString('hex') === '4e45531a', chd: sample.subarray(0, 8).toString('ascii') === 'MComprHD' }
+    if (asset.extension === 'nes' && !signatures.nes) {
+      if (signatures.zip || signatures['7z']) throw new Error('文件内容是压缩包，但扩展名为 .nes；请上传解压后的完整 iNES/NES 2.0 文件，或保留 .zip 扩展名')
+      throw new Error('NES ROM 缺少 iNES/NES 2.0 文件头（开头须为 NES\\x1A）。这通常表示只上传了 PRG/CHR 数据；不能靠改扩展名或盲目补头修复，请提供完整、可启动的 .nes 文件')
+    }
     if (Object.hasOwn(signatures, asset.extension) && !signatures[asset.extension]) throw new Error(`文件头与 .${asset.extension} 扩展名不匹配`)
     if (!Object.hasOwn(signatures, asset.extension)) warnings.push('服务器确认了摘要和长度；归档内部结构及模拟器可玩性需人工审核')
   }
