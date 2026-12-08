@@ -198,7 +198,7 @@ async function decorate(rows, viewerId) {
 }
 
 /**
- * 首页那一栏用的：最近有动静的前 N 个公开合集。
+ * 首页那一栏用的：最新创建的前 N 个公开合集。
  *
  * 单独导出而不是让首页去打自己的 HTTP 接口 —— 首页数据是 SSR 在进程内拼好的
  * （见 content.js 的 loadHome），绕出去发一次网络请求既慢又会把 SSR 和缓存搞乱。
@@ -221,7 +221,7 @@ export async function topCollections(limit = 8) {
          OR (COALESCE(public_count.visible_game_count, 0) >= 3 AND CHAR_LENGTH(TRIM(COALESCE(c.description, ''))) >= 120)
          OR (COALESCE(public_count.visible_game_count, 0) >= 1 AND CHAR_LENGTH(TRIM(COALESCE(c.description, ''))) >= 300)
        )
-     ORDER BY c.updated_at DESC, c.id DESC`,
+     ORDER BY c.created_at DESC, c.id DESC`,
   )
   /*
     SQL 先剔掉明显不达标的清单，避免首页为几百个低质量候选做装配；描述长度在 SQL 里

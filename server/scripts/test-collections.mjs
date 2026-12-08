@@ -100,7 +100,7 @@ globalThis.__fakeDb = {
           } : null
         })
         .filter(Boolean)
-        .sort((a, b) => b.updated_at - a.updated_at || b.id - a.id)
+        .sort((a, b) => b.created_at - a.created_at || b.id - a.id)
       return rows
     }
     // 列表 / 详情：合集 JOIN 作者
@@ -406,7 +406,7 @@ process.on('exit', () => {
 
   console.log('\n── 首页推荐只展示有整理价值的公开合集 ──')
   reset()
-  const addCollection = (id, title, gameCount, description, day, hidden = 0) => {
+  const addCollection = (id, title, gameCount, description, day, hidden = 0, updatedDay = day) => {
     collections.push({
       id,
       user_id: AUTHOR,
@@ -414,7 +414,7 @@ process.on('exit', () => {
       kind: '',
       description,
       hidden,
-      updated_at: new Date(`2026-01-${String(day).padStart(2, '0')}T00:00:00Z`),
+      updated_at: new Date(`2026-01-${String(updatedDay).padStart(2, '0')}T00:00:00Z`),
       created_at: new Date(`2026-01-${String(day).padStart(2, '0')}T00:00:00Z`),
     })
     for (let i = 0; i < gameCount; i++) {
@@ -423,16 +423,16 @@ process.on('exit', () => {
       items.push({ collection_id: id, game_id: gameId, created_at: new Date(Date.UTC(2026, 0, day)) })
     }
   }
-  addCollection(2, '五款游戏', 5, '', 4)
-  addCollection(3, '三款游戏与说明', 3, 'x'.repeat(120), 3)
+  addCollection(2, '五款游戏', 5, '', 4, 0, 12)
+  addCollection(3, '三款游戏与说明', 3, 'x'.repeat(120), 3, 0, 13)
   addCollection(4, '一款游戏的短说明', 1, 'x'.repeat(299), 5)
   addCollection(5, '已下架合集', 5, '', 6, 1)
-  addCollection(6, '五款可见和一款下架游戏', 6, '', 7)
+  addCollection(6, '五款可见和一款下架游戏', 6, '', 7, 0, 1)
   games.find((game) => game.id === 604).hidden = 1
   addCollection(7, '四款可见和一款下架游戏', 5, '', 8)
   games.find((game) => game.id === 704).hidden = 1
   const recommended = await topCollections(8)
-  ok(recommended.map((c) => c.id).join(',') === '6,2,3', '⭐ 只推荐达到共享索引门槛的合集，且按更新时间排序')
+  ok(recommended.map((c) => c.id).join(',') === '6,2,3', '⭐ 只推荐达到共享索引门槛的合集，且按创建时间排序，不被旧合集的编辑时间挤占')
   ok(recommended[0]?.gameCount === 5, '⭐ 首页卡片数量与门槛都只统计可见游戏，不把下架游戏重复算入')
   ok((await topCollections(1)).map((c) => c.id).join(',') === '6', '推荐数量在过滤后计算，不被不达标清单占位')
 
