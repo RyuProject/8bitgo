@@ -37,7 +37,6 @@ const CEN_SIG = 0x02014b50
 const ZIP32_MAX = 0xffffffff
 // 0xffff 在 EOCD 中是 ZIP64 哨兵；少用一个槽位，保证本站写出的包也能被自己的解析器读回。
 const ZIP32_MAX_ENTRIES = 0xfffe
-const WINDOWS_GUEST_SAVE_MAX_BYTES = 64 * 1024 * 1024
 
 /** 从后往前找 EOCD（可能带注释，所以要扫一段） */
 function findEocd(v: DataView): number {
@@ -386,17 +385,6 @@ function buildZipBytes(entries: OutEntry[]): Uint8Array<ArrayBuffer> {
   return out
 }
 
-function assertWindowsGuestSaveSize(entries: readonly OutEntry[]): void {
-  let size = 22
-  for (const entry of entries) {
-    const nameBytes = te.encode(entry.name).length
-    size += 30 + nameBytes + entry.compressedSize + 46 + nameBytes
-    if (size > WINDOWS_GUEST_SAVE_MAX_BYTES) {
-      throw new Error('Windows 游戏存档超过 64 MiB；请检查是否把大型游戏资源写入了游戏盘')
-    }
-  }
-}
-
 /**
  * 整包 Windows 客体的可写游戏盘映射到 `GAME/`，而 qcow2 系统盘也是同一虚拟文件系统里的大文件。
  * js-dos 的普通 `persist()` 会把文件系统差异打包；这里先把差异限制在游戏盘，再交给存档层，
@@ -444,7 +432,6 @@ export function filterWindowsGuestSaveChanges(input: Uint8Array | ArrayBuffer): 
       data: rawData(bytes.buffer as ArrayBuffer, entry),
     })
   }
-  assertWindowsGuestSaveSize(out)
   return buildZipBytes(out)
 }
 
@@ -506,7 +493,6 @@ export function mergeWindowsGuestSaveChanges(
       data: bytes,
     })
   }
-  assertWindowsGuestSaveSize(out)
   return buildZipBytes(out)
 }
 

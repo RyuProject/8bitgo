@@ -13,15 +13,6 @@ const MAGIC = new TextEncoder().encode('8BGSAVE1')
 const PREFIX_BYTES = MAGIC.length + 4
 const MAX_HEADER_BYTES = 64 * 1024
 
-/**
- * 文件选择器给出的 size 可以在不读取正文时取得。导入前必须用这个上界挡住异常大文件，
- * 否则 PSP / Dolphin 以外的平台会先复制整份文件进 JS 堆，再告诉玩家“存档太大”。
- */
-export function maxSaveArchiveBytes(payloadBytes: number): number {
-  if (!Number.isSafeInteger(payloadBytes) || payloadBytes < 0) throw new Error('存档大小上限不合法')
-  return payloadBytes + PREFIX_BYTES + MAX_HEADER_BYTES
-}
-
 export interface SaveArchiveDetails {
   core?: string
   build?: string

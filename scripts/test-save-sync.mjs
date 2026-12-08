@@ -205,7 +205,7 @@ globalThis.fetch = async (url, init = {}) => {
 /* ---------------- 真模块 ---------------- */
 
 const { idbGet, idbPut, idbMark } = await import('../src/lib/idb.ts')
-const { deleteCloudSave, deleteSave, installSaveAutoSync, listCloudSaves, MAX_SAVE_BYTES, pushSave, pullSave, retryPendingSaves, saveInfo } = await import('../src/services/saves.ts')
+const { deleteCloudSave, deleteSave, installSaveAutoSync, listCloudSaves, MAX_CLOUD_SAVE_BYTES, pushSave, pullSave, retryPendingSaves, saveInfo } = await import('../src/services/saves.ts')
 const { TOKEN_CHANGED_EVENT } = await import('../src/services/api.ts')
 const { RequestTimeoutError, withRequestTimeout } = await import('../src/services/requestTimeout.ts')
 const { decodeSaveArchive } = await import('../src/emulator/saveEnvelope.ts')
@@ -430,13 +430,16 @@ console.log('\n── NDS 大型即时状态能保存在本机 ──')
 {
   reset()
   setSaveTarget('local')
-  const state = bytes(0x5a, MAX_SAVE_BYTES + 32)
+  const state = bytes(0x5a, MAX_CLOUD_SAVE_BYTES + 32)
   const result = await pushSave('emulatorjs', 'pokemon-soulsilver', state, 0, 'local')
-  ok(result.ok && result.where === 'local', '超过云端 4 MiB 上限的 NDS 即时状态仍能保存到本机')
+  ok(result.ok && result.where === 'local', '超过云端 10 MiB 上限的 NDS 即时状态仍能保存到本机')
   ok(cloud.puts.length === 0, '选择本地存档时不发送云端写入')
   const pulled = await pullSave('emulatorjs', 'pokemon-soulsilver')
   ok(pulled?.where === 'local' && pulled.data.length === state.length && pulled.data[0] === 0x5a,
-    '超过 4 MiB 的 NDS 即时状态能从本机原样读回')
+    '超过 10 MiB 的 NDS 即时状态能从本机原样读回')
+  const fileSave = bytes(0x5b, MAX_CLOUD_SAVE_BYTES + 1)
+  const fileResult = await pushSave('jsdos', 'large-local-file', fileSave, 0, 'local')
+  ok(fileResult.ok && fileResult.where === 'local', '超过 10 MiB 的本地文件存档仍可保存')
 }
 
 console.log('\n── 云端超限时保留 NDS 本地副本 ──')
@@ -444,10 +447,10 @@ console.log('\n── 云端超限时保留 NDS 本地副本 ──')
   reset()
   setSaveTarget('cloud')
   store.set('8bitgo.token', tokenFor('user-a'))
-  const state = bytes(0x6b, MAX_SAVE_BYTES + 32)
+  const state = bytes(0x6b, MAX_CLOUD_SAVE_BYTES + 32)
   const result = await pushSave('emulatorjs', 'pokemon-soulsilver', state, 0, 'cloud')
   ok(result.ok && result.where === 'local' && result.blocked === 'too-large',
-    '云端仍守 4 MiB 上限，但超限快照明确退回本机')
+    '云端仍守 10 MiB 单份上限，但超限快照明确退回本机')
   ok(cloud.puts.length === 0, '超限快照不会发起必然失败的云端 PUT')
   const local = await idbGet('emulatorjs:pokemon-soulsilver:0')
   ok(local?.data.length === state.length && local.dirty && local.syncBlocked === 'too-large',

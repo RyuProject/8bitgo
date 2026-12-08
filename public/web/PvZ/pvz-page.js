@@ -46,7 +46,8 @@ const AUTO_SAVE_BRIDGE_TIMEOUT_MS = 20000;
 const AUTO_CLOUD_PAUSE_KEY = "8bitgo.pvz.cloudSavePaused.v1";
 const AUTO_CLOUD_SYNCED_KEY_PREFIX = "8bitgo.pvz.cloudSynced.v1:";
 const RESOURCE_IMPORT_LIMITS = { maxArchive: 256 * MB, maxExpanded: 384 * MB, maxFile: 160 * MB, maxFiles: 10000 };
-const SAVE_IMPORT_LIMITS = { maxArchive: 64 * MB, maxExpanded: 128 * MB, maxFile: 32 * MB, maxFiles: 4096 };
+const CLOUD_SAVE_IMPORT_LIMITS = { maxArchive: 10 * MB, maxExpanded: 128 * MB, maxFile: 32 * MB, maxFiles: 4096 };
+const LOCAL_SAVE_IMPORT_LIMITS = { maxFiles: 4096 };
 const SAVE_BRIDGE_SOURCE = "8bitgo-save-bridge";
 const SAVE_BRIDGE_VERSION = 1;
 
@@ -761,17 +762,20 @@ async function exportSaves() {
  * 解开存档 ZIP，得到和 captureSaveEntries 同一形状的条目（userdata/… 路径、按路径排序）。
  * 应用存档和开局比较云端指纹共用它，两边算出来的指纹才对得上。
  */
-async function readSaveArchiveEntries(input) {
-  if (byteLengthOf(input) > SAVE_IMPORT_LIMITS.maxArchive) throw new Error("存档 ZIP 超过 64 MB");
+async function readSaveArchiveEntries(input, limits = LOCAL_SAVE_IMPORT_LIMITS) {
+  if (Number.isFinite(limits.maxArchive) && byteLengthOf(input) > limits.maxArchive) {
+    throw new Error("云存档 ZIP 超过 10 MB");
+  }
   const zip = await JSZip.loadAsync(input);
-  const entries = inspectZip(zip, SAVE_IMPORT_LIMITS, normalizeSaveImportPath, "存档 ZIP");
+  const entries = inspectZip(zip, limits, normalizeSaveImportPath, "存档 ZIP");
   const out = [];
   let actualTotal = 0;
   for (const item of entries) {
     const bytes = await item.entry.async("uint8array");
     actualTotal += bytes.byteLength;
-    if (bytes.byteLength > SAVE_IMPORT_LIMITS.maxFile || actualTotal > SAVE_IMPORT_LIMITS.maxExpanded) {
-      throw new Error("存档 ZIP 解压后超过安全上限");
+    if ((Number.isFinite(limits.maxFile) && bytes.byteLength > limits.maxFile) ||
+      (Number.isFinite(limits.maxExpanded) && actualTotal > limits.maxExpanded)) {
+      throw new Error("云存档 ZIP 解压后超过安全上限");
     }
     out.push({ path: "userdata/" + item.path, bytes });
   }
@@ -779,9 +783,9 @@ async function readSaveArchiveEntries(input) {
   return out;
 }
 
-async function applySaveArchive(input) {
+async function applySaveArchive(input, limits = LOCAL_SAVE_IMPORT_LIMITS) {
   await ensureSaveFsReady();
-  const pending = (await readSaveArchiveEntries(input)).map((entry) => ({ path: "/saves/" + entry.path, bytes: entry.bytes }));
+  const pending = (await readSaveArchiveEntries(input, limits)).map((entry) => ({ path: "/saves/" + entry.path, bytes: entry.bytes }));
   if (!pending.length) throw new Error("存档 ZIP 没有可读取的 userdata 文件");
 
   // 先在内存留一份旧档：写入或持久化失败时回滚，不能让“读取失败”反而毁掉现有进度。
@@ -950,7 +954,7 @@ async function initializePvzAutoSave() {
     const cloudBytes = response.data instanceof ArrayBuffer && response.data.byteLength > 0
       ? new Uint8Array(response.data)
       : null;
-    const cloudFp = cloudBytes ? await fingerprintSaveEntries(await readSaveArchiveEntries(cloudBytes)) : "";
+    const cloudFp = cloudBytes ? await fingerprintSaveEntries(await readSaveArchiveEntries(cloudBytes, CLOUD_SAVE_IMPORT_LIMITS)) : "";
     const localFp = local ? local.fingerprint : "";
     // 拿不到账号标签时没有可信的基线，只能按「从没同步过」比较（两边都有且不同 = 冲突）。
     const decision = decidePvzCloudSync(localFp, cloudFp, readAutoSyncedFingerprint(), pending);
@@ -968,7 +972,7 @@ async function initializePvzAutoSave() {
       return;
     }
     if (decision === "use-cloud") {
-      await applySaveArchive(cloudBytes);
+      await applySaveArchive(cloudBytes, CLOUD_SAVE_IMPORT_LIMITS);
       const entries = captureSaveEntries();
       lastAutoSaveFingerprint = await fingerprintSaveEntries(entries);
       lastBuiltSaveFingerprint = lastAutoSaveFingerprint;
@@ -1125,7 +1129,7 @@ async function importSaveDirectory(files, button) {
   button.textContent = "⏳ Importing…";
   try {
     const list = Array.from(files || []);
-    checkSelectionLimits(list, SAVE_IMPORT_LIMITS, "存档目录");
+    checkSelectionLimits(list, LOCAL_SAVE_IMPORT_LIMITS, "存档目录");
     for (const file of list) {
       const relative = normalizeSaveImportPath(file.webkitRelativePath || file.name);
       if (!relative) throw new Error("存档目录包含不安全路径：" + file.name);

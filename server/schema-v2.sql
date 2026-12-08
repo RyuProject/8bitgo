@@ -705,7 +705,7 @@ CREATE TABLE IF NOT EXISTS saves (
   -- 存档位。0 是主存档，DOS 只用 0；快照式引擎以后可以做多格
   slot       TINYINT UNSIGNED NOT NULL DEFAULT 0,
   size       INT UNSIGNED     NOT NULL,
-  -- MEDIUMBLOB 上限 16MB，接口层再卡到 SAVE_MAX_BYTES（默认 4MB）
+  -- MEDIUMBLOB 上限 16MB，接口层再卡到 SAVE_MAX_BYTES（默认 10MB）
   data       MEDIUMBLOB       NOT NULL,
   -- 客户端生成的不可预测版本；PUT 带父版本，防止两台设备把新进度互相覆盖
   revision   VARCHAR(80)      NULL,

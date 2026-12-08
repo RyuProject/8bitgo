@@ -26,14 +26,13 @@ import {
   type SaveTarget,
   type SaveWhere,
   effectiveSaveTarget,
-  localSaveByteLimit,
 } from '@/services/saves'
 import { SaveLoadModal, type SaveLoadCard } from './SaveLoadModal'
 import { installHotkeys } from './hotkeyBridge'
 import type { HotkeyAction } from '@/services/hotkeys'
 import { cx } from '@/lib/format'
 import { DOS_MOUSE_SENSITIVITY_DEFAULT, dosMouseSpeedMultiplier } from './dosMouse'
-import { decodeSaveArchive, encodeSaveArchive, encodeSaveArchiveBlob, maxSaveArchiveBytes } from './saveEnvelope'
+import { decodeSaveArchive, encodeSaveArchive, encodeSaveArchiveBlob } from './saveEnvelope'
 import { analyzeNesRamTrace } from './nesRamTraceAnalysis'
 import { fetchNesLeaderboard, nesLeaderboardAvailable as nesLeaderboardApiAvailable, submitNesScore, type NesLeaderboardResult } from '@/services/nesLeaderboard'
 import { ApiError, getToken } from '@/services/api'
@@ -443,15 +442,10 @@ function ReadyEmulatorTools({ handle, caps, gameName, gameSlug, catalogSlug, run
   )
   const toCloud = cloudSavesEnabled()
 
-  /**
-   * File.arrayBuffer 会复制整个文件。先只看元数据拒绝超限文件，避免损坏档或误选 ROM
-   * 把浏览器内存吃光；容器有固定上限的短文件头，所以这里允许 payload 上限再加它。
-   */
+  /** 存档文件没有应用层体积上限；只拒绝空文件和无法安全表示大小的异常输入。 */
   const assertImportFileSize = (file: File) => {
-    const payloadLimit = saveRuntime ? localSaveByteLimit(saveRuntime) : 4 * 1024 * 1024
-    const archiveLimit = maxSaveArchiveBytes(payloadLimit)
-    if (!Number.isFinite(file.size) || file.size <= 0 || file.size > archiveLimit) {
-      throw new Error(`存档文件过大，最大允许 ${Math.ceil(archiveLimit / 1024 / 1024)}MB`)
+    if (!Number.isSafeInteger(file.size) || file.size <= 0) {
+      throw new Error('存档文件为空或大小无效')
     }
   }
 

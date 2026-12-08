@@ -79,6 +79,10 @@ if (existsSync(bridgeSourcePath)) {
   for (const marker of ['auto-final-snapshot', 'auto-final-done', 'auto-conflict', 'SYNCED_KEY_PREFIX', "if (status === 'saved') writeSyncedFingerprint"]) {
     ok(bridge.includes(marker), `存档桥缺少云存档比较 / 收尾保护：${marker}`)
   }
+  ok(bridge.includes('const MAX_CLOUD_SNAPSHOT_BYTES = 10 * 1024 * 1024') &&
+    bridge.includes('const LOCAL_SNAPSHOT_LIMITS = { maxFiles: MAX_FILE_COUNT }') &&
+    bridge.includes('decodeSnapshot(cloud, CLOUD_SNAPSHOT_LIMITS)') &&
+    !bridge.includes('超过自动云存档限制'), 'Gamblers Table 本地存档不得按云端 10 MB 上限拦截')
 }
 
 const runtimePath = resolve(root, 'index.js')

@@ -5,7 +5,7 @@ import { openAuthModal } from '@/services/authModal'
 import { useAuthReady, useCurrentUser } from '@/services/auth'
 import { useLang } from '@/services/lang'
 import { useSeo } from '@/services/seo'
-import { cloudSavesEnabled, fetchCloudSaveStrict, MAX_SAVE_BYTES, pushSave } from '@/services/saves'
+import { cloudSavesEnabled, fetchCloudSaveStrict, MAX_CLOUD_SAVE_BYTES, pushSave } from '@/services/saves'
 import { downloadBlob } from '@/emulator/recorder'
 import {
   POKECATCH_DIRECT_TRANSFER_MAX_BYTES,
@@ -58,7 +58,7 @@ const ZH = {
   fail: '操作失败：{message}',
   cloudLoading: '正在读取云端存档…',
   notJson: '文件内容不是有效的 Pokecatch 存档。',
-  fileLarge: '存档超过 4 MB，未上传。',
+  fileLarge: '存档超过云端单份 10 MB 上限，未上传。',
   copyDone: '已复制。',
   uploadHint: '存档桥扩展会从 Pokecatch 游戏标签页读取进度；macOS Safari 18.4+ / iOS Safari 18+ 版需先发布 Apple 签名的扩展 App。Safari 和 Android Chrome 可用书签与 JSON 文件手动迁移。登录后云端空白会自动保存，已有不同进度仍需确认。',
   back: '返回游戏',
@@ -102,7 +102,7 @@ const EN = {
   fail: 'Operation failed: {message}',
   cloudLoading: 'Loading cloud save…',
   notJson: 'This file is not a valid Pokecatch save.',
-  fileLarge: 'The save is over 4 MB and was not uploaded.',
+  fileLarge: 'The save is over the 10 MB cloud save limit and was not uploaded.',
   copyDone: 'Copied.',
   uploadHint: 'The Save Bridge extension reads progress from the Pokecatch game tab. macOS Safari 18.4+ / iOS Safari 18+ support needs an Apple-signed extension app that is not published yet. Safari and Android Chrome can use the bookmark and JSON file for manual transfer. An empty cloud slot saves automatically after sign-in, while different cloud progress requires confirmation.',
   back: 'Back to game',
@@ -146,7 +146,7 @@ export function PokecatchSaveSyncPage() {
           if (typeof message.raw !== 'string') throw new Error(t.notJson)
           const parsed = parsePokecatchSave(message.raw)
           const size = new TextEncoder().encode(message.raw).length
-          if (size > MAX_SAVE_BYTES) throw new Error(t.fileLarge)
+          if (size > MAX_CLOUD_SAVE_BYTES) throw new Error(t.fileLarge)
           setPendingSave({ raw: message.raw, name: 'Embedded Pokecatch save', size, mons: parsed.mons.length })
           setAutoUploadFromLink(true)
           setError('')
@@ -187,7 +187,7 @@ export function PokecatchSaveSyncPage() {
     try {
       const parsed = parsePokecatchSave(raw)
       const size = new TextEncoder().encode(raw).length
-      if (size > MAX_SAVE_BYTES) throw new Error(t.fileLarge)
+      if (size > MAX_CLOUD_SAVE_BYTES) throw new Error(t.fileLarge)
       setPendingSave({ raw, name: 'Pokecatch transfer', size, mons: parsed.mons.length })
       setAutoUploadFromLink(true)
     } catch (cause) {
@@ -232,7 +232,7 @@ export function PokecatchSaveSyncPage() {
     setMessage('')
     setError('')
     if (!picked) return
-    if (picked.size > MAX_SAVE_BYTES) {
+    if (picked.size > MAX_CLOUD_SAVE_BYTES) {
       setError(t.fileLarge)
       return
     }

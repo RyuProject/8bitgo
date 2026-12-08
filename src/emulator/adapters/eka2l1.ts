@@ -20,10 +20,9 @@ import { startGamepadInput } from '../gamepadInput'
 import { batteryHash, createBatterySync, type BatteryFs, type BatterySync } from '../batterySync'
 import { fmt, getT } from '@/services/i18n'
 import { diagLog, watchFramePerformance } from '@/services/startupDiagnostics'
+import { idbGet, idbPut } from '@/lib/idb'
 
 const SAVE_KEY_PREFIX = '8bitgo.eka2l1.save.v1:'
-/** localStorage 里存 base64，单款游戏给到约 1.5MB；存档包本身上限 2MB（播放页 MAX_ARCHIVE_BYTES） */
-const MAX_LOCAL_SAVE_CHARS = 2_100_000
 const MAX_FIRMWARE_BYTES = 128 * 1024 * 1024
 const MAX_GAME_BYTES = 256 * 1024 * 1024
 const FRAME_READY_TIMEOUT_MS = 60_000
@@ -72,14 +71,6 @@ interface PlayerErrorLike {
   message?: string
 }
 
-function toBase64(bytes: Uint8Array): string {
-  let binary = ''
-  for (let i = 0; i < bytes.length; i += 0x8000) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
-  }
-  return btoa(binary)
-}
-
 function fromBase64(text: string): Uint8Array {
   const binary = atob(text)
   const out = new Uint8Array(binary.length)
@@ -87,39 +78,50 @@ function fromBase64(text: string): Uint8Array {
   return out
 }
 
-/** 本机那份存档：一个路径、一个 localStorage 键。batterySync 只认 /data/saves 下的单个文件 */
+/** 本机那份存档用 IndexedDB 存二进制，避免 localStorage 的 5MB / base64 上限挡住大档。 */
 function makeSaveStore(key: string, path: string) {
-  const read = (): Uint8Array | null => {
+  let data: Uint8Array | null = null
+  let loaded = false
+  const persist = (bytes: Uint8Array): Promise<boolean> => {
+    data = bytes.slice()
+    return idbPut(key, data).catch(() => false)
+  }
+  const load = async (): Promise<boolean> => {
+    const entry = await idbGet(key).catch(() => null)
+    if (entry) {
+      data = entry.data.slice()
+      loaded = true
+      return true
+    }
+    // 兼容升级前留在 localStorage 的旧存档；成功迁移后再删旧副本。
     try {
       const stored = localStorage.getItem(key)
-      return stored ? fromBase64(stored) : null
+      if (stored) {
+        const legacy = fromBase64(stored)
+        data = legacy
+        if (await idbPut(key, legacy)) localStorage.removeItem(key)
+      }
     } catch {
-      return null
+      /* IndexedDB 不可用时仍保留已读取的旧副本，不把异常带到开局流程 */
     }
+    loaded = true
+    return true
   }
-  const write = (bytes: Uint8Array): boolean => {
-    try {
-      const encoded = toBase64(bytes)
-      if (encoded.length > MAX_LOCAL_SAVE_CHARS) return false
-      localStorage.setItem(key, encoded)
-      return true
-    } catch {
-      return false
-    }
-  }
+  const read = (): Uint8Array | null => data?.slice() ?? null
+  const write = (bytes: Uint8Array): Promise<boolean> => persist(bytes)
   const fs: BatteryFs = {
-    analyzePath: (p) => ({ exists: p === path && read() !== null }),
+    analyzePath: (p) => ({ exists: p === path && loaded && data !== null }),
     readFile: (p) => {
-      const bytes = p === path ? read() : null
+      const bytes = p === path && loaded ? data?.slice() ?? null : null
       if (!bytes) throw new Error('ENOENT')
       return bytes
     },
-    writeFile: (p, data) => {
-      if (p === path) write(data)
+    writeFile: (p, next) => {
+      if (p === path && loaded) void persist(next)
     },
     mkdir: () => {},
   }
-  return { fs, read, write }
+  return { fs, load, read, write }
 }
 
 function saveFileName(slug: string): string {
@@ -200,7 +202,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
   const remoteSave = typeof options.game === 'string' && Boolean(slug) && !slug.startsWith('local:')
   const sync: BatterySync | null = remoteSave && store ? createBatterySync(slug) : null
 
-  const persistSave = (): Promise<unknown> => {
+  const persistSave = async (): Promise<unknown> => {
     if (!ready || !api || !store) return Promise.resolve()
     let archive: Uint8Array | null = null
     try {
@@ -213,8 +215,9 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     if (!archive) return Promise.resolve()
     const hash = batteryHash(archive)
     if (hash === lastSaveHash) return Promise.resolve()
-    lastSaveHash = hash
-    if (!store.write(archive)) diagLog('adapter', 'warn', `EKA2L1 存档 ${archive.length} 字节，超出本机存储上限`)
+    const stored = await store.write(archive)
+    if (stored) lastSaveHash = hash
+    else diagLog('adapter', 'warn', `EKA2L1 存档 ${archive.length} 字节写入本机 IndexedDB 失败`)
     return sync ? sync.push(store.fs, savePath, 'eka2l1') : Promise.resolve()
   }
 
@@ -294,7 +297,9 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
       maxUnpackedBytes: MAX_GAME_BYTES,
     }, options.onRomLoadStart, options.onRomNetworkStage)
     // 云端那份和下载并行拉；batterySync.apply 自带超时、永不抛错
-    const seeded = sync && store ? sync.apply(store.fs) : Promise.resolve('off')
+    const seeded = store
+      ? store.load().then(() => sync ? sync.apply(store.fs) : 'off').catch(() => 'pull-failed' as const)
+      : Promise.resolve('off' as const)
     // 核心的 wasm/data 下载与编译也和 ROM、固件并行；原先必须等两份游戏资源到齐才调用 start()，
     // 使弱网玩家把核心冷启动完整地排在 ROM 下载之后。核心资源空闲超时 / 短包会自行重试。
     const preparedPlayer = frameReady.then((player) => {

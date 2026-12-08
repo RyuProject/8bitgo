@@ -116,7 +116,7 @@ test('存档路径：只收 C / E 盘上的游戏文件，系统自己改写的�
   assert.equal(P.isSafeRel('e/System/Apps/6rak/a.sav'), true)
 })
 
-test('存档包：往返一致；坏 magic、截断、尾巴多、越界路径、重名、超限一律拒绝', () => {
+test('存档包：往返一致；坏 magic、截断、尾巴多、越界路径、重名一律拒绝', () => {
   const files = [
     { path: 'c/System/Apps/6RAK/THESIMS.SAV', data: Uint8Array.from([0x41, 0x53, 0x49, 0x45, 1, 2, 3]) },
     { path: 'e/System/Apps/6rak/options.dat', data: new Uint8Array(0) },
@@ -136,7 +136,8 @@ test('存档包：往返一致；坏 magic、截断、尾巴多、越界路径�
   throwsCode(() => P.decodeSaveArchive(P.encodeSaveArchive([
     { path: 'c/A/x.sav', data: new Uint8Array(1) }, { path: 'c/a/X.SAV', data: new Uint8Array(1) },
   ])), 'save-corrupt')
-  throwsCode(() => P.encodeSaveArchive([{ path: 'c/big', data: new Uint8Array(2 * 1048576) }]), 'save-too-large')
+  assert.ok(P.encodeSaveArchive([{ path: 'c/big', data: new Uint8Array(2 * 1048576) }]).byteLength > 2 * 1048576,
+    'EKA2L1 本地游戏文件存档不受 2 MiB 应用层上限限制')
 })
 
 await asyncTest('核心资源：短包自动重取，按 data 声明长度校验并限制最大体积', async () => {

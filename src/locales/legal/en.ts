@@ -217,7 +217,7 @@ Breaking any of these lets us restrict or end your access immediately.`,
       title: 'Cloud saves',
       body: `Once signed in you can store save data on our servers. Note that:
 
-- Each save is capped at 4 MB, each account at 200 saves and 64 MB in total. Past that you have to delete something first.
+- Each cloud save is capped at 10 MB, each account at 200 saves and 64 MB in total. Past that you have to delete something first.
 - **Cloud saves are not a backup service.** They exist so you can carry on across devices; they are not a safe sole copy. Download anything you care about.
 - We make a genuine effort to keep them, but we do not promise they will never be lost. Database faults, migrations and mistakes can all corrupt or lose saves.
 - Deleting your account permanently deletes your cloud saves. They cannot be recovered.

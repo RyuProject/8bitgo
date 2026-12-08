@@ -22,7 +22,7 @@
  * 那时不知道云端有什么，推上去可能盖掉更新的进度。
  */
 import { diagLog } from '@/services/startupDiagnostics'
-import { MAX_SAVE_BYTES, cloudSaveOwnerId, cloudSaveOwnerTag, cloudSavesEnabled, fetchCloudSaveStrict, getSaveTarget, pushSave } from '@/services/saves'
+import { MAX_CLOUD_SAVE_BYTES, cloudSaveOwnerId, cloudSaveOwnerTag, cloudSavesEnabled, fetchCloudSaveStrict, getSaveTarget, pushSave } from '@/services/saves'
 
 /** 云端 emulatorjs 存档里留给电池存档的那一格（即时存档用 0） */
 export const BATTERY_SAVE_SLOT = 9
@@ -240,7 +240,7 @@ export function createBatterySync(saveSlug: string, partial: Partial<BatterySync
         } catch {
           return 'skipped'
         }
-        if (!data.length || data.length > MAX_SAVE_BYTES) return 'skipped'
+        if (!data.length || data.length > MAX_CLOUD_SAVE_BYTES) return 'skipped'
         const hash = batteryHash(data)
         if (hash === lastHash) return 'unchanged'
         // automatic：开局读到的 revision 丢了（比如中途换了账号）时，服务端版本不能直接拿来当基线覆盖，

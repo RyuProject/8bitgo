@@ -569,7 +569,7 @@ const FACTS = [
     id: 'save-quota',
     where: 'saves',
     doc: 'terms',
-    what: '云存档配额：单个 4MB、200 个、合计 64MB',
+    what: '云存档配额：单个 10MB、200 个、合计 64MB',
     probe: ['server/src/routes/saves.js', '200'],
     say: { zh: ['200 个存档|200 個存檔'], en: ['200 saves'] },
   },

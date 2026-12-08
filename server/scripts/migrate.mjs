@@ -567,7 +567,7 @@ const patches = [
           '`game_slug` VARCHAR(160) NOT NULL,' +
           '`slot` TINYINT UNSIGNED NOT NULL DEFAULT 0,' +
           '`size` INT UNSIGNED NOT NULL,' +
-          // MEDIUMBLOB 上限 16MB，接口层再卡到 SAVE_MAX_BYTES（默认 4MB）
+          // MEDIUMBLOB 上限 16MB，接口层再卡到 SAVE_MAX_BYTES（默认 10MB）
           '`data` MEDIUMBLOB NOT NULL,' +
           '`revision` VARCHAR(80) NULL,' +
           '`created_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,' +

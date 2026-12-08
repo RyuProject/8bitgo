@@ -280,8 +280,8 @@ CREATE INDEX IF NOT EXISTS idx_post_tag ON post_tags (tag, post_id);
 -- ⚠️ 这张表在 schema-v2.sql 里没有，是 v1（schema.sql）建的，升级脚本没动它，
 --    而 routes/saves.js 一直在用 —— 迁移时很容易整张漏掉。
 --
--- ⚠️⚠️ D1 的硬限制：单行 / 单个 BLOB 最大 2 MB，而接口层现在允许 4 MB
---       （SAVE_MAX_BYTES 默认 4*1024*1024）。原样搬过来，超过 2MB 的存档会写不进去。
+-- ⚠️⚠️ D1 的硬限制：单行 / 单个 BLOB 最大 2 MB，而接口层允许 10 MB
+--       （SAVE_MAX_BYTES 默认 10*1024*1024）。原样搬过来，超过 2MB 的存档会写不进去。
 --       两条路，二选一：
 --         a) 把 SAVE_MAX_BYTES 降到 2MB 以下（jsdos 的变更包偶尔会超）
 --         b) 更好：存档本体丢进 R2（按对象存、按量计费、没有 2MB 这道坎），

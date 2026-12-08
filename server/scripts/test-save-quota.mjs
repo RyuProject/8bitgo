@@ -2,7 +2,7 @@
  * 云存档配额的自检。不连数据库 —— 判定本身是纯函数（saveQuotaError）。
  *
  * 为什么值得单独测：这块的规则是两条互相打架的诉求折中出来的
- *   · 要挡住「拿它当网盘」（份数 200 × 单份 4MB = 一个账号 800MB）
+ *   · 要挡住「拿它当网盘」（份数 200 × 单份 10MB = 一个账号 2GB）
  *   · 又不能让玩家玩到一半突然存不上（那比拒绝新建难受得多）
  * 折中点是「只在变大时才查体积」。改这段之前先跑一遍，别把哪一头折没了。
  *
@@ -12,6 +12,7 @@ const MB = 1024 * 1024
 process.env.SAVE_MAX_PER_USER = '3'
 process.env.SAVE_MAX_TOTAL_BYTES = String(10 * MB)
 const {
+  MAX_SAVE_BYTES,
   saveCoords,
   saveDeleteRevisionHeader,
   isSaveReplay,
@@ -44,8 +45,9 @@ const ok = (cond, msg) => {
 }
 ok(envNumber('SAVE_MAX_TOTAL_BYTES', 64 * MB, { source: { SAVE_MAX_TOTAL_BYTES: 'oops' } }) === 64 * MB,
   '存档配额配置写错时退回安全默认值，不得变成 NaN 关闭限制')
-ok(envNumber('SAVE_MAX_BYTES', 4 * MB, { max: 64 * MB, source: { SAVE_MAX_BYTES: '1e100' } }) === 64 * MB,
-  '单份存档配置超大时仍有硬上限')
+ok(MAX_SAVE_BYTES === 10 * MB, '云端单份存档默认上限为 10 MiB')
+ok(envNumber('SAVE_MAX_BYTES', 10 * MB, { max: 10 * MB, source: { SAVE_MAX_BYTES: '1e100' } }) === 10 * MB,
+  '单份云存档配置超大时仍不能超过 10 MiB')
 console.log('\n── 存档 slug：本地 ROM 的文件名得能存上云 ──')
 {
   /*

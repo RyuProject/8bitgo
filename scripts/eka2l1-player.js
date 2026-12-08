@@ -21,7 +21,6 @@
   const ROM_STAGING = '/eka2l1/8bitgo-device.rom';
   const SIS_STAGING = '/eka2l1/8bitgo-game.sis';
   const ARCHIVE_MAGIC = [0x38, 0x42, 0x47, 0x53, 0x59, 0x4D, 0x31, 0x00]; // "8BGSYM1\0"
-  const MAX_ARCHIVE_BYTES = 2 * 1048576;
   const MAX_ARCHIVE_FILES = 4096;
   const FIRST_FRAME_TIMEOUT_MS = 120000;
   const CORE_ASSET_IDLE_TIMEOUT_MS = 30000;
@@ -237,7 +236,6 @@
       parts.push([path, file.data]);
       total += 2 + path.length + 4 + file.data.length;
     }
-    if (total > MAX_ARCHIVE_BYTES) throw new PlayerError('save-too-large', String(total));
     const out = new Uint8Array(total);
     const view = new DataView(out.buffer);
     out.set(ARCHIVE_MAGIC, 0);

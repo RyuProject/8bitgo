@@ -17,11 +17,7 @@ globalThis.localStorage = {
 
 const {
   asSaveRuntime,
-  MAX_LOCAL_DOLPHIN_SAVE_BYTES,
-  MAX_LOCAL_EMULATORJS_SAVE_BYTES,
-  MAX_LOCAL_PSP_SAVE_BYTES,
-  MAX_SAVE_BYTES,
-  localSaveByteLimit,
+  MAX_CLOUD_SAVE_BYTES,
 } = await import('../src/services/saves.ts')
 const { dolphinVersionSaveSlug, parseDolphinVersionSaveSlug } = await import('../src/emulator/dolphinSave.ts')
 const {
@@ -40,11 +36,7 @@ const ok = (condition, message) => {
 
 console.log('── Dolphin 统一存档链 ──')
 ok(asSaveRuntime('dolphin') === 'dolphin', '前端白名单收 Dolphin')
-ok(MAX_LOCAL_DOLPHIN_SAVE_BYTES > MAX_LOCAL_PSP_SAVE_BYTES, 'GC / Wii 大状态的本地上限高于 PSP')
-ok(MAX_LOCAL_DOLPHIN_SAVE_BYTES > MAX_SAVE_BYTES, '大状态先保在浏览器，不被 4MB 云配额一起挡掉')
-ok(MAX_LOCAL_EMULATORJS_SAVE_BYTES > MAX_SAVE_BYTES, 'EmulatorJS 的 NDS 大状态本地上限高于 4MB 云配额')
-ok(localSaveByteLimit('emulatorjs') === MAX_LOCAL_EMULATORJS_SAVE_BYTES, 'EmulatorJS 保存与导入共用放宽后的本地上限')
-ok(MAX_SAVE_BYTES === 4 * 1024 * 1024, '放宽本地 NDS 即时状态不改变云端单份 4MB 限制')
+ok(MAX_CLOUD_SAVE_BYTES === 10 * 1024 * 1024, '云端单份存档限制为 10 MiB')
 
 const keyed = dolphinVersionSaveSlug('super-mario-galaxy', '7e38409')
 const parsed = parseDolphinVersionSaveSlug(keyed)
@@ -92,6 +84,8 @@ ok(
 
 console.log('\n── 工具栏归档坐标与远程存档边界 ──')
 const tools = readFileSync(new URL('../src/emulator/EmulatorTools.tsx', import.meta.url), 'utf8')
+const windowsSave = readFileSync(new URL('../src/lib/jsdosBundle.ts', import.meta.url), 'utf8')
+const ekaSave = readFileSync(new URL('../src/emulator/adapters/eka2l1.ts', import.meta.url), 'utf8')
 ok(
   /pushSave\([\s\S]*?saveRuntime,[\s\S]*?archiveGameKey,[\s\S]*?bytes,[\s\S]*?archiveSlot,[\s\S]*?target,[\s\S]*?handle\.saveMetadata/.test(tools),
   '保存使用运行时声明的 archive key + slot',
@@ -104,6 +98,8 @@ ok(
 )
 ok(/saveModal && !remoteOnly/.test(tools), '远程云游戏不再打开本地/文件三选一面板')
 ok(/!handle\.loadState \|\| saveBusyRef\.current/.test(tools), '没有读档 API 时不会假报“读取成功”')
-ok(/assertImportFileSize\(file\)/.test(tools) && /localSaveByteLimit\(saveRuntime\)/.test(tools), '导入异常大文件会在读取前按运行时上限拦住')
+ok(/assertImportFileSize\(file\)/.test(tools) && !/localSaveByteLimit|archiveLimit/.test(tools), '本地文件导入没有应用层大小上限')
+ok(!/WINDOWS_GUEST_SAVE_MAX_BYTES|assertWindowsGuestSaveSize/.test(windowsSave), 'Windows 客体本地文件存档没有应用层大小上限')
+ok(/idbGet\(key\)/.test(ekaSave) && /idbPut\(key, data\)/.test(ekaSave) && !/MAX_LOCAL_SAVE_CHARS/.test(ekaSave), 'EKA2L1 本地存档使用二进制 IndexedDB，不受 localStorage 大小限制')
 
 console.log(`\n全部通过 ✅  共 ${passed} 项`)

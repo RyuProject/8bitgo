@@ -4,7 +4,6 @@ import {
   decodeSaveArchive,
   encodeSaveArchive,
   encodeSaveArchiveBlob,
-  maxSaveArchiveBytes,
 } from '../src/emulator/saveEnvelope.ts'
 
 let passed = 0
@@ -29,10 +28,9 @@ const archive = await encodeSaveArchive(payload, coordinate, {
 }, 1_234)
 
 console.log('── 新格式往返 ──')
-ok(maxSaveArchiveBytes(0) > 0 && maxSaveArchiveBytes(4 * 1024 * 1024) > 4 * 1024 * 1024, '导入前可算出含文件头的安全上限')
-assert.throws(() => maxSaveArchiveBytes(-1), /上限不合法/)
-passed++
-console.log('✅ 非法大小上限会被拒绝')
+const largePayload = new Uint8Array(4 * 1024 * 1024 + 1)
+const largeArchive = await encodeSaveArchive(largePayload, coordinate)
+ok((await decodeSaveArchive(largeArchive, coordinate)).payload.length === largePayload.length, '超过 4 MiB 的本地文件存档可完整编码与导入')
 const decoded = await decodeSaveArchive(archive, coordinate)
 ok(Buffer.from(decoded.payload).equals(Buffer.from(payload)), 'payload 原样往返')
 ok(decoded.header?.core === 'snes9x' && decoded.header.build === 'ejs-generation-9', '保留核心与构建代次')

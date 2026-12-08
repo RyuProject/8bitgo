@@ -9,7 +9,7 @@
  *   emulatorjs  内存快照（整台机器某一帧的状态），NES 约 20KB、GBA 几十 KB
  *   jsdos       DOS 文件系统变更，或 Sockdrive 被改过的磁盘扇区
  *   html5       接入本站存档桥的网页游戏存档包（例如 PvZ 的 userdata ZIP）
- *   dolphin     GC / Wii 整机状态；通常超过云端 4MB，上限不变时会安全回落到浏览器 / 文件
+ *   dolphin     GC / Wii 整机状态；云端单份上限 10 MiB，超限时安全回落到浏览器 / 文件
  *
  * 存档是二进制的，所以这里用 express.raw 收，不走全局的 express.json。
  */
@@ -20,15 +20,15 @@ import { query, queryOne, withTransaction } from '../db.js'
 import { requireUser } from '../auth.js'
 import { envNumber } from '../resource-limits.js'
 
-/** 单份存档默认 4 MiB；MEDIUMBLOB 只有 16 MiB，应用上限必须低于列的硬上限 */
-export const MAX_SAVE_BYTES = envNumber('SAVE_MAX_BYTES', 4 * 1024 * 1024, { min: 1024, max: 16 * 1024 * 1024 - 1 })
+/** 云端单份存档默认 10 MiB；MEDIUMBLOB 只有 16 MiB，应用上限必须低于列的硬上限 */
+export const MAX_SAVE_BYTES = envNumber('SAVE_MAX_BYTES', 10 * 1024 * 1024, { min: 1024, max: 10 * 1024 * 1024 })
 /** 每人最多存多少份，防止有人拿它当网盘 */
 export const MAX_SAVES_PER_USER = envNumber('SAVE_MAX_PER_USER', 200, { max: 1000 })
 /**
  * 每人总共能占多少字节。
  *
- * ⚠️ 只数份数是拦不住「拿它当网盘」的：200 份 × 单份 4MB = **一个账号 800MB**，
- * 而账号是邮箱验证码免费注册的。正常存档 20KB～500KB，把每份都撑到 4MB
+ * ⚠️ 只数份数是拦不住「拿它当网盘」的：200 份 × 单份 10MB = **一个账号 2GB**，
+ * 而账号是邮箱验证码免费注册的。正常存档 20KB～500KB，把每份都撑到 10MB
  * 只有一个目的。份数管的是「别开太多格」，字节数才管得住体积。
  */
 export const MAX_TOTAL_BYTES = envNumber('SAVE_MAX_TOTAL_BYTES', 64 * 1024 * 1024, { min: 1024, max: 1024 * 1024 * 1024 })

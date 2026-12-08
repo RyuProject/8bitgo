@@ -78,16 +78,8 @@ export interface SaveMeta {
   revision?: string
 }
 
-/** 后端配的上限是 4MB；这里先在前端拦一道，省得白传一趟 */
-export const MAX_SAVE_BYTES = 4 * 1024 * 1024
-/** PSP 的即时状态包含整台掌机内存，浏览器本地允许更大；云端仍守 4MB 的账号配额。 */
-export const MAX_LOCAL_PSP_SAVE_BYTES = 96 * 1024 * 1024
-/** melonDS 的 NDS 即时状态包含整机内存；本地需要高于云端单档限制，才能正常保存并读回。 */
-export const MAX_LOCAL_EMULATORJS_SAVE_BYTES = 64 * 1024 * 1024
-/** DOS 文件差异、Sockdrive 扇区或 Windows 游戏目录差异可能超过普通存档的 4MB。 */
-export const MAX_LOCAL_JSDOS_SAVE_BYTES = 64 * 1024 * 1024
-/** Dolphin 会把整台 GC / Wii 的内存与设备状态写进去；本地要容得下，云端仍守 4MB。 */
-export const MAX_LOCAL_DOLPHIN_SAVE_BYTES = 256 * 1024 * 1024
+/** 云端单份存档上限；本地即时存档和文件存档不使用这条限制。 */
+export const MAX_CLOUD_SAVE_BYTES = 10 * 1024 * 1024
 
 /** 云端半开连接不能让玩家一直卡在保存 / 读档状态；大存档给弱网留更长传输窗口。 */
 const CLOUD_READ_TIMEOUT_MS = 30_000
@@ -111,18 +103,6 @@ function withCloudRequestTimeout<T>(
     }
     throw error
   })
-}
-
-/**
- * 导入和本地落盘必须共用同一条上限，不能出现“文件选择时能读进内存、真正保存才报太大”。
- * 云端仍统一由 MAX_SAVE_BYTES 限制；这里描述的是浏览器安全能承受的原始状态大小。
- */
-export function localSaveByteLimit(runtime: SaveRuntime): number {
-  if (runtime === 'dolphin') return MAX_LOCAL_DOLPHIN_SAVE_BYTES
-  if (runtime === 'ppsspp') return MAX_LOCAL_PSP_SAVE_BYTES
-  if (runtime === 'jsdos') return MAX_LOCAL_JSDOS_SAVE_BYTES
-  if (runtime === 'emulatorjs') return MAX_LOCAL_EMULATORJS_SAVE_BYTES
-  return MAX_SAVE_BYTES
 }
 
 /**
@@ -709,6 +689,10 @@ async function uploadCloudEntry(
   let parent: string | undefined
   try {
     assertCloudOwner(owner)
+    if (data.length > MAX_CLOUD_SAVE_BYTES) {
+      await idbMark(key, true, stamp, revision, { syncBlocked: 'too-large' })
+      return { ok: true, where: 'local', error: 'too-large', cloudFailed: true, blocked: 'too-large' }
+    }
     const base = await ensureCloudRevision(key, runtime, coordinate.gameSlug, coordinate.slot, owner, parentHint)
     parent = base.revision
     if (base.adopted && automatic) {
@@ -725,7 +709,7 @@ async function uploadCloudEntry(
     }
     const archive = await encodeSaveArchive(data, coordinate, metadata, stamp)
     assertCloudOwner(owner)
-    if (archive.length > MAX_SAVE_BYTES) {
+    if (archive.length > MAX_CLOUD_SAVE_BYTES) {
       await idbMark(key, true, stamp, revision, { cloudRevision: parent, syncBlocked: 'too-large' })
       return { ok: true, where: 'local', error: 'too-large', cloudFailed: true, blocked: 'too-large' }
     }
@@ -825,9 +809,6 @@ export async function pushSave(
   options: { automatic?: boolean } = {},
 ): Promise<PushedSave> {
   if (data.length === 0) return { ok: false, where: null, error: 'empty' }
-  const localLimit = localSaveByteLimit(runtime)
-  if (data.length > localLimit) return { ok: false, where: null, error: 'too-large', blocked: 'too-large' }
-
   const key = localKey(runtime, gameSlug, slot)
   return serializePush(key, () => pushOne(key, runtime, gameSlug, data, slot, target, metadata, options.automatic === true))
 }
@@ -923,7 +904,7 @@ export async function recordAutoSaveConflict(
   slot = 0,
   metadata?: SaveArchiveDetails,
 ): Promise<boolean> {
-  if (!data.length || data.length > localSaveByteLimit(runtime)) return false
+  if (!data.length) return false
   const owner = currentCloudOwner()
   if (!owner) return false
   const key = localKey(runtime, gameSlug, slot)

@@ -18,7 +18,7 @@ import { modernRuntimeSyntaxSupported, runtimeNeedsModernBrowser, runtimeRunsWit
 import { awayflForcedByUrl, useAwayflChoice } from './awayflPolicy'
 import { romArchiveRef } from '@/lib/romArchiveUrl'
 import { romUrlForKey } from '@/services/romUrl'
-import { MAX_SAVE_BYTES, cloudSavesEnabled, getSaveTarget, prepareCloudSaveAutoSync, pushSave } from '@/services/saves'
+import { MAX_CLOUD_SAVE_BYTES, cloudSavesEnabled, getSaveTarget, prepareCloudSaveAutoSync, pushSave } from '@/services/saves'
 import { failoverSockdriveUrl, pinnedSockdriveUrl, routeRomAssetUrl } from '@/services/romHosts'
 import { coverCdnHint } from '@/services/cnHost'
 import { isRomPackBytes, unpackRomPackBlob } from '@/services/romPack'
@@ -2626,7 +2626,7 @@ export function EmulatorPlayer({
           if (isCurrent()) setNotice(fmt(t.player.tools.saveCloudFailed, { msg: reason }))
           return { enabled: false, data: null, paused: true, reason }
         }
-        if ((localSave?.byteLength ?? 0) > MAX_SAVE_BYTES) {
+        if ((localSave?.byteLength ?? 0) > MAX_CLOUD_SAVE_BYTES) {
           const reason = '本机游戏存档超过云端容量上限；已保留本机进度并暂停自动上传'
           if (isCurrent()) setNotice(fmt(t.player.tools.saveCloudFailed, { msg: reason }))
           return { enabled: false, data: null, paused: true, reason }

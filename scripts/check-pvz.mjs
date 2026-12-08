@@ -19,7 +19,7 @@ const emulatorToolsPath = resolve(repo, 'src/emulator/EmulatorTools.tsx')
 const snippet = readFileSync(resolve(repo, 'scripts/pvz-web/autoplay-snippet.html'), 'utf8')
 const START = '<!-- PvZ_AUTOPLAY_START -->'
 const END = '<!-- PvZ_AUTOPLAY_INJECTED -->'
-const SHELL_VERSION = '20261121-cloud-sync-compare1'
+const SHELL_VERSION = '20261209-unlimited-local-save-import'
 const WASM_SHA256 = '851072d991cc7f5770244b9be7204ed03ff5ee769101446987bbd3e1329ec3a6'
 
 const errors = []
@@ -156,6 +156,9 @@ if (existsSync(resolve(root, 'pvz-page.js'))) {
   for (const marker of ['auto-final-snapshot', 'auto-final-done', 'auto-conflict', 'AUTO_CLOUD_SYNCED_KEY_PREFIX', 'if (status === "saved") writeAutoSyncedFingerprint', '"cn.8bitgo.com", "tv.8bitgo.com"']) {
     ok(runtime.includes(marker), `pvz-page.js 缺少云存档比较 / 收尾保护：${marker}`)
   }
+  ok(runtime.includes('const CLOUD_SAVE_IMPORT_LIMITS = { maxArchive: 10 * MB') &&
+    runtime.includes('const LOCAL_SAVE_IMPORT_LIMITS = { maxFiles: 4096 }') &&
+    !runtime.includes('存档 ZIP 超过 64 MB'), '本地 PvZ 存档文件无体积上限，云端导入仍守 10 MiB')
   ok(!/response\.data instanceof ArrayBuffer && response\.data\.byteLength > 0\) \{\s*await applySaveArchive/.test(runtime),
     'pvz-page.js 又在开局无条件应用云端存档')
   ok(!runtime.includes('__pvzGuardedReload() || window.location.reload()'), '退出刷新守卫被兜底 reload 绕过')

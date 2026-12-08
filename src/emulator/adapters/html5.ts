@@ -27,7 +27,7 @@ const SAVE_BRIDGE_FINAL_SNAPSHOT_MS = 1_500
 const GAME_SDK_SOURCE = '8bitgo-game-sdk'
 const GAME_SDK_VERSION = 1
 const GAME_SDK_TIMEOUT_MS = 15_000
-const PVZ_SHELL_VERSION = '20261121-cloud-sync-compare1'
+const PVZ_SHELL_VERSION = '20261209-unlimited-local-save-import'
 const FIRST_PARTY_SITE_HOSTS = new Set(['8bitgo.com', 'www.8bitgo.com', 'cn.8bitgo.com', 'tv.8bitgo.com'])
 const LEGACY_PAGES_ENTRIES = [
   ['/web/PvZ', 'https://pvz.8bitgo.com'],
@@ -492,7 +492,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
       void (async () => {
         let status: NonNullable<SaveBridgeMessage['status']> = 'disabled'
         try {
-          if (!(message.data instanceof ArrayBuffer) || message.data.byteLength === 0 || message.data.byteLength > 64 * 1024 * 1024) {
+          if (!(message.data instanceof ArrayBuffer) || message.data.byteLength === 0) {
             status = 'blocked'
           } else if (options.onHtml5AutoSaveSnapshot) {
             status = await options.onHtml5AutoSaveSnapshot(new Uint8Array(message.data))
@@ -517,7 +517,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
       void (async () => {
         let status: NonNullable<SaveBridgeMessage['status']> = 'conflict'
         try {
-          if (message.data instanceof ArrayBuffer && message.data.byteLength > 0 && message.data.byteLength <= 64 * 1024 * 1024 &&
+          if (message.data instanceof ArrayBuffer && message.data.byteLength > 0 &&
             options.gameSlug) {
             const bytes = new Uint8Array(message.data)
             await recordAutoSaveConflict('html5', options.gameSlug, bytes, 0, { core: 'html5-bridge', format: saveFormatId })

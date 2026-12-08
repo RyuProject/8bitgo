@@ -17,7 +17,13 @@
 	const AUTO_SAVE_DEBOUNCE_MS = 5_000;
 	const AUTO_SAVE_POLL_MS = 15_000;
 	const MAX_FILE_COUNT = 2048;
-	const MAX_SNAPSHOT_BYTES = 64 * 1024 * 1024;
+	const MAX_CLOUD_SNAPSHOT_BYTES = 10 * 1024 * 1024;
+	const LOCAL_SNAPSHOT_LIMITS = { maxFiles: MAX_FILE_COUNT };
+	const CLOUD_SNAPSHOT_LIMITS = {
+		maxArchiveBytes: MAX_CLOUD_SNAPSHOT_BYTES,
+		maxExpandedBytes: MAX_CLOUD_SNAPSHOT_BYTES,
+		maxFiles: MAX_FILE_COUNT,
+	};
 	const AUTO_PAUSE_KEY = '8bitgo.gamblers-table.cloud-save-paused';
 	const SYNCED_KEY_PREFIX = '8bitgo.gamblers-table.cloud-synced.v1:';
 	const DIRECTORY_MODE = 0x4000;
@@ -144,8 +150,8 @@
 	}
 
 	function base64ToBytes(value) {
-		if (typeof value !== 'string' || value.length > MAX_SNAPSHOT_BYTES * 2) {
-			throw new Error('云存档中的 Godot 文件内容无效');
+		if (typeof value !== 'string') {
+			throw new Error('Godot 存档文件内容无效');
 		}
 		const binary = atob(value);
 		const bytes = new Uint8Array(binary.length);
@@ -174,7 +180,6 @@
 
 	function encodeSnapshot(records) {
 		const files = [];
-		let rawBytes = 0;
 		for (const { path, value } of records) {
 			if (!validPath(path) || !value || !Number.isInteger(Number(value.mode))) continue;
 			const mode = Number(value.mode);
@@ -183,10 +188,7 @@
 			const contents = kind === FILE_MODE
 				? new Uint8Array(value.contents || 0)
 				: new Uint8Array(0);
-			rawBytes += contents.byteLength;
-			if (rawBytes > MAX_SNAPSHOT_BYTES || files.length >= MAX_FILE_COUNT) {
-				throw new Error('Gamblers Table 本地存档超过自动云存档限制');
-			}
+			if (files.length >= MAX_FILE_COUNT) throw new Error('Gamblers Table 存档文件数量超过安全上限');
 			const timestamp = value.timestamp instanceof Date
 				? value.timestamp.getTime()
 				: Number(value.timestamp) || Date.now();
@@ -196,14 +198,15 @@
 		return new TextEncoder().encode(JSON.stringify({ format: FORMAT, version: 1, files }));
 	}
 
-	function decodeSnapshot(bytes) {
-		if (!(bytes instanceof ArrayBuffer) || bytes.byteLength === 0 || bytes.byteLength > MAX_SNAPSHOT_BYTES) {
-			throw new Error('Gamblers Table 云存档大小无效');
+	function decodeSnapshot(bytes, limits = LOCAL_SNAPSHOT_LIMITS) {
+		if (!(bytes instanceof ArrayBuffer) || bytes.byteLength === 0 ||
+			(Number.isFinite(limits.maxArchiveBytes) && bytes.byteLength > limits.maxArchiveBytes)) {
+			throw new Error('Gamblers Table 存档文件大小无效');
 		}
 		const snapshot = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
 		if (!snapshot || snapshot.format !== FORMAT || snapshot.version !== 1 || !Array.isArray(snapshot.files) ||
-			snapshot.files.length === 0 || snapshot.files.length > MAX_FILE_COUNT) {
-			throw new Error('Gamblers Table 云存档格式不兼容');
+			snapshot.files.length === 0 || snapshot.files.length > limits.maxFiles) {
+			throw new Error('Gamblers Table 存档格式不兼容');
 		}
 		let rawBytes = 0;
 		const records = snapshot.files.map((item) => {
@@ -214,7 +217,9 @@
 			}
 			const contents = kind === FILE_MODE ? base64ToBytes(item.contents || '') : new Uint8Array(0);
 			rawBytes += contents.byteLength;
-			if (rawBytes > MAX_SNAPSHOT_BYTES) throw new Error('Gamblers Table 云存档展开后过大');
+			if (Number.isFinite(limits.maxExpandedBytes) && rawBytes > limits.maxExpandedBytes) {
+				throw new Error('Gamblers Table 云存档展开后超过 10 MB');
+			}
 			return {
 				path: item.path,
 				value: {
@@ -228,8 +233,8 @@
 		return records;
 	}
 
-	async function replaceSnapshot(bytes) {
-		const records = decodeSnapshot(bytes);
+	async function replaceSnapshot(bytes, limits = LOCAL_SNAPSHOT_LIMITS) {
+		const records = decodeSnapshot(bytes, limits);
 		const db = await openDatabase();
 		try {
 			if (!db.objectStoreNames.contains(STORE)) throw new Error('Godot 存档库结构不兼容');
@@ -413,7 +418,7 @@
 			account = validAccount(response.account);
 			const pendingCopy = response.pending === true;
 			const cloud = response.data instanceof ArrayBuffer && response.data.byteLength > 0 ? response.data : null;
-			const cloudFp = cloud ? await contentFingerprint(decodeSnapshot(cloud)) : '';
+			const cloudFp = cloud ? await contentFingerprint(decodeSnapshot(cloud, CLOUD_SNAPSHOT_LIMITS)) : '';
 			const localFp = local ? await contentFingerprint(localRecords) : '';
 			const decision = decideSync(localFp, cloudFp, readSyncedFingerprint(), pendingCopy);
 			if (decision === 'conflict') {
@@ -430,7 +435,7 @@
 				return;
 			}
 			if (decision === 'use-cloud') {
-				await replaceSnapshot(cloud);
+				await replaceSnapshot(cloud, CLOUD_SNAPSHOT_LIMITS);
 				lastAutoSaveFingerprint = await contentFingerprint(await readRecords());
 				if (!pendingCopy) writeSyncedFingerprint(lastAutoSaveFingerprint);
 			} else if (decision === 'in-sync') {
