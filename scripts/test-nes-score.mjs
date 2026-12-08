@@ -27,6 +27,7 @@ const smbEnglish = findNesScoreProfile(
 )
 assert.deepEqual(smbEnglish?.byteOffsets, [0x7dd, 0x7de, 0x7df, 0x7e0, 0x7e1, 0x7e2])
 assert.deepEqual(smbEnglish?.encoding, { kind: 'decimal-digits', byteOrder: 'big' })
+assert.equal(smbEnglish?.scoreMultiplier, 10, 'SMB RAM 不含画面上固定的末尾 0，实际分数需乘以 10')
 assert.equal(findNesScoreProfile(deployedProfiles, 'super-mario-bros', 'e6604042003d8c60ee74d776dec475c8b823898edbd95e42db476bebeda04857'), null,
   '西语改版没有逐一验证 PRG 时不能误用英文版配置')
 assert.equal(findNesScoreProfile(deployedProfiles, 'super-mario-bros', 'e0d5f4a13fbcf73c71a9d027121a3c3d93016929a10f6b499ffe4f553f44e7dc'), null,
@@ -47,7 +48,12 @@ if (smbEnglish) {
   // 六位高分刻意设成另一组数字，确保读的是当前分数 $07dd-$07e2。
   smbRam.set([9, 8, 7, 6, 5, 4], 0x7d7)
   smbRam.set([0, 1, 2, 3, 4, 5], 0x7dd)
-  assert.equal(decodeNesScore(smbRam, smbEnglish), '012345')
+  assert.equal(decodeNesScore(smbRam, smbEnglish), '123450', '实际分数需要包含画面上固定的末尾 0')
+  smbRam.set([0, 0, 0, 1, 0, 0], 0x7dd)
+  assert.equal(decodeNesScore(smbRam, smbEnglish), '1000', 'RAM 的 000100 应对应画面分数 0001000')
+  smbRam.set([0, 0, 0, 0, 0, 0], 0x7dd)
+  assert.equal(decodeNesScore(smbRam, smbEnglish), '0')
+  smbRam.set([0, 1, 2, 3, 4, 5], 0x7dd)
   smbRam[0x7df] = 10
   assert.equal(decodeNesScore(smbRam, smbEnglish), null, '非法分数字节应安全关闭，而不是显示伪分数')
 }

@@ -27,7 +27,7 @@ JSON 中 `samples` 是按时间记录的完整 RAM 十六进制快照；`labels`
 
 `super-mario-bros` 的英文 ROM 已按实际交给核心的裸文件计算 SHA-256：`0285563ade3d4cab03231497eb05bb966e9f85ac857e1266fcdde51bb2b020d9`。文件头后的 PRG CRC32 为 `5CF548D3`，与 SMB 标准 PRG 一致；本站 CHR 图像区有改动，因此只给这个完整 SHA-256 对应的英文文件启用，西语和简体中文文件仍保持未配置。
 
-分数地址由该 PRG 的反汇编确认：当前玩家的六位分数从 CPU `$07DD` 开始，最高分另存在 `$07D7`；程序以 0–9 的单字节数字更新并逐位比较 / 复制六位。本站锁定的 FCEUmm 将 2 KiB CPU RAM `$0000–$07FF` 作为 Libretro system RAM 暴露，因此换算成 0-based 偏移为 `[0x7DD, 0x7DE, 0x7DF, 0x7E0, 0x7E1, 0x7E2]`，按高位到低位解码为 `decimal-digits / big`。配置与解码器有回归测试；上线后仍建议用 RAM 采样面板核对一次实际画面分数。
+分数地址由该 PRG 的反汇编确认：当前玩家的六位分数从 CPU `$07DD` 开始，最高分另存在 `$07D7`；程序以 0–9 的单字节数字更新并逐位比较 / 复制六位。顶部状态栏在这六位后固定绘制一个 `0`，而吃敌人、金币和剩余时间奖励都按六位字段的末位增加分数；所以 RAM 中的 `000100` 对应画面分数 `0001000`。本站锁定的 FCEUmm 将 2 KiB CPU RAM `$0000–$07FF` 作为 Libretro system RAM 暴露，因此换算成 0-based 偏移为 `[0x7DD, 0x7DE, 0x7DF, 0x7E0, 0x7E1, 0x7E2]`，按高位到低位解码为 `decimal-digits / big`，再乘 `scoreMultiplier: 10` 还原游戏实际分数。源码的状态栏数据注释为 “score trailing digit”，加分代码也把 100 分写入最低 RAM 数位。此前榜单读取 RAM 地址正确，但漏乘此倍率；现已补上解码和前后端校验。配置与解码器有回归测试；部署冒烟可确认游戏正常启动，但不能替代玩家画面与 RAM 的实机采样核对。
 
 核对资料：本站锁定版 [FCEUmm RAM 导出实现](https://github.com/libretro/libretro-fceumm/blob/e1630de02074801eb96f3bc4ff33f69df9554c69/src/drivers/libretro/libretro.c#L3777-L3818)；[超级马力欧兄弟分数内存布局与逐位更新代码](https://6502disassembly.com/nes-smb/SuperMarioBros.html)。
 
@@ -40,6 +40,7 @@ JSON 中 `samples` 是按时间记录的完整 RAM 十六进制快照；`labels`
 | `version` | 便于维护者识别的地区 / 修订版说明，不参与匹配。 |
 | `byteOffsets` | system RAM 中分数占用字节的偏移，按 RAM 地址从小到大列出；可不连续。 |
 | `encoding` | 字节解释方式，见下表。 |
+| `scoreMultiplier` | 可选正整数，RAM 解码值还原为游戏实际分数时相乘；未配置时按 `1`。最大 `1,000,000,000`。 |
 
 | `encoding.kind` | 额外字段 | 规则 |
 | --- | --- | --- |

@@ -8,6 +8,7 @@ function validProfile(profile) {
     typeof profile.gameSlug === 'string' && SLUG_RE.test(profile.gameSlug) &&
     typeof profile.romSha256 === 'string' && SHA256_RE.test(profile.romSha256) &&
     typeof profile.version === 'string' && profile.version.trim().length > 0 &&
+    (profile.scoreMultiplier === undefined || (Number.isSafeInteger(profile.scoreMultiplier) && profile.scoreMultiplier >= 1 && profile.scoreMultiplier <= 1_000_000_000)) &&
     Array.isArray(profile.byteOffsets) && profile.byteOffsets.length > 0 && profile.byteOffsets.length <= 16 &&
     profile.byteOffsets.every((offset, index, values) => Number.isSafeInteger(offset) && offset >= 0 && (index === 0 || offset > values[index - 1])) &&
     profile.encoding && typeof profile.encoding === 'object'

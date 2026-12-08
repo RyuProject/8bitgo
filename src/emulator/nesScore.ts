@@ -15,6 +15,8 @@ export interface NesScoreProfile {
   /** 分数占用的 system RAM 偏移；允许非连续地址。 */
   byteOffsets: readonly number[]
   encoding: NesScoreEncoding
+  /** RAM 编码值到游戏实际分数的倍率；游戏把固定末尾 0 放在画面而非 RAM 时使用。 */
+  scoreMultiplier?: number
 }
 
 export interface NesScoreFileSystem {
@@ -47,6 +49,7 @@ function validProfile(profile: NesScoreProfile): boolean {
   if (!profile || typeof profile !== 'object' || typeof profile.gameSlug !== 'string' ||
       typeof profile.romSha256 !== 'string' || typeof profile.version !== 'string' ||
       !profile.gameSlug.trim() || !SHA256_RE.test(profile.romSha256) || !profile.version.trim() ||
+      (profile.scoreMultiplier !== undefined && (!Number.isSafeInteger(profile.scoreMultiplier) || profile.scoreMultiplier < 1 || profile.scoreMultiplier > 1_000_000_000)) ||
       !profile.encoding || typeof profile.encoding !== 'object') return false
   const offsets = profile.byteOffsets
   if (!Array.isArray(offsets) || offsets.length < 1 || offsets.length > 16) return false
@@ -152,12 +155,14 @@ export function decodeNesScore(ram: Uint8Array | null, profile: NesScoreProfile)
   if (!ram || !validProfile(profile) || profile.byteOffsets.some((offset) => offset >= ram.length)) return null
   const bytes = profile.byteOffsets.map((offset) => ram[offset])
   const encoding = profile.encoding
+  const multiplier = BigInt(profile.scoreMultiplier ?? 1)
+  const applyMultiplier = (value: string): string => multiplier === 1n ? value : (BigInt(value) * multiplier).toString(10)
 
   if (encoding.kind === 'binary') {
     const significanceOrder = encoding.byteOrder === 'little' ? [...bytes].reverse() : bytes
     let value = 0n
     for (const byte of significanceOrder) value = (value << 8n) | BigInt(byte)
-    return value.toString(10)
+    return applyMultiplier(value.toString(10))
   }
 
   if (encoding.kind === 'packed-bcd') {
@@ -170,17 +175,17 @@ export function decodeNesScore(ram: Uint8Array | null, profile: NesScoreProfile)
       if (pair.some((digit) => digit > 9)) return null
       digits += pair.join('')
     }
-    return digits
+    return applyMultiplier(digits)
   }
 
   if (encoding.kind === 'decimal-digits') {
     const digits = encoding.byteOrder === 'little' ? [...bytes].reverse() : bytes
-    return digits.every((digit) => digit <= 9) ? digits.join('') : null
+    return digits.every((digit) => digit <= 9) ? applyMultiplier(digits.join('')) : null
   }
 
   if (encoding.kind === 'ascii-decimal') {
     return bytes.every((byte) => byte >= 0x30 && byte <= 0x39)
-      ? String.fromCharCode(...bytes)
+      ? applyMultiplier(String.fromCharCode(...bytes))
       : null
   }
 

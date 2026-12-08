@@ -10,6 +10,11 @@ const profile = {
   encoding: { kind: 'binary', byteOrder: 'little' },
 }
 assert.equal(approvedNesScoreProfile([profile], 'sample-game', 'A'.repeat(64)), profile)
+assert.equal(approvedNesScoreProfile([{ ...profile, scoreMultiplier: 10 }], 'sample-game', profile.romSha256)?.scoreMultiplier, 10)
+for (const scoreMultiplier of [0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+  assert.equal(approvedNesScoreProfile([{ ...profile, scoreMultiplier }], 'sample-game', profile.romSha256), null,
+    `拒绝无效分数倍率：${scoreMultiplier}`)
+}
 assert.equal(approvedNesScoreProfile([profile], 'sample-game', 'b'.repeat(64)), null)
 assert.equal(approvedNesScoreProfile([profile, { ...profile, version: 'duplicate' }], 'sample-game', profile.romSha256), null,
   '重复地址配置必须关闭榜单，不能按顺序挑一个')
