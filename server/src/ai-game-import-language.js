@@ -14,19 +14,12 @@ function isJapaneseRomRelease(region, name) {
   return /\b(?:japan|japanese|jpn|jp)\b/i.test(String(region ?? '').normalize('NFKC')) || hasRegionNameTag(name, ['japan', 'japanese', 'jpn', 'jp'])
 }
 
-function isEuropeanRomRelease(region, name) {
-  return /\b(?:europe|european|eur|eu)\b/i.test(String(region ?? '').normalize('NFKC')) || hasRegionNameTag(name, ['europe', 'european', 'eur', 'eu'])
-}
-
-/** 新提交的通用与欧版 ROM 归入 English，避免公开游戏资料继续出现 * 槽位或错标语言。 */
+/** 通用 ROM 按可识别的日本发行信息归入 Japanese；其它通用 ROM 默认 English，显式语言码优先。 */
 export function canonicalAiImportRomLanguage(value, { region, name } = {}) {
   const raw = String(value ?? '*').trim()
   const unspecified = !raw || raw === '*'
-  // 欧版按站点规则统一进入 English，避免其被误塞进语言或通用槽。
-  if (isEuropeanRomRelease(region, name)) return 'en'
-  // 旧数据没有语言码时，用 Japan 地区补出日文；其他未知语言按通用 ROM 规则落到 English。
-  if (unspecified && isJapaneseRomRelease(region, name)) return 'ja'
-  if (unspecified) return 'en'
+  // 地区只能补全通用槽；不能覆盖明确语言，否则欧版法语 / 德语 ROM 会被吞进 English 槽。
+  if (unspecified) return isJapaneseRomRelease(region, name) ? 'ja' : 'en'
   let canonical
   try { canonical = Intl.getCanonicalLocales(raw)[0] } catch { return null }
   return canonical && canonical.length <= 10 && ROM_LANGUAGES.has(canonical) ? canonical : null

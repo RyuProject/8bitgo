@@ -9,9 +9,9 @@ assert.equal(canonicalAiImportRomLanguage(''), 'en')
 assert.equal(canonicalAiImportRomLanguage('EN'), 'en')
 assert.equal(canonicalAiImportRomLanguage('ja'), 'ja')
 assert.equal(canonicalAiImportRomLanguage('*', { region: 'Europe' }), 'en')
-assert.equal(canonicalAiImportRomLanguage('de', { region: 'EU / Australia' }), 'en', '欧版地区字段优先归入 English')
-assert.equal(canonicalAiImportRomLanguage('fr', { name: 'Game (Europe, Australia) (En,Fr).gba' }), 'en')
-assert.equal(canonicalAiImportRomLanguage('zh-Hans', { name: 'Aladdin (CN).nes', region: 'EU' }), 'en', '欧版规则覆盖错标的客户端语言')
+assert.equal(canonicalAiImportRomLanguage('de', { region: 'EU / Australia' }), 'de', '显式德语槽不能被欧版地区覆盖')
+assert.equal(canonicalAiImportRomLanguage('fr', { name: 'Game (Europe, Australia) (En,Fr).gba' }), 'fr', '显式法语槽不能被欧版地区覆盖')
+assert.equal(canonicalAiImportRomLanguage('zh-Hans', { name: 'Aladdin (CN).nes', region: 'EU' }), 'zh-Hans', '显式中文槽不能被发行地区覆盖')
 assert.equal(canonicalAiImportRomLanguage('*', { name: 'Game (Japan).nes' }), 'ja')
 assert.equal(canonicalAiImportRomLanguage('*', { region: 'JP' }), 'ja')
 assert.equal(canonicalAiImportRomLanguage('en', { region: 'JP' }), 'en')
@@ -32,7 +32,7 @@ assert.deepEqual(aiImportRomSlots([
 ]), { ja: 'roms/slug/ja/jp/game.nes' })
 assert.deepEqual(aiImportRomSlots([
   { role: 'rom', language: 'fr', region: 'Europe', original_name: 'Game (Europe).gba', final_key: 'roms/slug/fr/game.gba' },
-]), { en: 'roms/slug/fr/game.gba' }, '历史欧版任务也发布到 English 槽')
+]), { fr: 'roms/slug/fr/game.gba' }, '历史法语欧版任务保留 French 槽')
 assert.deepEqual(aiImportRomSlots([
   { role: 'rom', language: '*', region: 'JP', original_name: 'Game (ROM).nes', final_key: 'roms/slug/shared/game.nes' },
 ]), { ja: 'roms/slug/shared/game.nes' }, '历史日本地区通用任务发布到 Japanese 槽')
@@ -40,7 +40,7 @@ assert.throws(() => aiImportRomSlots([{ role: 'rom', language: 'invalid', final_
 
 const service = readFileSync(new URL('../src/ai-game-import.js', import.meta.url), 'utf8')
 const repair = readFileSync(new URL('./reclassify-ai-game-rom-slots.mjs', import.meta.url), 'utf8')
-assert.match(service, /canonicalAiImportRomLanguage\(raw\.language, \{ region, name: originalName \}\)/, '新任务必须依据地区和文件名判定欧版槽位')
+assert.match(service, /canonicalAiImportRomLanguage\(raw\.language, \{ region, name: originalName \}\)/, '新任务必须依据地区和文件名识别通用日本版 ROM')
 assert.ok(service.indexOf('canonicalAiImportRomLanguage(raw.language, { region, name: originalName })') < service.indexOf('const slot = `${role}:${language || \'\'}`'),
   '归一化必须先于槽位去重，避免 * 与 en 绕过重复检查')
 assert.match(service, /roms\/\$\{platform\}\/\$\{language\}\/\$\{id\}/, '暂存对象使用正式语言目录')
@@ -54,4 +54,4 @@ assert.match(repair, /current_rom\.object_key = a\.final_key/, '旧游戏槽必�
 assert.match(repair, /targetConflicts/, '目标语言槽冲突必须报告并跳过')
 assert.match(repair, /START TRANSACTION READ ONLY/, '默认预览使用只读事务')
 
-console.log('[ok] AI ROM 通用语言归入 English，新旧任务发布映射及街机单 ROM 规则通过')
+console.log('[ok] AI ROM 通用槽归类、显式多语言槽保留、新旧任务映射及街机单 ROM 规则通过')
