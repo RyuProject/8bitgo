@@ -14,7 +14,12 @@ assert.equal(canonicalAiImportRomLanguage('fr', { name: 'Game (Europe, Australia
 assert.equal(canonicalAiImportRomLanguage('zh-Hans', { name: 'Aladdin (CN).nes', region: 'EU' }), 'zh-Hans', '显式中文槽不能被发行地区覆盖')
 assert.equal(canonicalAiImportRomLanguage('*', { name: 'Game (Japan).nes' }), 'ja')
 assert.equal(canonicalAiImportRomLanguage('*', { region: 'JP' }), 'ja')
+assert.equal(canonicalAiImportRomLanguage('*', { region: 'JP', name: 'Game (Japan) (En).nes' }), 'en', '文件名里的英文版标签优先于日本地区')
+assert.equal(canonicalAiImportRomLanguage('*', { region: 'JP', name: 'Game (Japan) (En,Fr).nes' }), 'en', '复合语言标签按文件名首个语言归槽')
+assert.equal(canonicalAiImportRomLanguage('*', { region: 'World', name: 'Av poker (japan) (en) (rev 1) (unl (USA).nes' }), 'en', 'ROM 名称里的 Japan + En 标签必须保留英文版')
+assert.equal(canonicalAiImportRomLanguage('*', { name: 'Game (World) (Fr).gba' }), 'fr', '通用 ROM 可按文件名补出明确的法语槽')
 assert.equal(canonicalAiImportRomLanguage('en', { region: 'JP' }), 'en')
+assert.equal(canonicalAiImportRomLanguage('fr', { region: 'JP', name: 'Game (Japan) (En).gba' }), 'fr', '显式语言码仍优先于文件名启发式')
 assert.equal(canonicalAiImportRomLanguage('zh-Hans', { region: 'US' }), 'zh-Hans', '非欧版保留明确的 ROM 语言')
 assert.equal(canonicalAiImportRomLanguage('fr', { name: 'Game (France).gba', region: 'France' }), 'fr')
 assert.equal(canonicalAiImportRomLanguage('not-a-language'), null)
@@ -36,6 +41,9 @@ assert.deepEqual(aiImportRomSlots([
 assert.deepEqual(aiImportRomSlots([
   { role: 'rom', language: '*', region: 'JP', original_name: 'Game (ROM).nes', final_key: 'roms/slug/shared/game.nes' },
 ]), { ja: 'roms/slug/shared/game.nes' }, '历史日本地区通用任务发布到 Japanese 槽')
+assert.deepEqual(aiImportRomSlots([
+  { role: 'rom', language: '*', region: 'JP', original_name: 'Game (Japan) (En).nes', final_key: 'roms/slug/en/game.nes' },
+]), { en: 'roms/slug/en/game.nes' }, '历史日本发行英文 ROM 发布到 English 槽')
 assert.throws(() => aiImportRomSlots([{ role: 'rom', language: 'invalid', final_key: 'bad' }]), /Unsupported ROM language/)
 
 const service = readFileSync(new URL('../src/ai-game-import.js', import.meta.url), 'utf8')
