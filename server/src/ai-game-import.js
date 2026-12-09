@@ -191,12 +191,12 @@ function cleanAsset(raw, jobId, seen, platform) {
   const originalName = cleanFileName(raw.name)
   const extension = originalName.includes('.') ? originalName.split('.').at(-1).toLowerCase() : ''
   if (role === 'cover' ? !['webp', 'jpg'].includes(extension) : !ROM_FORMATS[platform]?.includes(extension)) fail(400, 'invalid_asset_extension', `.${extension || '无扩展名'} 不是 ${platform} 平台支持的文件类型`)
-  const language = role === 'rom' ? canonicalAiImportRomLanguage(raw.language) : null
+  const region = role === 'rom' && raw.region ? safeText(raw.region, '发行地区', 32) : null
+  const language = role === 'rom' ? canonicalAiImportRomLanguage(raw.language, { region, name: originalName }) : null
   if (role === 'rom' && !language) {
     const rawLanguage = String(raw.language ?? '').trim()
     fail(400, 'invalid_language', `不支持 ROM 语言槽：${rawLanguage || '(empty)'}`)
   }
-  const region = role === 'rom' && raw.region ? safeText(raw.region, '发行地区', 32) : null
   const slot = `${role}:${language || ''}`
   if (seen.has(slot)) fail(400, 'duplicate_asset_slot', `重复的文件槽位：${slot}`)
   seen.add(slot)
