@@ -16,9 +16,9 @@ const fullRoute = startupEventDedupeKey('contra', {
   detail: 'runtime:jsnes>emulatorjs:unsupported-rom;core:fbneo>fbneo-lowmem:out-of-memory',
 })
 
-assert.equal(shouldReportFallbackRoute('', 'core:mgba>iodinegba:unsupported-rom'), true,
+assert.equal(shouldReportFallbackRoute('', 'core:mgba>gbajs2:unsupported-rom'), true,
   '首次兜底跳转必须上报')
-assert.equal(shouldReportFallbackRoute('core:mgba>iodinegba:unsupported-rom', 'core:mgba>iodinegba:unsupported-rom'), false,
+assert.equal(shouldReportFallbackRoute('core:mgba>gbajs2:unsupported-rom', 'core:mgba>gbajs2:unsupported-rom'), false,
   '相同路线重复回调仍应去重')
 assert.equal(shouldReportFallbackRoute('runtime:jsnes>emulatorjs:unsupported-rom', 'runtime:jsnes>emulatorjs:unsupported-rom;core:fbneo>fbneo-lowmem:out-of-memory'), true,
   '同一次会话原地追加新兜底跳转后必须上报新路线')

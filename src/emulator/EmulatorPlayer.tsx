@@ -1021,7 +1021,7 @@ export function EmulatorPlayer({
     setJsnesNetplayOpen(true)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [status, handle, jsnesInviteCode])
-  // GBA 电缆邀请固定使用 IodineGBA；连接/存档交换交给本面板显示，不静默落到单机核心。
+  // GBA 电缆邀请固定使用带串口桥的 gbajs2-fix；连接与存档交换由本面板显示。
   useEffect(() => {
     if (!gbaLinkInviteCode || status !== 'running' || !handle?.openGbaLinkNetplay) return
     setGbaLinkNetplayAutoHost(false)
@@ -1955,7 +1955,7 @@ export function EmulatorPlayer({
   }, [romUrl, shouldProbeNes])
 
   /*
-    开局前检查运行时能力：NES 改走 jsnes，GB/GBC 改走 binjgb；GBA 只有无 WebGL 时改走 gbajs2-fix，其他正常环境继续用 EmulatorJS。
+    开局前检查运行时能力：NES 改走 jsnes，GB/GBC 改走 binjgb；GBA 缺少 WebGL / WebAssembly 或新版语法时改走 gbajs2-fix。
     放在 effect 里而不是渲染时算：SSR 没有 document，渲染时算会让首屏和水合选出不同的引擎。
   */
   const [webglProbe, setWebglProbe] = useState<{ platform: PlatformId; ready: boolean; unavailable: boolean }>(
@@ -1980,7 +1980,7 @@ export function EmulatorPlayer({
       const fallback = platform.id === 'nes'
         ? 'jsnes'
         : platform.id === 'gba'
-          ? noWebgl ? 'gbajs2-fix（Canvas 2D）' : 'IodineGBA（纯 JavaScript）'
+          ? 'gbajs2-fix（Canvas 2D）'
           : !webAssemblyAvailable() ? 'binjgb（纯 JavaScript 构建）' : 'binjgb'
       const why = noWebgl ? '建不出 WebGL' : !webAssemblyAvailable() ? '没有 WebAssembly' : '太旧（不支持类字段 / ?. / ??）'
       console.warn(`[8bitgo/runtime] 这个浏览器${why}，${platform.id.toUpperCase()} 改用 ${fallback}`)
@@ -2174,11 +2174,9 @@ export function EmulatorPlayer({
         : (targetPlatform === 'gb' || targetPlatform === 'gbc') && runtime.id === 'binjgb' &&
           (webglUnavailable || !webAssemblyAvailable())
           ? { kind: 'runtime', from: 'emulatorjs', to: 'binjgb', reason: 'browser-capability' }
-          : targetPlatform === 'gba' && runtime.id === 'gbajs2' && webglUnavailable
+          : targetPlatform === 'gba' && runtime.id === 'gbajs2' &&
+            (webglUnavailable || !webAssemblyAvailable() || !modernRuntimeSyntaxSupported())
             ? { kind: 'runtime', from: 'emulatorjs', to: 'gbajs2', reason: 'browser-capability' }
-            : targetPlatform === 'gba' && runtime.id === 'iodinegba' &&
-              (!webAssemblyAvailable() || !modernRuntimeSyntaxSupported())
-              ? { kind: 'runtime', from: 'emulatorjs', to: 'iodinegba', reason: 'browser-capability' }
             : targetPlatform === 'flash' && runtime.id === 'awayfl' && awayflChoice.use
               ? { kind: 'runtime', from: 'ruffle', to: 'awayfl', reason: 'wasm-unavailable' }
               : null
@@ -3685,8 +3683,8 @@ export function EmulatorPlayer({
    * 所以详情页按钮会把游戏启动起来却静默不建房。
    */
   const openMatchForCurrentRuntime = (): boolean => {
-    // GBA 的双打依赖真实电缆串口；EmulatorJS 虽暴露通用房间方法，却不会运行两份 GBA 核心。
-    // 因此通用“创建联机房间”也必须走 IodineGBA 电缆面板，不能被更宽泛的句柄能力抢先匹配。
+    // GBA 的双打依赖两份本地核心和串口桥；EmulatorJS 的通用房间方法不能代替它。
+    // 因此通用“创建联机房间”也必须走 gbajs2-fix 电缆面板。
     if (platform.id === 'gba') {
       setGbaLinkNetplayAutoHost(true)
       setGbaLinkNetplayOpen(true)
@@ -6613,7 +6611,7 @@ export function EmulatorPlayer({
                 setGbaLinkNetplayAutoHost(false)
                 setGbaLinkNetplayOpen(true)
               }}
-              title="GBA 双机电缆联机（必要时会切换到 IodineGBA 并重启游戏）"
+              title="GBA 双机电缆联机（必要时会切换到 gbajs2-fix 并重启游戏）"
             >
               <span className="hidden sm:inline">GBA 联机</span>
               <span className="sm:hidden" aria-hidden>联机</span>

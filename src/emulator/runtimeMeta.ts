@@ -125,18 +125,6 @@ export const binjgbMeta: Runtime = {
   engineLabel: () => 'Canvas 2D',
 }
 
-export const iodineGbaMeta: Runtime = {
-  id: 'iodinegba',
-  name: 'IodineGBA cable compatibility',
-  description: '仅用于旧浏览器兼容与 GBA 电缆联机',
-  extensions: ['gba', 'agb', 'bin', 'zip'],
-  // 这份核心保留给无 WebAssembly / 旧语法浏览器与现有电缆联机，不进入常规引擎选择列表。
-  priority: 4,
-  available: () => true,
-  supports: () => false,
-  engineLabel: () => 'GBA link compatibility',
-}
-
 export const gbajs2Meta: Runtime = {
   id: 'gbajs2',
   name: 'gbajs2-fix',
@@ -299,7 +287,6 @@ export const runtimeMetas: Record<Runtime['id'], Runtime> = {
   jsnes: jsnesMeta,
   binjgb: binjgbMeta,
   gbajs2: gbajs2Meta,
-  iodinegba: iodineGbaMeta,
   j2me: j2meMeta,
   jsdos: jsdosMeta,
   webretro: webretroMeta,

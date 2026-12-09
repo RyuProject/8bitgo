@@ -301,8 +301,8 @@ export function diagnoseStartupFailure({ event, runtime, platform, detail, elaps
   if (has(/getgamepads|gamepad.*(?:securityerror|permission)|third-party iframes are not allowed|权限策略.*手柄/)) {
     return hit('input_api', '手柄接口被浏览器权限限制', 'browser', 'high', 'error.gamepad_permission')
   }
-  // IodineGBA 是无 WebAssembly / WebGL 时的 GBA 退路；它必须使用后台配置的原始 16 KiB BIOS。
-  // 这类错误是平台配置缺失或格式不符，不能落成「未识别」，也不能和街机 ROM 集 BIOS 混为一类。
+  // 旧版 IodineGBA 诊断仍可能被历史日志重放；新 GBA 路径统一用带 HLE BIOS 的 gbajs2-fix。
+  // 保留旧错误分类，避免回看迁移前的故障记录时把平台 BIOS 问题误报成未知错误。
   if (platform === 'gba' && runtime === 'iodinegba' && has(/gba bios.{0,120}(?:16\s*kib|required|require|need|not configured|configure|missing|unrecognized|size|大小|配置|未配置|没有|可识别)/)) {
     return hit('bios_config', 'GBA 平台 BIOS 未配置或格式不符', 'platform_config', 'high', 'error.platform_bios_config')
   }

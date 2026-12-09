@@ -880,7 +880,7 @@ assert.notEqual(jsnesRomFingerprint(new Uint8Array([1, 2, 3])), jsnesRomFingerpr
 const playerSource = readFileSync(new URL('../src/emulator/EmulatorPlayer.tsx', import.meta.url), 'utf8')
 const panelSource = readFileSync(new URL('../src/emulator/JsnesNetplayPanel.tsx', import.meta.url), 'utf8')
 const gbaPanelSource = readFileSync(new URL('../src/emulator/GbaLinkNetplayPanel.tsx', import.meta.url), 'utf8')
-const gbaAdapterSource = readFileSync(new URL('../src/emulator/adapters/iodinegba.ts', import.meta.url), 'utf8')
+const gbaAdapterSource = readFileSync(new URL('../src/emulator/adapters/gbajs2.ts', import.meta.url), 'utf8')
 const runtimeRegistrySource = readFileSync(new URL('../src/emulator/registry.ts', import.meta.url), 'utf8')
 const adapterSource = readFileSync(new URL('../src/emulator/adapters/jsnes.ts', import.meta.url), 'utf8')
 assert.match(playerSource, /initialRoomId=\{jsnesInviteCode\}/, '邀请房号必须交给可见面板')
@@ -896,7 +896,7 @@ assert.doesNotMatch(
   '父组件不能在面板外偷偷先占用联机会话',
 )
 assert.match(playerSource, /get\('gbap2p'\)/, 'GBA 邀请链接必须识别独立的 gbap2p 参数')
-assert.match(runtimeRegistrySource, /ctx\.gbaLinkNetplay[\s\S]*getRuntime\('iodinegba'\)/, 'GBA 邀请必须强制选择支持串口桥的 IodineGBA')
+assert.match(runtimeRegistrySource, /ctx\.gbaLinkNetplay[\s\S]*getRuntime\('gbajs2'\)/, 'GBA 邀请必须强制选择统一使用的 gbajs2-fix 串口桥')
 assert.match(playerSource, /openGbaLinkNetplay/, '播放器必须把 GBA 电缆联机入口挂到当前会话')
 const hostLeftStart = gbaPanelSource.indexOf('onHostLeft: () => {')
 const hostLeftEnd = gbaPanelSource.indexOf('\n    },', hostLeftStart)
@@ -914,12 +914,12 @@ assert.match(
   '详情页通用开房在 GBA 上必须优先走电缆联机，不能落到 EmulatorJS 通用房间',
 )
 assert.match(gbaAdapterSource, /captureOwnState:[\s\S]*applyPeerState:/, 'GBA 两端必须互相交换独立卡带存档')
-assert.match(gbaAdapterSource, /attachGbaCable/, '运行时必须把两份核心接到同一条本地 GBA 电缆')
+assert.match(gbaAdapterSource, /attachGbaJs2Cable/, '运行时必须把两份 gbajs2-fix 核心接到同一条本地 GBA 电缆')
 assert.ok(hostLeftBody.includes("setLinkState('closed')"), '对端离开后面板不能继续显示已连接')
 assert.match(
   gbaPanelSource,
   /if \(!handle\?\.openGbaLinkNetplay\) \{[\s\S]*autoHostSwitchStarted\.current = true[\s\S]*start\('host'\)[\s\S]*return[\s\S]*autoHostStarted\.current = true[\s\S]*start\('host'\)/,
-  '通用 GBA 开房必须在运行时切换到 IodineGBA 后自动继续建立房间',
+  '通用 GBA 开房必须在运行时切换到 gbajs2-fix 后自动继续建立房间',
 )
 assert.match(gbaPanelSource, /playerStatus !== 'running'[\s\S]*autoJoinStarted/, '自动加入必须等 GBA 核心真正进入运行状态')
 assert.match(gbaPanelSource, /playerStatus !== 'running'[\s\S]*autoHostStarted/, '自动开房必须等切换后的 GBA 核心真正进入运行状态')
@@ -941,12 +941,12 @@ const gbaMakeLinkSource = gbaAdapterSource.slice(
   gbaAdapterSource.indexOf('const startGbaNetplay'),
 )
 assert.doesNotMatch(gbaMakeLinkSource, /localKeys\.clear\(\)/, '建联机双核心不能清除仍由输入源路由持有的按键')
-assert.match(gbaPanelSource, /支持 GBA 普通 8\/32 位串口和 Multi-Pak；UART、GPIO、JoyBus 与 RFU/, '面板必须准确说明支持的标准串口和不支持的协议')
-assert.match(gbaAdapterSource, /GBA_LINK_PROTOCOL_VERSION\}:\$\{IODINEGBA_SHA256\}/, '双方核心或电缆协议代次不同时必须拒绝锁步')
+assert.match(gbaPanelSource, /同步 GBA 普通 8\/32 位串口和 Multi-Pak；UART、GPIO、JoyBus 与 RFU/, '面板必须准确说明支持的标准串口和不支持的协议')
+assert.match(gbaAdapterSource, /GBA_LINK_PROTOCOL_VERSION\}:\$\{GBAJS2_SHA256\}/, '双方核心或电缆协议代次不同时必须拒绝锁步')
 assert.match(gbaAdapterSource, /gbaLinkRemoteWaitExpired/, '对端输入停止但信令仍连通时必须有界退出锁步')
 assert.match(gbaAdapterSource, /inputSources\.releaseSource\('gamepad'\)[\s\S]*inputSources\.releaseSource\('touchpad'\)/,
   '移动端后台后应释放遗留的手柄和触屏按键')
-assert.match(gbaPanelSource, /有效的 16 KiB GBA BIOS/, '切换到 IodineGBA 联机前必须提醒用户需要平台 BIOS')
+assert.match(gbaPanelSource, /gbajs2-fix 与内置 HLE BIOS/, '面板说明当前使用的核心和内置 BIOS')
 assert.match(
   adapterSource,
   /releaseNetplaySeatInputs\(appliedSeatBits,[\s\S]*?nes\.buttonUp\?\.\(seat === 1 \? 2 : 1, code\)/,

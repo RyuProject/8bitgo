@@ -1,4 +1,4 @@
-/** 通过真实播放器适配器验证 GBA 双端锁步、双核心输入镜像及断开收尾。 */
+/** 验证真实 gbajs2-fix mount 的双核心握手、按帧输入、卡带存档同步与重连。 */
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { runInNewContext } from 'node:vm'
@@ -6,21 +6,14 @@ import { build } from 'esbuild'
 
 const root = process.cwd()
 const pendingPeers = []
-
-// 只替换播放器周边服务；IodineGBA、串口桥、帧时钟、输入路由和 GBA mount 本身都用生产代码。
 const stubs = new Map([
   ['../ejsSaveFs', 'export function batterySaveGameName() { return null }'],
   ['../recorder', 'export async function canvasToBlob() { return new Blob() }'],
-  ['../romLoader', `export async function loadGameBytes(input) {
-    const bytes = String(input) === 'gba-bios' ? globalThis.__gbaTestBios : globalThis.__gbaTestRom
-    return { data: bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) }
-  }`],
-  ['../gamepadAccess', 'export function readGamepadsSafe() { return [] }'],
-  ['../gamepadInput', 'export function gamepadPadState() { return [] }'],
+  ['../romLoader', `export async function loadGameBytes() { return { data: globalThis.__gbaTestRom.slice().buffer } }`],
+  ['../gamepadInput', 'export function startGamepadInput() { return { stop() {} } }'],
   ['../padKeyboard', 'export function installPadKeyboard() { return () => {} }'],
   ['@/lib/unzip', 'export function isZip() { return false } export async function extractRomFromZip() { throw new Error("unused") }'],
   ['@/services/startupDiagnostics', 'export function diagLog() {}'],
-  ['@/services/platformBios', 'export async function resolvePlatformBiosForStartup() { return { url: "gba-bios", mapLoaded: true } }'],
   ['../coreAssetIntegrity', 'export function applyPinnedScriptIntegrity() {}'],
   ['../jsnesNetplay', `export class JsnesNetplay {
     constructor(options) {
@@ -68,22 +61,19 @@ const stubs = new Map([
 ])
 
 const bundle = await build({
-  entryPoints: [`${root}/src/emulator/adapters/iodinegba.ts`],
+  entryPoints: [`${root}/src/emulator/adapters/gbajs2.ts`],
   bundle: true,
   write: false,
   platform: 'node',
   format: 'esm',
   logLevel: 'silent',
   plugins: [{
-    name: 'gba-adapter-test-stubs',
+    name: 'gbajs2-adapter-test-stubs',
     setup(api) {
       api.onResolve({ filter: /.*/ }, (args) => stubs.has(args.path)
         ? { path: args.path, namespace: 'gba-test' }
         : undefined)
-      api.onLoad({ filter: /.*/, namespace: 'gba-test' }, (args) => ({
-        contents: stubs.get(args.path),
-        loader: 'js',
-      }))
+      api.onLoad({ filter: /.*/, namespace: 'gba-test' }, (args) => ({ contents: stubs.get(args.path), loader: 'js' }))
     },
   }],
 })
@@ -92,19 +82,25 @@ let now = 0
 let nextId = 1
 const rafs = new Map()
 const intervals = new Map()
+const timers = new Map()
 const storage = new Map()
-const renderCalls = []
-const fakeContext = {
+const context2d = {
   createImageData: (width, height) => ({ data: new Uint8ClampedArray(width * height * 4) }),
-  putImageData: (...args) => renderCalls.push(args),
+  putImageData() {},
 }
 
 class FakeElement {
-  style = {}
-  children = []
+  constructor() {
+    this.style = {}
+    this.children = []
+    this.width = 240
+    this.height = 160
+    this.offsetWidth = 240
+    this.offsetHeight = 160
+  }
   appendChild(child) { this.children.push(child); return child }
   remove() { this.removed = true }
-  getContext(kind) { return kind === '2d' ? fakeContext : null }
+  getContext(kind) { return kind === '2d' ? context2d : null }
   addEventListener() {}
   removeEventListener() {}
   setAttribute() {}
@@ -117,11 +113,18 @@ const document = {
   createElement: () => new FakeElement(),
   addEventListener() {},
   removeEventListener() {},
+  hasFocus: () => true,
 }
 const runtimeContext = {
   console,
-  setTimeout,
-  clearTimeout,
+  Blob,
+  URL,
+  atob,
+  btoa,
+  TextEncoder,
+  TextDecoder,
+  setTimeout: (fn, ms = 0) => { const id = nextId++; timers.set(id, { fn, ms }); return id },
+  clearTimeout: (id) => timers.delete(id),
   setInterval: (fn, ms) => { const id = nextId++; intervals.set(id, { fn, ms }); return id },
   clearInterval: (id) => intervals.delete(id),
   performance: { now: () => now },
@@ -130,13 +133,13 @@ const runtimeContext = {
   localStorage: {
     getItem: (key) => storage.get(key) ?? null,
     setItem: (key, value) => storage.set(key, value),
+    removeItem: (key) => storage.delete(key),
   },
+  matchMedia: () => ({ matches: false }),
   requestAnimationFrame: (callback) => { const id = nextId++; rafs.set(id, callback); return id },
   cancelAnimationFrame: (id) => rafs.delete(id),
   addEventListener() {},
   removeEventListener() {},
-  URL,
-  Blob,
   Uint8Array,
   Uint8ClampedArray,
   Uint16Array,
@@ -150,31 +153,28 @@ const runtimeContext = {
   Atomics,
   Math,
   Date,
-  TextEncoder,
-  TextDecoder,
 }
 runtimeContext.window = runtimeContext
 runtimeContext.globalThis = runtimeContext
-
-const bios = new Uint8Array(0x4000)
-const rom = new Uint8Array(32 * 1024)
-// 循环等待本身不访问外设；按键镜像由 IodineGBA 的真实 KEYINPUT 直接核对。
-new DataView(rom.buffer).setUint32(0, 0xeafffffe, true)
-runtimeContext.__gbaTestBios = bios
-runtimeContext.__gbaTestRom = rom
-
-runInNewContext(await readFile(`${root}/public/iodinegba/iodinegba.js`, 'utf8'), runtimeContext)
-const NativeIodineGBA = runtimeContext.IodineGBA
+runInNewContext(await readFile(`${root}/public/gbajs2/gbajs2.js`, 'utf8'), runtimeContext)
+const NativeGbaJs2 = runtimeContext.GbaJs2Fix
 const cores = []
-runtimeContext.IodineGBA = class TestIodineGBA extends NativeIodineGBA {
+runtimeContext.GbaJs2Fix = class TestGbaJs2 extends NativeGbaJs2 {
   constructor() {
     super()
-    this.settings.SKIPBoot = true
+    this.testFrames = 0
+    this.advanceFrame = () => { this.testFrames++ }
     cores.push(this)
   }
 }
 
-// 适配器作为浏览器模块运行；其 RAF 由本测试逐帧驱动，setInterval 不会在后台自行推进。
+const rom = new Uint8Array(32 * 1024)
+rom[0xb2] = 0x96
+rom.set(new TextEncoder().encode('SRAM_V'), 0xe4)
+new DataView(rom.buffer).setUint32(0, 0xeafffffe, true)
+runtimeContext.__gbaTestRom = rom
+runtimeContext.__gbaPendingPeers = pendingPeers
+
 Object.defineProperty(globalThis, 'window', { configurable: true, value: runtimeContext })
 Object.defineProperty(globalThis, 'document', { configurable: true, value: document })
 Object.defineProperty(globalThis, 'navigator', { configurable: true, value: runtimeContext.navigator })
@@ -183,42 +183,65 @@ Object.defineProperty(globalThis, 'performance', { configurable: true, value: ru
 Object.defineProperty(globalThis, 'requestAnimationFrame', { configurable: true, value: runtimeContext.requestAnimationFrame })
 Object.defineProperty(globalThis, 'cancelAnimationFrame', { configurable: true, value: runtimeContext.cancelAnimationFrame })
 globalThis.__gbaTestRom = rom
-globalThis.__gbaTestBios = bios
 globalThis.__gbaPendingPeers = pendingPeers
 
 const { mount } = await import(`data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].contents).toString('base64')}`)
+const saveRecord = (fill) => {
+  const bytes = new Uint8Array(32 * 1024).fill(fill)
+  let binary = ''
+  for (const byte of bytes) binary += String.fromCharCode(byte)
+  return JSON.stringify({ tag: '8bitgo-gbajs2-fix-battery-v1', data: btoa(binary) })
+}
+const hostSaveKey = '8bitgo.gbajs2-fix.battery.v1:synthetic-host-game'
+const guestSaveKey = '8bitgo.gbajs2-fix.battery.v1:synthetic-guest-game'
+storage.set(hostSaveKey, saveRecord(0x11))
 const hostContainer = new FakeElement()
-const guestContainer = new FakeElement()
 let hostReady
 let guestReady
 let hostError = ''
 let guestError = ''
 const hostStarted = new Promise((resolve) => { hostReady = resolve })
 const guestStarted = new Promise((resolve) => { guestReady = resolve })
-const baseOptions = (onReady, onError) => ({
+const baseOptions = (onReady, onError, gameSlug) => ({
   game: 'gba-rom',
   gameName: 'Synthetic link game',
-  gameSlug: 'synthetic-link-game',
+  gameSlug,
   platform: 'gba',
-  biosUrl: 'gba-bios',
   onReady,
-  onError: (message) => { onError(message) },
+  onError: (message) => onError(message),
 })
+const host = mount(hostContainer, baseOptions(hostReady, (message) => { hostError = message }, 'synthetic-host-game'))
+storage.set(guestSaveKey, saveRecord(0x22))
+const guestContainer = new FakeElement()
+const guest = mount(guestContainer, baseOptions(guestReady, (message) => { guestError = message }, 'synthetic-guest-game'))
 
-const host = mount(hostContainer, baseOptions(hostReady, (message) => { hostError = message }))
-const guest = mount(guestContainer, baseOptions(guestReady, (message) => { guestError = message }))
-
+const tick = () => new Promise((resolve) => setTimeout(resolve, 0))
 try {
   assert.equal(host.openGbaLinkNetplay({ mode: 'host', bufferFrames: 0 }), false,
-    '适配器在首帧就绪前必须拒绝过早建房')
+    '核心首帧就绪前必须拒绝过早建房')
   assert.equal(guest.openGbaLinkNetplay({ mode: 'join', roomId: 'test-room', bufferFrames: 0 }), false,
-    '适配器在首帧就绪前必须拒绝过早加入')
+    '核心首帧就绪前必须拒绝过早加入')
+  for (let index = 0; index < 12 && cores.length < 2; index++) await tick()
+  await tick()
+  assert.equal(cores.length, 2, '开局先分别挂载一台生产 gbajs2-fix 核心')
+  const firstFrame = { data: new Uint8ClampedArray(240 * 160 * 4) }
+  cores[0].video.finishDraw(firstFrame)
+  cores[1].video.finishDraw(firstFrame)
   await Promise.all([hostStarted, guestStarted])
-  assert.equal(cores.length, 2, '开局先各创建一台真实 GBA 核心')
+
   assert.equal(host.openGbaLinkNetplay({ mode: 'host', bufferFrames: 0 }), true)
   assert.equal(guest.openGbaLinkNetplay({ mode: 'join', roomId: 'test-room', bufferFrames: 0 }), true)
-  await new Promise((resolve) => setTimeout(resolve, 0))
-  assert.equal(cores.length, 6, '握手完成后每端再创建两个真实 GBA 核心')
+  await tick()
+  assert.equal(cores.length, 6, '握手完成后两端各创建两台 gbajs2-fix 核心')
+
+  const hostSeats = cores.slice(2, 4)
+  const guestSeats = cores.slice(4, 6)
+  assert.equal(hostSeats[0].rom.memory, hostSeats[1].rom.memory, '同一设备的双座位共享一份只读 ROM 缓冲区')
+  assert.equal(guestSeats[0].rom.memory, guestSeats[1].rom.memory, '访客双座位也共享 ROM 缓冲区')
+  for (const pair of [hostSeats, guestSeats]) {
+    assert.equal(pair[0].getSavedataView().getUint8(0), 0x11, '双方座位 0 都使用房主自己的卡带存档')
+    assert.equal(pair[1].getSavedataView().getUint8(0), 0x22, '双方座位 1 都使用访客自己的卡带存档')
+  }
 
   host.sendButton('a', true)
   host.sendButton('l', true)
@@ -231,32 +254,22 @@ try {
     for (const callback of callbacks) callback(timestamp)
   }
   for (let frame = 0; frame < 12; frame++) step(frame * 1000 / 60)
-
-  const hostSeats = cores.slice(2, 4)
-  const guestSeats = cores.slice(4, 6)
-  assert.equal(hostSeats[0].IOCore.cartridge.ROM.buffer, hostSeats[1].IOCore.cartridge.ROM.buffer,
-    '同一玩家的两份联机核心必须共享只读 ROM 字节，避免移动端重复分配大卡带')
-  assert.equal(guestSeats[0].IOCore.cartridge.ROM.buffer, guestSeats[1].IOCore.cartridge.ROM.buffer,
-    '访客的两份联机核心也必须共享只读 ROM 字节')
+  const pressed = (core, mask) => (core.keypad.currentDown & mask) === 0
   for (const pair of [hostSeats, guestSeats]) {
-    const seat0 = pair[0].IOCore.joypad.readKeyStatus16()
-    const seat1 = pair[1].IOCore.joypad.readKeyStatus16()
-    assert.equal(seat0 & 0x01, 0, '两端座位 0 的真实 GBA KEYINPUT 都应收到房主 A 键')
-    assert.equal(seat0 & 0x10, 0x10, '两端座位 0 不应收到访客右键')
-    assert.equal(seat0 & 0x0200, 0, '两端座位 0 的真实 GBA KEYINPUT 都应收到房主 L 键')
-    assert.equal(seat0 & 0x0100, 0x0100, '两端座位 0 不应收到访客 R 键')
-    assert.equal(seat1 & 0x01, 0x01, '两端座位 1 不应收到房主 A 键')
-    assert.equal(seat1 & 0x10, 0, '两端座位 1 的真实 GBA KEYINPUT 都应收到访客右键')
-    assert.equal(seat1 & 0x0100, 0, '两端座位 1 的真实 GBA KEYINPUT 都应收到访客 R 键')
-    assert.equal(seat1 & 0x0200, 0x0200, '两端座位 1 不应收到房主 L 键')
+    assert.equal(pressed(pair[0], 1 << 0), true, '座位 0 收到房主 A 键')
+    assert.equal(pressed(pair[0], 1 << 4), false, '座位 0 不应收到访客右键')
+    assert.equal(pressed(pair[0], 1 << 9), true, '座位 0 收到房主 L 键')
+    assert.equal(pressed(pair[1], 1 << 4), true, '座位 1 收到访客右键')
+    assert.equal(pressed(pair[1], 1 << 8), true, '座位 1 收到访客 R 键')
+    assert.equal(pair[0].testFrames, pair[1].testFrames, '同端两台真实核心由同一帧时钟锁步推进')
   }
   assert.equal(hostError, '')
   assert.equal(guestError, '')
 
   host.closeNetplay()
   guest.closeNetplay()
-  assert.equal(hostSeats[1].IOCore, null, '离开联机后销毁本机远端座位副本')
-  assert.equal(guestSeats[0].IOCore, null, '离开联机后销毁访客的远端座位副本')
+  assert.equal(hostSeats[1].running, false, '房主离房后停止并销毁远端座位副本')
+  assert.equal(guestSeats[0].running, false, '访客离房后停止并销毁远端座位副本')
 
   let staleErrors = 0
   let retryErrors = 0
@@ -264,16 +277,17 @@ try {
   host.closeNetplay()
   assert.equal(host.openGbaLinkNetplay({ mode: 'host', onError: () => { retryErrors++ } }), true)
   assert.equal(guest.openGbaLinkNetplay({ mode: 'join', roomId: 'retry-room', onError: () => { retryErrors++ } }), true)
-  await new Promise((resolve) => setTimeout(resolve, 0))
-  assert.equal(staleErrors, 0, '手动断开后迟到的旧握手失败不能回调过期 UI 会话')
-  assert.equal(retryErrors, 0, '立即重试建立的新会话不能被旧会话错误污染')
-  assert.equal(cores.length, 10, '旧连接取消后仍能重新创建一对锁步核心')
+  await tick()
+  assert.equal(staleErrors, 0, '手动断开后旧握手错误不能污染过期 UI 会话')
+  assert.equal(retryErrors, 0, '立即重试不能被上一条连接错误污染')
+  assert.equal(cores.length, 10, '取消旧房后仍可以重新创建锁步核心')
   host.closeNetplay()
   guest.closeNetplay()
-  console.log('GBA 适配器联机回归通过：真实 mount 双机握手、双端四核心锁步、A/L/R 与方向键 KEYINPUT 镜像及断开资源收尾')
+  console.log('GBA 适配器联机回归通过：生产 gbajs2-fix mount、双端 SRAM 握手、帧输入、锁步和断开重连')
 } finally {
   host.destroy()
   guest.destroy()
   rafs.clear()
   intervals.clear()
+  timers.clear()
 }

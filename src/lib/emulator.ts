@@ -294,9 +294,9 @@ export function getDefaultKeymap(
     }
   }
 
-  // GB/GBC 的 binjgb、GBA 无 WebGL 时的 gbajs2-fix 与旧环境 IodineGBA 同样走本站键盘映射；
+  // GB/GBC 的 binjgb 与 GBA 的 gbajs2-fix 使用本站键盘映射；
   // 它们没有 EmulatorJS 的改键菜单，按引擎默认键显示会把玩家指向不存在的按钮。
-  if (runtimeId === 'binjgb' || runtimeId === 'gbajs2' || runtimeId === 'iodinegba') {
+  if (runtimeId === 'binjgb' || runtimeId === 'gbajs2') {
     const map = getPadKeys()
     const keyLabel = (action: PadAction): string => {
       const code = padKeyFor(bindingOf(0, action), map)
@@ -313,8 +313,8 @@ export function getDefaultKeymap(
       { button: 'Start', key: keyLabel('start'), slot: 'start' },
       { button: 'Select', key: keyLabel('select'), slot: 'select' },
     ] as KeymapRow[]).filter((row) => row.key)
-    if (runtimeId === 'iodinegba' || runtimeId === 'gbajs2') {
-      // 这两种纯 JS GBA 适配器都把肩键固定接到 Q / E，不经过可改的 PadAction 映射。
+    if (runtimeId === 'gbajs2') {
+      // gbajs2-fix 把肩键固定接到 Q / E，不经过可改的 PadAction 映射。
       rows.splice(3, 0, { button: 'L', key: 'Q', slot: 'l' }, { button: 'R', key: 'E', slot: 'r' })
     }
     return { rows, note: '', rebind: 'none', quickSave, pad: true, touch: 'all' }

@@ -43,11 +43,6 @@ import { RomOpenLink } from './RomOpenLink'
  */
 const NEED_BIOS: Array<{ id: PlatformId; hint: string; accept?: string }> = [
   {
-    id: 'gba',
-    hint: '仅在浏览器没有 WebAssembly、GBA 改用 IodineGBA 旧环境兼容核心或电缆联机时需要；文件必须正好 16 KiB。无 WebGL 时的 gbajs2-fix 与常规 EmulatorJS / mGBA 都使用内置 HLE BIOS，不依赖此项。可上传 .bin / .bios / .gba，或 ZIP 根目录内含其中一个文件；也可填写 BIOS 二进制文件的公开 HTTPS 直链（外站需允许浏览器跨域读取，仓库网页链接不是文件直链）。填写后移出输入框会自动保存并探测。',
-    accept: '.zip,.bin,.bios,.gba',
-  },
-  {
     id: 'symbian',
     hint: 'EKA2L1 的诺基亚 N-Gage QD（S60v1 / RH-29）设备 ROM。请上传从设备导出的 .rom / SYM.ROM；首次打开塞班模拟器时会自动安装到玩家当前浏览器。RPKG 是另一份 Z 盘系统文件包，不属于此项。',
   },

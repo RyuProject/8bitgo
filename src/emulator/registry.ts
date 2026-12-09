@@ -80,11 +80,10 @@ export function resolveRuntime(target: PlatformId | ResolveContext): Runtime | u
     if (fallback?.available() && fallback.supports(platform)) return fallback
   }
 
-  // 正常浏览器使用 EmulatorJS / mGBA；无法创建 WebGL 时使用 gbajs2-fix 的纯 JS Canvas 2D 核心。
-  // 无 WebAssembly 或 EJS 语法不兼容仍走 IodineGBA 旧环境兼容路径。
+  // 正常浏览器使用 EmulatorJS / mGBA；低能力浏览器与需要本地双机的电缆联机统一使用 gbajs2-fix。
   if (platform === 'gba') {
     if (ctx.gbaLinkNetplay) {
-      const linkRuntime = getRuntime('iodinegba')
+      const linkRuntime = getRuntime('gbajs2')
       if (linkRuntime?.available()) return linkRuntime
     }
     const fallbackId = gbaFallbackRuntime({
@@ -93,7 +92,7 @@ export function resolveRuntime(target: PlatformId | ResolveContext): Runtime | u
       modernSyntaxUnavailable: ctx.gbaModernSyntaxUnavailable,
     })
     const fallback = getRuntime(fallbackId)
-    if (fallback?.available() && (fallbackId === 'gbajs2' || fallbackId === 'iodinegba' || fallback.supports(platform))) return fallback
+    if (fallback?.available() && (fallbackId === 'gbajs2' || fallback.supports(platform))) return fallback
   }
 
   // 逐游戏覆盖优先：但必须可用且支持本平台，否则回落默认逻辑。

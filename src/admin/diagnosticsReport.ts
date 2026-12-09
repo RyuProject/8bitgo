@@ -164,7 +164,7 @@ const DIAGNOSIS_SIGNAL_LABEL: Record<string, string> = {
   'error.react_update_loop': '日志出现 React 最大更新深度错误',
   'error.page_asset': '日志指向页面脚本或样式资源',
   'error.romset_or_bios': '日志出现街机 ROM 集或 BIOS 错误',
-  'error.platform_bios_config': 'IodineGBA 报告 GBA 平台 BIOS 缺失或格式不符',
+  'error.platform_bios_config': '旧版 GBA 核心报告平台 BIOS 缺失或格式不符',
   'error.gba_bios_download': 'EmulatorJS 的 GBA BIOS 文件请求失败',
   'error.j2me_upload': 'Java 本地游戏上传提示伴随明确的网络请求失败',
   'error.j2me_api_unsupported': 'Java ME 游戏需要当前备用运行时不支持的 API（如 M3G / WMA）',

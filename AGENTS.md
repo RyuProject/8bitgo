@@ -397,9 +397,9 @@ EmulatorJS 把 ROM 写在文件系统根目录（`callMain(["/" + fileName])`）
   工具栏与云端使用独立的 `binjgb` 运行时坐标，避免覆盖 EmulatorJS 状态；多语言 ROM 仍按语言隔离。普通 SRAM
   使用独立本地键与现有 slot 9 云同步；导入的电池数据长度必须与卡带匹配。MBC3 RTC 卡带不写入
   Gambatte 的云存档，避免把 RTC 格式交叉覆盖；binjgb 的 WebAssembly 接口只暴露外部 RAM，RTC 时钟不跨设备同步。
-- **GBA 无 WebGL 时的 gbajs2-fix 支持即时状态存档**：上游 `freeze()` / `defrost()` 覆盖 CPU、MMU、IRQ、IO、SIO、音频和视频状态；
+- **GBA 统一使用 gbajs2-fix，支持即时状态存档和电缆联机**：上游 `freeze()` / `defrost()` 覆盖 CPU、MMU、IRQ、IO、SIO、音频和视频状态；
   站内快照要保真编码数组与 Blob，并把卡带 SRAM 一并写进状态文件。用独立 `gbajs2` 云存档运行时坐标，按 ROM 语言槽隔离；
-  文件头严格校验游戏身份和核心构建号。无 WebAssembly / 旧语法时另走 IodineGBA，那条兼容路径只接入电池存档，没有即时状态 ABI。
+  文件头严格校验游戏身份和核心构建号。正常浏览器继续使用 EmulatorJS / mGBA；低能力设备和 GBA 电缆联机都走自托管 gbajs2-fix。
   升级 binjgb 必须换 `BINJGB_BUILD` 并更新
   `public/binjgb/UPSTREAM.md` 中的上游 commit，**同时重跑 `node scripts/build-binjgb-js.mjs`**：浏览器没有 WebAssembly 时
   binjgb 改载同一提交的纯 JavaScript 构建 `public/binjgb/binjgb-js.js`（Emscripten 4.0.20，上游 CMake 自带的 `-DWASM=OFF`
@@ -408,8 +408,8 @@ EmulatorJS 把 ROM 写在文件系统根目录（`callMain(["/" + fileName])`）
   jsGBC 的 npm 包还把原生模块 `speaker`（npm audit 高危）和 webpack 拖进生产依赖，它的即时存档 `load()` 是空实现。
 - **无 WebGL 的 EmulatorJS 软件画面后备按核心收窄**（2026-11-26，火红 GBA 诊断 #4209 / #4210）：适配器先按后台配置定最终核心；
   街机只给 `fbneo` / `fbneo-lowmem`，GBA 只给 `mgba`，在 EmulatorJS iframe 的 `loader.js` 前安装 `src/emulator/softwareWebgl.ts`。
-  GBA 没有 WebAssembly，或浏览器不能解析 EmulatorJS 的现代语法时走 IodineGBA（需要管理员配置合法来源的 16 KiB BIOS）；仅缺 WebGL 且语法可用、有 WebAssembly 时用 mGBA HLE BIOS，
-  避免仅因缺 WebGL 自动转到可能未配置 BIOS 的 IodineGBA。IodineGBA 自托管脚本必须保持 ES2015 语法，`test:browser-support` 验证真实产物，`test:gba-fallback` 验证选路；两项都挂在 `prebuild` 上。mGBA legacy 的 Emscripten GL 包装额外要求 context `instanceof WebGLRenderingContext`；
+  GBA 无 WebGL、WebAssembly 或无法解析 EmulatorJS 现代语法时统一走 gbajs2-fix（Canvas 2D、内置 HLE BIOS）；电缆联机也由同一核心的原生 SIO 串口桥接，不需要外部 BIOS。
+  `test:browser-support` 验证真实产物，`test:gba-fallback` 验证低能力回退，`test:gba-link-cable` 验证串口桥和真实 `mount`；三项都挂在 `prebuild` 上。mGBA legacy 的 Emscripten GL 包装额外要求 context `instanceof WebGLRenderingContext`；
   普通 Proxy 会被它丢弃，收尾时触发 `deleteContext` 读取未建立的 `GLctx`。GBA 路径现在只给代理挂 `WebGLRenderingContext.prototype`，
   同时阻止把该原型上的原生方法以伪 context 为接收者调用。
   ⚠️ 2026-12-03 起 FBNeo 也挂原型：`fbneo-legacy` / `fbneo-lowmem-legacy` 的 glue 与 mGBA 一样无条件做 `instanceof WebGLRenderingContext`，
@@ -4478,12 +4478,10 @@ React 仍从原父元素删那个文本节点 → 整页崩到兜底页（facebo
   《魂斗罗》是 mapper 2 / submapper 2，jsnes 不收，退回 EmulatorJS 后按 `browserNoWasm` 提示）。
   选浏览器内解包而不是让后端吐明文：明文接口等于拆掉 8BG 防成批离线读取这道门，还得绕源站、走不了 CDN / 大陆镜像。
   `begin()` 先查 `webAssemblyAvailable()`：jsnes、直播、云游戏、网页游戏放行，其余报 `browserNoWasm`。
-  GB/GBC 没有 WebAssembly 时走 binjgb 的纯 JavaScript 构建（见 §2.8.0.1）；GBA 改用自托管 IodineGBA 纯 JavaScript 核心，
-  它必须拿到正好 16 KiB 的平台 BIOS，未配置时开局前报配置错误。IodineGBA 没有即时存档 ABI，游戏内电池存档只写独立的
-  `8bitgo.iodinegba.battery.v1` 本地键，不与 EmulatorJS 的 SRAM / 云存档槽互相覆盖。上游源码钉在 `vendor/iodinegba/`，
-  `npm run iodinegba` 重新生成 `public/iodinegba/iodinegba.js` 与内容哈希版本；更新核心时必须同时改 URL 版本。
-  BIOS 管理页 `src/admin/PlatformBiosPanel.tsx` 必须保留 GBA 行（`NEED_BIOS`）：它只服务没有 WebAssembly 的 IodineGBA 退路，正常 mGBA 开局不依赖；删掉这一行会让管理员无法通过后台解决玩家的 BIOS 缺失诊断。回归：`npm run test:platform-bios-admin`。
-  **EmulatorJS 的 GBA/mGBA 不得设置 `EJS_biosUrl`，也不要为它预热平台 BIOS**：mGBA 自带 HLE，BIOS 下载失败会被引擎当作启动错误传播；可选 Gitee BIOS 断网曾让 Chrome Android 玩家在 ROM 与核心都已就绪后仍整局失败。保持 GBA BIOS 只给 IodineGBA 读取；`usesBuiltInGbaHleBios()` 与 `npm run test:gba-fallback` 守住这条边界。
+  GB/GBC 没有 WebAssembly 时走 binjgb 的纯 JavaScript 构建（见 §2.8.0.1）；GBA 低能力回退和电缆联机统一使用自托管 gbajs2-fix，Canvas 2D 与内置 HLE BIOS 不要求外部 BIOS。
+  GBA 电池存档使用 `8bitgo.gbajs2-fix.battery.v1` 本地键，并能尝试迁移格式兼容的旧 IodineGBA 电池存档；旧存档无法读取时保留原键，不覆盖。
+  GBA 平台不再配置外部 BIOS。后台 BIOS 表应只列出确实需要平台 BIOS 的系统；`npm run test:platform-bios-admin` 守住此要求。
+  **EmulatorJS 的 GBA/mGBA 不得设置 `EJS_biosUrl`，也不要为它预热平台 BIOS**：mGBA 自带 HLE，BIOS 下载失败会被引擎当作启动错误传播；可选 Gitee BIOS 断网曾让 Chrome Android 玩家在 ROM 与核心都已就绪后仍整局失败。mGBA 与 gbajs2-fix 都使用 HLE BIOS；`usesBuiltInGbaHleBios()` 与 `npm run test:gba-fallback` 守住这条边界。
   js-dos 本身就是 WebAssembly，没有纯 JS 退路。
   回归：`npm run test:js-zstd-fallback`（fzstd 逐字节解开 @bokuweb/zstd-wasm 等级 19 的 frame，含 8MB 满块）。
   用 Chromium 110 加 `--js-flags=--noexpose-wasm` 可以原样复现（线上旧版崩到兜底页，修后页面正常、点开始给出提示）。
@@ -4715,7 +4713,7 @@ PK / TH 两份现场：`The requested module './live-Cqhc9j-k.js' does not provi
 - 旧 R2 对象没有清单时仍走兼容读取，避免未盘点前突然让老游戏无法启动。迁移时先用 `npm run rom:integrity-backfill -- --prefix=roms/ --require-complete` 做全量只读门禁；有缺项时用 `--apply` 回填后重跑门禁，确认零缺项再把 `worker/wrangler.toml` 的 `REQUIRE_ALL_ROM_INTEGRITY` 从 `"false"` 改为 `"true"` 并部署。全局严格模式会对 R2 全部 `roms/` 对象 fail closed，且不增加玩家开局往返；Worker `/ping` 会报告开关状态。回填记录的是当前 R2 字节，**只能保护之后的传输一致性，不能证明存量对象原本就是正确 ROM / BIOS**。要验证源内容正确，必须另有可信发布方摘要或人工验收。
 - 批量回填遇到边缘 HTML 503 或瞬时 `fetch failed` 时必须有界指数退避重试（最多 5 次；本地超时仍限 3 次），失败需带对象序号便于定位；自动化摘要应隐藏 R2 key。支持 `--start-index` / `--limit` 分段续跑，但只有从头完整通过 `--require-complete` 才能开启严格模式。持续失败时停止并保持严格模式关闭，修复/确认服务健康后可重跑，已发布的条件清单会安全跳过。
 - 外站直链与玩家本地文件没有独立可信摘要时，不能把“下载后计算出的摘要”当成原件校验。格式 / 长度检查只能筛掉明显错误，不能确认 BIOS / ROM 内容正确；不得伪造可信哈希。
-- 运行时覆盖：EmulatorJS 核心 `.data`、PPSSPP、Play!、Ruffle、Dolphin、EKA2L1 的核心大文件有 SHA-256 / SRI 校验；EKA2L1 的 wasm/data 在完整长度接收后、交给 Emscripten 前按 `build_id.js` 的可信摘要校验。Binjgb 的 JS 用 SRI、WASM 在传给 Emscripten 前校验，IodineGBA 的 JS 用 SRI。小核心改版要更新摘要并跑 `npm run test:core-asset-integrity`。
+- 运行时覆盖：EmulatorJS 核心 `.data`、PPSSPP、Play!、Ruffle、Dolphin、EKA2L1 的核心大文件有 SHA-256 / SRI 校验；EKA2L1 的 wasm/data 在完整长度接收后、交给 Emscripten 前按 `build_id.js` 的可信摘要校验。Binjgb 的 JS 用 SRI、WASM 在传给 Emscripten 前校验，gbajs2-fix 核心脚本用 SRI。小核心改版要更新摘要并跑 `npm run test:core-asset-integrity`。
 - 游戏 ROM 与 BIOS：详情页适配器统一走 `loadGameBytes()`；带 `X-8BitGo-Integrity-Required` 标记的 R2 文件必须有 ETag 绑定的分块 SHA-256 清单，下载、Range 和本地缓存读取均先校验再交给核心。EKA2L1 独立说明页自动安装的站内 R2 固件也并行取清单并在写入设备前逐块校验；清单缺失但对象被标记为必校验时停止。外站直链、本地文件和未回填的旧 R2 对象没有可信摘要时，仍不能声称其内容正确；回填只保护后续传输，不替代来源验收。
 - `js-dos` 的固定版本主入口 `js-dos.js` 在浏览器中用 SRI 校验（同一次请求，不额外下载）；其余 JS 胶水、CSS 和完整运行时包由 `runtime.json` / `check-jsdos.mjs` 在构建期核对。DOSBox、DOSBox-X（含 JSPI / debug）、wlibzip、webrtcnet 的 Emscripten WASM 则在各自 `instantiateAsync` 入口单次流式下载到固定长度缓冲区，SHA-256 匹配最终构建产物后才编译。哈希在 `wdosbox.wasm` 的鼠标二进制补丁之后生成；构建门禁逐个对照所有 WASM 清单、加载器和最终产物。该路径在 SHA-256 不可用、长度错误、HTTP 失败或摘要不符时停止，绝不回落未校验的 `instantiateStreaming` / ArrayBuffer 路径。它不改页面或 Worker 的全局 `fetch` / WASM API。改 js-dos 产物必须提升 `JSDOS_ASSET_VERSION` 并运行 `npm run test:jsdos-runtime`。
 
@@ -4727,12 +4725,13 @@ PK / TH 两份现场：`The requested module './live-Cqhc9j-k.js' does not provi
 
 ### 2.39.3 GBA 双人电缆联机（2026-11-28）
 
-GBA 联机使用 `GbaLinkNetplayPanel` + IodineGBA：每位玩家本机运行两份核心，将两份串口接到 `gbaLinkCable.ts`，数据通道只传按帧编号的输入和各自座位的电池存档；不传画面。IodineGBA 需要管理员配置有效的 16 KiB GBA BIOS。双方必须使用相同 ROM、BIOS、IodineGBA 构建和电缆协议。`gameId` 必须包含 `IODINEGBA_SHA256` 与 `GBA_LINK_PROTOCOL_VERSION`；串口时序或座位输入含义变化时递增电缆协议，避免旧页面继续锁步并静默分叉。
+GBA 联机使用 `GbaLinkNetplayPanel` + gbajs2-fix：每位玩家本机运行两份核心，将两份原生 SIO 接到 `gbaJs2Cable.ts`，数据通道只传按帧编号的输入和双方各自座位的电池存档；不传画面，也不需要外部 BIOS。双方必须使用相同 ROM、HLE BIOS、gbajs2-fix 构建和电缆协议。`gameId` 必须包含 `GBAJS2_SHA256` 与 `GBA_LINK_PROTOCOL_VERSION`；串口时序或座位输入含义变化时递增电缆协议，避免旧页面继续锁步并静默分叉。
 
-- 通用 GBA 开房必须优先走电缆面板；EmulatorJS 的 `openNetplay` 不是 GBA 双机串口能力。切换到 IodineGBA 后，自动加入 / 开房要等播放器状态到 `running`，此时核心才可接收联机请求。
+- 通用 GBA 开房必须优先走电缆面板；EmulatorJS 的 `openNetplay` 不是 GBA 双机串口能力。自动加入 / 开房要等 gbajs2-fix 播放器状态到 `running`，此时核心才可接收联机请求。
 - 当前只支持普通 8/32 位串口和 Multi-Pak。UART、GPIO、JoyBus、RFU 或两端不一致的串口配置必须在实际协议活动时明确失败关闭；不能伪造传输结果继续运行。仅切换 RCNT 模式、读取静态 GPIO 电平、写静态引脚值或单个时钟边沿都不能视为 GPIO 串行传输；需看到输出 SC 线至少两个边沿（一个高低周期）才失败关闭，RFU 的 PD 复位脉冲仍立即按 RFU 处理。这样保留启动期附件探测，同时不把普通 GBA 多人游戏误判成 GPIO。锁步输入固定 60Hz，最多补 2 帧；对端输入停止 15 秒后结束联机，后台标签页不累计等待时间。
 - 每端同时模拟两份 GBA 核心，主线程和纯 JS 备用核心会增加移动设备负载；`Cartridge.getROMArray()` 必须保留只读 ROM 的共享视图，不能每个核心复制最多 32 MiB 卡带。只渲染和输出本机座位，远端镜像不能复制画面或音频。后台切换要释放手柄和触屏输入，断开时保留本机座位并释放另一份核心。
-- 回归：`npm run test:gba-link-cable`（生产 IodineGBA 串口 / CPU、两端锁步及真实 `mount` 适配器）；`npm run test:jsnes`（共享 WebRTC 数据通道握手、存档分片与邀请接线）。本地假数据通道不能证明公网 ICE、特定商业游戏或跨网络可玩；对外宣称可用前仍需有 TURN 配置的真实浏览器双端实测。
+- gbajs2-fix 的卡带 ROM 必须由双座位共享只读 ArrayBuffer，不能因联机每端开两份核心而复制多份最多 32 MiB 的 ROM；远端座位不渲染、不输出音频。
+- 回归：`npm run test:gba-link-cable`（生产 gbajs2-fix SIO、帧锁步和真实 `mount` 适配器）；`npm run test:jsnes`（共享 WebRTC 数据通道握手、存档分片与邀请接线）。本地假数据通道不能证明公网 ICE、特定商业游戏或跨网络可玩；对外宣称可用前仍需有 TURN 配置的真实浏览器双端实测。
 
 ### 2.40 塞班 / N-Gage：卡带转储 ZIP 由本站脚本导入 E 盘（2026-11-19）
 

@@ -3028,7 +3028,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
   }
   reportResolvedCore()
   // 无 WebGL 时只给已经选定的 FBNeo 街机核心和 GBA 的 mGBA 核心接 Canvas 2D 兼容层。
-  // mGBA 仍需 WebAssembly，但内置 HLE BIOS；无 WASM 的 GBA 会在运行时选择阶段退到 IodineGBA。
+  // mGBA 仍需 WebAssembly，但内置 HLE BIOS；无 WASM 的 GBA 会在运行时选择阶段退到 gbajs2-fix。
   // 不把 MAME / FBA 核心强改成 FBNeo：它们的驱动表、CHD 和启动参数并不等价。
   const softwareWebglFallback = !webglAvailable && (
     (options.platform === 'arcade' && isFbneoCore(core)) ||
@@ -5542,7 +5542,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
           console.info(`[emulatorjs] 跳过平台级 BIOS（${platformBiosName || options.biosUrl}）：这个 romset 不需要 BIOS`)
         }
         if (gbaUsesHleBios && options.biosUrl) {
-          console.info('[emulatorjs] mGBA 使用内置 HLE BIOS；GBA 平台 BIOS 只供 IodineGBA 退路使用')
+          console.info('[emulatorjs] mGBA 使用内置 HLE BIOS；GBA 平台 BIOS 仅供兼容旧数据，不影响当前核心')
         }
         if (skipPlatformBios) {
           // 必须留痕：将来这款游戏报「缺文件」时，第一件事就是确认平台 BIOS 是被这条规则

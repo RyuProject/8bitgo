@@ -80,7 +80,7 @@ for (const id of ['liveview', 'cloudgame', 'html5']) assert.equal(b.runtimeRunsW
 }
 
 // 哪些运行时要求新浏览器：经 Vite 转译的几个不要求
-for (const id of ['jsnes', 'gbajs2', 'iodinegba', 'liveview', 'cloudgame', 'html5']) assert.equal(b.runtimeNeedsModernBrowser(id), false, id)
+for (const id of ['jsnes', 'gbajs2', 'liveview', 'cloudgame', 'html5']) assert.equal(b.runtimeNeedsModernBrowser(id), false, id)
 for (const id of ['emulatorjs', 'ruffle', 'binjgb', 'jsdos', 'j2me', 'webretro', 'play', 'ppsspp', 'dolphin']) assert.equal(b.runtimeNeedsModernBrowser(id), true, id)
 
 // 接线
@@ -133,14 +133,13 @@ function minEs(src) {
   return Infinity
 }
 const FLOOR = 2022
-const files = ['public/emulatorjs/emulator.min.js', 'public/emulatorjs/loader.js', 'public/binjgb/binjgb.js', 'public/iodinegba/iodinegba.js', 'public/gbajs2/gbajs2.js']
+const files = ['public/emulatorjs/emulator.min.js', 'public/emulatorjs/loader.js', 'public/binjgb/binjgb.js', 'public/gbajs2/gbajs2.js']
 const ruffleDir = readdirSync(path.join(root, 'public/ruffle')).filter((d) => d.startsWith('v')).sort().pop()
 if (ruffleDir) files.push(`public/ruffle/${ruffleDir}/ruffle.js`)
 for (const f of files) {
   if (!existsSync(path.join(root, f))) continue
   const v = minEs(read(f))
   assert.ok(v <= FLOOR, `${f} 需要 ES${v}，超过了 browserSupport.ts 的下限 ES${FLOOR}`)
-  if (f === 'public/iodinegba/iodinegba.js') assert.ok(v <= 2015, `IodineGBA 必须保留 legacy 语法，实际需要 ES${v}`)
   if (f === 'public/gbajs2/gbajs2.js') assert.ok(v <= 2015, `gbajs2-fix 必须保留 legacy 语法，实际需要 ES${v}`)
 }
 // 核心胶水封在 7z 里：有 bsdtar（macOS 自带）就抽一个核心核对，没有就跳过

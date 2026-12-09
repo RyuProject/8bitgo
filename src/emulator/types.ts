@@ -8,8 +8,7 @@
  *   HTML5       现代网页 / WebAssembly 游戏（加载受权部署的网页入口）
  *   jsnes       NES (.nes)
  *   binjgb      GB / GBC（无 WebGL 时使用 Canvas 2D）
- *   gbajs2-fix  GBA（仅在浏览器无法创建 WebGL 时作为纯 JavaScript 备用核心）
- *   IodineGBA   GBA（无 WebAssembly / 旧语法环境与电缆联机兼容）
+ *   gbajs2-fix  GBA 纯 JavaScript 核心（低能力浏览器回退与双机电缆联机）
  *   J2ME        Java 手机游戏 (.jar) —— 需自托管，见 adapters/j2me.ts
  *   js-dos      DOS 游戏 —— DOSBox 的浏览器移植，见 adapters/jsdos.ts
  *   webretro    历史备用的 RetroArch WASM 移植（当前不自动接管任何平台）
@@ -48,7 +47,7 @@ import type { GbaVideoMode } from './gbaVideo'
 import type { MahjongKey } from './mahjongPanel'
 import type { SaveArchiveDetails } from './saveEnvelope'
 
-export type RuntimeId = 'emulatorjs' | 'ruffle' | 'awayfl' | 'html5' | 'jsnes' | 'binjgb' | 'gbajs2' | 'iodinegba' | 'j2me' | 'jsdos' | 'webretro' | 'play' | 'ppsspp' | 'dolphin' | 'eka2l1' | 'cloudgame' | 'liveview'
+export type RuntimeId = 'emulatorjs' | 'ruffle' | 'awayfl' | 'html5' | 'jsnes' | 'binjgb' | 'gbajs2' | 'j2me' | 'jsdos' | 'webretro' | 'play' | 'ppsspp' | 'dolphin' | 'eka2l1' | 'cloudgame' | 'liveview'
 
 /**
  * jsnes 的 P2P 联机会话参数（见 adapters/jsnes.ts 与 emulator/jsnesNetplay.ts）。
@@ -78,7 +77,7 @@ export interface JsnesNetplaySession {
   onError?: (message: string) => void
 }
 
-/** IodineGBA 双机电缆联机；每端运行两台镜像核心并同步逐帧输入与双方卡带存档。 */
+/** gbajs2-fix 双机电缆联机；每端运行两台核心并同步逐帧输入与双方卡带存档。 */
 export interface GbaLinkNetplaySession {
   mode: 'host' | 'join'
   roomId?: string
@@ -460,7 +459,7 @@ export interface ResolveContext {
    * 比普通格式探测更优先：jsnes 联机需要 jsnes 这个事实压过默认兼容性兜底。
    */
   jsnesNetplay?: boolean
-  /** 邀请链接要求使用 IodineGBA 的双机电缆协议，不可误落到单机 EmulatorJS。 */
+  /** 邀请链接要求使用 gbajs2-fix 的双机电缆协议，不可误落到单机 EmulatorJS。 */
   gbaLinkNetplay?: boolean
   /**
    * 已知 jsnes 能否跑这份 ROM（按 iNES 头里的 mapper 判定，见 nesMapper.ts 的 JSNES_MAPPERS）。
@@ -475,9 +474,9 @@ export interface ResolveContext {
    * GB/GBC 改走 binjgb 的纯 JavaScript 构建（public/binjgb/binjgb-js.js，scripts/build-binjgb-js.mjs）。
    */
   wasmUnavailable?: boolean
-  /** GBA 没有 WebAssembly 时改走纯 JavaScript IodineGBA 兼容核心。 */
+  /** GBA 没有 WebAssembly 时改走纯 JavaScript gbajs2-fix 核心。 */
   gbaWasmUnavailable?: boolean
-  /** GBA 浏览器解析不了原样发布的 EmulatorJS 语法时使用 legacy 安全的 IodineGBA。 */
+  /** GBA 浏览器解析不了原样发布的 EmulatorJS 语法时改走 legacy 安全的 gbajs2-fix。 */
   gbaModernSyntaxUnavailable?: boolean
   /** 这个浏览器不能使用 EmulatorJS 所需的画面能力；NES 改走 jsnes，GB/GBC 改走 binjgb。 */
   webglUnavailable?: boolean
@@ -787,7 +786,7 @@ export interface RuntimeHandle {
    * 返回 false 表示这局开不了（引擎还没起来、或已经在房间里）。
    */
   openJsnesNetplay?: (session: JsnesNetplaySession) => boolean
-  /** 在 IodineGBA 当前局上开启普通 8/32 位或 Multi-Pak 双机锁步联机。 */
+  /** 在 gbajs2-fix 当前局上开启普通 8/32 位或 Multi-Pak 双机锁步联机。 */
   openGbaLinkNetplay?: (session: GbaLinkNetplaySession) => boolean
   /** 退出联机房间，回到一个人玩；游戏继续跑，不重开 */
   closeNetplay?: () => void

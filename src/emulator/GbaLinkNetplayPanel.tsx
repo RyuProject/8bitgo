@@ -76,7 +76,7 @@ export function GbaLinkNetplayPanel({ handle, gameSlug, gameName, initialRoomId 
         onSwitchRuntime(mode, id, bufferFrames)
       } else {
         setLinkState('idle')
-        setError('请先切换到 IodineGBA 运行时')
+        setError('请先切换到 gbajs2-fix 电缆联机运行时')
       }
       return
     }
@@ -104,7 +104,7 @@ export function GbaLinkNetplayPanel({ handle, gameSlug, gameName, initialRoomId 
   useEffect(() => {
     if (playerStatus !== 'running' || !autoHost || initialRoomId || autoHostStarted.current) return
     if (!handle?.openGbaLinkNetplay) {
-      // 通用开房请求可能来自 EmulatorJS；先切换到真正接了电缆桥的 IodineGBA，再自动继续开房。
+      // 通用开房请求可能来自 EmulatorJS；先切换到接入串口桥的 gbajs2-fix，再自动继续开房。
       if (autoHostSwitchStarted.current) return
       autoHostSwitchStarted.current = true
       start('host')
@@ -121,12 +121,12 @@ export function GbaLinkNetplayPanel({ handle, gameSlug, gameName, initialRoomId 
     if (!started || handle?.openGbaLinkNetplay || playerStatus !== 'error') return
     setStarted(false)
     setLinkState('failed')
-    setError('IodineGBA 没有启动成功；请检查 GBA BIOS 配置和 ROM 后重试。')
+    setError('gbajs2-fix 没有启动成功；请检查 ROM 后重试。')
   }, [started, handle, playerStatus])
 
   const reset = () => {
     handle?.closeNetplay?.()
-    // 玩家手动断开后，即使核心切换仍在途中，也不能等 IodineGBA 就绪时又自动重连。
+    // 玩家手动断开后，即使核心切换仍在途中，也不能等 gbajs2-fix 就绪时又自动重连。
     autoHostStarted.current = true
     autoHostSwitchStarted.current = true
     setStarted(false)
@@ -171,7 +171,7 @@ export function GbaLinkNetplayPanel({ handle, gameSlug, gameName, initialRoomId 
         </div>
 
         <p className="mb-4 rounded-md bg-amber-950/50 p-3 text-xs leading-5 text-amber-100">
-          联机需要双方使用完全相同的 ROM，并要求管理员已配置有效的 16 KiB GBA BIOS。当前支持 GBA 普通 8/32 位串口和 Multi-Pak；UART、GPIO、JoyBus 与 RFU 无线适配器游戏不支持。连接后会从双方的卡带存档重新启动双机游戏；纯 JavaScript 核心会占用更多手机性能。
+          联机双方需要使用完全相同的 ROM。本站使用 gbajs2-fix 与内置 HLE BIOS，在本机各运行两份核心并同步 GBA 普通 8/32 位串口和 Multi-Pak；UART、GPIO、JoyBus 与 RFU 无线适配器协议暂不支持。连接后会从双方各自的卡带存档启动双机游戏，纯 JavaScript 核心会占用更多手机性能。
         </p>
 
         {!started ? (

@@ -13,12 +13,7 @@ const [panel, platforms, route, service] = await Promise.all([
   read('../src/services/platformBios.ts'),
 ])
 
-const gbaRow = panel.match(/\{\s*id:\s*'gba',([\s\S]*?)\n\s*\},/)
-assert.ok(gbaRow, 'BIOS 管理页必须列出 GBA 平台')
-assert.match(gbaRow[1], /IodineGBA/)
-assert.match(gbaRow[1], /WebAssembly/)
-assert.match(gbaRow[1], /16 KiB/)
-assert.match(gbaRow[1], /accept:\s*'\.zip,\.bin,\.bios,\.gba'/)
+assert.doesNotMatch(panel, /\{\s*id:\s*'gba',/, 'GBA 不再需要平台级 BIOS：mGBA 与 gbajs2-fix 都使用内置 HLE BIOS')
 assert.match(panel, /accept=\{r\.accept \?\? \(r\.id === 'symbian' \? '\.rom' : undefined\)\}/)
 assert.match(panel, /直接打开或下载成功不代表页面脚本能读取 BIOS 字节/)
 assert.doesNotMatch(panel, /取不到文件（404 或不可达）/)
@@ -39,4 +34,4 @@ assert.equal(classifyPlatformBiosProbe({ url: '', certain: true, reason: 'html' 
 assert.equal(classifyPlatformBiosProbe({ url: '', certain: false, reason: 'network' }), 'unconfirmed')
 assert.equal(classifyPlatformBiosProbe({ url: '', certain: false, reason: 'timeout' }), 'unconfirmed')
 
-console.log('GBA BIOS 管理入口、文件类型、跨域探测状态和服务端绑定校验通过')
+console.log('不再显示无用途的 GBA BIOS 管理行；其它平台 BIOS 探测与服务端绑定校验通过')

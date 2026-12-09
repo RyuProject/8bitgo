@@ -14,7 +14,6 @@ const fail = (message) => {
 }
 const sha256 = (path) => createHash('sha256').update(readFileSync(path)).digest('hex')
 const source = readFileSync(join(root, 'src/emulator/coreAssetIntegrity.ts'), 'utf8')
-const iodine = readFileSync(join(root, 'src/emulator/iodinegbaVersion.ts'), 'utf8')
 const gbajs2 = readFileSync(join(root, 'src/emulator/gbajs2Version.ts'), 'utf8')
 
 for (const name of ['binjgb.js', 'binjgb.wasm', 'binjgb-js.js']) {
@@ -25,13 +24,6 @@ for (const name of ['binjgb.js', 'binjgb.wasm', 'binjgb-js.js']) {
   if (bytes.byteLength !== Number(expected[1].replaceAll('_', '')) || sha256(path) !== expected[2]) {
     fail(`${name} 与浏览器运行时完整性常量不一致`)
   }
-}
-
-const iodineSha = iodine.match(/export const IODINEGBA_SHA256 = '([a-f0-9]{64})'/)?.[1]
-const iodineBuild = iodine.match(/export const IODINEGBA_BUILD = '([a-f0-9]{16})'/)?.[1]
-const iodineFile = join(assetRoot, 'iodinegba/iodinegba.js')
-if (!iodineSha || sha256(iodineFile) !== iodineSha || iodineSha.slice(0, 16) !== iodineBuild) {
-  fail('IodineGBA 当前脚本与完整摘要 / 内容代次不一致')
 }
 
 const versionOf = (name) => gbajs2.match(new RegExp(`export const ${name} = '([a-f0-9]{16,64})'`))?.[1]
@@ -57,4 +49,4 @@ if (!coreText.includes(`/gbajs2/worker.js?v=${workerBuild}`) ||
   fail('gbajs2-fix Worker 版本链接或公开目录许可证缺失')
 }
 
-console.log(`✔ Binjgb、IodineGBA 与 gbajs2-fix 核心 / Worker SHA-256 常量和${distMode ? '部署产物' : '公开目录'}一致`)
+console.log(`✔ Binjgb 与 gbajs2-fix 核心 / Worker SHA-256 常量和${distMode ? '部署产物' : '公开目录'}一致`)

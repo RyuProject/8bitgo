@@ -160,7 +160,6 @@ const ADAPTERS = [
   'dolphin',
   'binjgb',
   'gbajs2',
-  'iodinegba',
   'eka2l1',
   'awayfl',
   'cloudgame',

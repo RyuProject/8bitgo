@@ -4,7 +4,6 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { webcrypto } from 'node:crypto'
 import { BINJGB_ASSETS, applyPinnedScriptIntegrity, sha256Sri, verifyPinnedAssetBytes } from '../src/emulator/coreAssetIntegrity.ts'
-import { IODINEGBA_SHA256 } from '../src/emulator/iodinegbaVersion.ts'
 import { GBAJS2_SHA256 } from '../src/emulator/gbajs2Version.ts'
 
 if (!globalThis.crypto) globalThis.crypto = webcrypto
@@ -23,17 +22,14 @@ const script = { integrity: '', crossOrigin: '' }
 applyPinnedScriptIntegrity(script, BINJGB_ASSETS.wasmScript.sha256)
 assert.equal(script.integrity, sha256Sri(BINJGB_ASSETS.wasmScript.sha256))
 assert.equal(script.crossOrigin, 'anonymous')
-assert.match(sha256Sri(IODINEGBA_SHA256), /^sha256-[A-Za-z0-9+/]+=*$/)
 assert.match(sha256Sri(GBAJS2_SHA256), /^sha256-[A-Za-z0-9+/]+=*$/)
 assert.throws(() => sha256Sri('not-a-sha256'), /SHA-256 配置无效/)
 
 const binjgbAdapter = readFileSync(new URL('../src/emulator/adapters/binjgb.ts', import.meta.url), 'utf8')
-const iodineAdapter = readFileSync(new URL('../src/emulator/adapters/iodinegba.ts', import.meta.url), 'utf8')
 const gbajs2Adapter = readFileSync(new URL('../src/emulator/adapters/gbajs2.ts', import.meta.url), 'utf8')
 assert.match(binjgbAdapter, /applyPinnedScriptIntegrity\(script/)
 assert.match(binjgbAdapter, /verifyPinnedAssetBytes\(bytes, BINJGB_ASSETS\.wasm\)/)
 assert.match(binjgbAdapter, /wasmBinary\s*\}/, '必须把已核验的 WASM 字节传给 Emscripten，避免第二次裸下载')
-assert.match(iodineAdapter, /applyPinnedScriptIntegrity\(script, IODINEGBA_SHA256\)/)
 assert.match(gbajs2Adapter, /applyPinnedScriptIntegrity\(script, GBAJS2_SHA256\)/)
 
-console.log('✔ Binjgb / IodineGBA / gbajs2-fix 核心在运行时加载前做 SRI / SHA-256 校验')
+console.log('✔ Binjgb / gbajs2-fix 核心在运行时加载前做 SRI / SHA-256 校验')
