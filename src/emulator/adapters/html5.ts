@@ -622,6 +622,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
       confirmMirror()
     }
     dispatchHtml5RuntimeSignal(signal, {
+      hasPlayableState: () => playable,
       // 子页还在下载 / 写盘：喂播放器的启动看门狗（starting 阶段的 ratio 不推动进度条，只证明还活着）
       progress: (ratio) => {
         if (!playable) options.onProgress?.({ phase: 'starting', ...(ratio === undefined ? {} : { ratio }) })

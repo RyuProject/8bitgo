@@ -34,6 +34,7 @@ export function html5CanvasHasFrame(canvas: Pick<HTMLCanvasElement, 'width' | 'h
 }
 
 export interface Html5RuntimeSignalHandlers {
+  hasPlayableState: () => boolean
   progress: (ratio?: number) => void
   firstFrame: () => void
   playable: () => void
@@ -43,6 +44,8 @@ export interface Html5RuntimeSignalHandlers {
 
 /**
  * 把一条桥消息分派到对应的处理函数。只有明确的 `failed` 才算启动失败。
+ * 但同源画布探测或可信输入可能已先让适配器确认可玩，子页桥的独立 120 秒计时器仍未必停止；
+ * 此时迟到的启动超时不能再把已经可玩的游戏判失败。
  *
  * 2026-11-21 线上回归（诊断包 #1590，PvZ 开局约 10 秒报「HTML5 游戏报告启动失败」）：
  * 4b46d14 给 progress 加了分支，45d661f 合并时丢掉了，适配器又用「其余一律当失败」的 else 收尾 ——
@@ -58,7 +61,9 @@ export function dispatchHtml5RuntimeSignal(
     case 'first-frame': handlers.firstFrame(); return
     case 'game-playable': handlers.playable(); return
     case 'first-interaction': handlers.firstInteraction(); return
-    case 'failed': handlers.failed(signal.detail || 'HTML5 游戏报告启动失败'); return
+    case 'failed':
+      if (!handlers.hasPlayableState()) handlers.failed(signal.detail || 'HTML5 游戏报告启动失败')
+      return
     default: return
   }
 }

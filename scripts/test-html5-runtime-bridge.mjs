@@ -135,10 +135,12 @@ test('PvZ 自动加载器在更新进度条时报给桥', () => {
 test('父页分派：progress 只喂看门狗，绝不当失败；只有 failed 才报错（#1590 合并回归）', () => {
   const base = { source: '8bitgo-runtime-bridge', version: 1 }
   const calls = []
+  let playableState = false
   const handlers = {
+    hasPlayableState: () => playableState,
     progress: (ratio) => calls.push(['progress', ratio]),
     firstFrame: () => calls.push(['firstFrame']),
-    playable: () => calls.push(['playable']),
+    playable: () => { playableState = true; calls.push(['playable']) },
     firstInteraction: () => calls.push(['firstInteraction']),
     failed: (detail) => calls.push(['failed', detail]),
   }
@@ -148,9 +150,14 @@ test('父页分派：progress 只喂看门狗，绝不当失败；只有 failed 
   assert.equal(calls.filter(([k]) => k === 'failed').length, 0, '非 failed 信号不能落进失败分支')
   assert.deepEqual(calls[0], ['progress', 0.5])
   dispatchHtml5RuntimeSignal(html5RuntimeSignal({ ...base, type: 'failed' }), handlers)
-  assert.deepEqual(calls.at(-1), ['failed', 'HTML5 游戏报告启动失败'])
+  assert.equal(calls.filter(([k]) => k === 'failed').length, 0, '桥超时不能推翻适配器已经确认的可玩状态')
+  assert.ok(calls.some(([k]) => k === 'playable'))
+  const waitingHandlers = { ...handlers, hasPlayableState: () => false }
+  dispatchHtml5RuntimeSignal(html5RuntimeSignal({ ...base, type: 'failed' }), waitingHandlers)
+  assert.deepEqual(calls.at(-1), ['failed', 'HTML5 游戏报告启动失败'], '尚未可玩时仍需报告真实启动失败')
   const adapter = readFileSync(new URL('../src/emulator/adapters/html5.ts', import.meta.url), 'utf8')
   assert.ok(adapter.includes('dispatchHtml5RuntimeSignal(signal'), 'HTML5 适配器必须经显式分派处理桥消息')
+  assert.ok(adapter.includes('hasPlayableState: () => playable'), 'HTML5 适配器必须把自身的可玩状态交给桥消息分派器')
   assert.ok(!/else options\.onError\?\.\(signal\.detail/.test(adapter), '不能再用 else 把未知信号当失败')
 })
 
