@@ -101,6 +101,14 @@ ok(
 )
 ok(/saveModal && !remoteOnly/.test(tools), '远程云游戏不再打开本地/文件三选一面板')
 ok(/!handle\.loadState \|\| saveBusyRef\.current/.test(tools), '没有读档 API 时不会假报“读取成功”')
+const fileLoadStart = tools.indexOf('const doLoadFile = async')
+const fileLoadEnd = tools.indexOf('\n  /**', fileLoadStart)
+const fileLoadBody = tools.slice(fileLoadStart, fileLoadEnd)
+ok(
+  /clearTimeout\(msgTimer\.current\)[\s\S]*?setMsg\(tt\.stateLoadInProgress\)/.test(fileLoadBody)
+    && /role="status" aria-live="polite"/.test(tools),
+  '大型存档开始校验时会持续显示可访问的读取状态，结束后再显示结果',
+)
 ok(/assertImportFileSize\(file\)/.test(tools) && !/localSaveByteLimit|archiveLimit/.test(tools), '本地文件导入没有应用层大小上限')
 ok(!/WINDOWS_GUEST_SAVE_MAX_BYTES|assertWindowsGuestSaveSize/.test(windowsSave), 'Windows 客体本地文件存档没有应用层大小上限')
 ok(/idbGet\(key\)/.test(ekaSave) && /idbPut\(key, data\)/.test(ekaSave) && !/MAX_LOCAL_SAVE_CHARS/.test(ekaSave), 'EKA2L1 本地存档使用二进制 IndexedDB，不受 localStorage 大小限制')

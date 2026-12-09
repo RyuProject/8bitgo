@@ -1327,6 +1327,7 @@ const es: Translation = {
       saveFail: 'El núcleo no puede generar un guardado ahora mismo; inténtalo en un momento',
       loadOk: 'Partida cargada',
       loadFail: 'No se pudo cargar la partida: {msg}',
+      stateLoadInProgress: 'Comprobando y cargando el estado…',
       shot: 'Captura',
       shotOk: 'Captura guardada en tu equipo',
       shotFail: 'No se pudo capturar la pantalla',

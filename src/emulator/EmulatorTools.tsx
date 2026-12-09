@@ -1074,6 +1074,9 @@ function ReadyEmulatorTools({ handle, caps, gameName, gameSlug, catalogSlug, run
   const doLoadFile = async (file: File | null | undefined) => {
     if (manualStateLoadBlockedRef.current || !file || !handle.loadState || saveBusyRef.current) return
     saveBusyRef.current = true
+    // 大型 NDS 状态需要读入并校验近 20 MB；先清掉旧提示，避免玩家以为点了没反应。
+    window.clearTimeout(msgTimer.current)
+    setMsg(tt.stateLoadInProgress)
     setSaving(true)
     try {
       assertImportFileSize(file)
@@ -1609,7 +1612,7 @@ function ReadyEmulatorTools({ handle, caps, gameName, gameSlug, catalogSlug, run
         </button>
       )}
 
-      {msg && <span className="max-w-[16rem] truncate text-muted">{msg}</span>}
+      {msg && <span role="status" aria-live="polite" className="max-w-[16rem] truncate text-muted">{msg}</span>}
 
       {panel === 'volume' && (
         <div className="absolute bottom-full left-0 z-20 mb-2 flex items-center gap-2 rounded-lg border border-line bg-surface px-3 py-2 shadow-lg">

@@ -1329,6 +1329,7 @@ const fr: Translation = {
       saveFail: 'Le cœur ne peut pas produire de sauvegarde pour l’instant, réessayez',
       loadOk: 'Sauvegarde chargée',
       loadFail: 'Chargement impossible : {msg}',
+      stateLoadInProgress: 'Vérification et chargement de la sauvegarde…',
       shot: 'Capture',
       shotOk: 'Capture téléchargée',
       shotFail: 'Échec de la capture',

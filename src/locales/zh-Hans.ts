@@ -1383,6 +1383,7 @@ export const zhHans = {
       saveFail: '这一刻取不到存档，稍后再试',
       loadOk: '读档完成',
       loadFail: '读档失败：{msg}',
+      stateLoadInProgress: '正在校验并载入存档…',
       shot: '截屏',
       shotOk: '截图已保存到本地',
       shotFail: '截图失败',

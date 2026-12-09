@@ -1313,6 +1313,7 @@ const ja: Translation = {
       saveFail: '今はセーブデータを取得できません。少し待ってからもう一度お試しください',
       loadOk: 'ロードしました',
       loadFail: 'ロードに失敗しました：{msg}',
+      stateLoadInProgress: 'セーブデータを確認して読み込み中…',
       shot: 'スクリーンショット',
       shotOk: 'スクリーンショットを保存しました',
       shotFail: 'スクリーンショットに失敗しました',
