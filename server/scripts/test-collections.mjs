@@ -89,10 +89,7 @@ globalThis.__fakeDb = {
             g.id === item.game_id && (!q.includes('g.hidden = 0') || !g.hidden),
           )).length
           const descriptionLength = [...String(c.description ?? '').trim()].length
-          const sqlCandidate = visibleGameCount >= 5 ||
-            (visibleGameCount >= 3 && descriptionLength >= 120) ||
-            (visibleGameCount >= 1 && descriptionLength >= 300)
-          return sqlCandidate ? {
+          return visibleGameCount >= 1 ? {
             ...c,
             nickname: users[c.user_id]?.nickname,
             avatar: users[c.user_id]?.avatar,
@@ -100,7 +97,13 @@ globalThis.__fakeDb = {
           } : null
         })
         .filter(Boolean)
-        .sort((a, b) => b.created_at - a.created_at || b.id - a.id)
+        .sort((a, b) => {
+          const indexable = (row) => row.visible_game_count >= 5 ||
+            (row.visible_game_count >= 3 && [...String(row.description ?? '').trim()].length >= 120) ||
+            (row.visible_game_count >= 1 && [...String(row.description ?? '').trim()].length >= 300)
+          return Number(indexable(b)) - Number(indexable(a)) || b.updated_at - a.updated_at || b.id - a.id
+        })
+        .slice(0, Number(params[0]))
       return rows
     }
     // 列表 / 详情：合集 JOIN 作者
@@ -357,7 +360,7 @@ try {
   )
   register(pathToFileURL(hooks))
 
-  const { collectionsRouter, getPublicCollectionDetail, topCollections } = await import('../src/routes/collections.js')
+  const { collectionsRouter, getPublicCollectionDetail, homeCollections } = await import('../src/routes/collections.js')
   const { signToken } = await import('../src/auth.js')
 
   const app = express()
@@ -404,7 +407,7 @@ process.on('exit', () => {
   }
 })
 
-  console.log('\n── 首页推荐只展示有整理价值的公开合集 ──')
+  console.log('\n── 首页合集候选池随机展示，SSR 首屏保留可索引合集 ──')
   reset()
   const addCollection = (id, title, gameCount, description, day, hidden = 0, updatedDay = day) => {
     collections.push({
@@ -431,10 +434,12 @@ process.on('exit', () => {
   games.find((game) => game.id === 604).hidden = 1
   addCollection(7, '四款可见和一款下架游戏', 5, '', 8)
   games.find((game) => game.id === 704).hidden = 1
-  const recommended = await topCollections(8)
-  ok(recommended.map((c) => c.id).join(',') === '6,2,3', '⭐ 只推荐达到共享索引门槛的合集，且按创建时间排序，不被旧合集的编辑时间挤占')
-  ok(recommended[0]?.gameCount === 5, '⭐ 首页卡片数量与门槛都只统计可见游戏，不把下架游戏重复算入')
-  ok((await topCollections(1)).map((c) => c.id).join(',') === '6', '推荐数量在过滤后计算，不被不达标清单占位')
+  const home = await homeCollections(8)
+  ok(home.initialItems.map((c) => c.id).join(',') === '3,2,6', '⭐ SSR 首屏仍只展示达到共享索引门槛的合集')
+  ok(home.items.map((c) => c.id).join(',') === '3,2,6,7,4,1', '首页候选池包含其它有可见游戏的公开合集，并优先保留可索引合集')
+  ok(home.items.find((c) => c.id === 6)?.gameCount === 5, '⭐ 合集游戏数只统计可见游戏，不把下架游戏重复算入')
+  ok(home.items.every((c) => c.covers.length <= 6), '候选池限制每个合集的封面数，控制首页数据体积')
+  ok((await homeCollections(5)).items.length === 5, '候选池数量受调用上限约束')
 
   console.log('── 没登录 ──')
   reset()

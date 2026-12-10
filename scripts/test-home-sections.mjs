@@ -117,7 +117,8 @@ check('⚠️ 首页七栏就是这个顺序：精选 → 平台 → 最新 → 
     'CollectionsSection',
     'GenreGridSection',
   ]
-  const at = ORDER.map((n) => ({ n, i: home.indexOf(`<${n} `) }))
+  // JSX 组件属性可能换行；从组件标签名定位即可，不要把排版格式误判成区块缺失。
+  const at = ORDER.map((n) => ({ n, i: home.indexOf(`<${n}`) }))
   const missing = at.filter((x) => x.i < 0).map((x) => x.n)
   assert.deepEqual(missing, [], `首页上找不到：${missing.join(', ')}`)
   const sorted = [...at].sort((a, b) => a.i - b.i).map((x) => x.n)

@@ -75,7 +75,10 @@ export function HomePage() {
             <TogetherSection games={data?.multiplayer ?? []} />
             {/* 按游玩次数排的真榜，始终在，不受精选影响 */}
             <MostPlayedSection games={data?.hottest ?? []} />
-            <CollectionsSection collections={data?.collections ?? []} />
+            <CollectionsSection
+              collections={data?.collections ?? []}
+              initialCollectionIds={data?.initialCollectionIds}
+            />
             <GenreGridSection facets={data?.facets} genreSamples={data?.genreSamples} />
           </>
         )}

@@ -84,6 +84,8 @@ export interface HomeData {
   facets: Facets
   /** 首页那一栏的合集（最近有动静的几个）。表还没迁移时是空数组，不会让首页挂掉 */
   collections: Collection[]
+  /** SSR 首屏使用的高信息合集 ID，避免在 JSON 里重复发送合集和封面数据 */
+  initialCollectionIds?: number[]
   /** 首页特别鸣谢。image 为空是文字友链，有值则按 88×31 图片展示 */
   friendLinks: FriendLink[]
   /**

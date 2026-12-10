@@ -47,6 +47,8 @@ const MAX_DESC = 500
  * 完整 Game 带两种语言的长简介，12 × 十几个合集就是几百 KB 塞进首页 HTML 里。
  */
 const COVER_POOL = 12
+/** 首页候选池里每个合集保留 6 张封面，兼顾换组后的轮播和首页数据体积。 */
+const HOME_COVER_POOL = 6
 /** 一个人最多建多少个合集。挡的是脚本刷号，正常用户碰不到 */
 const MAX_PER_USER = 100
 /** 一个合集最多装多少款游戏 */
@@ -79,10 +81,11 @@ function idOf(raw) {
  * 循环查就是十几个来回。先连上架游戏再排名，避免最近几款都下架时封面缺格；
  * MySQL 8.0+ / MariaDB 10.2+ 都支持 ROW_NUMBER()（games-repo.js 的开发商统计已经在用了）。
  */
-async function coversFor(ids) {
+async function coversFor(ids, limit = COVER_POOL) {
   const out = new Map(ids.map((id) => [String(id), []]))
   if (!ids.length) return out
   const holes = ids.map(() => '?').join(',')
+  const coverLimit = Math.max(1, Math.min(COVER_POOL, Number(limit) || COVER_POOL))
   const rows = await query(
     `SELECT collection_id, game_id, slug, title, title_zh, title_i18n, title_localized,
             platform, icon, cover, video
@@ -96,7 +99,7 @@ async function coversFor(ids) {
        ) t
       WHERE rn <= ?
       ORDER BY collection_id, rn`,
-    [...ids, COVER_POOL],
+    [...ids, coverLimit],
   )
   for (const r of rows) {
     out.get(String(r.collection_id))?.push(coverGame(r))
@@ -134,7 +137,7 @@ async function countsFor(ids) {
  * ⚠️ **失败一律当 0，绝不往上抛。** 这个数字是装饰性的，而 decorate() 里它和
  * 封面、游戏数是 `Promise.all` 并列的 —— 一抛就是整份列表 500。
  * 最现实的失败就是「表还没迁移」（新部署、或者忘了 npm run migrate），
- * 那时候合集页该照常能看，只是数字是 0。同 topCollections 的 `.catch(() => [])`。
+ * 那时候合集页该照常能看，只是数字是 0。首页候选池也对这张可选表容错。
  *
  * ⚠️ 表里**没有作者本人那一行**（写入时就拦掉了），所以这里不需要、也无法再减作者。
  */
@@ -182,10 +185,10 @@ const SELECT_WITH_AUTHOR =
   'SELECT c.*, u.nickname, u.avatar FROM collections c JOIN users u ON u.id = c.user_id'
 
 /** 把一批行装配成 API 形状（补上封面和游戏数） */
-async function decorate(rows, viewerId) {
+async function decorate(rows, viewerId, { coverLimit = COVER_POOL } = {}) {
   if (!rows.length) return []
   const ids = rows.map((r) => r.id)
-  const [covers, counts, views] = await Promise.all([coversFor(ids), countsFor(ids), viewCountsFor(ids)])
+  const [covers, counts, views] = await Promise.all([coversFor(ids, coverLimit), countsFor(ids), viewCountsFor(ids)])
   return rows.map((r) =>
     rowToApi(r, {
       covers: covers.get(String(r.id)) ?? [],
@@ -198,12 +201,15 @@ async function decorate(rows, viewerId) {
 }
 
 /**
- * 首页那一栏用的：最新创建的前 N 个公开合集。
+ * 首页候选池：优先放可索引合集，再用最近更新的公开合集补满。
  *
- * 单独导出而不是让首页去打自己的 HTTP 接口 —— 首页数据是 SSR 在进程内拼好的
- * （见 content.js 的 loadHome），绕出去发一次网络请求既慢又会把 SSR 和缓存搞乱。
+ * SSR 首屏只展示符合索引质量门槛的前 4 个；水合后浏览器从完整候选池抽样。
+ * 这样边缘缓存不会把同一组固定在所有访客面前，也不会让薄合集挤掉首屏的可索引链接。
+ * 单独导出而不是让首页去打自己的 HTTP 接口 —— 首页数据是 SSR 在进程内拼好的，
+ * 绕出去发一次网络请求既慢又会把 SSR 和缓存搞乱。
  */
-export async function topCollections(limit = 8) {
+export async function homeCollections(limit = 12) {
+  const count = Math.max(4, Math.min(24, Number(limit) || 12))
   const rows = await query(
     `SELECT c.*, u.nickname, u.avatar, COALESCE(public_count.visible_game_count, 0) AS visible_game_count
      FROM collections c
@@ -215,26 +221,22 @@ export async function topCollections(limit = 8) {
        LEFT JOIN games g ON g.id = ci.game_id AND g.hidden = 0
        GROUP BY ci.collection_id
      ) public_count ON public_count.collection_id = c.id
-     WHERE c.hidden = 0
-       AND (
-         COALESCE(public_count.visible_game_count, 0) >= 5
+     WHERE c.hidden = 0 AND COALESCE(public_count.visible_game_count, 0) >= 1
+     ORDER BY CASE
+       WHEN COALESCE(public_count.visible_game_count, 0) >= 5
          OR (COALESCE(public_count.visible_game_count, 0) >= 3 AND CHAR_LENGTH(TRIM(COALESCE(c.description, ''))) >= 120)
          OR (COALESCE(public_count.visible_game_count, 0) >= 1 AND CHAR_LENGTH(TRIM(COALESCE(c.description, ''))) >= 300)
-       )
-     ORDER BY c.created_at DESC, c.id DESC`,
+       THEN 0 ELSE 1 END,
+       c.updated_at DESC, c.id DESC
+     LIMIT ?`,
+    [count],
   )
-  /*
-    SQL 先剔掉明显不达标的清单，避免首页为几百个低质量候选做装配；描述长度在 SQL 里
-    不合并连续空白，结果只会比 shared 规则更宽，不会漏掉达标行。最后再用共享判据精筛，
-    并在筛完后取前 N 个，保证一串新建的薄清单不会挤掉更早但有整理价值的合集。
-  */
-  const count = Math.max(1, Math.min(24, Number(limit) || 8))
-  const indexableRows = rows.filter((row) => shouldIndexCollection({
-    gameCount: row.visible_game_count,
-    description: row.description,
-  }))
-  // 首页是公开数据，不带任何人的登录态 —— viewerId 传 null，输出里就不会有 mine
-  return decorate(indexableRows.slice(0, count), null)
+  // 首页候选池用较短的封面轮播池控制 HTML 体积；其它合集页面仍保留完整 12 张。
+  const items = await decorate(rows, null, { coverLimit: HOME_COVER_POOL })
+  const initialItems = items
+    .filter((item) => shouldIndexCollection({ gameCount: item.gameCount, description: item.description }))
+    .slice(0, 4)
+  return { items, initialItems }
 }
 
 /* ---------------- 开放平台（/api/open/v1/*）专用只读入口 ---------------- */

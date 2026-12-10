@@ -11,7 +11,7 @@
  * 而不是整个库，且带容量上限，不会被爬虫翻页翻到内存爆掉。
  */
 import { listGames, listHomePicks, getGameBySlug, platformCounts, genreCounts, developerCounts, verifiedFlashGameCount, filteredGameFacetCounts, romLanguageCounts } from './games-repo.js'
-import { getPublicCollectionDetail, listPublicCollections, topCollections } from './routes/collections.js'
+import { getPublicCollectionDetail, homeCollections, listPublicCollections } from './routes/collections.js'
 import { query } from './db.js'
 import { readI18nMap } from './mappers.js'
 import { attachPostTags } from './routes/posts.js'
@@ -116,16 +116,16 @@ const HOT_SIZE = 12
 const GENRE_COLUMNS = ['action', 'adventure', 'rpg', 'puzzle']
 
 async function loadHome(platforms, gameSlugs) {
-  const [picks, popular, newest, multiplayer, facets, collections, friendLinks, notice, ...samples] = await Promise.all([
+  const [picks, popular, newest, multiplayer, facets, collectionData, friendLinks, notice, ...samples] = await Promise.all([
     // 首页第一栏：后台钦点的优先
     listHomePicks(HOME_SIZE, platforms, gameSlugs),
     listGames({ sort: 'popular', pageSize: HOME_SIZE, card: true, platforms, gameSlugs }),
     listGames({ sort: 'newest', pageSize: HOME_SIZE, card: true, platforms, gameSlugs }),
     listGames({ multiplayer: true, sort: 'popular', pageSize: HOME_SIZE, card: true, platforms, gameSlugs }),
     loadFacets({ platforms, gameSlugs }),
-    // 合集那一栏。取 8 个：首页一行最多摆 4 个，多取一些是为了万一有空合集（还没加游戏）
-    // 也能凑够一行；建不出来（表还没迁移）时不能把整个首页拖垮，所以单独兜一层
-    topCollections(8).catch(() => []),
+    // 合集：首页会随机展示 4 个，候选池多取一些；SSR 首屏另保留符合索引门槛的合集。
+    // 表还没迁移时不能把整个首页拖垮，所以单独兜一层。
+    homeCollections(12).catch(() => ({ items: [], initialItems: [] })),
     // 新代码可能先于迁移上线。特别鸣谢缺表时只隐藏这一栏，不能拖垮整个首页。
     listPublicFriendLinks().catch(() => []),
     /*
@@ -150,6 +150,7 @@ async function loadHome(platforms, gameSlugs) {
    * 精选那一栏不会拿它冒充「站长挑的」。
    */
   const curated = picks.length > 0
+  const collections = collectionData.items ?? []
 
   return {
     popular: curated ? picks : popular.items,
@@ -172,6 +173,7 @@ async function loadHome(platforms, gameSlugs) {
     genreSamples,
     facets,
     collections,
+    initialCollectionIds: (collectionData.initialItems ?? []).map(({ id }) => id),
     friendLinks,
     /** 公告条。没有 / 关掉时是 null，前台据此整条不画 */
     notice,

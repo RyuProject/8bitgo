@@ -201,17 +201,64 @@ export function TogetherSection({ games }: { games: Game[] }) {
  * 一个合集都没有时整栏不画 —— 空栏目会让首页看起来是坏的，而这一栏在站点刚上线时
  * 本来就该是空的。
  */
-export function CollectionsSection({ collections }: { collections: Collection[] }) {
+const HOME_COLLECTION_SAMPLE_SIZE = 4
+const HOME_COLLECTION_SAMPLE_KEY = '8bitgo.home.collection-sample.v1'
+
+export function CollectionsSection({
+  collections,
+  initialCollectionIds,
+}: {
+  collections: Collection[]
+  initialCollectionIds?: number[]
+}) {
   const t = useT()
-  // 首次渲染与 SSR 保持同一批数据；水合后随机抽样，避免随机数造成首屏水合不匹配。
-  const [visibleCollections, setVisibleCollections] = useState(() => collections.slice(0, 4))
+  // 首次渲染与 SSR 使用同一组高信息合集；水合后才抽样，避免随机数造成水合不匹配。
+  const initialCollections = initialCollectionIds
+    ? initialCollectionIds
+      .map((id) => collections.find((collection) => collection.id === id))
+      .filter((collection): collection is Collection => Boolean(collection))
+    : collections.slice(0, HOME_COLLECTION_SAMPLE_SIZE)
+  const [visibleCollections, setVisibleCollections] = useState(() =>
+    initialCollections.slice(0, HOME_COLLECTION_SAMPLE_SIZE),
+  )
   useEffect(() => {
+    if (collections.length <= HOME_COLLECTION_SAMPLE_SIZE) {
+      setVisibleCollections(collections.slice(0, HOME_COLLECTION_SAMPLE_SIZE))
+      return
+    }
+
+    let previousIds: number[] = []
+    try {
+      const stored = JSON.parse(window.sessionStorage.getItem(HOME_COLLECTION_SAMPLE_KEY) || '[]')
+      if (Array.isArray(stored) && stored.every((id) => Number.isSafeInteger(id) && id > 0)) {
+        previousIds = stored
+      }
+    } catch {
+      // 隐私模式禁用 sessionStorage 时仍能抽样，只是不保证跨刷新避开上一组。
+    }
+
     const shuffled = [...collections]
     for (let i = shuffled.length - 1; i > 0; i--) {
       const j = Math.floor(Math.random() * (i + 1))
       ;[shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]]
     }
-    setVisibleCollections(shuffled.slice(0, 4))
+
+    const selected = shuffled.slice(0, HOME_COLLECTION_SAMPLE_SIZE)
+    // 边缘缓存可能重复返回相同的 SSR 列表；刷新时确保下一组至少换掉一个合集。
+    const samePreviousSet =
+      previousIds.length === HOME_COLLECTION_SAMPLE_SIZE &&
+      selected.every((collection) => previousIds.includes(collection.id))
+    if (samePreviousSet) {
+      const replacement = shuffled.find((collection) => !previousIds.includes(collection.id))
+      if (replacement) selected[selected.length - 1] = replacement
+    }
+
+    setVisibleCollections(selected)
+    try {
+      window.sessionStorage.setItem(HOME_COLLECTION_SAMPLE_KEY, JSON.stringify(selected.map(({ id }) => id)))
+    } catch {
+      // 存储不可用不影响本次随机结果。
+    }
   }, [collections])
   if (!collections.length) return null
   return (
