@@ -1,10 +1,10 @@
-const CACHE = '8bitgo-undertale-shell-2026-12-10-1'
+const CACHE = '8bitgo-undertale-shell-2026-12-11-7'
 const BASE = '/web/undertale/'
 const CORE = [
   BASE,
   `${BASE}index.html`,
   `${BASE}styles.css`,
-  `${BASE}app.js`,
+  `${BASE}app.js?v=2026-12-11-es7`,
   `${BASE}distribution-manifest.json`,
   `${BASE}distribution-manifest.v2.json`,
   `${BASE}runtime/butterscotch.mjs`,

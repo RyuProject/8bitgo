@@ -258,13 +258,15 @@ export function GameDetailPage() {
     ? builtinWebGameFor(game.slug)?.romLanguages
     : undefined
   const undertaleRomLangs: RomSlotLang[] = undertaleLanguageUrls
-    ? (['zh-Hans', 'en'].filter((code) => undertaleLanguageUrls[code]) as RomSlotLang[])
+    ? Object.keys(undertaleLanguageUrls)
     : []
-  // 中文站默认简体中文，其他站点语言默认英文；玩家切换后由详情页 state 保留选择。
+  // 中文、西班牙语站点优先对应游戏文本；其它站点默认英文，玩家仍可在语言菜单切换。
   const undertaleRomLang = undertaleLanguageUrls
     ? (romLang && undertaleLanguageUrls[romLang]
         ? romLang
-        : lang.startsWith('zh') && undertaleLanguageUrls['zh-Hans'] ? 'zh-Hans' : 'en')
+        : lang.startsWith('zh') && undertaleLanguageUrls['zh-Hans']
+          ? 'zh-Hans'
+          : lang === 'es' && undertaleLanguageUrls.es ? 'es' : 'en')
     : undefined
   const undertaleHtml5Url = undertaleRomLang ? undertaleLanguageUrls?.[undertaleRomLang] : undefined
   const translatedDescription =

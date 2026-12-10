@@ -1,4 +1,4 @@
-const APP_VERSION = '2026.12.10.1'
+const APP_VERSION = '2026.12.11.7'
 const OPFS_ROOT = '8bitgo-undertale'
 // 旧版固定写 library-v1；新版每次导入写独立目录，成功后才切换，失败或取消时旧副本照常可玩。
 const LIBRARY_DIR = 'library-v1'
@@ -21,7 +21,7 @@ const LEGACY_METADATA_KEY = '8bitgo.undertale.library.v1'
 const METADATA_KEY_PREFIX = '8bitgo.undertale.library.v2.'
 const WAD_NAMES = new Set(['data.win', 'game.unx', 'game.ios', 'game.droid'])
 const REQUIRED_HEADROOM = 128 * 1024 * 1024
-const SUPPORTED_GAME_LANGUAGES = new Set(['en', 'zh-Hans'])
+const SUPPORTED_GAME_LANGUAGES = new Set(['en', 'zh-Hans', 'es'])
 const SELECTED_GAME_LANGUAGE = SUPPORTED_GAME_LANGUAGES.has(new URL(location.href).searchParams.get('lang'))
   ? new URL(location.href).searchParams.get('lang')
   : 'en'
@@ -45,7 +45,6 @@ const stateDot = $('#state-dot')
 const runtimeState = $('#runtime-state')
 const cancelImportButton = $('#cancel-import')
 const importCard = $('#import-card')
-
 let modulePromise
 let moduleInstance
 let activeRun
@@ -496,8 +495,13 @@ async function loadDistributionManifest() {
         }
         validateEntry(variant, `${language} data.win`, variant.path)
       }
+      const localizedVariantPaths = {
+        'zh-Hans': /^data\.zh-hans-[a-f0-9]{16}\.win$/i,
+        es: /^data\.es-[a-f0-9]{16}\.win$/i,
+      }
       if (manifest.variants.en.path !== 'data.win' ||
-          !/^data\.zh-hans-[a-f0-9]{16}\.win$/.test(manifest.variants['zh-Hans'].path.toLowerCase())) {
+          [...SUPPORTED_GAME_LANGUAGES].some((language) => language !== 'en' &&
+            !localizedVariantPaths[language]?.test(manifest.variants[language].path))) {
         throw new Error('授权语言变体必须与共享资源保存在同一目录，避免重复保存音频资源。')
       }
       return manifest

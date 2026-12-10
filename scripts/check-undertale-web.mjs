@@ -51,6 +51,7 @@ const index = readFileSync(resolve(root, 'index.html'), 'utf8')
 const app = readFileSync(resolve(root, 'app.js'), 'utf8')
 const serviceWorker = readFileSync(resolve(root, 'sw.js'), 'utf8')
 const distribution = JSON.parse(readFileSync(resolve(root, 'distribution-manifest.json'), 'utf8'))
+const distributionV2 = JSON.parse(readFileSync(resolve(root, 'distribution-manifest.v2.json'), 'utf8'))
 
 assert.match(index, /<progress id="progress"[^>]+aria-label="游戏加载进度"/)
 assert.equal((index.match(/<progress\b/g) || []).length, 1, '首页只能有一个进度条')
@@ -87,6 +88,16 @@ for (const name of ['D3DX9_43.dll', 'steam_api.dll', 'UNDERTALE.exe']) {
 assert.ok(distribution.files.length > 0)
 assert.equal(distribution.files.reduce((sum, item) => sum + item.bytes, 0), distribution.totalBytes)
 assert.ok(distribution.files.some((item) => item.path === 'data.win'))
+assert.equal(distributionV2.format, '8bitgo.undertale.distribution.v2')
+assert.deepEqual(Object.keys(distributionV2.variants), ['en', 'zh-Hans', 'es'])
+const spanishVariant = distributionV2.variants.es
+assert.match(spanishVariant.path, /^data\.es-[a-f0-9]{16}\.win$/)
+assert.equal(spanishVariant.remotePath, `variants/es/${spanishVariant.sha256}/data.win`)
+assert.equal(spanishVariant.path, `data.es-${spanishVariant.sha256.slice(0, 16)}.win`)
+assert.ok(spanishVariant.bytes > 1024 * 1024)
+assert.match(app, /SUPPORTED_GAME_LANGUAGES = new Set\(\['en', 'zh-Hans', 'es'\]\)/,
+  '运行端必须接受西班牙语游戏数据')
+assert.match(index, /app\.js\?v=/, '更新启动器时必须同步换代缓存 URL')
 for (const item of distribution.files) {
   assert.ok(!item.path.startsWith('/') && !item.path.split('/').includes('..'), `授权清单存在不安全路径：${item.path}`)
   assert.ok(Number.isSafeInteger(item.bytes) && item.bytes >= 0, `授权清单文件大小无效：${item.path}`)

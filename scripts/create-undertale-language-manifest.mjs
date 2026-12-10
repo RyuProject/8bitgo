@@ -4,17 +4,21 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), '..')
-const sourcePath = process.argv[2]
-if (!sourcePath) throw new Error('用法：node scripts/create-undertale-language-manifest.mjs <简体中文 data.win>')
+const [language, sourcePath] = process.argv.slice(2)
+if (!['zh-Hans', 'es'].includes(language) || !sourcePath) {
+  throw new Error('用法：node scripts/create-undertale-language-manifest.mjs <zh-Hans|es> <data.win>')
+}
 const source = resolve(sourcePath)
-const legacy = JSON.parse(readFileSync(resolve(repo, 'public/web/undertale/distribution-manifest.json'), 'utf8'))
-const englishWad = legacy.files.find((entry) => entry.path === legacy.wadPath)
-if (!englishWad) throw new Error('旧版授权清单中找不到英文 data.win')
+const manifestPath = resolve(repo, 'public/web/undertale/distribution-manifest.v2.json')
+const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
+if (manifest.format !== '8bitgo.undertale.distribution.v2' || !manifest.variants?.en || !Array.isArray(manifest.sharedFiles)) {
+  throw new Error('现有多语言授权资源清单无效，拒绝覆盖。')
+}
 const headerFd = openSync(source, 'r')
 const header = Buffer.alloc(4)
 try {
   if (readSync(headerFd, header, 0, header.length, 0) !== header.length || header.toString('ascii') !== 'FORM') {
-    throw new Error('中文 data.win 不是有效的 GameMaker FORM 文件')
+    throw new Error(`${language} data.win 不是有效的 GameMaker FORM 文件`)
   }
 } finally {
   closeSync(headerFd)
@@ -35,37 +39,16 @@ for await (const chunk of createReadStream(source)) {
   hash.update(chunk)
   for (const byte of chunk) crc = CRC32_TABLE[(crc ^ byte) & 0xff] ^ (crc >>> 8)
 }
-if (bytes < 1024 * 1024) throw new Error('中文 data.win 文件过小')
-const chineseWad = {
-  path: `data.zh-Hans-${hash.copy().digest('hex').slice(0, 16)}.win`,
-  remotePath: `variants/zh-Hans/${hash.copy().digest('hex')}/data.win`,
+if (bytes < 1024 * 1024) throw new Error(`${language} data.win 文件过小`)
+const sha256 = hash.digest('hex')
+manifest.variants[language] = {
+  path: `data.${language}-${sha256.slice(0, 16)}.win`,
+  remotePath: `variants/${language}/${sha256}/data.win`,
   bytes,
   crc32: ((crc ^ 0xffffffff) >>> 0).toString(16).padStart(8, '0'),
-  sha256: hash.digest('hex'),
+  sha256,
 }
-const sharedFiles = legacy.files
-  .filter((entry) => entry.path !== legacy.wadPath)
-  .map((entry) => ({ ...entry, remotePath: entry.path }))
-const manifest = {
-  format: '8bitgo.undertale.distribution.v2',
-  packageVersion: legacy.packageVersion,
-  sourceArchiveSha256: legacy.sourceArchiveSha256,
-  resourceBase: legacy.resourceBase,
-  allowedPageOrigins: legacy.allowedPageOrigins,
-  sharedTotalBytes: sharedFiles.reduce((sum, entry) => sum + entry.bytes, 0),
-  sharedFiles,
-  variants: {
-    en: {
-      path: legacy.wadPath,
-      remotePath: legacy.wadPath,
-      bytes: englishWad.bytes,
-      crc32: englishWad.crc32,
-    },
-    'zh-Hans': chineseWad,
-  },
-}
-const output = resolve(repo, 'public/web/undertale/distribution-manifest.v2.json')
-writeFileSync(output, `${JSON.stringify(manifest, null, 2)}\n`)
-console.log(`已生成 ${output}`)
-console.log(`简体中文 data.win：${bytes} 字节，CRC-32 ${chineseWad.crc32}，SHA-256 ${chineseWad.sha256}`)
-console.log(`共享文件：${sharedFiles.length} 个，${manifest.sharedTotalBytes} 字节`)
+writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`)
+console.log(`已更新 ${manifestPath}`)
+console.log(`${language} data.win：${bytes} 字节，CRC-32 ${manifest.variants[language].crc32}，SHA-256 ${sha256}`)
+console.log(`共享文件：${manifest.sharedFiles.length} 个，${manifest.sharedTotalBytes} 字节`)

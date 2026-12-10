@@ -25,10 +25,11 @@ export const BUILTIN_WEB_GAMES = Object.freeze({
   }),
   undertale: Object.freeze({
     entry: 'https://undertale.8bitgo.com/web/undertale/?lang=en',
-    // 详情页沿用 ROM 语言下拉框；两种地址共用同一启动器，只由 lang 选择本机缓存的 data.win。
+    // 详情页沿用 ROM 语言下拉框；各语言共用同一启动器，只由 lang 选择本机缓存的 data.win。
     romLanguages: Object.freeze({
-      en: 'https://undertale.8bitgo.com/web/undertale/?lang=en',
       'zh-Hans': 'https://undertale.8bitgo.com/web/undertale/?lang=zh-Hans',
+      en: 'https://undertale.8bitgo.com/web/undertale/?lang=en',
+      es: 'https://undertale.8bitgo.com/web/undertale/?lang=es',
     }),
     title: 'UNDERTALE · Auto-launch runner',
     isolated: false,

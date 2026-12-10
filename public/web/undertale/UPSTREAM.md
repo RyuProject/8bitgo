@@ -7,10 +7,10 @@ Origin Private File System（OPFS）；启动器没有游戏文件上传请求�
 授权资源完整校验并写入 OPFS 后自动启动，包括从 `https://undertale.8bitgo.com/web/undertale/` 打开。
 
 `distribution-manifest.json` 保留原单语言 v1 清单，供旧版启动器与构建检查兼容；新版启动器读取
-`distribution-manifest.v2.json`，其中英文和简体中文 `data.win` 是独立变体，共享的外置音频等文件只登记一次。
-中文 `data.win` 按 SHA-256 内容寻址存放在 R2 `undertale/variants/zh-Hans/<sha256>/data.win`，在 OPFS 中以
-带短哈希的文件名和英文 WAD 放在同一目录，确保运行端能读取共同的外置资源。两个语言共用一份共享资源目录与存档目录；切换语言只会额外下载对应的 `data.win`，不会重复下载全部音频。
-两份清单都不含游戏内容；v1 记录相对路径、字节数和 CRC-32，v2 还为中文变体记录 SHA-256。
+`distribution-manifest.v2.json`，英文、简体中文和西班牙语 `data.win` 是独立变体，共享的外置音频等文件只登记一次。
+本地化 `data.win` 按 SHA-256 内容寻址存放在 R2 `undertale/variants/<语言>/<sha256>/data.win`，在 OPFS 中以
+带短哈希的文件名和英文 WAD 放在同一目录，确保运行端能读取共同的外置资源。各语言共用一份共享资源目录与存档目录；切换语言只会额外下载对应的 `data.win`，不会重复下载全部音频。
+两份清单都不含游戏内容；v1 记录相对路径、字节数和 CRC-32，v2 还为本地化变体记录 SHA-256。
 v1 同时记录并排除桌面版 `.exe` / `.dll` 和未上传、且 `data.win` 未引用的 `splash.png`。
 大文件按 8 MiB Range 分段写入 OPFS，校验完整后才切换为就绪版本；页面刷新后会从已落盘的文件段继续。
 游戏文件不经本站 API、Worker 或 Service Worker 代理。
