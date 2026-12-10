@@ -83,6 +83,7 @@ console.log('\n── 键名必须和打包进站点的 js-dos 运行时一致 �
   if (runtime) {
     ok(runtime.includes(`(void 0,"${JSDOS_STORAGE_PREFIX}")`), `⭐ js-dos 的存储前缀仍是 ${JSDOS_STORAGE_PREFIX}`)
     ok(/jspi:"true"===\$r\.getItem\("jspi"\)/.test(runtime), '⭐ js-dos 仍在模块求值时经前缀存储读 jspi')
+    ok(runtime.includes('f.options.__8bitgoJspi'), '⭐ PC-98 可按单局选择 JSPI，不影响其他 DOSBox-X 游戏')
   }
 }
 
@@ -101,6 +102,10 @@ console.log('\n── 接线 ──')
 const strip = (t) => t.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')
 const src = strip(readFileSync(new URL('../src/emulator/adapters/jsdos.ts', import.meta.url), 'utf8'))
 ok(/armJspi\(\)/.test(src), 'jsdos 适配器真的调了 armJspi')
+ok(/__8bitgoJspi:\s*pc98/.test(src), 'PC-98 单局显式选择 JSPI 核心')
+ok(/jspiSupported\(\)/.test(src), '不支持 JSPI 的浏览器在启动前得到明确错误')
+const prewarm = readFileSync(new URL('../src/emulator/prewarm.ts', import.meta.url), 'utf8')
+ok(/forceJspi\s*\|\|\s*jspiEnabled\(\)/.test(prewarm), '预热与开局使用同一份 PC-98 JSPI 核心')
 {
   /*
     ⚠️ 顺序是这条的全部意义：js-dos 的 store 在**模块求值时**读 localStorage，

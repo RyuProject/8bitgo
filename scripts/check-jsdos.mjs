@@ -136,6 +136,7 @@ if (js.includes('":1900/ipx/"') || !js.includes('"/ipx/"')) fail('IPX 仍在使�
 for (const marker of ['__8bitgoEnsureIpxNetwork', '__8bitgoReleaseIpxNetwork', 'IPX network setup timed out']) {
   if (!js.includes(marker)) fail(`IPX 按需初始化 / 清理补丁缺关键特征 ${marker}`)
 }
+if (!js.includes('f.options.__8bitgoJspi')) fail('js-dos 缺少只对 PC-98 单局生效的 JSPI 核心选择补丁')
 for (const marker of ['setNet(e)', 'cancelNetworkConnect()', 'cancelNetworkDisconnect()']) {
   if (!emulators.includes(marker)) fail(`CommandInterface 按需 IPX 补丁缺关键特征 ${marker}`)
 }

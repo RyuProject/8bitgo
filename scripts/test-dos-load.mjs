@@ -421,7 +421,7 @@ check('Win95 / PC-98 悬停时预热正确的 DOSBox-X 核心和系统盘版本�
   assert.match(player, /prewarmCore = pageRuntime\?\.id === 'jsdos' && \(dosPc98 \|\| effectiveDosSystemUrl \|\| dosBackend === 'dosboxX'\)/)
   assert.match(player, /prewarmRuntime\(pageRuntime\?\.id, warmCore, aggressive, \{/)
   assert.match(player, /prewarmSystemCache\(effectiveDosSystemUrl, signal\)/)
-  assert.match(prewarm, /jspiEnabled\(\) \? 'wdosbox-x-jspi' : 'wdosbox-x'/)
+  assert.match(prewarm, /\(\(forceJspi \|\| jspiEnabled\(\)\) \? 'wdosbox-x-jspi' : 'wdosbox-x'\)/)
   assert.match(prewarm, /warmHttpCache\(`\$\{emulatorRoot\}\$\{stem\}\.wasm`, signal\)/)
   assert.match(prewarm, /allowsSpeculativePlayerPreload\(connection\)/)
   assert.match(read('src/emulator/preloadPolicy.ts'), /if \(connection\.saveData\) return false/)
@@ -503,7 +503,7 @@ check('普通 DOS：引擎壳起来不等于 DOSBox 在跑，8 秒兜底不能�
 })
 
 check('点了开始就与系统盘 / 游戏包并行预热本局核心，且后端判断与 Dos() 一致', () => {
-  assert.match(jsdos, /warmJsdosCore\(pc98 \|\| systemUrl \|\| options\.dosBackend === 'dosboxX' \? 'dosboxX' : 'dosbox'\)/)
+  assert.match(jsdos, /warmJsdosCore\([\s\S]{0,220}undefined,\s*pc98,?\s*\)/)
   assert.match(jsdos, /backend: pc98 \|\| guest \|\| options\.dosBackend === 'dosboxX' \? 'dosboxX' : 'dosbox'/)
   const warmAt = jsdos.indexOf('warmJsdosCore(')
   const dosAt = jsdos.indexOf('props = Dos(host')

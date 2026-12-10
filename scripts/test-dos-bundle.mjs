@@ -261,7 +261,7 @@ console.log('── 打不开的包必须在 Dos() 之前抛，不能留给黑�
   ok(fine.bytes instanceof Uint8Array, 'store(0) 正常通过')
 }
 
-console.log('\n── PC-98：FDI 直接做成可启动的 DOSBox-X bundle ──')
+console.log('\n── PC-98：挂载 FDI 数据盘并运行盘内启动脚本 ──')
 {
   const fdi = new Uint8Array(48 + 512)
   const header = new DataView(fdi.buffer)
@@ -276,12 +276,12 @@ console.log('\n── PC-98：FDI 直接做成可启动的 DOSBox-X bundle ─�
   const bundle = makePc98FdiBundle('mtower.fdi', fdi.buffer, '[cpu]\ncycles=max')
   const bytes = await bundle.blob.arrayBuffer()
   const config = new TextDecoder().decode((await readZipFile(bytes, '.jsdos/dosbox.conf')).data)
-  const disk = (await readZipFile(bytes, '8BITGO.FDI')).data
+  const disk = (await readZipFile(bytes, '8BITGO.IMG')).data
   ok(bundle.passthrough === false && bundle.executable === null, 'FDI 进入独立 PC-98 启动流程，不走 DOS EXE 猜测')
-  ok(/\[dosbox\]\nmachine=pc98/i.test(config) && /boot \/8BITGO\.FDI/i.test(config) && !/imgmount 0/i.test(config), '⭐ 以绝对路径把 bundle 根目录中的 FDI 交给 PC-98 BIOS 引导')
-  ok(/\[pc98\][\s\S]*pc-98 start gdc at 5mhz=true/i.test(config), 'PC-98VX 游戏以 5MHz GDC 时钟启动')
+  ok(/\[dosbox\]\nmachine=pc98/i.test(config) && /imgmount a 8BITGO\.IMG -t floppy/i.test(config) && !/imgmount a \/8BITGO\.IMG/i.test(config) && /if exist AUTOEXEC\.BAT AUTOEXEC\.BAT/i.test(config) && !/\nboot /i.test(config), '⭐ FDI 数据盘按宿主 VFS 文件名挂到 A: 并运行随盘脚本，不把非系统盘交给 BIOS 启动')
+  ok(/\[pc98\][\s\S]*pc-98 start gdc at 5mhz=false/i.test(config), 'PC-98 使用默认 2.5MHz GDC，未验证前不擅改时钟')
   ok(/\[cpu\][\s\S]*cycles=max/i.test(config), '安全的 CPU 覆盖仍可用于 PC-98 调优')
-  ok(Buffer.from(disk).equals(Buffer.from(fdi)), 'FDI 字节原样存入 bundle，不解压 / 重压')
+  ok(Buffer.from(disk).equals(Buffer.from(fdi.subarray(48))), '去掉 FDI 头后只封装软盘扇区数据，不解压 / 重压')
   await throwsWith(
     () => Promise.resolve(makePc98FdiBundle('game.zip', fdi.buffer)),
     /只接受单个 \.fdi/,
@@ -292,14 +292,22 @@ console.log('\n── PC-98：FDI 直接做成可启动的 DOSBox-X bundle ─�
     /过小|下载不完整/,
     '半截 FDI 在启动 DOSBox-X 前被拦下',
   )
+  const extendedHeader = new Uint8Array(4096 + 512)
+  const extendedView = new DataView(extendedHeader.buffer)
+  extendedView.setUint16(4, 4096, true)
+  extendedView.setUint32(8, 4096, true)
+  extendedView.setUint32(12, 512, true)
+  extendedHeader.set([0xeb, 0x3c, 0x90], 4096)
+  const extendedBundle = makePc98FdiBundle('mtower.fdi', extendedHeader.buffer)
+  const extendedDisk = (await readZipFile(await extendedBundle.blob.arrayBuffer(), '8BITGO.IMG')).data
+  ok(Buffer.from(extendedDisk).equals(Buffer.from(extendedHeader.subarray(4096))), '⭐ 4KB FDI 头也按 dataOffset 精确剥离')
   await throwsWith(
     () => Promise.resolve(makePc98FdiBundle('mtower.fdi', fdi.buffer, '[dosbox]\nmachine=svga_s3')),
     /固定为 pc98/,
     '后台配置不能把 PC-98 机器偷换成普通 DOSBox',
   )
 
-  // 魔法之塔的 FAT12 盘自带系统文件与 AUTOEXEC；仍必须由 PC-98 BIOS 从软驱引导，
-  // 不能只把它挂成逻辑 A: 后尝试执行批处理（那时 DOS 尚未启动）。
+  // 魔法之塔的 FAT12 盘没有 IO.SYS / MSDOS.SYS；它是数据盘，启动脚本由内置 DOS 执行。
   const fatFdi = new Uint8Array(48 + 1_474_560)
   const fatHeader = new DataView(fatFdi.buffer)
   fatHeader.setUint16(4, 48, true)
@@ -315,14 +323,14 @@ console.log('\n── PC-98：FDI 直接做成可启动的 DOSBox-X bundle ─�
   fatView.setUint8(21, 0xf0)
   fatView.setUint16(22, 9, true)
   const rootEntry = 48 + 19 * 512
-  for (const [index, name] of ['IO      SYS', 'MSDOS   SYS', 'COMMAND COM', 'AUTOEXECBAT'].entries()) {
+  for (const [index, name] of ['COMMAND COM', 'AUTOEXECBAT'].entries()) {
     const entry = rootEntry + index * 32
     fatFdi.set(Buffer.from(name), entry)
     fatFdi[entry + 11] = 0x20
   }
   const gameBundle = makePc98FdiBundle('mtower.fdi', fatFdi.buffer)
   const gameConfig = new TextDecoder().decode((await readZipFile(await gameBundle.blob.arrayBuffer(), '.jsdos/dosbox.conf')).data)
-  ok(/boot \/8BITGO\.FDI/i.test(gameConfig) && !/imgmount 0/i.test(gameConfig) && !/AUTOEXEC\.BAT/i.test(gameConfig), '⭐ FAT12 含系统文件和 AUTOEXEC 的游戏盘从 bundle 根目录直接引导')
+  ok(/imgmount a 8BITGO\.IMG -t floppy/i.test(gameConfig) && !/imgmount a \/8BITGO\.IMG/i.test(gameConfig) && /if exist AUTOEXEC\.BAT AUTOEXEC\.BAT/i.test(gameConfig) && !/\nboot /i.test(gameConfig), '⭐ 没有 DOS 系统文件的 FAT12 游戏盘由内置 DOS 挂载启动')
 }
 
 console.log('\n── Daggerfall：启动参数与数据路径必须同时纠正 ──')

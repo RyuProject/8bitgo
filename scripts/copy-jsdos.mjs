@@ -652,6 +652,16 @@ function patchLazyIpxNetwork(file) {
   writeFileSync(file, code)
 }
 
+/** PC-98 数据盘只有用 JSPI 核心才能在浏览器 DOSBox-X 中正常进入游戏；选择按单局生效，避免改动其它 DOSBox-X 游戏。 */
+function patchPerSessionJspi(file) {
+  let code = readFileSync(file, 'utf8')
+  const selector = 'i&&(h+="Jspi")'
+  const times = code.split(selector).length - 1
+  if (times !== 1) fail(`PC-98 JSPI 核心选择结构变化（期望 1 处，实际 ${times} 处）`)
+  code = code.replace(selector, '(i||f.options.__8bitgoJspi)&&(h+="Jspi")')
+  writeFileSync(file, code)
+}
+
 const mainJs = join(out, 'js-dos.js')
 patchIpxPort(mainJs)
 patchIpxNetworkModuleLoader(mainJs)
@@ -661,6 +671,7 @@ patchKeyboardLockRejection(mainJs)
 patchMinimalMouseCaptureUi(mainJs)
 patchLifecycle(mainJs)
 patchEmulatorsScriptRecovery(mainJs)
+patchPerSessionJspi(mainJs)
 wrapCssInLayer(join(out, 'js-dos.css'))
 wrapInIife(mainJs)
 const emulatorsDir = join(out, 'emulators')

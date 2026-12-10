@@ -282,19 +282,17 @@ export function makeJsdosConfigBundle(dosboxConf: string): Blob {
 }
 
 /**
- * PC-98 的 FDI 是一张可启动软盘，不是「把 DOS 程序挂成 C: 再猜 EXE」的普通 DOS 包。
- *
- * 为了让 js-dos 同样走 URL bundle 入口（从而保留 fsChanges 存档机制），这里把原始 FDI
- * 原封不动地塞进一个极小 zip，再由 DOSBox-X 直接从镜像启动。盘在包内使用固定的 ASCII 名，
- * 避免日文原始文件名受 DOS 代码页和 shell 引号影响；原始数据不会重压或复制。
+ * PC-98 游戏盘未必带 DOS 系统文件，不能一律交给 BIOS 当启动盘；《魔法の塔》的 FDI
+ * 就只有游戏文件与 AUTOEXEC.BAT。FDI 头后的扇区数据改以 RAW IMG 挂到 A:，让 DOSBox-X
+ * 内置 DOS 执行盘里的 AUTOEXEC。JSPI 核心由适配器按局选择，避免 Asyncify 在 PC-98 下陷阱。
  */
-const PC98_FDI_BUNDLE_NAME = '8BITGO.FDI'
+const PC98_FDI_BUNDLE_NAME = '8BITGO.IMG'
 
 /**
  * FDI 的头很小，但不能只凭扩展名把一个 HTML 错误页 / 半截下载交给 DOSBox-X：
  * 后者通常只给黑屏。这里只核对格式中稳定的头长、数据偏移和盘数据长度，不臆测机型。
  */
-function assertPc98FdiImage(name: string, buf: ArrayBuffer): void {
+function pc98FdiData(name: string, buf: ArrayBuffer): Uint8Array<ArrayBuffer> {
   if (!isPc98FdiFileName(name)) throw new Error('PC-98 模式只接受单个 .fdi 软盘镜像')
   if (buf.byteLength < 48) throw new Error('PC-98 FDI 镜像过小或下载不完整')
   const view = new DataView(buf)
@@ -306,9 +304,10 @@ function assertPc98FdiImage(name: string, buf: ArrayBuffer): void {
   if (dataOffset < 48 || dataSize === 0 || dataOffset > buf.byteLength || dataSize > buf.byteLength - dataOffset) {
     throw new Error('PC-98 FDI 镜像的磁盘数据范围无效或下载不完整')
   }
+  return new Uint8Array(buf, dataOffset, dataSize) as Uint8Array<ArrayBuffer>
 }
 
-/** PC-98 的 machine / boot 由站点固定；普通 DOS 的高级调参仍可安全复用。 */
+/** PC-98 的 machine 与启动盘挂载流程由站点固定；普通 DOS 的高级调参仍可安全复用。 */
 function pc98ConfigOverride(override?: string): string | undefined {
   if (!override?.trim()) return undefined
   const machine = parseDosboxConfigOverride(override).entries.find(
@@ -319,8 +318,7 @@ function pc98ConfigOverride(override?: string): string | undefined {
 }
 
 export function makePc98FdiBundle(name: string, buf: ArrayBuffer, configOverride?: string): BundleResult {
-  assertPc98FdiImage(name, buf)
-  const image = new Uint8Array(buf) as Uint8Array<ArrayBuffer>
+  const image = pc98FdiData(name, buf)
   const base = [
     '[sdl]',
     'autolock=false',
@@ -333,8 +331,8 @@ export function makePc98FdiBundle(name: string, buf: ArrayBuffer, configOverride
     'cycles=auto',
     '',
     '[pc98]',
-    // 《魔法の塔》的说明要求 PC-98VX 以上；5MHz GDC 是 DOSBox-X 为部分 PC-98 游戏提供的兼容时钟。
-    'pc-98 start gdc at 5mhz=true',
+    // DOSBox-X 默认 2.5MHz；官方说明只有少数游戏需要 5MHz，未验证前不强行改时钟。
+    'pc-98 start gdc at 5mhz=false',
     '',
     '[mixer]',
     'rate=44100',
@@ -343,8 +341,11 @@ export function makePc98FdiBundle(name: string, buf: ArrayBuffer, configOverride
     '',
     '[autoexec]',
     // js-dos 把 bundle 文件解压到虚拟文件系统根目录，而 DOSBox-X 的当前目录不保证是根目录。
-    // BOOT 使用绝对路径直接挂接并引导 FDI；相对路径找不到镜像时只会静默停在 BIOS 欢迎画面。
-    `boot /${PC98_FDI_BUNDLE_NAME}`,
+    // FDI 本身不是系统盘；挂载成 A: 后运行随盘启动脚本，避免 BIOS 因缺 DOS 系统文件停在黑屏。
+    // DOSBox-X 的 imgmount 需要宿主 VFS 路径；这里的镜像在 VFS 根目录，不能加 Unix 根路径前缀。
+    `imgmount a ${PC98_FDI_BUNDLE_NAME} -t floppy`,
+    'a:',
+    'if exist AUTOEXEC.BAT AUTOEXEC.BAT',
     '',
   ].join('\n')
   const config = te.encode(mergeDosboxConfigOverride(base, pc98ConfigOverride(configOverride))) as Uint8Array<ArrayBuffer>
@@ -362,7 +363,7 @@ export function makePc98FdiBundle(name: string, buf: ArrayBuffer, configOverride
       },
       {
         name: PC98_FDI_BUNDLE_NAME,
-        // FDI 已经是按扇区组织的二进制盘；浏览器重压只会拖慢启动并增加内存峰值。
+        // FDI 数据本身已经是按扇区组织的二进制盘；只去掉头部，浏览器不重压也不复制 ROM。
         method: 0,
         crc: crc32(image),
         compressedSize: image.length,

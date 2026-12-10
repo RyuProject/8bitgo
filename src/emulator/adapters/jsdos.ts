@@ -56,7 +56,7 @@ import {
   prepareSystemImageSources,
   systemSourcesFor,
 } from '../systemSource'
-import { armJspi } from '../jspiFlag'
+import { armJspi, jspiSupported } from '../jspiFlag'
 import { loadJsdosScript } from '../jsdosScriptLoader'
 import { warmJsdosCore } from '../prewarm'
 import { win3xPatchedSystemLayer } from '../win3xSystemIni'
@@ -1684,6 +1684,9 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
       if (pc98 && systemUrl) {
         throw new Error('PC-98 软盘模式不能配置 Windows 系统镜像')
       }
+      if (pc98 && !jspiSupported()) {
+        throw new Error('当前浏览器不支持 PC-98 游戏所需的运行方式，请升级到最新版 Chrome 或 Edge 后重试。')
+      }
       if (options.dosSockdriveUrl && options.dosBackend !== 'dosboxX') {
         throw new Error('静态 Sockdrive 需要 DOSBox-X；普通 DOSBox 不支持远程磁盘按需读取')
       }
@@ -1750,7 +1753,11 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
         系统盘与游戏包都下完之后。玩家已经点了开始，这里与那几路下载**同时**把同一套核心送进
         HTTP 缓存；后端判断必须与下面 `Dos({ backend })` 完全一致，否则等于白下另一份核心。
       */
-      warmJsdosCore(pc98 || systemUrl || options.dosBackend === 'dosboxX' ? 'dosboxX' : 'dosbox')
+      warmJsdosCore(
+        pc98 || systemUrl || options.dosBackend === 'dosboxX' ? 'dosboxX' : 'dosbox',
+        undefined,
+        pc98,
+      )
       const romTask = settled(streamingGame
         ? Promise.resolve(null)
         : readRom(
@@ -2060,6 +2067,8 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
         // Windows 3.x / 9x 仍是装在磁盘镜像里的客体系统；这里切的是能启动该镜像的 DOSBox-X 核心。
         // 新模式把系统 bundle 与游戏 ZIP 分开叠加；没配系统 bundle 时仍兼容旧的完整 .jsdos 包。
         backend: pc98 || guest || options.dosBackend === 'dosboxX' ? 'dosboxX' : 'dosbox',
+        // 只让 PC-98 这局选择 JSPI；js-dos 的普通 DOSBox-X 游戏仍沿用已验证的 Asyncify。
+        __8bitgoJspi: pc98,
         // 播放器外壳是我们自己的，平时隐藏 js-dos 那套 UI；
         // 中继联机时必须放出来，玩家要在它的设置面板里填 IPX 服务器和房间
         kiosk: !ipx?.showUi,
