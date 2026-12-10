@@ -1,11 +1,13 @@
-const CACHE = '8bitgo-undertale-shell-2026-11-16-10'
+const CACHE = '8bitgo-undertale-shell-2026-12-10-3'
 const BASE = '/web/undertale/'
 const CORE = [
+  BASE + '8bitgo-save-bridge.js?v=6155417205b8944b',
   BASE,
   `${BASE}index.html`,
   `${BASE}styles.css`,
   `${BASE}app.js`,
   `${BASE}distribution-manifest.json`,
+  `${BASE}distribution-manifest.v2.json`,
   `${BASE}runtime/butterscotch.mjs`,
   `${BASE}runtime/butterscotch.wasm`,
 ]
@@ -29,6 +31,15 @@ self.addEventListener('fetch', (event) => {
 
   if (url.pathname === `${BASE}distribution-manifest.json`) {
     // 包版本可以独立更新：联网时先拿最新版，断网时才退回上次缓存的清单。
+    event.respondWith(fetch(request).then((response) => {
+      if (response.ok) caches.open(CACHE).then((cache) => cache.put(request, response.clone()))
+      return response
+    }).catch(() => caches.match(request)))
+    return
+  }
+
+  if (url.pathname === `${BASE}distribution-manifest.v2.json`) {
+    // 双语言清单也必须联网优先，避免客户端一直用到旧的变体列表。
     event.respondWith(fetch(request).then((response) => {
       if (response.ok) caches.open(CACHE).then((cache) => cache.put(request, response.clone()))
       return response

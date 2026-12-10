@@ -16,6 +16,8 @@ const gameSdkVersion = createHash('sha256').update(gameSdkSource).digest('hex').
 const mediaBridgeVersion = createHash('sha256').update(mediaBridgeSource).digest('hex').slice(0, 16)
 const gamblersSaveBridgeSource = readFileSync(resolve(repo, 'public/web/gamblers-table/8bitgo-save-bridge.js'))
 const gamblersSaveBridgeVersion = createHash('sha256').update(gamblersSaveBridgeSource).digest('hex').slice(0, 16)
+const undertaleSaveBridgeSource = readFileSync(resolve(repo, 'public/web/undertale/8bitgo-save-bridge.js'))
+const undertaleSaveBridgeVersion = createHash('sha256').update(undertaleSaveBridgeSource).digest('hex').slice(0, 16)
 const names = process.argv.slice(2).filter((value) => !value.startsWith('-'))
 const selected = names.length ? names : Object.keys(WEB_GAME_PAGES)
 
@@ -90,7 +92,7 @@ for (const name of selected) {
       assert.ok(html.includes(`/html5-api/8bitgo-media-bridge.js?v=${mediaBridgeVersion}`), `${name}/${file} 没有加载当前版本 8BitGo 媒体桥`)
       assert.ok(html.indexOf('8bitgo-media-bridge.js?v=') < html.indexOf('src="js/boot.js"'), `${name}/${file} 必须在游戏引擎前安装媒体桥`)
     } else {
-      assert.doesNotMatch(html, /\/html5-api\/8bitgo-game-sdk\.min\.js\?v=/, `${name}/${file} 不应被 PvZ SDK 改动影响`)
+      if (name !== 'undertale') assert.doesNotMatch(html, /\/html5-api\/8bitgo-game-sdk\.min\.js\?v=/, `${name}/${file} 不应被 PvZ SDK 改动影响`)
     }
     if (name === 'gtavc') {
       assert.match(html, /<meta name="robots" content="noindex,nofollow" \/>/, 'GTA VC 运行端不得被收录')
@@ -101,6 +103,16 @@ for (const name of selected) {
     if (name === 'undertale') {
       assert.match(html, /aria-label="游戏加载进度"/, 'UNDERTALE 首页必须只显示自动启动进度条')
       assert.doesNotMatch(html, /下载授权版并启动|选择游戏文件夹/, 'UNDERTALE 首页不得要求玩家手动点击启动')
+      assert.ok(html.includes('/html5-api/8bitgo-game-sdk.min.js?v=' + gameSdkVersion), 'UNDERTALE 没有加载 Pages 当前版本的 8BitGo SDK')
+      assert.match(html, /data-canvas-selector="#canvas"/, 'UNDERTALE SDK 没有绑定游戏画布')
+      assert.ok(html.includes('/html5-api/8bitgo-media-bridge.js?v=' + mediaBridgeVersion), 'UNDERTALE 没有加载 Pages 当前版本的媒体桥')
+      assert.ok(html.includes('8bitgo-save-bridge.js?v=' + undertaleSaveBridgeVersion), 'UNDERTALE 没有加载当前版本的 OPFS 云存档桥')
+      const appScriptPosition = html.indexOf('src="/web/undertale/app.js"')
+      assert.ok(html.indexOf('8bitgo-media-bridge.js?v=') < appScriptPosition, '媒体桥必须在运行端之前安装')
+      assert.ok(html.indexOf('8bitgo-game-sdk.min.js?v=') < appScriptPosition, '游戏 SDK 必须在运行端之前安装')
+      assert.ok(html.indexOf('8bitgo-save-bridge.js?v=') < appScriptPosition, '云存档桥必须在运行端之前安装')
+      assert.deepEqual(readFileSync(resolve(root, 'web/undertale/8bitgo-save-bridge.js')), undertaleSaveBridgeSource,
+        'UNDERTALE Pages 的云存档桥必须与主仓库一致')
     }
   }
 

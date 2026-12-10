@@ -1,4 +1,4 @@
-const APP_VERSION = '2026.11.16.10'
+const APP_VERSION = '2026.12.10.1'
 const OPFS_ROOT = '8bitgo-undertale'
 // 旧版固定写 library-v1；新版每次导入写独立目录，成功后才切换，失败或取消时旧副本照常可玩。
 const LIBRARY_DIR = 'library-v1'
@@ -6,7 +6,7 @@ const LIBRARY_PREFIX = 'library-'
 const STALE_IMPORT_MS = 6 * 60 * 60 * 1000
 const MAX_IMPORT_FILES = 20000
 // 资源直连授权分发主机；仅本站 HTTPS 主域与子域能启动远端分发。
-const DISTRIBUTION_MANIFEST_URL = '/web/undertale/distribution-manifest.json'
+const DISTRIBUTION_MANIFEST_URL = '/web/undertale/distribution-manifest.v2.json'
 const DISTRIBUTION_RESOURCE_BASE = 'https://html5.8bitgo.com/undertale/'
 const DISTRIBUTION_ALLOWED_PAGE_ORIGINS = ['https://8bitgo.com', 'https://*.8bitgo.com']
 // 每段 close() 后都会真正落进 OPFS；中断时下一次从已提交的文件长度继续取 Range。
@@ -17,9 +17,14 @@ const SKIPPED_EXTENSIONS = new Set(['exe', 'dll', 'pdb', 'dylib', 'lib'])
 const SKIPPED_NAMES = new Set(['.ds_store', 'thumbs.db', 'desktop.ini'])
 const SKIPPED_DIRS = new Set(['__macosx'])
 const SAVE_DIR = 'saves'
-const METADATA_KEY = '8bitgo.undertale.library.v1'
+const LEGACY_METADATA_KEY = '8bitgo.undertale.library.v1'
+const METADATA_KEY_PREFIX = '8bitgo.undertale.library.v2.'
 const WAD_NAMES = new Set(['data.win', 'game.unx', 'game.ios', 'game.droid'])
 const REQUIRED_HEADROOM = 128 * 1024 * 1024
+const SUPPORTED_GAME_LANGUAGES = new Set(['en', 'zh-Hans'])
+const SELECTED_GAME_LANGUAGE = SUPPORTED_GAME_LANGUAGES.has(new URL(location.href).searchParams.get('lang'))
+  ? new URL(location.href).searchParams.get('lang')
+  : 'en'
 
 const $ = (selector) => document.querySelector(selector)
 const launcher = $('#launcher')
@@ -43,6 +48,7 @@ const importCard = $('#import-card')
 
 let modulePromise
 let moduleInstance
+let runtimeOpfsMounted = false
 let activeRun
 let inputController
 let gamepadFrame
@@ -100,6 +106,7 @@ let progressFrame = 0
 let pendingProgress
 function updateProgress(done, total) {
   pendingProgress = { done, total }
+  reportStartupProgress(total > 0 ? Math.min(1, done / total) : 0)
   if (progressFrame) return
   // 流式写入每个块都会回调；合并到下一帧再改 DOM，避免几千次小写入把主线程拖慢。
   progressFrame = requestAnimationFrame(() => {
@@ -112,6 +119,28 @@ function updateProgress(done, total) {
     progressLabel.textContent = '正在加载游戏'
     progressValue.textContent = `${percent}%`
   })
+}
+
+let lastStartupProgressAt = 0
+function reportStartupProgress(ratio) {
+  if (window.parent === window) return
+  const now = Date.now()
+  if (now - lastStartupProgressAt < 1_000 && ratio < 1) return
+  lastStartupProgressAt = now
+  try {
+    const origin = new URL(document.referrer).origin
+    const host = new URL(origin).hostname.toLowerCase()
+    if (origin !== location.origin &&
+      !['8bitgo.com', 'www.8bitgo.com', 'cn.8bitgo.com', 'tv.8bitgo.com'].includes(host)) return
+    window.parent.postMessage({
+      source: '8bitgo-runtime-bridge',
+      version: 1,
+      type: 'progress',
+      detail: Math.max(0, Math.min(1, ratio)),
+    }, origin)
+  } catch (_) {
+    /* 进度消息只重置播放器启动看门狗，失败不影响下载或游戏。 */
+  }
 }
 
 async function showCompletedProgress() {
@@ -349,7 +378,7 @@ async function importBundle(selection, signal) {
     importedAt: new Date().toISOString(),
   }
   // 就绪记录只在全部文件落盘后才切到新目录，之后再删旧副本。
-  localStorage.setItem(METADATA_KEY, JSON.stringify(metadata))
+  localStorage.setItem(LEGACY_METADATA_KEY, JSON.stringify(metadata))
   if (previousDir && previousDir !== libraryDir) await removeEntryIfPresent(appRoot, previousDir).catch(() => {})
   return metadata
 }
@@ -384,11 +413,27 @@ async function fileExists(libraryDir, relativePath) {
   }
 }
 
-async function readCachedMetadata() {
+function metadataKeyForLanguage(language) {
+  return `${METADATA_KEY_PREFIX}${language}`
+}
+
+function isSupportedWadPath(path) {
+  const name = safePath(path).split('/').at(-1).toLowerCase()
+  return WAD_NAMES.has(name) || /^data\.[a-z0-9-]{1,64}\.win$/.test(name)
+}
+
+async function readCachedMetadata(language = SELECTED_GAME_LANGUAGE) {
   try {
-    const value = JSON.parse(localStorage.getItem(METADATA_KEY) || 'null')
-    if (!['8bitgo.undertale.local-library.v1', '8bitgo.undertale.distribution-library.v1'].includes(value?.format)) return null
-    if (!WAD_NAMES.has(safePath(value.wadRelativePath).split('/').at(-1).toLowerCase())) return null
+    const stored = localStorage.getItem(metadataKeyForLanguage(language)) ||
+      (language === 'en' ? localStorage.getItem(LEGACY_METADATA_KEY) : null)
+    const value = JSON.parse(stored || 'null')
+    if (![
+      '8bitgo.undertale.local-library.v1',
+      '8bitgo.undertale.distribution-library.v1',
+      '8bitgo.undertale.distribution-library.v2',
+    ].includes(value?.format)) return null
+    if (value.format === '8bitgo.undertale.distribution-library.v2' && value.language !== language) return null
+    if (!isSupportedWadPath(value.wadRelativePath)) return null
     return (await fileExists(libraryDirFor(value), value.wadRelativePath)) ? value : null
   } catch {
     return null
@@ -439,25 +484,45 @@ async function loadDistributionManifest() {
       const response = await fetch(DISTRIBUTION_MANIFEST_URL, { cache: 'no-cache', credentials: 'same-origin' })
       if (!response.ok) throw new Error(`授权资源清单加载失败（HTTP ${response.status}）。`)
       const manifest = await response.json()
-      if (manifest?.format !== '8bitgo.undertale.distribution.v1' ||
+      if (manifest?.format !== '8bitgo.undertale.distribution.v2' ||
           manifest.resourceBase !== DISTRIBUTION_RESOURCE_BASE ||
           JSON.stringify(manifest.allowedPageOrigins) !== JSON.stringify(DISTRIBUTION_ALLOWED_PAGE_ORIGINS) ||
           !/^[a-z0-9.-]{1,64}$/.test(manifest.packageVersion) ||
-          !Array.isArray(manifest.files) || manifest.files.length === 0) {
+          !Array.isArray(manifest.sharedFiles) || manifest.sharedFiles.length === 0 ||
+          !manifest.variants || typeof manifest.variants !== 'object') {
         throw new Error('授权资源清单无效，已停止下载。')
       }
       const paths = new Set()
-      let totalBytes = 0
-      for (const entry of manifest.files) {
-        const path = safePath(entry.path)
-        if (path !== entry.path || paths.has(path) || !Number.isSafeInteger(entry.bytes) || entry.bytes < 0 || !/^[0-9a-f]{8}$/.test(entry.crc32)) {
-          throw new Error(`授权资源清单中的文件记录无效：${entry.path}`)
+      let sharedTotalBytes = 0
+      const validateEntry = (entry, label, localPath) => {
+        const path = safePath(localPath)
+        const rawRemotePath = entry.remotePath ?? entry.path
+        const remotePath = safePath(rawRemotePath)
+        if (path !== localPath || remotePath !== rawRemotePath || paths.has(path) ||
+            !Number.isSafeInteger(entry.bytes) || entry.bytes < 0 || !/^[0-9a-f]{8}$/.test(entry.crc32)) {
+          throw new Error(`授权资源清单中的文件记录无效：${label}`)
         }
+        entry.remotePath = remotePath
         paths.add(path)
-        totalBytes += entry.bytes
+        return entry.bytes
       }
-      if (totalBytes !== manifest.totalBytes || !paths.has(manifest.wadPath) || !WAD_NAMES.has(manifest.wadPath.toLowerCase())) {
-        throw new Error('授权资源清单的大小或游戏数据文件不匹配。')
+      for (const entry of manifest.sharedFiles) {
+        sharedTotalBytes += validateEntry(entry, entry.path, entry.path)
+      }
+      if (sharedTotalBytes !== manifest.sharedTotalBytes || paths.has('data.win') ||
+          JSON.stringify(Object.keys(manifest.variants).sort()) !== JSON.stringify([...SUPPORTED_GAME_LANGUAGES].sort())) {
+        throw new Error('授权资源清单的共享文件大小或路径不匹配。')
+      }
+      for (const language of SUPPORTED_GAME_LANGUAGES) {
+        const variant = manifest.variants[language]
+        if (!variant || !isSupportedWadPath(variant.path)) {
+          throw new Error(`授权资源清单缺少 ${language} 游戏数据文件。`)
+        }
+        validateEntry(variant, `${language} data.win`, variant.path)
+      }
+      if (manifest.variants.en.path !== 'data.win' ||
+          !/^data\.zh-hans-[a-f0-9]{16}\.win$/.test(manifest.variants['zh-Hans'].path.toLowerCase())) {
+        throw new Error('授权语言变体必须与共享资源保存在同一目录，避免重复保存音频资源。')
       }
       return manifest
     })().catch((error) => {
@@ -496,7 +561,7 @@ async function readExistingDistributionFile(library, path) {
 
 async function fetchDistributionResponse(entry, signal, offset = null) {
   const headers = offset === null ? undefined : { Range: `bytes=${offset}-${Math.min(entry.bytes, offset + DISTRIBUTION_CHUNK_BYTES) - 1}` }
-  const response = await fetch(distributionUrl(entry.path), {
+  const response = await fetch(distributionUrl(entry.remotePath), {
     method: 'GET',
     mode: 'cors',
     credentials: 'omit',
@@ -506,13 +571,13 @@ async function fetchDistributionResponse(entry, signal, offset = null) {
   })
   const finalUrl = new URL(response.url)
   if (finalUrl.origin !== new URL(DISTRIBUTION_RESOURCE_BASE).origin || !finalUrl.pathname.startsWith('/undertale/')) {
-    const error = new Error(`授权资源 ${entry.path} 被重定向到未授权地址。`)
+    const error = new Error(`授权资源 ${entry.remotePath} 被重定向到未授权地址。`)
     error.retryable = false
     throw error
   }
   const expectedStatus = offset === null ? 200 : 206
   if (response.status !== expectedStatus) {
-    const error = new Error(`授权资源 ${entry.path} 请求失败（HTTP ${response.status}）。`)
+    const error = new Error(`授权资源 ${entry.remotePath} 请求失败（HTTP ${response.status}）。`)
     error.retryable = response.status >= 500 || response.status === 429
     throw error
   }
@@ -585,37 +650,45 @@ async function downloadDistributionFile(library, entry, signal, onBytes) {
     file = await handle.getFile()
   }
 
-  if (entry.bytes <= DISTRIBUTION_CHUNK_BYTES) {
-    await withDistributionRetry(async () => {
-      const response = await fetchDistributionResponse(entry, signal)
-      await writeDistributionResponse(entry, handle, response, entry.bytes, 0xffffffff, 0, signal, onBytes)
-    }, signal)
-    return
-  }
+  try {
+    if (entry.bytes <= DISTRIBUTION_CHUNK_BYTES) {
+      await withDistributionRetry(async () => {
+        const response = await fetchDistributionResponse(entry, signal)
+        await writeDistributionResponse(entry, handle, response, entry.bytes, 0xffffffff, 0, signal, onBytes)
+      }, signal)
+      return
+    }
 
-  let offset = file.size
-  let crc = offset ? await crc32OfFile(file) : 0xffffffff
-  while (offset < entry.bytes) {
-    signal?.throwIfAborted()
-    const length = Math.min(DISTRIBUTION_CHUNK_BYTES, entry.bytes - offset)
-    const currentOffset = offset
-    crc = await withDistributionRetry(async () => {
-      const response = await fetchDistributionResponse(entry, signal, currentOffset)
-      return writeDistributionResponse(entry, handle, response, length, crc, currentOffset, signal, onBytes)
-    }, signal)
-    offset += length
+    let offset = file.size
+    let crc = offset ? await crc32OfFile(file) : 0xffffffff
+    while (offset < entry.bytes) {
+      signal?.throwIfAborted()
+      const length = Math.min(DISTRIBUTION_CHUNK_BYTES, entry.bytes - offset)
+      const currentOffset = offset
+      crc = await withDistributionRetry(async () => {
+        const response = await fetchDistributionResponse(entry, signal, currentOffset)
+        return writeDistributionResponse(entry, handle, response, length, crc, currentOffset, signal, onBytes)
+      }, signal)
+      offset += length
+    }
+  } catch (error) {
+    if (error?.integrityFailure) await removeEntryIfPresent(directory, name).catch(() => {})
+    throw error
   }
 }
 
-async function downloadDistribution(manifest, signal) {
+async function downloadDistribution(manifest, language, signal) {
   const root = await storageRoot()
   const appRoot = await getDirectory(root, OPFS_ROOT, true)
   const libraryDir = `library-remote-${manifest.packageVersion}`
   const library = await getDirectory(appRoot, libraryDir, true)
+  const variant = manifest.variants[language]
+  const filesForLanguage = [...manifest.sharedFiles, variant]
+  const totalBytes = manifest.sharedTotalBytes + variant.bytes
   const files = []
   let alreadyAvailable = 0
   let totalRemaining = 0
-  for (const entry of manifest.files) {
+  for (const entry of filesForLanguage) {
     const file = await readExistingDistributionFile(library, entry.path)
     const size = file && file.size <= entry.bytes ? file.size : 0
     alreadyAvailable += size
@@ -623,12 +696,12 @@ async function downloadDistribution(manifest, signal) {
     totalRemaining += entry.bytes - size
     files.push(entry)
   }
-  updateProgress(alreadyAvailable, manifest.totalBytes)
+  updateProgress(alreadyAvailable, totalBytes)
   await ensureStorageCapacity(totalRemaining)
   await navigator.storage.persist?.().catch(() => false)
   if (files.length) {
     let next = 0
-    let completed = manifest.files.length - files.length
+    let completed = filesForLanguage.length - files.length
     let doneBytes = alreadyAvailable
     const worker = async () => {
       while (next < files.length) {
@@ -637,37 +710,35 @@ async function downloadDistribution(manifest, signal) {
         next += 1
         await downloadDistributionFile(library, entry, signal, (amount) => {
           doneBytes += amount
-          updateProgress(doneBytes, manifest.totalBytes, `正在下载授权资源 (${completed}/${manifest.files.length})：${entry.path}`)
+          updateProgress(doneBytes, totalBytes, `正在下载授权资源 (${completed}/${filesForLanguage.length})：${entry.path}`)
         })
         completed += 1
-        updateProgress(doneBytes, manifest.totalBytes, `正在下载授权资源 (${completed}/${manifest.files.length})：${entry.path}`)
+        updateProgress(doneBytes, totalBytes, `正在下载授权资源 (${completed}/${filesForLanguage.length})：${entry.path}`)
       }
     }
     await Promise.all(Array.from({ length: Math.min(DISTRIBUTION_CONCURRENCY, files.length) }, () => worker()))
   }
 
-  const previousMetadata = await readCachedMetadata()
   const metadata = {
-    format: '8bitgo.undertale.distribution-library.v1',
+    format: '8bitgo.undertale.distribution-library.v2',
     source: 'authorized-distribution',
     appVersion: APP_VERSION,
+    language,
     packageVersion: manifest.packageVersion,
     libraryDir,
-    wadRelativePath: manifest.wadPath,
-    fileCount: manifest.files.length,
-    totalBytes: manifest.totalBytes,
-    sourceArchiveSha256: manifest.sourceArchiveSha256,
+    wadRelativePath: variant.path,
+    fileCount: filesForLanguage.length,
+    totalBytes,
+    sharedTotalBytes: manifest.sharedTotalBytes,
+    variantCrc32: variant.crc32,
     importedAt: new Date().toISOString(),
   }
-  localStorage.setItem(METADATA_KEY, JSON.stringify(metadata))
+  localStorage.setItem(metadataKeyForLanguage(language), JSON.stringify(metadata))
   importedMetadata = metadata
-  if (previousMetadata && libraryDirFor(previousMetadata) !== libraryDir) {
-    await removeEntryIfPresent(appRoot, libraryDirFor(previousMetadata)).catch(() => {})
-  }
-  updateProgress(manifest.totalBytes, manifest.totalBytes, '授权资源已校验并准备完成')
+  updateProgress(totalBytes, totalBytes, '授权资源已校验并准备完成')
   startCachedButton.hidden = false
   clearLibraryButton.hidden = false
-  setMessage(`授权版已准备好：${manifest.files.length} 个资源，${formatBytes(manifest.totalBytes)}。文件只保存在当前浏览器。`, 'success')
+  setMessage(`授权版已准备好：${filesForLanguage.length} 个资源，${formatBytes(totalBytes)}。文件只保存在当前浏览器。`, 'success')
   return metadata
 }
 
@@ -683,7 +754,8 @@ async function clearLocalLibrary() {
   } catch (error) {
     if (error?.name !== 'NotFoundError') throw error
   }
-  localStorage.removeItem(METADATA_KEY)
+  localStorage.removeItem(LEGACY_METADATA_KEY)
+  for (const language of SUPPORTED_GAME_LANGUAGES) localStorage.removeItem(metadataKeyForLanguage(language))
   importedMetadata = null
   startCachedButton.hidden = true
   clearLibraryButton.hidden = true
@@ -700,12 +772,18 @@ async function loadRuntime() {
       print: (line) => console.info('[butterscotch]', line),
       printErr: (line) => console.error('[butterscotch]', line),
     })
-    await runtime._mountOpfs()
     runtime.specialHTMLTargets['#canvas'] = canvas
     moduleInstance = runtime
     return runtime
   })()
   return modulePromise
+}
+
+async function mountRuntimeOpfs(runtime) {
+  if (runtimeOpfsMounted) return
+  // 先让云存档桥把云端快照写进 OPFS，再挂到 Butterscotch 的 WASMFS。
+  await runtime._mountOpfs()
+  runtimeOpfsMounted = true
 }
 
 function installFogUniformPrecisionCompat() {
@@ -867,7 +945,9 @@ async function startGame() {
   canvas.focus({ preventScroll: true })
 
   try {
+    await window.UndertaleCloudSave?.initializeBeforeStart?.()
     const runtime = await loadRuntime()
+    await mountRuntimeOpfs(runtime)
     attachInputs(runtime)
     const wadPath = `/butterscotch/${OPFS_ROOT}/${libraryDirFor(importedMetadata)}/${safePath(importedMetadata.wadRelativePath)}`
     const savePath = `/butterscotch/${OPFS_ROOT}/${SAVE_DIR}`
@@ -876,6 +956,9 @@ async function startGame() {
       '--disable-log-colours',
       wadPath,
     ])
+    window.UndertaleCloudSave?.markStarted?.()
+    // 游戏启动后向播放器报告可玩；它据此启动默认直播并通过 SDK 拉取画面。
+    window.EightBitGoGameSDK?.reportPlayable?.()
     setRuntimeState('游戏正在本机运行', 'ok')
     await activeRun
   } catch (error) {
@@ -913,7 +996,7 @@ async function startAuthorizedGame() {
   updateProgress(0, 1)
   try {
     const manifest = await loadDistributionManifest()
-    await downloadDistribution(manifest, controller.signal)
+    await downloadDistribution(manifest, SELECTED_GAME_LANGUAGE, controller.signal)
     cancelImportButton.hidden = true
     importController = null
     await showCompletedProgress()
@@ -1033,7 +1116,7 @@ async function initialize() {
   importedMetadata = await readCachedMetadata()
   cleanupStaleImports(importedMetadata ? libraryDirFor(importedMetadata) : null)
 
-  // 运行端预热与授权资源下载并行；资源进度到 100% 后立即进入游戏。
+  // 运行端只预热 WASM；OPFS 挂载延后到云存档恢复完成之后。
   loadRuntime()
     .then(() => setRuntimeState('开源运行端已就绪', 'ok'))
     .catch((error) => {
