@@ -1644,7 +1644,7 @@ async function handle(request, env, url, cors) {
     if (strictIntegrityRequired && !manifest) {
       throw new HttpError(428, 'ROM 单发上传必须提供 SHA-256 清单', 'integrity_manifest_required')
     }
-    // 带 Content-Length 的请求会作为流交给 R2，没有 byteLength；先核对声明长度，实际字节数由定长流负责约束。
+    // 带 Content-Length 的正文会作为流交给 R2，没有 byteLength；先核对声明长度，实际流长度由 FixedLengthStream 约束。
     const declaredUploadLength = manifest ? declaredLength(request, limit) : null
     if (manifest && declaredUploadLength !== null && declaredUploadLength !== manifest.size) {
       throw new HttpError(400, 'ROM 上传长度与 SHA-256 清单不一致', 'invalid_integrity_manifest')
