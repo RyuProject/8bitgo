@@ -277,8 +277,8 @@ console.log('\n── PC-98：FDI 直接做成可启动的 DOSBox-X bundle ─�
   const bytes = await bundle.blob.arrayBuffer()
   const config = new TextDecoder().decode((await readZipFile(bytes, '.jsdos/dosbox.conf')).data)
   const disk = (await readZipFile(bytes, '8BITGO.FDI')).data
-  ok(bundle.passthrough === false && bundle.executable === null, 'FDI 从软盘启动，不走 DOS EXE 猜测')
-  ok(/\[dosbox\]\nmachine=pc98/i.test(config) && /imgmount 0 8BITGO\.FDI -fs none/i.test(config) && /boot a:/i.test(config), '⭐ 固定 PC-98 机器，先挂载 A: 再从 FDI 启动')
+  ok(bundle.passthrough === false && bundle.executable === null, 'FDI 进入独立 PC-98 启动流程，不走 DOS EXE 猜测')
+  ok(/\[dosbox\]\nmachine=pc98/i.test(config) && /imgmount 0 8BITGO\.FDI -fs none/i.test(config) && /boot a:/i.test(config), '⭐ 没有 FAT 启动批处理时仍由 PC-98 BIOS 启动 FDI')
   ok(/\[cpu\][\s\S]*cycles=max/i.test(config), '安全的 CPU 覆盖仍可用于 PC-98 调优')
   ok(Buffer.from(disk).equals(Buffer.from(fdi)), 'FDI 字节原样存入 bundle，不解压 / 重压')
   await throwsWith(
@@ -296,6 +296,28 @@ console.log('\n── PC-98：FDI 直接做成可启动的 DOSBox-X bundle ─�
     /固定为 pc98/,
     '后台配置不能把 PC-98 机器偷换成普通 DOSBox',
   )
+
+  // 魔法之塔的 FAT12 盘没有 DOS 系统文件，必须挂到 A: 后调用批处理；直接 boot 会停在黑屏。
+  const fatFdi = new Uint8Array(48 + 1_474_560)
+  const fatHeader = new DataView(fatFdi.buffer)
+  fatHeader.setUint16(4, 48, true)
+  fatHeader.setUint32(8, 48, true)
+  fatHeader.setUint32(12, 1_474_560, true)
+  const fatView = new DataView(fatFdi.buffer, 48)
+  fatView.setUint16(11, 512, true)
+  fatView.setUint8(13, 1)
+  fatView.setUint16(14, 1, true)
+  fatView.setUint8(16, 2)
+  fatView.setUint16(17, 224, true)
+  fatView.setUint16(19, 2880, true)
+  fatView.setUint8(21, 0xf0)
+  fatView.setUint16(22, 9, true)
+  const rootEntry = 48 + 19 * 512
+  fatFdi.set(Buffer.from('AUTOEXECBAT'), rootEntry)
+  fatFdi[rootEntry + 11] = 0x20
+  const gameBundle = makePc98FdiBundle('mtower.fdi', fatFdi.buffer)
+  const gameConfig = new TextDecoder().decode((await readZipFile(await gameBundle.blob.arrayBuffer(), '.jsdos/dosbox.conf')).data)
+  ok(/imgmount A: 8BITGO\.FDI/i.test(gameConfig) && /A:\nAUTOEXEC\.BAT/i.test(gameConfig) && !/boot a:/i.test(gameConfig), '⭐ FAT12 游戏盘挂到 A: 并运行 AUTOEXEC.BAT')
 }
 
 console.log('\n── Daggerfall：启动参数与数据路径必须同时纠正 ──')
