@@ -157,7 +157,8 @@ export const jsdosMeta: Runtime = {
   get description() {
     return getT().runtime.jsdosDesc
   },
-  extensions: ['jsdos', 'zip', 'exe', 'com'],
+  // PC-98 的 FDI 软盘必须进 js-dos 的 DOSBox-X / machine=pc98 启动路径，不能被通用 EmulatorJS 扩展表抢走。
+  extensions: ['jsdos', 'zip', 'exe', 'com', 'fdi'],
   // 高于 EmulatorJS：DOS 这类文件优先交给它
   priority: 25,
   available: () => true,
