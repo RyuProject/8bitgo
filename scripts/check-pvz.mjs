@@ -60,7 +60,7 @@ function safeRelativePath(value) {
     !value.split('/').some((part) => part === '.' || part === '..')
 }
 
-for (const locale of ['cn', 'en', 'de']) {
+for (const locale of ['cn', 'en', 'de', 'fr', 'es', 'it']) {
   const htmlPath = resolve(root, locale, 'index.html')
   const manifestPath = resolve(root, locale, 'pvz-manifest.json')
   ok(existsSync(htmlPath), `${locale}/index.html 缺失`)
@@ -72,6 +72,9 @@ for (const locale of ['cn', 'en', 'de']) {
     cn: "window.PVZ_LOCALE='zh';window.PVZ_MANIFEST_URL='cn/pvz-manifest.json?v=4';",
     en: "window.PVZ_LOCALE='en';window.PVZ_MANIFEST_URL='en/pvz-manifest.json?v=4';",
     de: "window.PVZ_LOCALE='de';window.PVZ_MANIFEST_URL='de/pvz-manifest.json?v=1';",
+    fr: "window.PVZ_LOCALE='fr';window.PVZ_MANIFEST_URL='fr/pvz-manifest.json?v=1';",
+    es: "window.PVZ_LOCALE='es';window.PVZ_MANIFEST_URL='es/pvz-manifest.json?v=1';",
+    it: "window.PVZ_LOCALE='it';window.PVZ_MANIFEST_URL='it/pvz-manifest.json?v=1';",
   })[locale]
   ok(extractSnippet(html).trimEnd() === snippet.trimEnd(), `${locale}/index.html 的自动加载片段未与唯一来源同步（运行 npm run pvz:sync-snippet）`)
   ok((html.match(/PvZ_AUTOPLAY_START/g) || []).length === 1, `${locale}/index.html 自动加载片段重复`)
@@ -106,7 +109,7 @@ for (const locale of ['cn', 'en', 'de']) {
     ok(/^[0-9a-f]{64}$/.test(entry.sha256 || ''), `${locale} 清单 sha256 无效：${entry.fs}`)
   }
   const mains = entries.filter((entry) => entry.fs === 'main.pak')
-  const expectedR2 = ({ cn: 'main.pak', en: 'en-main.pak', de: 'de-main.pak' })[locale]
+  const expectedR2 = ({ cn: 'main.pak', en: 'en-main.pak', de: 'de-main.pak', fr: 'fr-main.pak', es: 'es-main.pak', it: 'it-main.pak' })[locale]
   ok(mains.length === 1, `${locale} 必须恰好有一个 FS main.pak`)
   ok(mains[0] && mains[0].r2 === expectedR2, `${locale} main.pak 应映射到 ${expectedR2}`)
   ok(mains[0] && mains[0].size > 40 * 1024 * 1024, `${locale} main.pak 缺少可信长度`)
@@ -188,7 +191,7 @@ if (existsSync(packCatalogPath)) {
     ok(catalog.format === '8bitgo.pvz.gzip-pack.v1', 'pvz-pack.json format 错误')
     ok(/^packs\/reanim-[0-9a-f]{16}\.pvzpack\.gz$/.test(catalog.r2 || ''), 'pvz-pack.json r2 不是内容寻址路径')
     ok(/^[0-9a-f]{64}$/.test(catalog.sha256 || '') && catalog.r2?.includes(catalog.sha256.slice(0, 16)), 'pvz-pack.json 路径与 SHA-256 不一致')
-    for (const locale of ['cn', 'en', 'de']) {
+    for (const locale of ['cn', 'en', 'de', 'fr', 'es', 'it']) {
       const manifest = JSON.parse(text(resolve(root, locale, 'pvz-manifest.json')))
       const bundle = manifest.bundles?.[0]
       ok(bundle?.r2 === catalog.r2 && bundle?.sha256 === catalog.sha256 && bundle?.size === catalog.size, `${locale} 清单与 pvz-pack.json 不一致`)

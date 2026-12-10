@@ -1,0 +1,46 @@
+{
+  "format": "8bitgo.pvz.manifest.v2",
+  "files": [
+    {
+      "r2": "it-main.pak",
+      "fs": "main.pak",
+      "size": 45558585,
+      "sha256": "3b83547c1b56224da4e64a86c221e638d71184138b96e739666cfcff6fcf991d"
+    },
+    {
+      "r2": "properties/partner.xml",
+      "fs": "properties/partner.xml",
+      "size": 317,
+      "sha256": "69d1423cc849e3c4f231db6aa47038efc67bdea677ccee96200911720eadafc3"
+    },
+    {
+      "r2": "properties/partner.xml.sig",
+      "fs": "properties/partner.xml.sig",
+      "size": 24,
+      "sha256": "6ba95bf1ac7305c73b4c9d2190f6ed1e903f2f6ec5d67f187db422947c64c4d5"
+    },
+    {
+      "r2": "properties/partner.xml.sig2",
+      "fs": "properties/partner.xml.sig2",
+      "size": 18,
+      "sha256": "5432fe4eb4bb110935a3ef05569ffb45f923168cc9d74aabf67e64492b90a513"
+    },
+    {
+      "r2": "properties/partner_logo.jpg",
+      "fs": "properties/partner_logo.jpg",
+      "size": 5499,
+      "sha256": "8bea233c40ddf74decf3ddd0a3d4cef8e1229ca3a756384e78d319aca0b63113"
+    }
+  ],
+  "bundles": [
+    {
+      "r2": "packs/reanim-9c99cbd1c1aa5510.pvzpack.gz",
+      "fs": "@bundle/reanim",
+      "format": "8bitgo.pvz.gzip-pack.v1",
+      "size": 51115898,
+      "sha256": "9c99cbd1c1aa5510732da2a6aa0361a90f3ce228371744ffeb04bf1e2eb5e888",
+      "fileCount": 2117,
+      "unpackedBytes": 108710710
+    }
+  ]
+}

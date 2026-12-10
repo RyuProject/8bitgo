@@ -1,15 +1,15 @@
 /*
-  把自动加载片段同步进 PvZ 的语言入口页（public/web/PvZ/cn|en|de/index.html）。
+  把自动加载片段同步进 PvZ 的语言入口页（public/web/PvZ/cn|en|de|fr|es|it/index.html）。
 
   为什么要有这一层：snippet（autoplay-snippet.html）是**唯一来源**，cn / en / de 只是它的
-  产物（两个文件除了第 7 行的 PVZ_LOCALE / PVZ_MANIFEST_URL 之外完全一致）。
+  产物（各语言页除了 PVZ_LOCALE / PVZ_MANIFEST_URL 之外共用同一片段）。
   改了 snippet 就必须重跑本脚本，否则线上跑的还是旧片段 —— 2026-09-23 的版本就是
   因为直接手改了 cn/en 而 snippet 留在旧版，两边悄悄分叉。
 
   可重入：已有 START/END 哨兵就整体替换，没有就插到 </body> 前。
 
   用法：
-    node scripts/pvz-web/inject-autoplay.mjs            # 同步 cn + en + de
+    node scripts/pvz-web/inject-autoplay.mjs            # 同步所有语言
     node scripts/pvz-web/inject-autoplay.mjs cn         # 只同步指定语言
 */
 import { readFileSync, writeFileSync } from 'node:fs'
@@ -27,7 +27,7 @@ const LOADING_STYLE = `<link rel=stylesheet href=pvz-loading.css?v=${SHELL_VERSI
 const LOADING_MARKUP = `<div id=pvz-loading-scene role=status aria-live=polite aria-label="正在加载植物大战僵尸"><div class=pvz-loading-frame><img class=pvz-loading-art src=pvz-loading-scene.webp alt="" aria-hidden=true draggable=false><div class=pvz-loading-shade></div><div class=pvz-loading-logo aria-hidden=true><span class=plants>Plants</span><span class=versus>VS</span><span class=zombies>Zombies</span></div><div class=pvz-loading-board id=pvz-loading-progress role=progressbar aria-label="游戏加载进度" aria-valuemin=0 aria-valuemax=100 aria-valuenow=0><span class=pvz-loading-pips aria-hidden=true><i></i><i></i><i></i></span><div class=pvz-loading-copy><span>LOADING...</span><span id=pvz-loading-percent>0%</span></div><div class=pvz-loading-track aria-hidden=true><i id=pvz-loading-fill></i></div></div><span class=pvz-loading-note>8BitGo · Web Edition</span></div></div>`
 
 const wanted = process.argv.slice(2)
-const LOCALES = wanted.length ? wanted : ['cn', 'en', 'de']
+const LOCALES = wanted.length ? wanted : ['cn', 'en', 'de', 'fr', 'es', 'it']
 
 const snippet = readFileSync(SNIPPET, 'utf8')
 // 哨兵必须成对出现，否则下游（以及下次同步）会剥错位置

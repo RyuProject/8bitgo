@@ -62,6 +62,9 @@ export const BUILTIN_WEB_GAMES = Object.freeze({
       'zh-Hans': 'https://pvz.8bitgo.com/web/PvZ/cn/',
       en: 'https://pvz.8bitgo.com/web/PvZ/en/',
       de: 'https://pvz.8bitgo.com/web/PvZ/de/',
+      fr: 'https://pvz.8bitgo.com/web/PvZ/fr/',
+      es: 'https://pvz.8bitgo.com/web/PvZ/es/',
+      it: 'https://pvz.8bitgo.com/web/PvZ/it/',
     }),
     title: 'Plants vs. Zombies',
     // PvZ Portable 是单线程 WASM；独立项目仍可在普通播放器 iframe 内运行和交换云存档。

@@ -18,6 +18,9 @@ export const WEB_GAME_PAGES = Object.freeze({
       ['cn/index.html', 'body.game-mode canvas#canvas'],
       ['en/index.html', 'body.game-mode canvas#canvas'],
       ['de/index.html', 'body.game-mode canvas#canvas'],
+      ['fr/index.html', 'body.game-mode canvas#canvas'],
+      ['es/index.html', 'body.game-mode canvas#canvas'],
+      ['it/index.html', 'body.game-mode canvas#canvas'],
     ],
   }),
   'gamblers-table': Object.freeze({

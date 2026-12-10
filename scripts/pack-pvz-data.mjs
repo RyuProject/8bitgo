@@ -8,7 +8,7 @@
   WASM FS，冷启动只请求一个约 50MB 的包，峰值也只多出当前文件。
 
   用法：
-    npm run pvz:pack -- --reanim <reanim目录> --cn-main <中文main.pak> --en-main <英文main.pak> [--de-main <德文main.pak>]
+    npm run pvz:pack -- --reanim <reanim目录> --cn-main <中文main.pak> --en-main <英文main.pak> [--de-main <德文main.pak>] [--fr-main <法文main.pak>] [--es-main <西语main.pak>] [--it-main <意语main.pak>]
 */
 import { createHash } from 'node:crypto'
 import { createReadStream, createWriteStream, existsSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from 'node:fs'
@@ -25,16 +25,22 @@ const arg = (name) => {
 const reanimArg = arg('reanim')
 const cnMainArg = arg('cn-main')
 const enMainArg = arg('en-main')
-const deMainArg = arg('de-main')
+const localeMainArgs = {
+  de: arg('de-main'),
+  fr: arg('fr-main'),
+  es: arg('es-main'),
+  it: arg('it-main'),
+}
 const reanimDir = resolve(reanimArg || '.')
 const cnMain = resolve(cnMainArg || '.')
 const enMain = resolve(enMainArg || '.')
-const deMain = deMainArg ? resolve(deMainArg) : ''
+const invalidLocaleMain = Object.entries(localeMainArgs).find(([, file]) =>
+  file && (!existsSync(resolve(file)) || !statSync(resolve(file)).isFile()))
 const outputDir = resolve(arg('out') || join(repo, '.pvz-data'))
 if (!reanimArg || !cnMainArg || !enMainArg || !existsSync(reanimDir) || !statSync(reanimDir).isDirectory() ||
     !existsSync(cnMain) || !statSync(cnMain).isFile() || !existsSync(enMain) || !statSync(enMain).isFile() ||
-    (deMain && (!existsSync(deMain) || !statSync(deMain).isFile()))) {
-  console.error('用法：npm run pvz:pack -- --reanim <reanim目录> --cn-main <中文main.pak> --en-main <英文main.pak> [--de-main <德文main.pak>]')
+    invalidLocaleMain) {
+  console.error('用法：npm run pvz:pack -- --reanim <reanim目录> --cn-main <中文main.pak> --en-main <英文main.pak> [--de-main <德文main.pak>] [--fr-main <法文main.pak>] [--es-main <西语main.pak>] [--it-main <意语main.pak>]')
   process.exit(2)
 }
 
@@ -121,19 +127,34 @@ function manifest(main) {
     bundles: [bundle],
   }
 }
-const germanManifestPath = join(publicRoot, 'de/pvz-manifest.json')
-let germanMain
-if (deMain) germanMain = mainEntry(deMain, 'de-main.pak')
-else {
-  const existing = JSON.parse(readFileSync(germanManifestPath, 'utf8'))
-  germanMain = existing.files?.find((entry) => entry.fs === 'main.pak')
-  if (!germanMain || germanMain.r2 !== 'de-main.pak' || !Number.isSafeInteger(germanMain.size) || !/^[0-9a-f]{64}$/.test(germanMain.sha256 || '')) {
-    throw new Error('德语清单缺少有效 main.pak；请传 --de-main <德文main.pak>')
+const localeSpecs = [
+  { locale: 'cn', r2: 'main.pak', file: cnMain },
+  { locale: 'en', r2: 'en-main.pak', file: enMain },
+  ...Object.entries(localeMainArgs).map(([locale, file]) => ({
+    locale,
+    r2: `${locale}-main.pak`,
+    file: file ? resolve(file) : '',
+  })),
+]
+for (const spec of localeSpecs) {
+  const localeDir = join(publicRoot, spec.locale)
+  const manifestPath = join(localeDir, 'pvz-manifest.json')
+  if (!existsSync(localeDir)) {
+    if (spec.file) throw new Error(`缺少 ${spec.locale}/index.html；先注册该语言入口`)
+    continue
   }
+  let localeMain
+  if (spec.file) localeMain = mainEntry(spec.file, spec.r2)
+  else {
+    if (!existsSync(manifestPath)) throw new Error(`${spec.locale} 清单缺失；请传 --${spec.locale}-main <${spec.locale} main.pak>`)
+    const existing = JSON.parse(readFileSync(manifestPath, 'utf8'))
+    localeMain = existing.files?.find((entry) => entry.fs === 'main.pak')
+    if (!localeMain || localeMain.r2 !== spec.r2 || !Number.isSafeInteger(localeMain.size) || !/^[0-9a-f]{64}$/.test(localeMain.sha256 || '')) {
+      throw new Error(`${spec.locale} 清单缺少有效 main.pak；请传 --${spec.locale}-main <${spec.locale} main.pak>`)
+    }
+  }
+  writeFileSync(manifestPath, JSON.stringify(manifest(localeMain), null, 2) + '\n')
 }
-writeFileSync(join(publicRoot, 'cn/pvz-manifest.json'), JSON.stringify(manifest(mainEntry(cnMain, 'main.pak')), null, 2) + '\n')
-writeFileSync(join(publicRoot, 'en/pvz-manifest.json'), JSON.stringify(manifest(mainEntry(enMain, 'en-main.pak')), null, 2) + '\n')
-writeFileSync(germanManifestPath, JSON.stringify(manifest(germanMain), null, 2) + '\n')
 writeFileSync(join(publicRoot, 'pvz-pack.json'), JSON.stringify({ ...bundle, localFile: `.pvz-data/${fileName}` }, null, 2) + '\n')
 
 console.log(`PvZ 流式包已生成：${finalFile}`)

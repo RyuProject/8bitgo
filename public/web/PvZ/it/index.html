@@ -1,0 +1,937 @@
+<!doctypehtml><html lang=it><head><meta charset=utf-8><base href=/web/PvZ/><script>(function(){var h=location.hostname,p=location.protocol;var local=h==='localhost'||h==='127.0.0.1'||h==='[::1]';var ok=h==='8bitgo.com'||h.endsWith('.8bitgo.com')||local;if(ok&&!local&&p!=='https:')ok=false;if(!ok){window.__PVZ_BLOCKED__=true;document.addEventListener('DOMContentLoaded',function(){document.body.innerHTML='<div style=\"max-width:620px;margin:22vh auto;padding:2em;text-align:center;background:#1a1a2e;color:#eee;border-radius:12px;font-family:sans-serif\"><h1 style=\"color:#4ecca3;margin-bottom:.5em\">访问受限</h1><p>本游戏仅允许通过 <code style=\"color:#4ecca3\">https://*.8bitgo.com</code> 访问。</p></div>';});}})();</script><!-- 8bitgo: 相对基址，使本页可整体部署到任意子目录（如 /PvZ/ 或 /web/PvZ/），所有相对引用（jszip、pvz-portable.wasm、pvz-manifest.json、properties/）都自动解析到同目录、同源，无需改 CORS。 --><meta content="width=device-width,initial-scale=1"name=viewport><title>PvZ Portable — Web</title><script src=jszip.min.js></script><style>*{box-sizing:border-box;margin:0;padding:0}body{background:#1a1a2e;color:#eee;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;min-height:100vh}body.upload-mode{display:flex;flex-direction:column;align-items:stretch;justify-content:center;overflow-x:hidden;overflow-y:auto}body.game-mode{overflow:hidden}#upload-screen{text-align:center;padding:2em 1.25em;max-width:600px;width:min(600px,100%);min-height:100vh;margin:0 auto;display:flex;flex-direction:column;justify-content:center}#upload-screen h1{font-size:1.8em;margin-bottom:.35em;color:#4ecca3}#upload-screen h1 a{color:inherit;text-decoration:none}#upload-screen h1 a:hover{text-decoration:underline}#project-links{display:flex;flex-wrap:wrap;justify-content:center;gap:.9em;font-size:.9em;margin-bottom:.75em}#project-links a{color:#4ecca3;text-decoration:underline}#upload-screen p{margin:.5em 0;line-height:1.5;color:#bbb}#upload-screen .note{font-size:.85em;color:#888;margin-top:1em}#drop-zone{border:2px dashed #4ecca3;border-radius:12px;padding:2em;margin:1.5em 0;transition:background .3s,border-color .3s,transform .2s}#drop-zone.dragover,#drop-zone:hover{background:rgba(78,204,163,.1)}#drop-zone.ready{border-style:solid;border-color:#4ecca3;background:rgba(78,204,163,.08);cursor:pointer}#drop-zone.ready:hover{background:rgba(78,204,163,.18);transform:translateY(-1px)}#drop-zone input{display:none}#drop-zone-title{margin:0 0 .4em;color:#eee}#drop-zone-subtitle{font-size:.85em;color:#888;margin:0 0 1.2em}#drop-zone.loading #drop-zone-subtitle,#drop-zone.loading #drop-zone-title,#drop-zone.loading #resource-split-actions,#drop-zone.ready #drop-zone-subtitle,#drop-zone.ready #drop-zone-title,#drop-zone.ready #resource-split-actions{display:none}#drop-zone-ready-title{display:none;font-size:1.35em;font-weight:700;color:#4ecca3;margin:.3em 0}#drop-zone-ready-subtitle{display:none;font-size:.85em;color:#bbb;margin:.2em 0 .6em}#drop-zone-reselect{display:none;font-size:.8em;color:#888;margin-top:.5em}#drop-zone-reselect a{color:#4ecca3;cursor:pointer;text-decoration:underline}#drop-zone.ready #drop-zone-ready-subtitle,#drop-zone.ready #drop-zone-ready-title,#drop-zone.ready #drop-zone-reselect,#drop-zone.ready #file-list{display:block}#drop-zone.ready #file-list div{display:inline-block}#drop-zone.loading #loading-drop-zone{display:none;color:#bbb;font-size:.95em;margin:.4em 0}#load-bar{display:none;height:8px;border-radius:6px;background:rgba(78,204,163,.18);overflow:hidden;margin:1em auto 0;max-width:420px}#load-bar>i{display:block;height:100%;width:0;background:#4ecca3;transition:width .18s linear}#drop-zone.loading #load-bar{display:block}#drop-zone.loading #drop-zone-ready-subtitle,#drop-zone.loading #drop-zone-ready-title,#drop-zone.loading #drop-zone-reselect,#drop-zone.loading #file-list{display:none}#resource-split-actions{display:grid;grid-template-columns:1fr 1fr;gap:.9em}.resource-action{appearance:none;background:rgba(43,43,64,.85);color:#eee;border:1px solid rgba(78,204,163,.55);border-radius:10px;padding:1.15em 1em;cursor:pointer;text-align:center;transition:transform .18s,background .18s,border-color .18s}.resource-action:hover{background:rgba(78,204,163,.12);border-color:#4ecca3;transform:translateY(-1px)}.resource-action strong{display:block;font-size:1.02em;color:#4ecca3;margin-bottom:.35em}.resource-action span{display:block;font-size:.85em;line-height:1.4;color:#bbb}#file-list{text-align:center;margin:.5em 0 0;font-size:.85em;display:none}#file-list.has-items{display:block}#file-list div{padding:2px 0;color:#aaa;display:inline-block;margin:0 .5em}#file-list div.ok{color:#4ecca3}#file-list div.missing{color:#e74c3c}#loading-drop-zone{display:none;margin-top:.6em;color:#4ecca3;font-size:.9em}#loading-drop-zone.has-error{display:block;color:#e74c3c}#upload-save-actions{display:flex;flex-wrap:wrap;justify-content:center;gap:.6em;margin-top:.75em}#upload-save-actions button{background:#2b2b40;color:#4ecca3;border:1px solid #4ecca3;border-radius:8px;padding:.6em 1em;cursor:pointer}#upload-save-actions button:hover{background:rgba(78,204,163,.12)}#upload-save-actions button:disabled{opacity:.4;cursor:default}#canvas-container{display:none;width:100vw;height:100vh;position:fixed;inset:0;justify-content:center;align-items:center;background:#000;overflow:hidden}#canvas-container:fullscreen{width:100%;height:100%}canvas#canvas{display:block;background:#000;outline:0}#pvz-soft-keyboard{position:fixed;top:0;left:0;width:1px;height:1px;padding:0;border:0;opacity:0;resize:none;pointer-events:none;font-size:16px}#save-toolbar{position:absolute;top:8px;right:8px;display:flex;gap:6px;z-index:10;flex-wrap:wrap;justify-content:flex-end;max-width:calc(100vw - 16px)}#save-toolbar button{background:rgba(30,30,50,.75);color:#4ecca3;border:1px solid #4ecca3;border-radius:6px;padding:.35em .8em;font-size:.85em;cursor:pointer;backdrop-filter:blur(4px);transition:background .2s}#save-toolbar button:hover{background:rgba(78,204,163,.2)}#save-toolbar button:disabled{opacity:.4;cursor:default}@media (max-height:760px),(max-width:640px){body.upload-mode{justify-content:flex-start}#upload-screen{padding:1.25em 1em 2em;justify-content:flex-start}#drop-zone{padding:1.25em;margin:1em 0}#resource-split-actions{grid-template-columns:1fr}}</style><link rel=stylesheet href=pvz-loading.css?v=20261209-unlimited-local-save-import></head><body class=upload-mode><div id=upload-screen><h1><a href=https://github.com/wszqkzqk/PvZ-Portable target=_blank rel="noopener noreferrer">PvZ Portable | Play Anywhere</a></h1><p id=project-links><a href=https://github.com/wszqkzqk/PvZ-Portable target=_blank rel="noopener noreferrer">GitHub</a> <a href=https://github.com/wszqkzqk/PvZ-Portable/issues target=_blank rel="noopener noreferrer">Issues</a> <a href=https://github.com/wszqkzqk/PvZ-Portable/releases target=_blank rel="noopener noreferrer">Releases</a></p><p>Community-driven re-implementation for <strong>all desktop, mobile, and web</strong>. Play instantly in your browser with no installation. <strong>No game resources are included.</strong></p><p>To use this engine, you <strong>MUST</strong> legally purchase the original game on <a href=https://store.steampowered.com/app/3590/Plants_vs_Zombies_GOTY_Edition/ target=_blank style=color:#4ecca3;text-decoration:underline>Steam</a> or <a href=https://www.ea.com/games/plants-vs-zombies/plants-vs-zombies target=_blank style=color:#4ecca3;text-decoration:underline>EA's official website</a>.<br>Please provide your own <code>main.pak</code> and <code>properties/</code> folder from your legally purchased copy of Plants vs. Zombies GOTY Edition.</p><p style="font-size:.85em;color:#888;font-style:italic;line-height:1.4;max-width:600px;margin:0 auto 1.5em auto">Disclaimer: This strictly educational project is a community-driven engine re-implementation. It is not affiliated with, authorized, or endorsed by PopCap Games or Electronic Arts.</p><div id=drop-zone><p id=drop-zone-title>📂 Drop resources here — import and play instantly!</p><p id=drop-zone-subtitle>Drop a ZIP or folder containing <code>main.pak</code> & <code>properties/</code>, or pick one below:</p><div id=resource-split-actions><button id=browse-zip-btn class=resource-action type=button><strong>Import Resource ZIP</strong> <span>Select a ZIP package that contains <code>main.pak</code> and <code>properties/</code>.</span></button> <button id=browse-folder-btn class=resource-action type=button><strong>Select Resource Folder</strong> <span>Select a folder that directly contains <code>main.pak</code> and <code>properties/</code>.</span></button></div><p id=drop-zone-ready-title>▶ Start Game</p><p id=drop-zone-ready-subtitle>Resources loaded successfully. Click here to launch!</p><div id=file-list></div><p id=drop-zone-reselect><a id=reselect-link>Re-select resources</a></p><div id=pvz-loading-scene role=status aria-live=polite aria-label="正在加载植物大战僵尸"><div class=pvz-loading-frame><img class=pvz-loading-art src=pvz-loading-scene.webp alt="" aria-hidden=true draggable=false><div class=pvz-loading-shade></div><div class=pvz-loading-logo aria-hidden=true><span class=plants>Plants</span><span class=versus>VS</span><span class=zombies>Zombies</span></div><div class=pvz-loading-board id=pvz-loading-progress role=progressbar aria-label="游戏加载进度" aria-valuemin=0 aria-valuemax=100 aria-valuenow=0><span class=pvz-loading-pips aria-hidden=true><i></i><i></i><i></i></span><div class=pvz-loading-copy><span>LOADING...</span><span id=pvz-loading-percent>0%</span></div><div class=pvz-loading-track aria-hidden=true><i id=pvz-loading-fill></i></div></div><span class=pvz-loading-note>8BitGo · Web Edition</span></div></div><div id=loading-drop-zone></div><div id=load-bar><i></i></div><input id=file-input type=file multiple webkitdirectory> <input id=resource-zip-input type=file style=display:none accept=.zip,application/zip,application/x-zip-compressed></div><div id=upload-save-actions><button id=upload-save-import-btn title="Import saves from ZIP before starting">Import Save ZIP</button> <button id=upload-save-import-dir-btn title="Import saves from a folder before starting">Import Save Folder</button> <button id=upload-save-clear-btn title="Delete all saved data stored in this browser">Clear Browser Saves</button></div><input id=upload-save-import-input type=file style=display:none accept=.zip> <input id=upload-save-import-dir-input type=file style=display:none multiple webkitdirectory><p class=note>Your files stay in your browser and are never uploaded to any server.<br>Resources can be loaded from a ZIP package or a resource folder. Saves are stored locally in your browser via IndexedDB and can be imported from ZIP or folder.</p><p class=note>Starting the game indicates that you have read the notices above and acknowledge the no-warranty terms of the LGPL v3.0-or-later license for this code.</p><p class=note>Copyright (C) 2026 Zhou Qiankang &lt;<a href=mailto:wszqkzqk@qq.com style=color:#4ecca3;text-decoration:underline>wszqkzqk@qq.com</a>></p></div><div id=canvas-container><div id=save-toolbar><button id=save-export-btn title="Export saves as ZIP">💾 Export Saves</button> <button id=save-import-btn title="Load saves from ZIP">📂 Load Saves</button><input id=save-import-input type=file style=display:none accept=.zip></div><canvas height=600 id=canvas tabindex=0 width=800></canvas></div><textarea autocapitalize=off autocomplete=off autocorrect=off enterkeyhint=done id=pvz-soft-keyboard spellcheck=false></textarea><script src=pvz-wasm-loader.js?v=20261209-unlimited-local-save-import></script><script>window.moduleReadyPromise=new Promise((function(n,e){window._resolveModuleReady=n,window._rejectModuleReady=e}));window.moduleReadyPromise.catch(function(){});var Module={instantiateWasm:window.__pvzInstantiateWasm,canvas:document.getElementById("canvas"),noInitialRun:!0,onRuntimeInitialized:function(){window._resolveModuleReady()},onAbort:function(n){window._rejectModuleReady(new Error(n))},print:function(n){console.log(n)},printErr:function(n){console.warn(n)}};Module.canvas.addEventListener("contextmenu",(function(n){n.preventDefault()}))</script><script src=pvz-portable.js async onerror="window._rejectModuleReady(new Error('pvz-portable.js加载失败'))"></script><script src=pvz-page.js?v=20261209-unlimited-local-save-import></script>
+
+
+
+
+
+<script>window.PVZ_LOCALE='it';window.PVZ_MANIFEST_URL='it/pvz-manifest.json?v=1';window.PVZ_DATA_BASE='https://download.8bitgo.com/PvZ/properties/';</script>
+<!-- PvZ_AUTOPLAY_START -->
+<script>
+"use strict";
+(function () {
+  // 来源校验：若 <head> 里的来源校验脚本判定当前页面不在允许来源，会置 window.__PVZ_BLOCKED__。
+  // 这里直接退出，既不下载数据也不启动游戏——满足「仅允许 https://*.8bitgo.com 入口访问」的要求。
+  if (window.__PVZ_BLOCKED__) return;
+
+  var LOCALE = window.PVZ_LOCALE || '';
+  if (LOCALE) console.log('[PvZ] 当前语言：' + LOCALE);
+
+  // ===== 配置（可在引用本段前用 window.PVZ_DATA_BASE / PVZ_MANIFEST_URL / PVZ_DATA_VERSION 覆盖）=====
+  // DATA_BASE：页面入口提供资源基址；PvZ 大资源通过 download.8bitgo.com 的公开读取路由获取。
+  // MANIFEST_URL：资源清单（JSON），相对页面目录。每项：
+  //   { "r2": "存储端相对路径", "fs": "写入 WASM 虚拟文件系统的目标路径", "size": 字节数(可选) }
+  //   也支持纯字符串（此时 r2 === fs）。
+  //   引擎只认 FS 根下的 /main.pak 和 /properties/*（见原生 startGame 里的
+  //   Module.FS.writeFile("/"+o, …)），所以 fs 必须写成 "main.pak" 和 "properties/..."，
+  //   即使存储端 main.pak 被放在了别处，也用 r2 指实际位置、fs 指 "main.pak"。
+  var DATA_BASE = window.PVZ_DATA_BASE != null ? window.PVZ_DATA_BASE : './';
+  var MANIFEST_URL = window.PVZ_MANIFEST_URL != null ? window.PVZ_MANIFEST_URL : './pvz-manifest.json';
+  var DATA_VERSION = window.PVZ_DATA_VERSION || '4';
+
+  var qs = new URLSearchParams(location.search);
+  var FORCE = qs.has('nocache');
+  // 并发数：HTTP/1.1 每域名 6 条连接，HTTP/2 可多路复用；8 是两者的折中。
+  // 原实现**串行**逐个 fetch —— 2000 多个文件时纯等待就要几十秒，这里改成并发池。
+  var CONCURRENCY = Math.max(1, Math.min(24, parseInt(qs.get('conc'), 10) || 8));
+  // wasm（约 7MB）加载失败时 moduleReadyPromise 可能永远不 resolve，页面会一直卡在
+  // 「Preparing WebAssembly runtime…」且毫无提示 —— 给一个超时兜底。
+  var WASM_TIMEOUT_MS = 120000;
+  // 只限制「迟迟收不到响应头」和流式下载中途长期没有新数据；不会误杀带宽慢但持续有进度的玩家。
+  var FETCH_STALL_TIMEOUT_MS = 30000;
+  // main.pak / reanim 包按 2MB Range 分块；每块落盘后刷新也能续传，避免 40~50MB 文件断线后归零。
+  var RANGE_RESUME_THRESHOLD = 4 * 1048576;
+  var RANGE_CHUNK_SIZE = 2 * 1048576;
+  // 大资源先串行验证首个 Range；确认服务端支持后每份资源最多并发拉 3 块，减少跨境链路的往返等待。
+  var RANGE_CONCURRENCY = 3;
+  var AUTO_RETRY_LIMIT = 3;
+  // 可选资源 404 后多久才重试。reanim/ 漏传时是 2000 多个 404，不记一笔的话
+  // 每次进页面都要把这几千个请求重放一遍，白白浪费几十秒和大量流量。
+  var MISSING_TTL_MS = 6 * 3600 * 1000;
+
+  var IDB_NAME = 'pvz-portable';
+  var IDB_STORE = 'resources';
+  /*
+    缓存粒度从「整组一个大对象」改成「每条资源一个 key」。
+    为什么：整组缓存时清单里增删一个文件（签名变了）就要把 main.pak（44MB）在内的
+    全部资源重新下载一遍；按 fs 分条后只补下缺的那几个。
+    「资源内容变了但路径没变」无法用 key 感知 —— 那种情况 bump PVZ_DATA_VERSION 整组失效。
+  */
+  var CACHE_ROOT = 'file:' + DATA_VERSION + ':';
+  var LOCALE_PREFIX = CACHE_ROOT + 'locale:' + (LOCALE || 'default') + ':';
+  var SHARED_PREFIX = CACHE_ROOT + 'shared:';
+  // main.pak 随语言变化，其它动画和配置跨语言共用。分开命名能避免玩过多种语言后重复占用约 70MB。
+  function prefixFor(entry) { return entry.fs === 'main.pak' ? LOCALE_PREFIX : SHARED_PREFIX; }
+  function cacheKey(entry) { return prefixFor(entry) + entry.fs; }
+  function partPrefix(entry) { return 'part:' + DATA_VERSION + ':' + entry.sha256 + ':' + entry.size + ':' + RANGE_CHUNK_SIZE + ':'; }
+  var OLD_PREFIX = 'pvz-data-files:'; // 旧版整组缓存的 key 前缀，命中后顺手清掉
+
+  // main.pak 和 reanim/ 都是运行必需资源。缺 reanim 时强行启动只会在原生层抛 CppException，
+  // 玩家得到黑屏/刷新循环；加载阶段直接报出缺失路径才是可恢复的行为。
+  function isRequired(fs) { return fs === 'main.pak' || fs.indexOf('reanim/') === 0 || fs === '@bundle/reanim'; }
+
+  var autoStarted = false;
+
+  // 退出重载守护：避免引擎异常退出（缺资源/FATAL）造成无限刷新死循环。
+  // 60 秒内自动刷新超过 3 次即判定为异常，停止自动刷新，改为提示手动处理。
+  window.__pvzGuardedReload = function () {
+    try {
+      var KEY = 'pvz-reloads', now = Date.now();
+      var arr = JSON.parse(sessionStorage.getItem(KEY) || '[]');
+      arr = arr.filter(function (t) { return now - t < 60000; });
+      if (arr.length >= 3) { console.error('[PvZ] 自动刷新次数过多，已停止，避免死循环'); return false; }
+      arr.push(now); sessionStorage.setItem(KEY, JSON.stringify(arr));
+    } catch (e) {}
+    window.location.reload();
+    return true;
+  };
+
+  // 进度文本每 150ms 才写一次 DOM：并发下载时下载回调每秒能触发上百次，
+  // 每次都改 textContent 会把主线程时间全花在重排上，反而拖慢下载。
+  var lastPaintAt = 0;
+  function paint(msg, isError) {
+    lastPaintAt = Date.now();
+    loadStatus.style.display = 'block';
+    loadStatus.textContent = msg;
+    loadStatus.classList.toggle('has-error', !!isError);
+  }
+  function setStatus(msg, isError) {
+    if (Date.now() - lastPaintAt >= 150) paint(msg, isError);
+  }
+  function setStatusNow(msg, isError) { paint(msg, !!isError); }
+
+  /*
+    加载进度只用一条进度条表达：不再逐文件/逐字节写文案。
+    2000+ 个资源时那串文字既刷屏、也把主线程时间花在 textContent 重排上。
+    出错仍然走上面的 paint()（错误需要文字说明）。
+  */
+  var loadBar = document.getElementById('load-bar');
+  var loadBarFill = loadBar ? loadBar.firstElementChild : null;
+  var splashFill = document.getElementById('pvz-loading-fill');
+  var splashPercent = document.getElementById('pvz-loading-percent');
+  var splashProgress = document.getElementById('pvz-loading-progress');
+  function setProgress(ratio) {
+    var p = !ratio || ratio < 0 ? 0 : (ratio > 1 ? 1 : ratio);
+    var percent = Math.round(p * 100);
+    if (loadBarFill) loadBarFill.style.width = (p * 100).toFixed(2) + '%';
+    if (splashFill) splashFill.style.width = (p * 100).toFixed(2) + '%';
+    if (splashPercent) splashPercent.textContent = percent + '%';
+    if (splashProgress) splashProgress.setAttribute('aria-valuenow', String(percent));
+    // 告诉 8BitGo 生命周期桥「还在加载」：慢网首次要下约 93MB，桥只在连续 120 秒没有进展时才判失败
+    var bridge = window.EightBitGoBridge;
+    if (bridge && typeof bridge.reportProgress === 'function') bridge.reportProgress(p);
+  }
+  // 页面后段的 startGame()（把资源写进 WASM FS 那一段）复用同一个进度条
+  window.__pvzSetProgress = setProgress;
+
+  function enterLoading(msg) {
+    dropZone.classList.remove('ready');
+    dropZone.classList.add('loading');
+    dropZone.style.pointerEvents = 'none';
+    var splash = document.getElementById('pvz-loading-scene');
+    if (splash) splash.setAttribute('aria-label', LOCALE === 'en' ? 'Loading Plants vs. Zombies' : '正在加载植物大战僵尸');
+    loadStatus.style.display = 'none';
+    setProgress(0);
+  }
+  function restoreUpload(msg) {
+    dropZone.classList.remove('loading');
+    dropZone.style.pointerEvents = '';
+    loadStatus.style.display = 'block';
+    loadStatus.textContent = msg || '';
+    loadStatus.classList.add('has-error');
+    collectedFiles.clear();
+    collectedBundles.length = 0;
+    allowBuiltInProperties = false;
+    refreshUI();
+  }
+
+  function retryState() {
+    var key = 'pvz-load-retries:' + DATA_VERSION;
+    var state = { count: 0, at: 0 };
+    try {
+      state = JSON.parse(sessionStorage.getItem(key) || '{}');
+      if (!state || Date.now() - Number(state.at || 0) > 5 * 60 * 1000) state = { count: 0, at: 0 };
+    } catch (e) { state = { count: 0, at: 0 }; }
+    return {
+      count: Number(state.count) || 0,
+      save: function (count) {
+        try { sessionStorage.setItem(key, JSON.stringify({ count: count, at: Date.now() })); } catch (e) {}
+      },
+      clear: function () { try { sessionStorage.removeItem(key); } catch (e) {} },
+    };
+  }
+
+  function scheduleAutoRetry(label, error) {
+    var state = retryState();
+    if (state.count >= AUTO_RETRY_LIMIT) return false;
+    var next = state.count + 1;
+    state.save(next);
+    var delay = [1000, 3000, 6000][next - 1];
+    setStatusNow(label + '（' + (error && error.message ? error.message : error) + '），' +
+      Math.ceil(delay / 1000) + ' 秒后从断点自动重试（' + next + '/' + AUTO_RETRY_LIMIT + '）…', false);
+    setTimeout(function () {
+      if (!window.__pvzGuardedReload()) {
+        restoreUpload('自动重试次数过多，已停止。请稍后手动刷新；已完成的下载分块会保留。');
+        autoStarted = false;
+      }
+    }, delay);
+    return true;
+  }
+
+  // ===== IndexedDB：连接只开一次复用。旧实现每次 get/put 都 indexedDB.open，
+  // ===== 几千条资源时开关连接本身就是一笔可观的开销。
+  var dbPromise = null;
+  function openDB() {
+    if (dbPromise) return dbPromise;
+    dbPromise = new Promise(function (resolve, reject) {
+      var req = indexedDB.open(IDB_NAME, 1);
+      req.onupgradeneeded = function () {
+        var db = req.result;
+        if (!db.objectStoreNames.contains(IDB_STORE)) db.createObjectStore(IDB_STORE);
+      };
+      req.onsuccess = function () { resolve(req.result); };
+      req.onerror = function () { reject(req.error); };
+      req.onblocked = function () { /* 另一个标签页占着旧版本，忽略即可 */ };
+    });
+    return dbPromise;
+  }
+  // 统一的事务包装：fn 可返回一个 { __promise } 表示「结果异步产生」，等事务完成后再兑现
+  function tx(mode, fn) {
+    return openDB().then(function (db) {
+      return new Promise(function (resolve, reject) {
+        var t = db.transaction(IDB_STORE, mode);
+        var deferred = null;
+        try {
+          var out = fn(t.objectStore(IDB_STORE), t);
+          if (out && out.__promise) deferred = out.__promise;
+        } catch (e) { try { t.abort(); } catch (e2) {} reject(e); return; }
+        t.oncomplete = function () { resolve(deferred || undefined); };
+        t.onerror = function () { reject(t.error); };
+        t.onabort = function () { reject(t.error || new Error('IDB 事务被中止')); };
+      });
+    });
+  }
+  function deferred() {
+    return { __promise: null, bind: function (p) { this.__promise = p; return this; } };
+  }
+  // 批量写入：一个事务里 put 多条，比每条一个事务快一个数量级
+  function idbPutMany(pairs) {
+    if (!pairs.length) return Promise.resolve();
+    return tx('readwrite', function (store) {
+      for (var i = 0; i < pairs.length; i++) store.put(pairs[i][1], pairs[i][0]);
+    });
+  }
+  function idbGet(key) {
+    return tx('readonly', function (store) {
+      var d = deferred();
+      var req = store.get(key);
+      d.bind(new Promise(function (resolve, reject) {
+        req.onsuccess = function () { resolve(req.result); };
+        req.onerror = function () { reject(req.error); };
+      }));
+      return d;
+    });
+  }
+  // 列出某前缀下的所有 key（用于清理失效缓存）。IDB 没有前缀查询，用 key range 模拟。
+  function idbKeysWithPrefix(prefix) {
+    return tx('readonly', function (store) {
+      var d = deferred();
+      var keys = [];
+      var req = store.openKeyCursor(IDBKeyRange.bound(prefix, prefix + '￿'));
+      d.bind(new Promise(function (resolve, reject) {
+        req.onsuccess = function () {
+          var c = req.result;
+          if (!c) return resolve(keys);
+          keys.push(String(c.key));
+          c.continue();
+        };
+        req.onerror = function () { reject(req.error); };
+      }));
+      return d;
+    });
+  }
+  function idbDelete(keys) {
+    if (!keys.length) return Promise.resolve();
+    return tx('readwrite', function (store) {
+      for (var i = 0; i < keys.length; i++) store.delete(keys[i]);
+    });
+  }
+  /*
+    逐条流式读取指定 fs 集合。
+    为什么不用 getAll：整组资源 70MB+，getAll 会一次性全读进 JS 堆；
+    用 cursor 可以「读一条 → 转成 File → 释放」，峰值只是一条的大小。
+    onEach 返回 false 表示该条不要（例如已过期/已拿过）。
+  */
+  function idbEach(prefix, wantFs, onEach) {
+    var want = wantFs || null;
+    return tx('readonly', function (store) {
+      var d = deferred();
+        var req = store.openCursor(IDBKeyRange.bound(prefix, prefix + '￿'));
+        d.bind(new Promise(function (resolve, reject) {
+          req.onsuccess = function () {
+            var c = req.result;
+            if (!c) return resolve();
+            var fs = String(c.key).slice(prefix.length);
+            try {
+              if (!want || want[fs]) onEach(fs, c.value);
+            } catch (e) {
+              reject(e);
+              try { c.source.transaction.abort(); } catch (ignored) {}
+              return;
+            }
+            c.continue();
+          };
+        req.onerror = function () { reject(req.error); };
+      }));
+      return d;
+    });
+  }
+
+  function normEntry(e) {
+    var out = typeof e === 'string'
+      ? { r2: e, fs: e, size: 0, sha256: '', bundle: null }
+      : {
+          r2: e && e.r2,
+          fs: e && e.fs,
+          size: Number(e && e.size) || 0,
+          sha256: String(e && e.sha256 || '').toLowerCase(),
+          bundle: e && e.bundle ? e.bundle : null,
+        };
+    var values = [out.r2, out.fs];
+    for (var i = 0; i < values.length; i++) {
+      var value = values[i];
+      if (typeof value !== 'string' || !value || value.length > 1024 || value.charAt(0) === '/' ||
+          value.indexOf('\\') >= 0 || value.indexOf('\0') >= 0 || value.split('/').some(function (p) { return p === '.' || p === '..'; }) ||
+          /^[a-z][a-z0-9+.-]*:/i.test(value)) {
+        throw new Error('清单包含不安全路径：' + String(value));
+      }
+    }
+    if (out.size < 0 || !Number.isSafeInteger(out.size)) throw new Error('清单 size 无效：' + out.fs);
+    if (out.sha256 && !/^[0-9a-f]{64}$/.test(out.sha256)) throw new Error('清单 sha256 无效：' + out.fs);
+    if (out.bundle) {
+      if (out.fs !== '@bundle/reanim' || out.bundle.format !== '8bitgo.pvz.gzip-pack.v1' ||
+          !Number.isSafeInteger(out.bundle.fileCount) || out.bundle.fileCount < 2000 ||
+          !Number.isSafeInteger(out.bundle.unpackedBytes) || out.bundle.unpackedBytes <= 0) {
+        throw new Error('清单 bundle 无效：' + out.fs);
+      }
+    }
+    return out;
+  }
+
+  function assetUrl(r2) {
+    // encodeURIComponent 按路径段处理空格、#、?；直接字符串相加会把 # 后面的文件名当成 URL fragment。
+    var encoded = r2.split('/').map(function (part) { return encodeURIComponent(part); }).join('/');
+    return new URL(encoded, DATA_BASE).href;
+  }
+
+  function loadManifest() {
+    var mUrl = MANIFEST_URL;
+    if (FORCE) mUrl += (mUrl.indexOf('?') >= 0 ? '&' : '?') + '_=' + Date.now();
+    return fetch(mUrl, { credentials: 'same-origin', cache: 'no-cache' }).then(function (r) {
+      if (!r.ok) throw new Error('清单 HTTP ' + r.status);
+      return r.json();
+    }).then(function (payload) {
+      var list = payload;
+      if (!Array.isArray(payload) && payload && payload.format === '8bitgo.pvz.manifest.v2') {
+        if (!Array.isArray(payload.files) || !Array.isArray(payload.bundles)) throw new Error('v2 清单格式不对');
+        list = payload.files.concat(payload.bundles.map(function (bundle) {
+          return {
+            r2: bundle.r2,
+            fs: bundle.fs,
+            size: bundle.size,
+            sha256: bundle.sha256,
+            bundle: {
+              format: bundle.format,
+              fileCount: bundle.fileCount,
+              unpackedBytes: bundle.unpackedBytes,
+            },
+          };
+        }));
+      }
+      if (!Array.isArray(list) || !list.length) throw new Error('清单为空或格式不对');
+      var entries = list.map(normEntry), seen = {}, hasMain = false;
+      for (var i = 0; i < entries.length; i++) {
+        if (seen[entries[i].fs]) throw new Error('清单 fs 重复：' + entries[i].fs);
+        seen[entries[i].fs] = true;
+        if (entries[i].fs === 'main.pak') hasMain = true;
+      }
+      if (!hasMain) throw new Error('清单缺少 main.pak');
+      return entries;
+    });
+  }
+
+  function fmtMB(bytes) { return (bytes / 1048576).toFixed(1) + ' MB'; }
+
+  function verifyBytes(entry, bytes) {
+    if (entry.size && bytes.byteLength !== entry.size) {
+      return Promise.reject(new Error(entry.r2 + ' 长度不符（应为 ' + entry.size + '，实际 ' + bytes.byteLength + '）'));
+    }
+    if (!entry.sha256) return Promise.resolve(bytes);
+    if (!window.crypto || !window.crypto.subtle) return Promise.reject(new Error('浏览器不支持 SHA-256 资源校验'));
+    return window.crypto.subtle.digest('SHA-256', bytes).then(function (digest) {
+      var hex = Array.prototype.map.call(new Uint8Array(digest), function (b) { return b.toString(16).padStart(2, '0'); }).join('');
+      if (hex !== entry.sha256) throw new Error(entry.r2 + ' SHA-256 不匹配，已拒绝缓存和启动');
+      return bytes;
+    });
+  }
+
+  /*
+    下载：并发池 + 大文件流式读 + 失败重试 + 404 记一笔避免重放。
+    - 必需的（main.pak）优先入队，它 44MB 最耗时，先起步能和其它文件重叠；
+      其余按体积降序，避免结尾卡在一堆大文件上。
+    - 可选文件失败只记数跳过；必需文件失败直接中止并报错。
+  */
+  function downloadAll(manifest, onProgress) {
+    var order = manifest.slice().sort(function (a, b) {
+      var ra = isRequired(a.fs) ? 1 : 0, rb = isRequired(b.fs) ? 1 : 0;
+      if (ra !== rb) return rb - ra;
+      return b.size - a.size;
+    });
+
+    var total = order.length;
+    var doneCount = 0, doneBytes = 0, skipped = [], downloaded = Object.create(null);
+    var pendingPairs = [], pendingBytes = 0, flushChain = Promise.resolve();
+    var idx = 0, failed = null, activeControllers = new Set();
+
+    function abortActive() {
+      activeControllers.forEach(function (controller) {
+        try { controller.abort(); } catch (ignored) {}
+      });
+    }
+
+    function flush() {
+      if (!pendingPairs.length) return;
+      var batch = pendingPairs;
+      pendingPairs = []; pendingBytes = 0;
+      // 串行化写入事务：并行的写事务会互相阻塞，排队反而更快也更稳
+      flushChain = flushChain.then(function () {
+        return idbPutMany(batch).catch(function (e) { console.warn('[PvZ] 写缓存失败：', e); });
+      });
+    }
+    function cache(entry, value) {
+      pendingPairs.push([cacheKey(entry), value]);
+      pendingBytes += value.size || 0;
+      if (pendingPairs.length >= 64 || pendingBytes >= 8 * 1048576) flush();
+    }
+
+    function retryableError(error) {
+      var status = Number(error && error.httpStatus) || 0;
+      return !status || status === 408 || status === 425 || status === 429 || status >= 500;
+    }
+
+    function readResponse(response, expectedLength, controller, resetStallTimer, progress) {
+      if (!response.body || !response.body.getReader) {
+        return response.arrayBuffer().then(function (buffer) {
+          var bytes = new Uint8Array(buffer);
+          if (expectedLength && bytes.byteLength !== expectedLength) throw new Error('响应长度不符');
+          if (progress) progress(bytes.byteLength);
+          return bytes;
+        });
+      }
+      var reader = response.body.getReader();
+      var cap = expectedLength || 1048576, buf = new Uint8Array(cap), off = 0;
+      function pump() {
+        return reader.read().then(function (res) {
+          if (res.done) {
+            if (expectedLength && off !== expectedLength) throw new Error('响应长度不符（应为 ' + expectedLength + '，实际 ' + off + '）');
+            return off === cap ? buf : buf.slice(0, off);
+          }
+          resetStallTimer();
+          var chunk = res.value;
+          if (off + chunk.length > cap) {
+            cap = Math.max(cap * 2, off + chunk.length);
+            var next = new Uint8Array(cap);
+            next.set(buf.subarray(0, off));
+            buf = next;
+          }
+          buf.set(chunk, off); off += chunk.length;
+          if (progress) progress(off);
+          return pump();
+        });
+      }
+      return pump();
+    }
+
+    function fetchRange(entry, index, committedBytes, externalSignal) {
+      var start = index * RANGE_CHUNK_SIZE;
+      var end = Math.min(entry.size, start + RANGE_CHUNK_SIZE) - 1;
+      var expectedLength = end - start + 1;
+      var attempt = 0;
+      function run() {
+        if (externalSignal && externalSignal.aborted) return Promise.reject(new DOMException('已取消', 'AbortError'));
+        attempt++;
+        var controller = new AbortController();
+        activeControllers.add(controller);
+        var abortFromPool = function () { controller.abort(); };
+        if (externalSignal) externalSignal.addEventListener('abort', abortFromPool, { once: true });
+        var stallTimer = setTimeout(function () { controller.abort(); }, FETCH_STALL_TIMEOUT_MS);
+        function resetStallTimer() {
+          clearTimeout(stallTimer);
+          stallTimer = setTimeout(function () { controller.abort(); }, FETCH_STALL_TIMEOUT_MS);
+        }
+        return fetch(assetUrl(entry.r2), {
+          credentials: 'same-origin',
+          cache: 'no-store',
+          signal: controller.signal,
+          headers: { Range: 'bytes=' + start + '-' + end },
+        }).then(function (response) {
+          resetStallTimer();
+          if (response.status !== 206 && response.status !== 200) {
+            var error = new Error(entry.r2 + ' HTTP ' + response.status);
+            error.httpStatus = response.status;
+            throw error;
+          }
+          if (response.status === 200) {
+            return readResponse(response, entry.size, controller, resetStallTimer, function (received) {
+              onProgress(Math.max(0, received - (this.last || 0)), doneCount, total);
+              this.last = received;
+            }.bind({ last: 0 })).then(function (bytes) { return { full: true, bytes: bytes }; });
+          }
+          var match = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(String(response.headers.get('content-range') || ''));
+          if (!match || Number(match[1]) !== start || Number(match[2]) !== end || Number(match[3]) !== entry.size) {
+            throw new Error(entry.r2 + ' Content-Range 不匹配');
+          }
+          var last = 0;
+          return readResponse(response, expectedLength, controller, resetStallTimer, function (received) {
+            onProgress(Math.max(0, received - last), doneCount, total);
+            last = received;
+          }).then(function (bytes) { return { full: false, bytes: bytes }; });
+        }).catch(function (error) {
+          clearTimeout(stallTimer);
+          if (externalSignal && externalSignal.aborted) throw error;
+          if (!failed && attempt < 3 && retryableError(error)) {
+            return new Promise(function (resolve) { setTimeout(resolve, attempt * 500); }).then(run);
+          }
+          error.retryable = retryableError(error);
+          throw error;
+        }).finally(function () {
+          clearTimeout(stallTimer);
+          if (externalSignal) externalSignal.removeEventListener('abort', abortFromPool);
+          activeControllers.delete(controller);
+        });
+      }
+      return run();
+    }
+
+    function fetchBytesResumable(entry) {
+      var prefix = partPrefix(entry);
+      var count = Math.ceil(entry.size / RANGE_CHUNK_SIZE);
+      var parts = new Array(count);
+      // 直接把每块写进最终缓冲，避免“所有分块 + 完整文件”同时驻留导致移动端峰值翻倍。
+      var assembled = new Uint8Array(entry.size);
+      var indexes = Array.from({ length: count }, function (_, index) { return index; });
+      var prepare = FORCE ? idbKeysWithPrefix(prefix).then(idbDelete).catch(function () {}) : Promise.resolve();
+      return prepare.then(function () {
+        return Promise.all(indexes.map(function (index) {
+          return idbGet(prefix + index).then(function (value) {
+            var bytes = value && value.bytes instanceof Uint8Array ? value.bytes : null;
+            var expected = Math.min(RANGE_CHUNK_SIZE, entry.size - index * RANGE_CHUNK_SIZE);
+            if (bytes && bytes.byteLength === expected && value.sha256 === entry.sha256 && value.index === index) {
+              assembled.set(bytes, index * RANGE_CHUNK_SIZE);
+              parts[index] = true;
+            }
+          }).catch(function () {});
+        }));
+      }).then(function () {
+        var committed = 0;
+        for (var i = 0; i < parts.length; i++) {
+          if (parts[i]) committed += Math.min(RANGE_CHUNK_SIZE, entry.size - i * RANGE_CHUNK_SIZE);
+        }
+        // 命中的断点也计入本轮进度，页面会直接跳到上次已完成的位置，而不是假装从 0 开始。
+        if (committed) onProgress(committed, doneCount, total);
+        var next = 0;
+        var full = null;
+        function savePart(index, result) {
+          if (result.full) { full = result.bytes; assembled = null; return Promise.resolve(); }
+          assembled.set(result.bytes, index * RANGE_CHUNK_SIZE);
+          parts[index] = true;
+          committed += result.bytes.byteLength;
+          return idbPutMany([[prefix + index, {
+            index: index,
+            sha256: entry.sha256,
+            bytes: result.bytes,
+          }]]).catch(function (error) { console.warn('[PvZ] 资源断点写入失败：', error); });
+        }
+        function nextMissing() {
+          while (next < count && parts[next]) next++;
+          return next < count ? next++ : -1;
+        }
+        function downloadMissing() {
+          var first = nextMissing();
+          if (first < 0) return Promise.resolve();
+          // 有些代理会忽略 Range 并返回整份 200。先单独验证一块，避免并发时重复拉多份大文件。
+          return fetchRange(entry, first, committed).then(function (result) {
+            return savePart(first, result);
+          }).then(function () {
+            if (full) return;
+            var poolController = new AbortController();
+            function worker() {
+              if (full || poolController.signal.aborted) return Promise.resolve();
+              var index = nextMissing();
+              if (index < 0) return Promise.resolve();
+              return fetchRange(entry, index, committed, poolController.signal).then(function (result) {
+                if (result.full) {
+                  full = result.bytes;
+                  assembled = null;
+                  poolController.abort();
+                  return;
+                }
+                return savePart(index, result);
+              }).then(function () {
+                return worker();
+              }).catch(function (error) {
+                if (!full && !poolController.signal.aborted) poolController.abort();
+                if (full) return;
+                throw error;
+              });
+            }
+            return Promise.all(Array.from({ length: Math.min(RANGE_CONCURRENCY, count) }, worker));
+          });
+        }
+        return downloadMissing().then(function () {
+          var bytes = full;
+          if (!bytes) bytes = assembled;
+          if (!full) {
+            for (var index = 0; index < parts.length; index++) {
+              if (!parts[index]) throw new Error(entry.r2 + ' 断点分块缺失：' + index);
+            }
+          }
+          return verifyBytes(entry, bytes).catch(function (error) {
+            error.retryable = true;
+            return idbKeysWithPrefix(prefix).then(idbDelete).catch(function () {}).then(function () { throw error; });
+          }).then(function (verified) {
+            // 完整对象先成功落盘，才删除分块；否则配额不足时刷新会把已经下载的进度也丢掉。
+            var value = { bytes: verified, size: verified.byteLength, r2: entry.r2, sha256: entry.sha256 };
+            return idbPutMany([[cacheKey(entry), value]]).then(function () {
+              return idbKeysWithPrefix(prefix).then(idbDelete);
+            }).catch(function () {}).then(function () {
+              onProgress(0, ++doneCount, total);
+              return verified;
+            });
+          });
+        });
+      });
+    }
+
+    function fetchBytes(entry) {
+      if (entry.size >= RANGE_RESUME_THRESHOLD && entry.sha256) return fetchBytesResumable(entry);
+      var url = assetUrl(entry.r2);
+      var attempt = 0;
+      function run() {
+        var controller = new AbortController();
+        activeControllers.add(controller);
+        var stallTimer = setTimeout(function () { controller.abort(); }, FETCH_STALL_TIMEOUT_MS);
+        function resetStallTimer() {
+          clearTimeout(stallTimer);
+          stallTimer = setTimeout(function () { controller.abort(); }, FETCH_STALL_TIMEOUT_MS);
+        }
+        return fetch(url, { credentials: 'same-origin', signal: controller.signal }).then(function (r) {
+          resetStallTimer();
+          if (!r.ok) {
+            var err = new Error(entry.r2 + ' HTTP ' + r.status);
+            err.httpStatus = r.status;
+            throw err;
+          }
+          var len = Number(r.headers.get('content-length')) || entry.size || 0;
+          if (!r.body || !len || len < 1048576) {
+            // 小文件直接读：流式反而多一次 chunk 拼接
+            return r.arrayBuffer().then(function (b) {
+              clearTimeout(stallTimer);
+              return verifyBytes(entry, new Uint8Array(b)).then(function (bytes) {
+                onProgress(bytes.byteLength, ++doneCount, total);
+                return bytes;
+              });
+            });
+          }
+          /*
+            大文件边下边报进度：44MB 的 main.pak 否则会让进度条几十秒不动。
+            按 Content-Length 预分配一块 buffer 直接往里写 —— 若先攒 chunks 数组最后再拼接，
+            峰值内存是两份 44MB；预分配后只有一份（长度不准时才扩容一次）。
+          */
+          var reader = r.body.getReader();
+          var cap = len, buf = new Uint8Array(cap), off = 0;
+          function pump() {
+            return reader.read().then(function (res) {
+              if (res.done) {
+                clearTimeout(stallTimer);
+                return verifyBytes(entry, off === cap ? buf : buf.slice(0, off)).then(function (bytes) {
+                  onProgress(0, ++doneCount, total);
+                  return bytes;
+                });
+              }
+              resetStallTimer();
+              var chunk = res.value;
+              if (off + chunk.length > cap) {
+                cap = Math.max(cap * 2, off + chunk.length);
+                var nb = new Uint8Array(cap);
+                nb.set(buf.subarray(0, off));
+                buf = nb;
+              }
+              buf.set(chunk, off); off += chunk.length;
+              onProgress(chunk.length, doneCount, total);
+              return pump();
+            });
+          }
+          return pump();
+        }).catch(function (e) {
+          clearTimeout(stallTimer);
+          if (failed) throw e;
+          // 4xx 不重试（重试也是同样的结果，白等）；网络类错误重试 2 次
+          if (attempt < 2 && retryableError(e)) {
+            attempt++;
+            return new Promise(function (res) { setTimeout(res, attempt * 400); }).then(run);
+          }
+          e.retryable = retryableError(e);
+          throw e;
+        }).finally(function () {
+          clearTimeout(stallTimer);
+          activeControllers.delete(controller);
+        });
+      }
+      return run();
+    }
+
+    function worker() {
+      function next() {
+        if (failed || idx >= total) return Promise.resolve();
+        var entry = order[idx++];
+        return fetchBytes(entry).then(function (bytes) {
+          // 缓存写入失败（Safari 私密模式/配额不足）时仍用内存里的下载结果启动本局。
+          downloaded[entry.fs] = bytes;
+          cache(entry, { bytes: bytes, size: bytes.byteLength, r2: entry.r2, sha256: entry.sha256 });
+          doneBytes += bytes.byteLength;
+          return next();
+        }, function (e) {
+          if (isRequired(entry.fs)) {
+            if (!failed) {
+              failed = new Error('必需资源 ' + entry.fs + ' 加载失败：' + (e && e.message ? e.message : e));
+              failed.retryable = !!(e && e.retryable);
+              abortActive();
+            }
+            return;
+          }
+          // 可选资源失败记一笔，避免每次打开都重放相同请求。
+          cache(entry, { failed: true, status: (e && e.httpStatus) || 0, at: Date.now(), r2: entry.r2 });
+          skipped.push(entry.fs);
+          return next();
+        });
+      }
+      return next();
+    }
+
+    var pool = [];
+    for (var i = 0; i < Math.min(CONCURRENCY, total); i++) pool.push(worker());
+    return Promise.all(pool).then(function () {
+      flush();
+      return flushChain;
+    }).then(function () {
+      if (failed) throw failed;
+      return { skipped: skipped, bytes: doneBytes, files: downloaded };
+    });
+  }
+
+  function withTimeout(p, ms, msg) {
+    return new Promise(function (resolve, reject) {
+      var timer = setTimeout(function () { reject(new Error(msg)); }, ms);
+      Promise.resolve(p).then(function (value) {
+        clearTimeout(timer); resolve(value);
+      }, function (error) {
+        clearTimeout(timer); reject(error);
+      });
+    });
+  }
+
+  /*
+    取全部资源：命中缓存的直接复用，只下载缺的那部分。
+    have 里是 fs -> Uint8Array，调用方负责转成 File 并释放。
+  */
+  function getFiles(manifest, onProgress) {
+    var fsSet = {}, entryByFs = {}, totalSize = 0, allSizesKnown = true, i;
+    for (i = 0; i < manifest.length; i++) {
+      fsSet[manifest[i].fs] = true;
+      entryByFs[manifest[i].fs] = manifest[i];
+      totalSize += manifest[i].size;
+      if (!manifest[i].size) allSizesKnown = false;
+    }
+    // 缓存里记着「取不到」的那些，最后要和本次下载失败的合并起来一起提示
+    var carrySkipped = [];
+
+    var have = Object.create(null), invalidKeys = [];
+    // 「上次就没取到」且还在 TTL 内的条目：直接算作缺失，不再重放请求
+    var stillMissing = Object.create(null);
+
+    function readPrefix(prefix) {
+      return idbEach(prefix, fsSet, function (fs, val) {
+        var entry = entryByFs[fs];
+        if (!entry || prefixFor(entry) !== prefix) return;
+        if (val && val.bytes) {
+          var actual = Number(val.bytes.byteLength);
+          var valid = actual > 0 && Number(val.size) === actual && val.r2 === entry.r2 &&
+            (!entry.size || entry.size === actual) && (!entry.sha256 || val.sha256 === entry.sha256);
+          if (valid) have[fs] = val.bytes;
+          else invalidKeys.push(prefix + fs);
+        } else if (val && val.failed === true && val.r2 === entry.r2 && Date.now() - (val.at || 0) < MISSING_TTL_MS) {
+          stillMissing[fs] = true;
+        }
+      }).catch(function (e) { console.warn('[PvZ] 读缓存失败，改为全部下载：', e); });
+    }
+
+    function readCache() {
+      if (FORCE) return Promise.resolve();
+      return Promise.all([readPrefix(LOCALE_PREFIX), readPrefix(SHARED_PREFIX)]).then(function () {
+        if (invalidKeys.length) {
+          console.warn('[PvZ] 丢弃 ' + invalidKeys.length + ' 条长度或来源不匹配的损坏缓存');
+          return idbDelete(invalidKeys).catch(function () {});
+        }
+      });
+    }
+
+    // 第一轮：读缓存，挑出缺的
+    return readCache().then(function () {
+      var missing = [], missingBytes = 0, skippedCache = [], j;
+      for (j = 0; j < manifest.length; j++) {
+        var fsv = manifest[j].fs;
+        if (have[fsv]) continue;
+        if (stillMissing[fsv]) { skippedCache.push(fsv); continue; }
+        missing.push(manifest[j]); missingBytes += manifest[j].size;
+      }
+      carrySkipped = skippedCache;
+      if (!missing.length) {
+        setProgress(1);
+        return { skipped: carrySkipped, bytes: 0 };
+      }
+      // 分母用「本次真正要下的字节数」：命中缓存的那些不算在内，
+      // 否则进度条会停在中间不动（看着像卡住）。
+      var progressTotal = allSizesKnown ? (missingBytes || totalSize || 0) : 0;
+      var progressSeen = 0;
+      setProgress(0);
+      return downloadAll(missing, function (n, done, total) {
+        progressSeen += n;
+        // 旧清单没有 size 时退化成按完成文件数推进，至少不会在第一个响应后直接跳到 100%。
+        setProgress(progressTotal ? progressSeen / progressTotal : done / Math.max(1, total));
+        if (onProgress) onProgress(n, done, total);
+      }).then(function (res) {
+        // 直接复用内存中的下载结果。若 IndexedDB 因私密模式或配额失败，本局仍然可以启动。
+        for (var fs in res.files) {
+          if (Object.prototype.hasOwnProperty.call(res.files, fs)) have[fs] = res.files[fs];
+        }
+        return res;
+      });
+    }).then(function (res) {
+      // 清理：清单里已经没有的旧条目，以及旧版「整组一个大对象」的缓存
+      var want = {};
+      for (var n = 0; n < manifest.length; n++) want[cacheKey(manifest[n])] = true;
+      return Promise.all([LOCALE_PREFIX, SHARED_PREFIX].map(function (prefix) {
+        return idbKeysWithPrefix(prefix).then(function (keys) {
+          return idbDelete(keys.filter(function (k) { return !want[k]; }));
+        }).catch(function () {});
+      })).then(function () {
+        // DATA_VERSION 已经体现在 CACHE_ROOT 中；顺手删除旧代次，避免升级后永久占着几十 MB。
+        return idbKeysWithPrefix('file:').then(function (keys) {
+          return idbDelete(keys.filter(function (k) { return k.indexOf(CACHE_ROOT) !== 0; }));
+        }).catch(function () {});
+      }).then(function () {
+        return idbKeysWithPrefix(OLD_PREFIX).then(function (keys) {
+          if (!keys.length) return;
+          console.log('[PvZ] 清理旧版整组缓存 ' + keys.length + ' 条');
+          return idbDelete(keys);
+        }).catch(function () {});
+      }).then(function () { return res; });
+    }).then(function (res) {
+      res.skipped = (res.skipped || []).concat(carrySkipped);
+      res.files = have;
+      return res;
+    });
+  }
+
+  var accBytes = 0;
+  // 进度条按字节推进（比例在 getFiles 里换算），这里只累计字节数，不再输出文字
+  function onProgress(n, done, total) {
+    accBytes += n;
+  }
+
+  function autoLoad() {
+    if (autoStarted) return;
+    autoStarted = true;
+    if (typeof gameStarted !== 'undefined' && gameStarted) { autoStarted = false; return; }
+    enterLoading('正在从服务器加载资源…');
+
+    // wasm 与资源并行加载；超时只作兜底，避免 wasm 静默失败时页面永远卡住
+    var wasmReady = window.moduleReadyPromise
+      ? withTimeout(window.moduleReadyPromise, WASM_TIMEOUT_MS, 'WebAssembly 运行时加载超时（' + (WASM_TIMEOUT_MS / 1000) + 's）')
+      : Promise.resolve();
+    // 资源和 wasm 并行下载；资源链结束前 wasm 可能已经失败，先标记为已处理，稍后仍会读取同一拒绝原因。
+    wasmReady.catch(function () {});
+    loadManifest()
+      .then(function (manifest) {
+        return getFiles(manifest, onProgress).then(function (res) { return { manifest: manifest, res: res }; });
+      })
+      .then(function (o) {
+        var files = o.res.files, res = o.res;
+        collectedFiles.clear();
+        collectedBundles.length = 0;
+        var entriesByFs = {};
+        for (var m = 0; m < o.manifest.length; m++) entriesByFs[o.manifest[m].fs] = o.manifest[m];
+        var gotMain = false, count = 0, fs;
+        for (fs in files) {
+          if (!Object.prototype.hasOwnProperty.call(files, fs)) continue;
+          var bytes = files[fs];
+          if (!bytes) continue;
+          var manifestEntry = entriesByFs[fs];
+          if (manifestEntry && manifestEntry.bundle) {
+            collectedBundles.push({ bytes: bytes, meta: manifestEntry.bundle });
+            files[fs] = null;
+            count++;
+            continue;
+          }
+          // 直接把 Uint8Array 交给共用运行脚本；包装成 File/Blob 会再复制一份 44MB main.pak，
+          // 在移动端很容易因为 JS 堆峰值过高而被系统杀掉。
+          collectedFiles.set(fs, bytes);
+          files[fs] = null;
+          if (fs === 'main.pak') gotMain = true;
+          count++;
+        }
+        if (!gotMain) {
+          restoreUpload('资源缺少 main.pak，请检查 pvz-manifest.json 的 r2 路径后重试，或手动选择资源。');
+          autoStarted = false;
+          return;
+        }
+        if (res.skipped && res.skipped.length) {
+          var dirs = {};
+          for (var i = 0; i < res.skipped.length; i++) {
+            var d = res.skipped[i].indexOf('/') > 0 ? res.skipped[i].split('/')[0] : res.skipped[i];
+            dirs[d] = (dirs[d] || 0) + 1;
+          }
+          var desc = Object.keys(dirs).map(function (k) { return k + ' × ' + dirs[k]; }).join('、');
+          var warn = '缺少 ' + res.skipped.length + ' 个可选资源（' + desc + '），游戏可能无法正常启动';
+          console.warn('[PvZ] ' + warn + '；请用 npm run pvz:check-assets 自检资源是否上传完整');
+          // 这里只剩真正可选的覆盖配置；reanim/ 已在下载阶段作为必需资源拦住。
+          setStatusNow('已加载 ' + count + ' 个文件；' + warn, false);
+        }
+        // 自动清单已完整拿到 main.pak 与必需 reanim 包；properties/ 只是覆盖配置，缺失时用引擎内置值。
+        allowBuiltInProperties = true;
+        refreshUI();
+        return wasmReady.then(function () {
+          retryState().clear();
+          return startGame();
+        }, function (e) {
+          if (!scheduleAutoRetry('引擎加载失败', e)) {
+            restoreUpload('引擎加载失败（' + (e && e.message ? e.message : e) + '），自动重试已用完；请稍后刷新。已完成的分块不会重下。');
+            autoStarted = false;
+          }
+        });
+      })
+      .catch(function (e) {
+        if (!autoStarted) return; // 上面已经给过提示
+        console.error('[PvZ] 自动加载失败：', e);
+        if (e && e.retryable && scheduleAutoRetry('资源加载失败', e)) return;
+        restoreUpload('自动加载失败（' + (e && e.message ? e.message : e) + '），可手动选择资源或刷新重试。');
+        autoStarted = false;
+      });
+  }
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', autoLoad, { once: true });
+  else autoLoad();
+})();
+</script>
+<!-- PvZ_AUTOPLAY_INJECTED -->
+</body></html>

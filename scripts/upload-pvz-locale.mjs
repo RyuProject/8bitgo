@@ -6,7 +6,8 @@
   上传前用本地文件 SHA-256 对照该语言清单，再通过仓库的 Wrangler R2 绑定写入；真写入必须显式加 --yes。
 */
 import { createHash } from 'node:crypto'
-import { spawn } from 'node:child_process'
+import { resolve4 } from 'node:dns/promises'
+import { spawn, spawnSync } from 'node:child_process'
 import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs'
 import { resolve } from 'node:path'
 
@@ -71,6 +72,31 @@ const result = await new Promise((done, reject) => {
   })
 })
 if (result.code !== 0) throw new Error('Wrangler 上传未完成')
-const verify = await fetch(`https://download.8bitgo.com/${key}`, { method: 'HEAD', cache: 'no-store' })
-if (!verify.ok || Number(verify.headers.get('content-length')) !== size) throw new Error('上传后 HEAD 长度不符')
+const publicUrl = `https://download.8bitgo.com/${key}`
+let verified = false
+try {
+  const response = await fetch(publicUrl, { method: 'HEAD', cache: 'no-store' })
+  verified = response.ok && Number(response.headers.get('content-length')) === size
+} catch {
+  // 这个环境的 Node fetch 偶尔固定连到不可达的 Cloudflare anycast 地址；用 curl 逐个试解析地址。
+}
+if (!verified) {
+  const addresses = await resolve4('download.8bitgo.com').catch(() => [])
+  for (const address of addresses) {
+    const check = spawnSync('curl', [
+      '--silent', '--show-error', '--head', '--connect-timeout', '8', '--max-time', '25',
+      '--resolve', `download.8bitgo.com:443:${address}`, publicUrl,
+    ], { encoding: 'utf8' })
+    const headers = check.stdout ?? ''
+    const statuses = [...headers.matchAll(/^HTTP\/\S+\s+(\d{3})/gmi)]
+    const lengths = [...headers.matchAll(/^content-length:\s*(\d+)\s*$/gmi)]
+    const status = Number(statuses.at(-1)?.[1])
+    const contentLength = Number(lengths.at(-1)?.[1])
+    if (check.status === 0 && status === 200 && contentLength === size) {
+      verified = true
+      break
+    }
+  }
+}
+if (!verified) throw new Error('上传后公开 HEAD 状态或长度不符')
 console.log(`PvZ ${locale} main.pak 已上传并通过公开地址 HEAD 验收`)

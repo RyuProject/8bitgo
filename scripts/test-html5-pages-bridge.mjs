@@ -6,6 +6,11 @@ const main = 'https://8bitgo.com/games/pvz'
 assert.equal(html5SaveBridgeOrigin('/web/PvZ/cn', main), 'https://8bitgo.com')
 assert.equal(html5SaveBridgeOrigin('https://pvz.8bitgo.com/web/PvZ/cn/', main), 'https://pvz.8bitgo.com')
 assert.equal(html5SaveBridgeOrigin('https://pvz.8bitgo.com/web/PvZ/de/', main), 'https://pvz.8bitgo.com')
+for (const locale of ['fr', 'es', 'it']) {
+  const entry = `https://pvz.8bitgo.com/web/PvZ/${locale}/`
+  assert.equal(html5SaveBridgeOrigin(entry, main), 'https://pvz.8bitgo.com', `${locale} PvZ 入口须保留存档桥`)
+  assert.equal(new URL(versionHtml5Entry(entry, main)).pathname, `/web/PvZ/${locale}/`, `${locale} PvZ 入口须保留语言路径`)
+}
 assert.equal(html5SaveBridgeOrigin('https://cn.8bitgo.com/web/PvZ/cn/', main), 'https://cn.8bitgo.com')
 assert.equal(html5SaveBridgeOrigin('https://8bitgo-pvz.pages.dev/web/PvZ/cn/', main), 'https://8bitgo-pvz.pages.dev')
 assert.equal(html5SaveBridgeOrigin('https://digiverse.8bitgo.com/web/gamblers-table/', main), 'https://digiverse.8bitgo.com')
