@@ -42,6 +42,9 @@ import { openAuthModal } from '@/services/authModal'
 interface Props {
   handle: RuntimeHandle | null
   caps: Set<Capability>
+  /** 玩家把非 ROM 文件拖到正在运行的画面时，播放器交来的一次性读档请求。 */
+  droppedSaveRequest?: { id: number; file: File } | null
+  onDroppedSaveFileHandled?: (id: number) => void
   gameName: string
   /** 存档按它归档。没有 slug（玩家自己传的 ROM）就只能导出成文件 */
   gameSlug?: string
@@ -277,8 +280,9 @@ export function EmulatorTools(props: Props) {
 
 type ReadyProps = Omit<Props, 'handle'> & { handle: RuntimeHandle }
 
-function ReadyEmulatorTools({ handle, caps, gameName, gameSlug, catalogSlug, runtimeId, platform, nesRamTrace, dosSaveHint,
-  screenLayout, stageRef, onRestart, saveRequest = 0, manualStateLoadBlocked = false, className }: ReadyProps) {
+function ReadyEmulatorTools({ handle, caps, droppedSaveRequest, onDroppedSaveFileHandled, gameName, gameSlug, catalogSlug,
+  runtimeId, platform, nesRamTrace, dosSaveHint, screenLayout, stageRef, onRestart, saveRequest = 0,
+  manualStateLoadBlocked = false, className }: ReadyProps) {
   const t = useT()
   const lang = useLang()
   const tt = t.player.tools
@@ -1031,6 +1035,33 @@ function ReadyEmulatorTools({ handle, caps, gameName, gameSlug, catalogSlug, run
       setFsSaving(false)
     }
   }
+
+  useEffect(() => {
+    if (!droppedSaveRequest) return
+    const { id, file } = droppedSaveRequest
+    const finish = () => onDroppedSaveFileHandled?.(id)
+
+    if (manualStateLoadBlockedRef.current) {
+      say(tt.stateLoadMultiplayerBlocked)
+      finish()
+      return
+    }
+
+    // DOS 的磁盘文件要先写回游戏盘再重开；快照式运行时则能直接把状态交给核心。
+    const isDosSave = file.name.toLowerCase().endsWith('.dossave')
+    if (handle.fsImport && (isDosSave || !handle.loadState)) {
+      void doFsImport(file, true).finally(finish)
+      return
+    }
+    if (handle.loadState) {
+      void doLoadFile(file).finally(finish)
+      return
+    }
+
+    finish()
+    // 这是播放器送来的一次性事件；只在 request 变化时消费，避免工具栏的状态更新重放文件。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [droppedSaveRequest])
 
   /**
    * 保存进度（DOS）。

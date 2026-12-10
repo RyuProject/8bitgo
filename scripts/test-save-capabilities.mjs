@@ -92,6 +92,10 @@ ok(
   /runtime\.id === 'emulatorjs' \|\| runtime\.id === 'jsnes' \|\| runtime\.id === 'binjgb' \|\| runtime\.id === 'gbajs2' \|\| runtime\.id === 'jsdos' \|\| runtime\.id === 'dolphin'/.test(player),
   'GBA、GB/GBC、DOS / Sockdrive 与 Dolphin 复用语言隔离，不能只保护掌机快照',
 )
+ok(
+  /matchesStateFile/.test(player) && /matchesDiskFile/.test(player) && /droppedSaveRequest=\{dropSaveRequest\}/.test(player),
+  '正在运行时拖入当前运行时的状态档或 DOS 磁盘档会交给读档流程，不会重启成 ROM',
+)
 
 console.log('\n── 工具栏归档坐标与远程存档边界 ──')
 const tools = readFileSync(new URL('../src/emulator/EmulatorTools.tsx', import.meta.url), 'utf8')
@@ -110,6 +114,12 @@ ok(
 )
 ok(/saveModal && !remoteOnly/.test(tools), '远程云游戏不再打开本地/文件三选一面板')
 ok(/!handle\.loadState \|\| saveBusyRef\.current/.test(tools), '没有读档 API 时不会假报“读取成功”')
+ok(
+  /void doLoadFile\(file\)\.finally\(finish\)/.test(tools)
+    && /doFsImport\(file, true\)\.finally\(finish\)/.test(tools)
+    && /stateLoadMultiplayerBlocked/.test(tools),
+  '拖入快照直接读档、DOS 存档导入后重开，并保留联机读档保护',
+)
 const fileLoadStart = tools.indexOf('const doLoadFile = async')
 const fileLoadEnd = tools.indexOf('\n  /**', fileLoadStart)
 const fileLoadBody = tools.slice(fileLoadStart, fileLoadEnd)

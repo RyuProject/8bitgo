@@ -777,6 +777,12 @@ export function EmulatorPlayer({
   const romDownloadBusyRef = useRef(false)
   const [ndsPerformanceSuggestion, setNdsPerformanceSuggestion] = useState<{ fps: number; game: File | string } | null>(null)
   const [dragging, setDragging] = useState(false)
+  /** 正在运行时拖入的存档先交给工具栏读档，不能再送进 ROM 开局流程。 */
+  const [dropSaveRequest, setDropSaveRequest] = useState<{ id: number; file: File } | null>(null)
+  const dropSaveRequestIdRef = useRef(0)
+  const finishDropSaveRequest = useCallback((id: number) => {
+    setDropSaveRequest((current) => current?.id === id ? null : current)
+  }, [])
   const [session, setSession] = useState<ActiveSession | null>(null)
   /** 首次联机失败后让这局仍按本地游戏显示；换会话时由 begin() 清掉。 */
   const [p2pConnectionFailed, setP2pConnectionFailed] = useState(false)
@@ -4418,7 +4424,29 @@ export function EmulatorPlayer({
     e.preventDefault()
     setDragging(false)
     const dropped = e.dataTransfer.files?.[0]
-    if (dropped) void start(dropped)
+    if (!dropped) return
+
+    /*
+      舞台平时接收 ROM；存档误走 start() 会被当成另一款游戏启动，播放器可能一直留在加载态。
+      只按当前运行时导出时使用的后缀识别存档，未知 ROM 格式仍交给原来的自动识别流程。
+    */
+    const knownRom = Object.values(platformMap).some((candidate) =>
+      isRomFileAccepted(dropped, candidate.romExtensions),
+    )
+    const saveExtension = (handle?.saveExt ?? 'state').replace(/^\.+/, '').toLowerCase()
+    const fileName = dropped.name.toLowerCase()
+    const matchesStateFile = Boolean(handle?.loadState && fileName.endsWith(`.${saveExtension}`))
+    const matchesDiskFile = Boolean(handle?.fsImport && fileName.endsWith('.dossave'))
+    if (
+      status === 'running' &&
+      !knownRom &&
+      (matchesStateFile || matchesDiskFile)
+    ) {
+      setDropSaveRequest({ id: ++dropSaveRequestIdRef.current, file: dropped })
+      return
+    }
+
+    void start(dropped)
   }
 
   const toggleFullscreen = () => {
@@ -6326,6 +6354,8 @@ export function EmulatorPlayer({
             <LazyEmulatorTools
               handle={handle}
               caps={caps}
+              droppedSaveRequest={dropSaveRequest}
+              onDroppedSaveFileHandled={finishDropSaveRequest}
               gameName={gameName}
               gameSlug={saveSlug}
               catalogSlug={session?.platform === 'nes' && typeof session.game === 'string' ? gameSlugRef.current : undefined}
