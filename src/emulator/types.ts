@@ -634,6 +634,8 @@ export interface RuntimeHandle {
   saveArchiveKey?: string
   /** 写进通用存档文件头，供兼容性排查；需要硬隔离的运行时还应把构建写进 saveArchiveKey。 */
   saveMetadata?: SaveArchiveDetails
+  /** 这份游戏目录存档写入磁盘后需要重启模拟器，游戏才会重新读取。 */
+  saveRequiresRestartOnLoad?: boolean
   saveState?: () => Promise<Blob | null>
   /** 玩家在统一面板选了云端 / 本地后，通知接入自动快照协议的 HTML5 iframe 开启或关闭后续同步。 */
   setCloudAutoSaveMode?: (enabled: boolean, paused?: boolean, clearPaused?: boolean) => void

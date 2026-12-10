@@ -38,6 +38,7 @@ console.log('── Dolphin 统一存档链 ──')
 ok(asSaveRuntime('dolphin') === 'dolphin', '前端白名单收 Dolphin')
 ok(asSaveRuntime('binjgb') === 'binjgb', '前端白名单收 GB/GBC 的 binjgb 即时存档')
 ok(asSaveRuntime('gbajs2') === 'gbajs2', '前端白名单收 GBA gbajs2-fix 即时状态存档')
+ok(asSaveRuntime('eka2l1') === 'eka2l1', '前端白名单收 EKA2L1 游戏文件存档')
 ok(MAX_CLOUD_SAVE_BYTES === 10 * 1024 * 1024, '云端单份存档限制为 10 MiB')
 
 const keyed = dolphinVersionSaveSlug('super-mario-galaxy', '7e38409')
@@ -49,6 +50,14 @@ ok(longA.length <= 160 && parseDolphinVersionSaveSlug(longA).version === '7e3840
 ok(longA !== longB, '相同长前缀的两个本地 ROM 仍按指纹隔离')
 
 console.log('\n── 多语言快照隔离 ──')
+const ekaAdapter = readFileSync(new URL('../src/emulator/adapters/eka2l1.ts', import.meta.url), 'utf8')
+const ekaPlayer = readFileSync(new URL('../scripts/eka2l1-player.js', import.meta.url), 'utf8')
+const saveRoute = readFileSync(new URL('../server/src/routes/saves.js', import.meta.url), 'utf8')
+ok(/saveMetadata: \{ core: 'eka2l1'/.test(ekaAdapter) && /saveRequiresRestartOnLoad: true/.test(ekaAdapter), 'EKA2L1 文件档隔离核心版本并在读档后重启')
+ok(/async saveState\(/.test(ekaAdapter) && /async loadState\(/.test(ekaAdapter), 'EKA2L1 适配器接入统一导入导出能力')
+ok(/applySaveArchive\(FS, archive\)[\s\S]*?FS\.writeFile[\s\S]*?baseline\.delete/.test(ekaPlayer), '塞班导入先完整校验并在写入失败时回滚')
+ok(/'eka2l1'/.test(saveRoute), 'EKA2L1 运行时进入后端云存档白名单')
+
 const romLangs = ['zh-Hans', 'en']
 ok(
   emulatorVariantSaveSlug('contra', 'zh-Hans', romLangs) === 'contra',
@@ -88,7 +97,7 @@ console.log('\n── 工具栏归档坐标与远程存档边界 ──')
 const tools = readFileSync(new URL('../src/emulator/EmulatorTools.tsx', import.meta.url), 'utf8')
 const cloudSaves = readFileSync(new URL('../src/components/profile/CloudSaves.tsx', import.meta.url), 'utf8')
 const windowsSave = readFileSync(new URL('../src/lib/jsdosBundle.ts', import.meta.url), 'utf8')
-const ekaSave = readFileSync(new URL('../src/emulator/adapters/eka2l1.ts', import.meta.url), 'utf8')
+const ekaSave = readFileSync(new URL('../src/emulator/eka2l1SaveStore.ts', import.meta.url), 'utf8')
 ok(
   /pushSave\([\s\S]*?saveRuntime,[\s\S]*?archiveGameKey,[\s\S]*?bytes,[\s\S]*?archiveSlot,[\s\S]*?target,[\s\S]*?handle\.saveMetadata/.test(tools),
   '保存使用运行时声明的 archive key + slot',
@@ -109,9 +118,10 @@ ok(
     && /role="status" aria-live="polite"/.test(tools),
   '大型存档开始校验时会持续显示可访问的读取状态，结束后再显示结果',
 )
-ok(/assertImportFileSize\(file\)/.test(tools) && !/localSaveByteLimit|archiveLimit/.test(tools), '本地文件导入没有应用层大小上限')
+ok(/assertImportFileSize\(file\)/.test(tools) && !/localSaveByteLimit|archiveLimit/.test(tools), '其它本地存档仍没有通用体积上限')
+ok(/saveMetadata\?\.format === 'eka2l1-game-files-v1'[\s\S]*?EKA2L1_SAVE_MAX_BYTES/.test(tools), 'EKA2L1 归档只在读取正文前受 64 MiB 移动端安全上限保护')
 ok(!/WINDOWS_GUEST_SAVE_MAX_BYTES|assertWindowsGuestSaveSize/.test(windowsSave), 'Windows 客体本地文件存档没有应用层大小上限')
-ok(/idbGet\(key\)/.test(ekaSave) && /idbPut\(key, data\)/.test(ekaSave) && !/MAX_LOCAL_SAVE_CHARS/.test(ekaSave), 'EKA2L1 本地存档使用二进制 IndexedDB，不受 localStorage 大小限制')
+ok(/idbGet\(key\)/.test(ekaSave) && /queuedIdbPut\(key, copy\)/.test(ekaSave) && /volatileStores/.test(ekaSave), 'EKA2L1 先保留旧 IndexedDB 档，写入失败时跨本页重启暂存')
 ok(/s\.runtime === 'jsnes' \|\| s\.runtime === 'binjgb' \|\| s\.runtime === 'gbajs2' \|\| s\.runtime === 'jsdos'/.test(cloudSaves), '云存档列表把 gbajs2 与 binjgb 的语言变体链接回正确游戏')
 ok(/s\.runtime === 'emulatorjs' \|\| s\.runtime === 'binjgb' \|\| s\.runtime === 'play'/.test(cloudSaves), '云存档列表把 binjgb slot 9 标为游戏内电池存档')
 

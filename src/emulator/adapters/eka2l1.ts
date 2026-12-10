@@ -11,16 +11,16 @@
  * iframe 必须同源且页面已跨源隔离（pthread 要 SharedArrayBuffer），详情页的隔离见 shared/inline-isolated-platforms.js。
  */
 import type { Capability, CaptureSources, MountOptions, PadButton, RuntimeHandle } from '../types'
-import { EKA2L1_RUNTIME_DIR } from '../eka2l1Runtime'
+import { EKA2L1_BUILD_ID, EKA2L1_RUNTIME_DIR } from '../eka2l1Runtime'
 import { loadGameBytes } from '../romLoader'
 import { romCacheKey } from '../romCache'
 import { focusFrame } from '../frameFocus'
 import { canvasToBlob } from '../recorder'
 import { startGamepadInput } from '../gamepadInput'
-import { batteryHash, createBatterySync, type BatteryFs, type BatterySync } from '../batterySync'
+import { batteryHash, createBatterySync, type BatterySync } from '../batterySync'
+import { createEka2l1SaveStore } from '../eka2l1SaveStore'
 import { fmt, getT } from '@/services/i18n'
 import { diagLog, watchFramePerformance } from '@/services/startupDiagnostics'
-import { idbGet, idbPut } from '@/lib/idb'
 
 const SAVE_KEY_PREFIX = '8bitgo.eka2l1.save.v1:'
 const MAX_FIRMWARE_BYTES = 128 * 1024 * 1024
@@ -51,6 +51,8 @@ interface PlayerApi {
     onAssetConsumed?: (asset: 'firmware' | 'game') => void
   }): Promise<PlayerStartResult>
   saveArchive(): Uint8Array | null
+  decodeSaveArchive(bytes: Uint8Array): Array<{ path: string; data: Uint8Array }>
+  loadSaveArchive(bytes: Uint8Array): number
   setPaused(paused: boolean): void
   setVolume(volume: number): void
   pressPad(button: PadButton, down: boolean): void
@@ -71,59 +73,6 @@ interface PlayerErrorLike {
   message?: string
 }
 
-function fromBase64(text: string): Uint8Array {
-  const binary = atob(text)
-  const out = new Uint8Array(binary.length)
-  for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i)
-  return out
-}
-
-/** 本机那份存档用 IndexedDB 存二进制，避免 localStorage 的 5MB / base64 上限挡住大档。 */
-function makeSaveStore(key: string, path: string) {
-  let data: Uint8Array | null = null
-  let loaded = false
-  const persist = (bytes: Uint8Array): Promise<boolean> => {
-    data = bytes.slice()
-    return idbPut(key, data).catch(() => false)
-  }
-  const load = async (): Promise<boolean> => {
-    const entry = await idbGet(key).catch(() => null)
-    if (entry) {
-      data = entry.data.slice()
-      loaded = true
-      return true
-    }
-    // 兼容升级前留在 localStorage 的旧存档；成功迁移后再删旧副本。
-    try {
-      const stored = localStorage.getItem(key)
-      if (stored) {
-        const legacy = fromBase64(stored)
-        data = legacy
-        if (await idbPut(key, legacy)) localStorage.removeItem(key)
-      }
-    } catch {
-      /* IndexedDB 不可用时仍保留已读取的旧副本，不把异常带到开局流程 */
-    }
-    loaded = true
-    return true
-  }
-  const read = (): Uint8Array | null => data?.slice() ?? null
-  const write = (bytes: Uint8Array): Promise<boolean> => persist(bytes)
-  const fs: BatteryFs = {
-    analyzePath: (p) => ({ exists: p === path && loaded && data !== null }),
-    readFile: (p) => {
-      const bytes = p === path && loaded ? data?.slice() ?? null : null
-      if (!bytes) throw new Error('ENOENT')
-      return bytes
-    },
-    writeFile: (p, next) => {
-      if (p === path && loaded) void persist(next)
-    },
-    mkdir: () => {},
-  }
-  return { fs, load, read, write }
-}
-
 function saveFileName(slug: string): string {
   return slug.replace(/[^A-Za-z0-9._-]+/g, '_').slice(0, 80) || 'game'
 }
@@ -139,6 +88,8 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
   let volume = 1
   let autosaveTimer = 0
   let lastSaveHash = ''
+  let lastDurableSaveHash = ''
+  let skipPersistAfterImport = false
   let gamepad: ReturnType<typeof startGamepadInput> | null = null
   let stopFrameWatch: (() => void) | null = null
   let cancelFrameWait: (() => void) | null = null
@@ -198,12 +149,12 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
   // ---- 存档 ----
   const slug = options.gameSlug || ''
   const savePath = `/data/saves/eka2l1/${saveFileName(slug)}.ngsav`
-  const store = slug ? makeSaveStore(`${SAVE_KEY_PREFIX}${slug}`, savePath) : null
+  const store = slug ? createEka2l1SaveStore(`${SAVE_KEY_PREFIX}${slug}`, savePath) : null
   const remoteSave = typeof options.game === 'string' && Boolean(slug) && !slug.startsWith('local:')
   const sync: BatterySync | null = remoteSave && store ? createBatterySync(slug) : null
 
   const persistSave = async (): Promise<unknown> => {
-    if (!ready || !api || !store) return Promise.resolve()
+    if (!ready || !api || !store || skipPersistAfterImport) return Promise.resolve()
     let archive: Uint8Array | null = null
     try {
       const fromFrame = api.saveArchive()
@@ -214,10 +165,13 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     }
     if (!archive) return Promise.resolve()
     const hash = batteryHash(archive)
-    if (hash === lastSaveHash) return Promise.resolve()
-    const stored = await store.write(archive)
-    if (stored) lastSaveHash = hash
-    else diagLog('adapter', 'warn', `EKA2L1 存档 ${archive.length} 字节写入本机 IndexedDB 失败`)
+    if (hash !== lastSaveHash || hash !== lastDurableSaveHash) {
+      // 写入失败时先保住本页内存副本；未持久化的内容会在后续周期重试。
+      const written = await store.write(archive)
+      lastSaveHash = hash
+      if (written.durable) lastDurableSaveHash = hash
+      else diagLog('adapter', 'warn', `EKA2L1 存档 ${archive.length} 字节暂时无法持久保存；仍会尝试云端同步`)
+    }
     return sync ? sync.push(store.fs, savePath, 'eka2l1') : Promise.resolve()
   }
 
@@ -316,7 +270,10 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
         if (destroyed) return
         api = player
         const save = store?.read() ?? null
-        if (save) lastSaveHash = batteryHash(save)
+        if (save) {
+          lastSaveHash = batteryHash(save)
+          if (store?.isDurable(savePath)) lastDurableSaveHash = lastSaveHash
+        }
         diagLog('adapter', 'info', `EKA2L1：固件 ${firmware.data.byteLength} 字节，游戏 ${game.data.byteLength} 字节，存档 ${save ? save.length : 0} 字节（${decision}）`)
         options.onProgress?.({ phase: 'starting', startup: 0 })
         const stageWeight: Record<string, number> = { boot: 0.05, install: 0.45, device: 0.55, launch: 0.7, 'first-frame': 0.75 }
@@ -346,6 +303,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
         caps.add('volume')
         caps.add('gamepad')
         caps.add('touchpad')
+        caps.add('saveState')
         if (player.canvas) {
           caps.add('screenshot')
           if (typeof MediaRecorder !== 'undefined') caps.add('record')
@@ -369,6 +327,9 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
 
   return {
     caps,
+    saveExt: 'ngsav',
+    saveMetadata: { core: 'eka2l1', build: EKA2L1_BUILD_ID, format: 'eka2l1-game-files-v1' },
+    saveRequiresRestartOnLoad: true,
     padButtons: PAD_BUTTONS,
     sendButton: pressPad,
     setPaused(paused: boolean) {
@@ -384,6 +345,27 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     async screenshot() {
       const canvas = api?.canvas
       return canvas ? canvasToBlob(canvas) : null
+    },
+    async saveState() {
+      if (!ready || destroyed || !api) return null
+      const archive = api.saveArchive()
+      if (!archive?.length) return null
+      return new Blob([archive as unknown as BlobPart], { type: 'application/octet-stream' })
+    },
+    async loadState(data) {
+      if (!ready || destroyed || !api) throw new Error('EKA2L1 游戏尚未启动完成')
+      const bytes = new Uint8Array(data)
+      const files = api.decodeSaveArchive(bytes)
+      if (!files.length) throw new Error('存档文件里没有游戏进度')
+      if (!store) throw new Error('当前游戏缺少安全的存档位置，无法导入')
+      const written = await store.write(bytes)
+      const hash = batteryHash(bytes)
+      lastSaveHash = hash
+      if (written.durable) lastDurableSaveHash = hash
+      else diagLog('adapter', 'warn', 'EKA2L1 导入档仅暂存在当前页面；云端同步仍会尝试')
+      // restartNow 会重建模拟器；阻止旧实例的退出保存覆盖刚写入的归档。
+      skipPersistAfterImport = true
+      return `${files.length} 个存档文件已导入。`
     },
     captureSources(): CaptureSources | null {
       const canvas = api?.canvas

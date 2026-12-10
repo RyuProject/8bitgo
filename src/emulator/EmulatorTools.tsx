@@ -112,6 +112,8 @@ const NES_RAM_TRACE_INTERVAL_MS = 250
 const NES_RAM_TRACE_MAX_BYTES = 8 * 1024
 const NES_RAM_TRACE_MAX_LABELS = 16
 const NES_RAM_TRACE_MAX_CAPTURE_BYTES = 7 * 1024 * 1024
+const EKA2L1_SAVE_MAX_BYTES = 64 * 1024 * 1024
+const SAVE_HEADER_MAX_BYTES = 64 * 1024 + 12
 
 interface NesRamTraceSample {
   atMs: number
@@ -449,6 +451,10 @@ function ReadyEmulatorTools({ handle, caps, gameName, gameSlug, catalogSlug, run
   const assertImportFileSize = (file: File) => {
     if (!Number.isSafeInteger(file.size) || file.size <= 0) {
       throw new Error('存档文件为空或大小无效')
+    }
+    // EKA2L1 会同时展开归档和回滚副本，先用文件元信息挡住异常大包，避免手机 OOM。
+    if (handle.saveMetadata?.format === 'eka2l1-game-files-v1' && file.size > EKA2L1_SAVE_MAX_BYTES + SAVE_HEADER_MAX_BYTES) {
+      throw new Error('EKA2L1 存档超过 64 MiB 安全上限')
     }
   }
 
@@ -1106,6 +1112,10 @@ function ReadyEmulatorTools({ handle, caps, gameName, gameSlug, catalogSlug, run
       }
       // payload 若是云端归档中的视图，只精确复制一次；随后把独占 buffer 交给运行时。
       const note = await handle.loadState(saveStateArrayBuffer(decoded.payload))
+      if (handle.saveRequiresRestartOnLoad) {
+        restartNow()
+        return
+      }
       say(typeof note === 'string' && note ? note : tt.loadOk)
     } catch (e) {
       say(fmt(tt.loadFail, { msg: e instanceof Error ? e.message : String(e) }))
@@ -1146,6 +1156,10 @@ function ReadyEmulatorTools({ handle, caps, gameName, gameSlug, catalogSlug, run
       else handle.setCloudAutoSaveMode?.(false, false, true)
       // 云端响应可能是归档正文的视图；交接前整理成精确、独占的 buffer，避免适配器再复制一次。
       const note = await handle.loadState(saveStateArrayBuffer(got.data))
+      if (handle.saveRequiresRestartOnLoad) {
+        restartNow()
+        return
+      }
       setArchived({ where: from, updatedAt: got.updatedAt })
       say(typeof note === 'string' && note ? note : fmt(tt.loadFrom, { where: whereLabel(from) }))
     } catch (e) {

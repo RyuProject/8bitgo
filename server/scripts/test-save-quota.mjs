@@ -75,6 +75,7 @@ ok(saveCoords({ runtime: 'dolphin', slug: 'mario~dolphin-7e38409', slot: 0 }).ok
 ok(saveCoords({ runtime: 'play', slug: 'game', slot: 9 }).ok, 'Play! PS2 记忆卡快照可进入独立云存档')
 ok(saveCoords({ runtime: 'binjgb', slug: 'tetris~rom-en', slot: 0 }).ok, 'binjgb GB/GBC 即时存档可以进入统一云存档')
 ok(saveCoords({ runtime: 'gbajs2', slug: 'pokemon-sapphire~rom-en', slot: 0 }).ok, 'gbajs2-fix GBA 即时状态存档可以进入统一云存档')
+ok(saveCoords({ runtime: 'eka2l1', slug: 'tomb-raider', slot: 0 }).ok, 'EKA2L1 游戏文件存档可以进入统一云存档')
 
 console.log('\n── 跨设备乐观锁请求头 ──')
 ok(saveRevisionHeaders({}).versioned === false, '旧客户端不带版本头仍兼容')

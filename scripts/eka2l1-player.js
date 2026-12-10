@@ -22,6 +22,7 @@
   const SIS_STAGING = '/eka2l1/8bitgo-game.sis';
   const ARCHIVE_MAGIC = [0x38, 0x42, 0x47, 0x53, 0x59, 0x4D, 0x31, 0x00]; // "8BGSYM1\0"
   const MAX_ARCHIVE_FILES = 4096;
+  const MAX_ARCHIVE_BYTES = 64 * 1048576;
   const FIRST_FRAME_TIMEOUT_MS = 120000;
   const CORE_ASSET_IDLE_TIMEOUT_MS = 30000;
   const CORE_ASSET_RETRIES = 2;
@@ -235,6 +236,7 @@
       if (path.length > 0xFFFF) throw new PlayerError('save-path', file.path);
       parts.push([path, file.data]);
       total += 2 + path.length + 4 + file.data.length;
+      if (total > MAX_ARCHIVE_BYTES) throw new PlayerError('save-too-large', 'archive');
     }
     const out = new Uint8Array(total);
     const view = new DataView(out.buffer);
@@ -252,7 +254,7 @@
 
   /** 解不开（magic、长度、路径不对）一律抛错：坏存档宁可不写，也不能往虚拟盘里写半份 */
   function decodeSaveArchive(bytes) {
-    if (!bytes || bytes.length < ARCHIVE_MAGIC.length + 4) throw new PlayerError('save-corrupt', 'short');
+    if (!bytes || bytes.length < ARCHIVE_MAGIC.length + 4 || bytes.length > MAX_ARCHIVE_BYTES) throw new PlayerError('save-corrupt', 'size');
     for (let i = 0; i < ARCHIVE_MAGIC.length; i++) {
       if (bytes[i] !== ARCHIVE_MAGIC[i]) throw new PlayerError('save-corrupt', 'magic');
     }
@@ -260,7 +262,7 @@
     const decoder = new TextDecoder('utf-8', { fatal: true });
     let p = ARCHIVE_MAGIC.length;
     const count = view.getUint32(p, true); p += 4;
-    if (count > MAX_ARCHIVE_FILES) throw new PlayerError('save-corrupt', 'count');
+    if (count === 0 || count > MAX_ARCHIVE_FILES) throw new PlayerError('save-corrupt', 'count');
     const files = [];
     const seen = new Set();
     for (let i = 0; i < count; i++) {
@@ -272,9 +274,10 @@
       p += pathLength;
       const size = view.getUint32(p, true); p += 4;
       if (p + size > bytes.length) throw new PlayerError('save-corrupt', 'truncated');
-      if (!isSafeRel(path) || seen.has(path.toLowerCase())) throw new PlayerError('save-corrupt', path);
+      if (!isSafeRel(path) || !isSaveCandidate(path) || seen.has(path.toLowerCase())) throw new PlayerError('save-corrupt', path);
       seen.add(path.toLowerCase());
-      files.push({ path, data: bytes.slice(p, p + size) });
+      // 导入路径只读视图，避免大归档再为每个游戏文件复制一份正文。
+      files.push({ path, data: bytes.subarray(p, p + size) });
       p += size;
     }
     if (p !== bytes.length) throw new PlayerError('save-corrupt', 'trailing');
@@ -325,7 +328,7 @@
 
   const api = {
     SCAN, KEYBOARD, PAD, PlayerError,
-    detectGameKind, isSaveCandidate, isSafeRel, encodeSaveArchive, decodeSaveArchive, fetchCoreAsset,
+    MAX_ARCHIVE_BYTES, detectGameKind, isSaveCandidate, isSafeRel, encodeSaveArchive, decodeSaveArchive, applySaveArchive, fetchCoreAsset,
     snapshotDrives, changedSaveFiles, scanFor,
   };
   root.EightBitGoSymbianPlayer = api;
@@ -538,12 +541,45 @@
 
   function restoreSave(FS, archive) {
     if (!archive || !archive.length) return 0;
+    return applySaveArchive(FS, archive);
+  }
+
+  /** 先完整校验，再逐文件写入；中途失败时回滚已碰过的目标，避免留下半份存档。 */
+  function applySaveArchive(FS, archive, baseline) {
     const files = decodeSaveArchive(archive);
+    const originals = [];
+    let backupBytes = 0;
     for (const file of files) {
       const path = DRIVES + '/' + file.path;
-      FS.mkdirTree(path.slice(0, path.lastIndexOf('/')));
-      FS.writeFile(path, file.data);
+      const previous = FS.analyzePath(path).exists ? new Uint8Array(FS.readFile(path)).slice() : null;
+      backupBytes += previous?.length ?? 0;
+      if (backupBytes > MAX_ARCHIVE_BYTES) throw new PlayerError('save-too-large', 'rollback');
+      originals.push({ path, previous });
     }
+    let written = 0;
+    try {
+      for (const file of files) {
+        const path = DRIVES + '/' + file.path;
+        FS.mkdirTree(path.slice(0, path.lastIndexOf('/')));
+        FS.writeFile(path, file.data);
+        written++;
+      }
+    } catch (error) {
+      // writeFile 可能先截断再抛，所以当前目标也要回滚。
+      for (let i = Math.min(written, originals.length - 1); i >= 0; i--) {
+        const original = originals[i];
+        try {
+          if (original.previous) {
+            FS.mkdirTree(original.path.slice(0, original.path.lastIndexOf('/')));
+            FS.writeFile(original.path, original.previous);
+          } else {
+            FS.unlink(original.path);
+          }
+        } catch { /* 回滚尽力而为，保留原始写入错误 */ }
+      }
+      throw error;
+    }
+    if (baseline) for (const file of files) baseline.delete(file.path);
     return files.length;
   }
 
@@ -649,11 +685,18 @@
     return encodeSaveArchive(paths.map((path) => ({ path, data: FS.readFile(DRIVES + '/' + path) })));
   }
 
+  function loadSaveArchive(archive) {
+    if (!session) throw new PlayerError('save-unavailable', 'not-started');
+    return applySaveArchive(session.FS, archive, session.baseline);
+  }
+
   root.EightBitGoSymbianPlayer = Object.assign(api, {
     prepare,
     cancelBoot() { coreAborter.abort(); releaseAll(); },
     start,
     saveArchive,
+    decodeSaveArchive,
+    loadSaveArchive,
     canvas,
     started: () => Boolean(session),
     setPaused(paused) { if (session) root.EKA2L1.setPaused(Boolean(paused)); if (paused) releaseAll(); },

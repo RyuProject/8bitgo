@@ -36,7 +36,7 @@ export const MAX_TOTAL_BYTES = envNumber('SAVE_MAX_TOTAL_BYTES', 64 * 1024 * 102
 const MAX_SLOT = 9
 
 /** 只认已知的引擎名，别让人往库里塞任意字符串 */
-const RUNTIMES = new Set(['emulatorjs', 'jsdos', 'cloudgame', 'jsnes', 'binjgb', 'gbajs2', 'ruffle', 'webretro', 'j2me', 'html5', 'ppsspp', 'dolphin', 'play'])
+const RUNTIMES = new Set(['emulatorjs', 'jsdos', 'cloudgame', 'jsnes', 'binjgb', 'gbajs2', 'eka2l1', 'ruffle', 'webretro', 'j2me', 'html5', 'ppsspp', 'dolphin', 'play'])
 const REVISION_RE = /^[A-Za-z0-9._:-]{1,80}$/
 
 /** null 是旧客户端；新客户端必须同时给“新版本”和“我基于哪个旧版本”。 */

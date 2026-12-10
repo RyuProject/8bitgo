@@ -15,6 +15,8 @@ import { webcrypto } from 'node:crypto'
 import vm from 'node:vm'
 import { EKA2L1_SITE_SCRIPTS } from './lib/eka2l1-site-scripts.mjs'
 import { INLINE_ISOLATED_PLATFORMS, isInlineIsolatedPlatform } from '../shared/inline-isolated-platforms.js'
+await import('./helpers/ts-register.mjs')
+const { createEka2l1SaveStore, EKA2L1_MAX_SAVE_BYTES } = await import('../src/emulator/eka2l1SaveStore.ts')
 
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)))
 const read = (rel) => readFileSync(join(root, rel), 'utf8')
@@ -90,6 +92,16 @@ class FakeFS {
   }
   isDir(mode) { return (mode & 0o170000) === 0o40000 }
   readFile(path) { return this.nodes.get(path).data }
+  analyzePath(path) { return { exists: this.nodes.has(path) } }
+  mkdirTree(path) {
+    let cur = ''
+    for (const part of path.split('/').filter(Boolean)) {
+      cur += '/' + part
+      if (!this.nodes.has(cur)) this.nodes.set(cur, { dir: true })
+    }
+  }
+  writeFile(path, data) { this.mk(path, data) }
+  unlink(path) { if (!this.nodes.delete(path)) throw new Error('ENOENT') }
 }
 
 console.log('塞班详情页播放器')
@@ -116,7 +128,9 @@ test('存档路径：只收 C / E 盘上的游戏文件，系统自己改写的�
   assert.equal(P.isSafeRel('e/System/Apps/6rak/a.sav'), true)
 })
 
-test('存档包：往返一致；坏 magic、截断、尾巴多、越界路径、重名一律拒绝', () => {
+test('存档包：往返一致；坏 magic、截断、尾巴多、越界路径和重名一律拒绝', () => {
+  assert.equal(EKA2L1_MAX_SAVE_BYTES, 64 * 1048576, '移动端安全上限足以容纳大游戏目录存档')
+  assert.equal(P.MAX_ARCHIVE_BYTES, EKA2L1_MAX_SAVE_BYTES, '播放页与主线程使用同一份安全上限')
   const files = [
     { path: 'c/System/Apps/6RAK/THESIMS.SAV', data: Uint8Array.from([0x41, 0x53, 0x49, 0x45, 1, 2, 3]) },
     { path: 'e/System/Apps/6rak/options.dat', data: new Uint8Array(0) },
@@ -132,12 +146,125 @@ test('存档包：往返一致；坏 magic、截断、尾巴多、越界路径�
   throwsCode(() => P.decodeSaveArchive(packed.subarray(0, packed.length - 1)), 'save-corrupt')
   throwsCode(() => P.decodeSaveArchive(Uint8Array.from([...packed, 0])), 'save-corrupt')
   throwsCode(() => P.decodeSaveArchive(P.encodeSaveArchive([{ path: 'z/evil', data: new Uint8Array(1) }])), 'save-corrupt')
+  throwsCode(() => P.decodeSaveArchive(P.encodeSaveArchive([{ path: 'c/System/Temp/protected.bin', data: new Uint8Array(1) }])), 'save-corrupt')
   throwsCode(() => P.decodeSaveArchive(P.encodeSaveArchive([{ path: 'c/../x', data: new Uint8Array(1) }])), 'save-corrupt')
   throwsCode(() => P.decodeSaveArchive(P.encodeSaveArchive([
     { path: 'c/A/x.sav', data: new Uint8Array(1) }, { path: 'c/a/X.SAV', data: new Uint8Array(1) },
   ])), 'save-corrupt')
   assert.ok(P.encodeSaveArchive([{ path: 'c/big', data: new Uint8Array(2 * 1048576) }]).byteLength > 2 * 1048576,
-    'EKA2L1 本地游戏文件存档不受 2 MiB 应用层上限限制')
+    '本地游戏文件存档不受 2 MiB 上限挡住')
+  throwsCode(() => P.decodeSaveArchive(P.encodeSaveArchive([])), 'save-corrupt')
+  throwsCode(() => P.decodeSaveArchive(new Uint8Array(2 * 1048576 + 1)), 'save-corrupt')
+})
+
+test('导入存档：全量校验后原子写入，半途失败会恢复旧文件', () => {
+  const fs = new FakeFS()
+  const first = '/eka2l1/drives/c/System/Apps/game/one.sav'
+  const second = '/eka2l1/drives/e/System/Apps/game/two.sav'
+  fs.mk(first, Uint8Array.from([1]))
+  fs.mk(second, Uint8Array.from([2]))
+  const baseline = new Map([['c/System/Apps/game/one.sav', { size: 1, mtime: 1 }]])
+  const archive = P.encodeSaveArchive([
+    { path: 'c/System/Apps/game/one.sav', data: Uint8Array.from([9, 8]) },
+    { path: 'e/System/Apps/game/two.sav', data: Uint8Array.from([7, 6]) },
+  ])
+  const count = P.applySaveArchive(fs, archive, baseline)
+  assert.equal(count, 2)
+  assert.deepEqual([...fs.readFile(first)], [9, 8])
+  assert.deepEqual([...fs.readFile(second)], [7, 6])
+  assert.equal(baseline.has('c/System/Apps/game/one.sav'), false, '导入文件会被标记为本局改动，后续自动保存可发现')
+
+  const failing = new FakeFS()
+  failing.mk(first, Uint8Array.from([1]))
+  failing.mk(second, Uint8Array.from([2]))
+  const originalWrite = failing.writeFile.bind(failing)
+  let failOnce = true
+  failing.writeFile = (path, bytes) => {
+    originalWrite(path, bytes)
+    if (path === second && failOnce && bytes[0] === 7) {
+      failOnce = false
+      throw new Error('simulated write failure')
+    }
+  }
+  assert.throws(() => P.applySaveArchive(failing, archive), /simulated write failure/)
+  assert.deepEqual([...failing.readFile(first)], [1], '前一个文件回滚到导入前内容')
+  assert.deepEqual([...failing.readFile(second)], [2], '发生异常的文件也回滚到导入前内容')
+})
+
+test('自动存档：云端推送失败后内容不变时仍会重试，落盘失败时不提前记成功', () => {
+  const adapter = read('src/emulator/adapters/eka2l1.ts')
+  const start = adapter.indexOf('const persistSave = async (): Promise<unknown> => {')
+  const end = adapter.indexOf('\n  const onVisibility =', start)
+  assert.ok(start >= 0 && end > start, '找到 EKA2L1 自动存档协调逻辑')
+  const persist = adapter.slice(start, end)
+  assert.match(persist, /if \(hash !== lastSaveHash \|\| hash !== lastDurableSaveHash\)/, '内容不变但尚未持久化时也会重试本地落盘')
+  assert.match(persist, /const written = await store\.write\(archive\)[\s\S]*?if \(written\.durable\)[\s\S]*?lastDurableSaveHash = hash/, '只有确认 IndexedDB 或内存回退状态后才记为持久化')
+  assert.match(persist, /else diagLog\([\s\S]*?仍会尝试云端同步/, '本机存储失败时仍继续云端路径')
+  assert.match(persist, /return sync \? sync\.push\(store\.fs, savePath, 'eka2l1'\)/, '无论本地内容是否变化，都把重试交给云同步层')
+  assert.doesNotMatch(persist, /if \(hash === lastSaveHash\) return Promise\.resolve\(\)/, '不能用本地指纹跳过待确认的云端推送')
+  assert.match(adapter, /saveRequiresRestartOnLoad: true/, '读入的游戏文件会在重启后由游戏自身重新读取')
+  assert.match(persist, /skipPersistAfterImport/, '导入后旧实例的周期保存会停止')
+  assert.match(adapter, /restartNow 会重建模拟器[\s\S]*?skipPersistAfterImport = true/, '旧实例退出保存不会覆盖刚导入的存档')
+})
+
+await asyncTest('存档落点：本机空间不足仍保住当前局并支持云端读回；冲突备份不会被 FS 静默丢弃', async () => {
+  class MemoryStorage {
+    values = new Map()
+    failWrites = false
+    get length() { return this.values.size }
+    getItem(key) { return this.values.get(key) ?? null }
+    setItem(key, value) {
+      if (this.failWrites) throw new Error('QuotaExceededError')
+      this.values.set(key, value)
+    }
+    removeItem(key) { this.values.delete(key) }
+    key(index) { return [...this.values.keys()][index] ?? null }
+  }
+
+  const path = '/data/saves/eka2l1/game.ngsav'
+  const cloudArchive = Uint8Array.from([0x31, 0x32, 0x33, 0x34])
+  const storage = new MemoryStorage()
+  const smallBudget = createEka2l1SaveStore('eka:test', path, () => storage, 4)
+  const result = await smallBudget.write(cloudArchive)
+  assert.equal(result.durable, false, '超出 base64 持久化预算时不能假报落盘成功')
+  assert.deepEqual([...smallBudget.read()], [...cloudArchive], '超预算的云端档仍留在本局内存，核心开局能读到')
+  assert.equal(smallBudget.fs.analyzePath(path).exists, true, 'batterySync 检查文件时能看见内存副本')
+  assert.deepEqual([...smallBudget.fs.readFile(path)], [...cloudArchive], 'batterySync 推送时也能读到内存副本')
+
+  const regular = createEka2l1SaveStore('eka:backup', path, () => storage)
+  const localArchive = Uint8Array.from([0x41, 0x42])
+  assert.equal((await regular.write(localArchive)).durable, true, '正常大小的本地档确实落入 localStorage')
+  const backupPath = `${path}.cloud-1234567890.bak`
+  await regular.fs.writeFile(backupPath, cloudArchive)
+  assert.equal(regular.fs.analyzePath(backupPath).exists, true, '冲突备份被 FS 确认存在')
+  assert.deepEqual([...regular.fs.readFile(backupPath)], [...cloudArchive], '云端冲突版本可以从本地备份路径读回')
+  await assert.rejects(regular.fs.writeFile(`${path}.untrusted.bak`, cloudArchive), /不安全/, '其它路径不能伪装成冲突备份')
+  for (const stamp of ['1234567891', '1234567892', '1234567893']) {
+    await regular.fs.writeFile(`${path}.cloud-${stamp}.bak`, cloudArchive)
+  }
+  const backupKeys = [...storage.values.keys()].filter((key) => key.startsWith('eka:backup:cloud-backup:'))
+  assert.equal(backupKeys.length, 3, '只留最近三份冲突备份，避免长期占满浏览器空间')
+  assert.equal(regular.fs.analyzePath(backupPath).exists, false, '超过保留数时先清掉最早备份')
+
+  storage.failWrites = true
+  const staleKey = 'eka:stale'
+  const staleStore = createEka2l1SaveStore(staleKey, path, () => storage)
+  storage.failWrites = false
+  assert.equal((await staleStore.write(localArchive)).durable, true, '预置旧的持久存档')
+  storage.failWrites = true
+  assert.equal((await staleStore.write(cloudArchive)).durable, false, '更新写入被配额拒绝')
+  assert.equal(staleStore.isDurable(path), false, '旧持久档不能冒充刚写入的新云端档')
+  assert.deepEqual([...staleStore.read()], [...cloudArchive], '新云端档仍在本局内存中')
+  const remountedStore = createEka2l1SaveStore(staleKey, path, () => storage)
+  await remountedStore.load()
+  assert.deepEqual([...remountedStore.read()], [...cloudArchive], '配额失败的导入档跨本页播放器重启仍可读取')
+  assert.equal(remountedStore.isDurable(path), false, '跨重启的内存暂存仍不会假报成持久落盘')
+  assert.equal(EKA2L1_MAX_SAVE_BYTES, 64 * 1048576, 'EKA2L1 允许大于 2 MiB 的存档，同时保留移动端安全上限')
+
+  const quotaBlocked = createEka2l1SaveStore('eka:quota', path, () => storage)
+  assert.equal((await quotaBlocked.write(cloudArchive)).durable, false, '配额异常不谎报本地持久化成功')
+  assert.deepEqual([...quotaBlocked.read()], [...cloudArchive], 'localStorage 拒绝写入时本局副本仍可供云端路径使用')
+  await assert.rejects(quotaBlocked.fs.writeFile(`${path}.cloud-1234567891.bak`, cloudArchive), /无法持久保存/, '冲突备份无法持久化时明确失败，不能让 batterySync 误报已保护')
 })
 
 await asyncTest('核心资源：短包自动重取，按 data 声明长度校验并限制最大体积', async () => {
