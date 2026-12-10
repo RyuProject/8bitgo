@@ -29,6 +29,7 @@ const GAME_SDK_VERSION = 1
 const GAME_SDK_TIMEOUT_MS = 15_000
 const PVZ_SHELL_VERSION = '20261209-unlimited-local-save-import'
 const FIRST_PARTY_SITE_HOSTS = new Set(['8bitgo.com', 'www.8bitgo.com', 'cn.8bitgo.com', 'tv.8bitgo.com'])
+const BROTATO_PAGES_HOST = '8bitgo-brotato.pages.dev'
 const SUBWAY_SURFERS_PAGES_HOST = '8bitgo-subway-surfers.pages.dev'
 const SUBWAY_SURFERS_CUSTOM_HOST = 'subway-surfers.8bitgo.com'
 const SUBWAY_SURFERS_PATHS = new Set(['/web/subway-surfers', '/web/subway-surfers/index.html'])
@@ -45,7 +46,22 @@ const MANAGED_SAVE_BRIDGE_HOSTS = new Set([
   'digiverse.8bitgo.com',
   'pvz.8bitgo.com',
   '8bitgo-pvz.pages.dev',
+  BROTATO_PAGES_HOST,
 ])
+
+/**
+ * Brotato 仅允许固定 Pages 入口提供云存档与跨域直播帧；限定 HTTPS、精确域名和根路径，
+ * 防止同项目上的其它页面或近似域名获得播放器授权。
+ */
+export function isManagedBrotatoEntry(entry: string, baseUrl = 'https://8bitgo.com/'): boolean {
+  try {
+    const url = new URL(entry, baseUrl)
+    return url.protocol === 'https:' && url.hostname.toLowerCase() === BROTATO_PAGES_HOST &&
+      (url.pathname === '/' || url.pathname === '/index.html')
+  } catch {
+    return false
+  }
+}
 
 /**
  * Subway Surfers 的独立 Pages 页面带本站 SDK，但跨源画帧只能由明确受信任的游戏页主动提供。
@@ -275,10 +291,16 @@ interface GameSdkMessage {
 export function mount(container: HTMLElement, options: MountOptions): RuntimeHandle {
   const caps = new Set<Capability>()
   // PvZ 返回 ZIP；Digiverse 直接交换它原生的 JSON，扩展名和 MIME 不能再冒充 ZIP。
-  const saveFormat = options.gameSlug === 'gamblers-table'
-    ? { ext: 'gamblers.json', mime: 'application/json' }
-    : { ext: 'pvzsave.zip', mime: 'application/zip' }
-  const saveFormatId = options.gameSlug === 'gamblers-table' ? '8bitgo-gamblers-table-idbfs-v1' : saveFormat.ext
+  const saveFormat = options.gameSlug === 'brotato'
+    ? { ext: 'brotato.json', mime: 'application/json' }
+    : options.gameSlug === 'gamblers-table'
+      ? { ext: 'gamblers.json', mime: 'application/json' }
+      : { ext: 'pvzsave.zip', mime: 'application/zip' }
+  const saveFormatId = options.gameSlug === 'brotato'
+    ? '8bitgo-brotato-idbfs-v1'
+    : options.gameSlug === 'gamblers-table'
+      ? '8bitgo-gamblers-table-idbfs-v1'
+      : saveFormat.ext
   let destroyed = false
   /**
    * 存档桥比其它消息通道晚关：destroy 之后还要收最后一份自动快照（游戏页 pagehide / 收尾请求）。
@@ -685,7 +707,9 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     }
   }
 
-  const isManagedAutoSaveEntry = () => isManagedPvzEntry() || isManagedGamblersTableEntry()
+  const isManagedBrotatoGameEntry = () => options.gameSlug === 'brotato' && isManagedBrotatoEntry(frameEntry ?? '')
+
+  const isManagedAutoSaveEntry = () => isManagedPvzEntry() || isManagedGamblersTableEntry() || isManagedBrotatoGameEntry()
 
   const isManagedMinecraftEntry = () => {
     if (!frameEntry) return false
@@ -714,7 +738,8 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
   const isManagedSubwayEntry = () => isManagedSubwayLiveEntry(frameEntry ?? '')
 
   const isManagedGameSdkEntry = () =>
-    isManagedPvzEntry() || isManagedMinecraftEntry() || isManagedCs16Entry() || isManagedGamblersTableEntry() || isManagedSubwayEntry()
+    isManagedPvzEntry() || isManagedMinecraftEntry() || isManagedCs16Entry() || isManagedGamblersTableEntry() || isManagedSubwayEntry() ||
+    isManagedBrotatoGameEntry()
 
   const clearRemoteLiveCanvas = () => {
     remoteLiveSession = ''
