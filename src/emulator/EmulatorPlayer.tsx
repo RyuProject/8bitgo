@@ -2660,7 +2660,7 @@ export function EmulatorPlayer({
       },
       onHtml5AutoSaveRestore: async (localSave) => {
         const saveGameSlug = saveSlugOf(session)
-        if (!saveGameSlug || session.runtime.id !== 'html5' || !['plants-vs-zombies', 'gamblers-table'].includes(saveGameSlug) ||
+        if (!saveGameSlug || session.runtime.id !== 'html5' || !['plants-vs-zombies', 'gamblers-table', 'undertale'].includes(saveGameSlug) ||
           getSaveTarget() !== 'cloud' || !cloudSavesEnabled()) {
           return { enabled: false, data: null }
         }
@@ -2675,7 +2675,12 @@ export function EmulatorPlayer({
           return { enabled: false, data: null, paused: true, reason }
         }
         try {
-          const result = await prepareCloudSaveAutoSync('html5', saveGameSlug, 0)
+          const result = await prepareCloudSaveAutoSync('html5', saveGameSlug, 0, {
+            core: 'html5-bridge',
+            format: saveGameSlug === 'undertale'
+              ? '8bitgo-undertale-opfs-v1'
+              : saveGameSlug === 'gamblers-table' ? '8bitgo-gamblers-table-idbfs-v1' : 'pvzsave.zip',
+          })
           if (result.paused && isCurrent()) {
             const reason = result.reason === 'conflict'
               ? '云存档在另一台设备上已有更新；本地进度已保留，请在存档面板手动处理'
@@ -2696,7 +2701,7 @@ export function EmulatorPlayer({
           这份快照属于被拆掉的那一局（session 是闭包里的旧会话、slug 下面还会核对），丢掉就是丢进度。
           只有提示文字要看 isCurrent()，免得盖到新一局的界面上。
         */
-        if (!saveGameSlug || session.runtime.id !== 'html5' || !['plants-vs-zombies', 'gamblers-table'].includes(saveGameSlug) ||
+        if (!saveGameSlug || session.runtime.id !== 'html5' || !['plants-vs-zombies', 'gamblers-table', 'undertale'].includes(saveGameSlug) ||
           getSaveTarget() !== 'cloud' || !cloudSavesEnabled()) {
           return 'disabled'
         }
@@ -2709,7 +2714,9 @@ export function EmulatorPlayer({
             'cloud',
             {
               core: 'html5-bridge',
-              format: saveGameSlug === 'gamblers-table' ? '8bitgo-gamblers-table-idbfs-v1' : 'pvzsave.zip',
+              format: saveGameSlug === 'undertale'
+                ? '8bitgo-undertale-opfs-v1'
+                : saveGameSlug === 'gamblers-table' ? '8bitgo-gamblers-table-idbfs-v1' : 'pvzsave.zip',
             },
             { automatic: true },
           )
@@ -4582,13 +4589,13 @@ export function EmulatorPlayer({
    * 联机：沿用详情页原来的开房请求（requestMatch / requestIpxHost），播放器会先开局再开房。
    *
    * 普通 HTML5 网页游戏不预告：跨源 iframe 要到开局后才能判断是否交出画面；红警 2 与其它受信任 SDK 游戏例外。
-   * 开局前提示只对白名单入口显示，避免把手动分享误说成自动直播。
+   * Undertale 也已接入本站游戏 SDK，开局后能自动交出画面；开局前提示只对白名单入口显示，避免把手动分享误说成自动直播。
    */
   const ra2WaitingForPlayable = pageRuntime?.id === 'html5' &&
     shouldWaitForRa2PlayableSignal(romUrl, gameSlug, explicitPlayableSignal)
   const pageStandby = pageChatBar && (status !== 'running' || ra2WaitingForPlayable)
   const standbyLive = pageStandby && liveEnabled() && Boolean(gameSlug) && !joining && !liveInvite && !watch && !online && supported &&
-    (pageRuntime?.id !== 'html5' || isManagedRa2VmEntry(romUrl, gameSlug))
+    (pageRuntime?.id !== 'html5' || gameSlug === 'undertale' || isManagedRa2VmEntry(romUrl, gameSlug))
     ? {
         on: !liveOptOut,
         label: liveOptOut ? t.player.tools.liveHidden : t.player.tools.autoLivePending,

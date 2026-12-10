@@ -1,4 +1,4 @@
-const APP_VERSION = '2026.12.12.1'
+const APP_VERSION = '2026.12.14.1'
 const OPFS_ROOT = '8bitgo-undertale'
 // 旧版固定写 library-v1；新版每次导入写独立目录，成功后才切换，失败或取消时旧副本照常可玩。
 const LIBRARY_DIR = 'library-v1'
@@ -47,6 +47,7 @@ const cancelImportButton = $('#cancel-import')
 const importCard = $('#import-card')
 let modulePromise
 let moduleInstance
+let runtimeOpfsMounted = false
 let activeRun
 let inputController
 let gamepadFrame
@@ -104,6 +105,7 @@ let progressFrame = 0
 let pendingProgress
 function updateProgress(done, total) {
   pendingProgress = { done, total }
+  reportStartupProgress(total > 0 ? Math.min(1, done / total) : 0)
   if (progressFrame) return
   // 流式写入每个块都会回调；合并到下一帧再改 DOM，避免几千次小写入把主线程拖慢。
   progressFrame = requestAnimationFrame(() => {
@@ -116,6 +118,28 @@ function updateProgress(done, total) {
     progressLabel.textContent = '正在加载游戏'
     progressValue.textContent = `${percent}%`
   })
+}
+
+let lastStartupProgressAt = 0
+function reportStartupProgress(ratio) {
+  if (window.parent === window) return
+  const now = Date.now()
+  if (now - lastStartupProgressAt < 1_000 && ratio < 1) return
+  lastStartupProgressAt = now
+  try {
+    const origin = new URL(document.referrer).origin
+    const host = new URL(origin).hostname.toLowerCase()
+    if (origin !== location.origin &&
+      !['8bitgo.com', 'www.8bitgo.com', 'cn.8bitgo.com', 'tv.8bitgo.com'].includes(host)) return
+    window.parent.postMessage({
+      source: '8bitgo-runtime-bridge',
+      version: 1,
+      type: 'progress',
+      detail: Math.max(0, Math.min(1, ratio)),
+    }, origin)
+  } catch (_) {
+    /* 进度消息只重置播放器启动看门狗，失败不影响下载或游戏。 */
+  }
 }
 
 async function showCompletedProgress() {
@@ -752,12 +776,18 @@ async function loadRuntime() {
       print: (line) => console.info('[butterscotch]', line),
       printErr: (line) => console.error('[butterscotch]', line),
     })
-    await runtime._mountOpfs()
     runtime.specialHTMLTargets['#canvas'] = canvas
     moduleInstance = runtime
     return runtime
   })()
   return modulePromise
+}
+
+async function mountRuntimeOpfs(runtime) {
+  if (runtimeOpfsMounted) return
+  // 先让云存档桥把云端快照写进 OPFS，再挂到 Butterscotch 的 WASMFS。
+  await runtime._mountOpfs()
+  runtimeOpfsMounted = true
 }
 
 function installFogUniformPrecisionCompat() {
@@ -919,7 +949,9 @@ async function startGame() {
   canvas.focus({ preventScroll: true })
 
   try {
+    await window.UndertaleCloudSave?.initializeBeforeStart?.()
     const runtime = await loadRuntime()
+    await mountRuntimeOpfs(runtime)
     attachInputs(runtime)
     const wadPath = `/butterscotch/${OPFS_ROOT}/${libraryDirFor(importedMetadata)}/${safePath(importedMetadata.wadRelativePath)}`
     const savePath = `/butterscotch/${OPFS_ROOT}/${SAVE_DIR}`
@@ -928,6 +960,9 @@ async function startGame() {
       '--disable-log-colours',
       wadPath,
     ])
+    window.UndertaleCloudSave?.markStarted?.()
+    // 游戏启动后向播放器报告可玩；它据此启动默认直播并通过 SDK 拉取画面。
+    window.EightBitGoGameSDK?.reportPlayable?.()
     setRuntimeState('游戏正在本机运行', 'ok')
     await activeRun
   } catch (error) {
@@ -1085,7 +1120,7 @@ async function initialize() {
   importedMetadata = await readCachedMetadata()
   cleanupStaleImports(importedMetadata ? libraryDirFor(importedMetadata) : null)
 
-  // 运行端预热与授权资源下载并行；资源进度到 100% 后立即进入游戏。
+  // 运行端只预热 WASM；OPFS 挂载延后到云存档恢复完成之后。
   loadRuntime()
     .then(() => setRuntimeState('开源运行端已就绪', 'ok'))
     .catch((error) => {

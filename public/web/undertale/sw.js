@@ -1,10 +1,13 @@
-const CACHE = '8bitgo-undertale-shell-2026-12-12-1'
+const CACHE = '8bitgo-undertale-shell-2026-12-14-1'
 const BASE = '/web/undertale/'
 const CORE = [
+  BASE + '8bitgo-save-bridge.js?v=6155417205b8944b',
+  '/html5-api/8bitgo-media-bridge.js?v=dec62458afde72fa',
+  '/html5-api/8bitgo-game-sdk.min.js?v=5f168dad75de1779',
   BASE,
   `${BASE}index.html`,
   `${BASE}styles.css`,
-  `${BASE}app.js?v=2026-12-12-es1`,
+  `${BASE}app.js?v=2026-12-14-cs1`,
   `${BASE}distribution-manifest.json`,
   `${BASE}distribution-manifest.v2.json`,
   `${BASE}runtime/butterscotch.mjs`,
@@ -38,7 +41,7 @@ self.addEventListener('fetch', (event) => {
   }
 
   if (url.pathname === `${BASE}distribution-manifest.v2.json`) {
-    // 双语言清单也必须联网优先，避免客户端一直用到旧的变体列表。
+    // 多语言清单也必须联网优先，避免客户端一直用到旧的变体列表。
     event.respondWith(fetch(request).then((response) => {
       if (response.ok) caches.open(CACHE).then((cache) => cache.put(request, response.clone()))
       return response

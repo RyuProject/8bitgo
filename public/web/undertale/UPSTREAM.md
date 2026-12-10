@@ -26,6 +26,16 @@ v1 同时记录并排除桌面版 `.exe` / `.dll` 和未上传、且 `data.win` 
 运行端仍处于早期开发阶段。上游明确把 UNDERTALE v1.08 / WAD 16 作为兼容目标，但没有承诺所有
 场景都完全正确；本站界面因此保持“实验性”提示，不把兼容性描述成官方支持。
 
+## 8BitGo 游戏 SDK 与云存档
+
+index.html 在 Butterscotch 之前加载本站媒体桥、8bitgo-game-sdk 和
+8bitgo-save-bridge.js。游戏启动后通过 SDK 报告可玩，播放器收到真实启动信号后按默认直播策略采集游戏画面；
+玩家仍可在详情页开局前选择“不公开”。
+
+Butterscotch 把 --save-folder 指向 OPFS 中 8bitgo-undertale/saves。云存档桥只读写这个专用目录，
+并在 _mountOpfs() 前比较本机与云端快照；它不读取登录凭证，数据通过播放器现有的 HTML5 云存档通道传递。
+自动同步按内容指纹判断变更；双端同时修改时保留本机进度并暂停自动覆盖。
+
 ## 更新规则
 
 更新上游构建时必须同时更新 `runtime-manifest.json`、许可证与 `scripts/check-undertale-web.mjs` 的

@@ -210,6 +210,8 @@ export function html5SaveBridgeOrigin(value: string | Blob, base = location.href
     // 大陆镜像用本站精确域名承载 PvZ 源站副本；只有固定语言入口能拿存档桥权限。
     if (game.protocol === 'https:' && FIRST_PARTY_SITE_HOSTS.has(game.hostname.toLowerCase()) &&
       /^\/web\/PvZ\/(?:cn|en|de|fr|es|it)\/?$/.test(game.pathname)) return game.origin
+    if (game.protocol === 'https:' && game.hostname.toLowerCase() === 'undertale.8bitgo.com' &&
+      /^\/web\/undertale(?:\/index\.html)?\/?$/.test(game.pathname)) return game.origin
     if (game.protocol === 'https:' && MANAGED_SAVE_BRIDGE_HOSTS.has(game.hostname.toLowerCase())) return game.origin
   } catch {
     /* 非法入口会在后面的 iframe 导航里按原有错误路径处理；这里只关闭存档能力。 */
@@ -313,12 +315,16 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     ? { ext: 'brotato.json', mime: 'application/json' }
     : options.gameSlug === 'gamblers-table'
       ? { ext: 'gamblers.json', mime: 'application/json' }
-      : { ext: 'pvzsave.zip', mime: 'application/zip' }
+      : options.gameSlug === 'undertale'
+        ? { ext: 'undertale.json', mime: 'application/json' }
+        : { ext: 'pvzsave.zip', mime: 'application/zip' }
   const saveFormatId = options.gameSlug === 'brotato'
     ? '8bitgo-brotato-idbfs-v1'
     : options.gameSlug === 'gamblers-table'
       ? '8bitgo-gamblers-table-idbfs-v1'
-      : saveFormat.ext
+      : options.gameSlug === 'undertale'
+        ? '8bitgo-undertale-opfs-v1'
+        : saveFormat.ext
   let destroyed = false
   /**
    * 存档桥比其它消息通道晚关：destroy 之后还要收最后一份自动快照（游戏页 pagehide / 收尾请求）。
@@ -729,9 +735,22 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     }
   }
 
+  const isManagedUndertaleEntry = () => {
+    if (options.gameSlug !== 'undertale' || !frameEntry) return false
+    try {
+      const url = new URL(frameEntry, location.href)
+      const host = url.hostname.toLowerCase()
+      const managedHost = host === 'undertale.8bitgo.com' || FIRST_PARTY_SITE_HOSTS.has(host)
+      return url.protocol === 'https:' && managedHost && /^\/web\/undertale(?:\/index\.html)?\/?$/.test(url.pathname)
+    } catch {
+      return false
+    }
+  }
+
   const isManagedBrotatoGameEntry = () => options.gameSlug === 'brotato' && isManagedBrotatoEntry(frameEntry ?? '')
 
-  const isManagedAutoSaveEntry = () => isManagedPvzEntry() || isManagedGamblersTableEntry() || isManagedBrotatoGameEntry()
+  const isManagedAutoSaveEntry = () =>
+    isManagedPvzEntry() || isManagedGamblersTableEntry() || isManagedBrotatoGameEntry() || isManagedUndertaleEntry()
 
   const isManagedMinecraftEntry = () => {
     if (!frameEntry) return false
@@ -765,6 +784,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
   const isManagedGameSdkEntry = () =>
     isManagedPvzEntry() || isManagedMinecraftEntry() || isManagedCs16Entry() || isManagedGamblersTableEntry() || isManagedSubwayEntry() ||
     isManagedBrotatoGameEntry() || isManagedRa2VmEntryPoint() || isManagedStoneAgeGameEntry()
+    || isManagedUndertaleEntry()
 
   const clearRemoteLiveCanvas = () => {
     remoteLiveSession = ''

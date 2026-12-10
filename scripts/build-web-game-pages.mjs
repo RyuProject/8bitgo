@@ -19,8 +19,10 @@ const outputRoot = resolve(repo, '.cloudflare-pages')
 const bridgeSource = resolve(repo, 'public/html5-api/8bitgo-runtime-bridge.js')
 const mediaBridgeSource = resolve(repo, 'public/html5-api/8bitgo-media-bridge.js')
 const gameSdkMinSource = resolve(repo, 'public/html5-api/8bitgo-game-sdk.min.js')
+const undertaleSaveBridgeSource = resolve(repo, 'public/web/undertale/8bitgo-save-bridge.js')
 const bridgeVersion = createHash('sha256').update(readFileSync(bridgeSource)).digest('hex').slice(0, 16)
 const mediaBridgeVersion = createHash('sha256').update(readFileSync(mediaBridgeSource)).digest('hex').slice(0, 16)
+const undertaleSaveBridgeVersion = createHash('sha256').update(readFileSync(undertaleSaveBridgeSource)).digest('hex').slice(0, 16)
 const names = process.argv.slice(2).filter((value) => !value.startsWith('-'))
 const selected = names.length ? names : Object.keys(WEB_GAME_PAGES)
 const maxFileBytes = 25 * 1024 * 1024
@@ -96,6 +98,14 @@ function injectGameSdk(path, selector, runtimeScriptPattern) {
     }
   }
   writeFileSync(path, html)
+}
+
+function versionUndertaleSaveBridge(path) {
+  const pattern = /src=(["'])\/web\/undertale\/8bitgo-save-bridge\.js(?:\?[^"']*)?\1/
+  const html = readFileSync(path, 'utf8')
+  if (!pattern.test(html)) throw new Error(path + ' 缺少 Undertale OPFS 云存档桥')
+  writeFileSync(path, html.replace(pattern,
+    'src="/web/undertale/8bitgo-save-bridge.js?v=' + undertaleSaveBridgeVersion + '"'))
 }
 
 function injectPvzGameSdk(path) {
@@ -209,6 +219,10 @@ for (const name of selected) {
     if (name === 'gamblers-table' && file === 'index.html') injectGameSdk(path, '#canvas', /<script\b[^>]*\bsrc=(['"])[^'"]*index\.js(?:\?[^'"]*)?\1[^>]*>/i)
     if (name === 'minecraft' && file === 'eaglercraft/index.html') injectMinecraftGameSdk(path)
     if (name === 'cs16' && file === 'index.html') injectCs16GameSdk(path)
+    if (name === 'undertale' && file === 'index.html') {
+      injectGameSdk(path, '#canvas')
+      versionUndertaleSaveBridge(path)
+    }
     if (name === 'subway' && file === 'index.html') {
       versionSubwaySdk(path, resolve(output, 'web', config.sourceDir, 'js/8bitgo.js'))
     }

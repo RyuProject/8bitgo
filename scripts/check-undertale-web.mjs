@@ -49,15 +49,30 @@ for (const name of relativeFiles) {
 
 const index = readFileSync(resolve(root, 'index.html'), 'utf8')
 const app = readFileSync(resolve(root, 'app.js'), 'utf8')
+const saveBridge = readFileSync(resolve(root, '8bitgo-save-bridge.js'), 'utf8')
 const serviceWorker = readFileSync(resolve(root, 'sw.js'), 'utf8')
 const distribution = JSON.parse(readFileSync(resolve(root, 'distribution-manifest.json'), 'utf8'))
 const distributionV2 = JSON.parse(readFileSync(resolve(root, 'distribution-manifest.v2.json'), 'utf8'))
+const apiRoot = resolve(repo, dist ? 'dist/client/html5-api' : 'public/html5-api')
+const sdkVersion = digest(resolve(apiRoot, '8bitgo-game-sdk.min.js')).sha256.slice(0, 16)
+const mediaVersion = digest(resolve(apiRoot, '8bitgo-media-bridge.js')).sha256.slice(0, 16)
+const saveBridgeVersion = digest(resolve(root, '8bitgo-save-bridge.js')).sha256.slice(0, 16)
 
 assert.match(index, /<progress id="progress"[^>]+aria-label="游戏加载进度"/)
 assert.equal((index.match(/<progress\b/g) || []).length, 1, '首页只能有一个进度条')
 assert.match(index, /Butterscotch 实验性开源运行端/)
 assert.match(index, /非 Toby Fox、GameMaker 或其关联方的官方产品/)
 assert.doesNotMatch(index, /下载授权版并启动|准备授权版游戏资源/, '启动页不得展示下载按钮或说明文案')
+assert.ok(index.includes('/html5-api/8bitgo-media-bridge.js?v=' + mediaVersion), '运行端启动前要安装当前版本游戏音频采集桥')
+assert.ok(index.includes('/html5-api/8bitgo-game-sdk.min.js?v=' + sdkVersion), '游戏画布必须通过当前版本 8BitGo SDK 提供直播采集')
+assert.match(index, /data-canvas-selector="#canvas"/, '游戏 SDK 必须绑定 Undertale 主画布')
+assert.ok(index.includes('8bitgo-save-bridge.js?v=' + saveBridgeVersion), '必须加载当前版本 Undertale OPFS 云存档桥')
+assert.ok(serviceWorker.includes('8bitgo-save-bridge.js?v=' + saveBridgeVersion), '离线缓存必须引用当前版本的 OPFS 云存档桥')
+const appScriptPosition = index.indexOf('src="/web/undertale/app.js')
+for (const script of ['/html5-api/8bitgo-media-bridge.js', '/html5-api/8bitgo-game-sdk.min.js', '8bitgo-save-bridge.js']) {
+  assert.ok(index.indexOf(script) >= 0 && index.indexOf(script) < appScriptPosition,
+    script + ' 必须在 Butterscotch 初始化前加载')
+}
 assert.ok(existsSync(resolve(root, 'LICENSE.butterscotch.txt')), '缺少 Butterscotch MPL-2.0 许可证')
 assert.ok(existsSync(resolve(root, 'UPSTREAM.md')), '缺少来源、版权边界与更新说明')
 
@@ -69,7 +84,16 @@ assert.match(app, /WebAssembly\.Suspending/)
 assert.match(app, /_mountOpfs\(\)/)
 assert.match(app, /_startRunner/)
 assert.match(app, /--save-folder/)
+assert.match(app, /window\.EightBitGoGameSDK\?\.reportPlayable\?\.\(\)/, '游戏真正开局后必须通知播放器开始直播')
+const restoreBeforeMount = app.indexOf('await window.UndertaleCloudSave?.initializeBeforeStart?.()')
+const mountAfterRestore = app.indexOf('await mountRuntimeOpfs(runtime)')
+assert.ok(restoreBeforeMount >= 0 && mountAfterRestore > restoreBeforeMount,
+  '云端存档必须在 Butterscotch 挂载 OPFS 之前恢复')
 assert.match(app, /navigator\.getGamepads/)
+assert.match(saveBridge, /FORMAT = '8bitgo-undertale-opfs'/, '云存档桥必须使用 Undertale 专属快照格式')
+assert.match(saveBridge, /getDirectoryHandle\(APP_ROOT/, '云存档只允许访问 Undertale 的 OPFS 根目录')
+assert.match(saveBridge, /SAVE_DIR = 'saves'/, '云存档只交换游戏 saves 子目录')
+assert.match(saveBridge, /PENDING_RESTORE_FILE/, '运行中的手动读档必须在重载后、挂载运行端前应用')
 const keydownHandlerStart = app.indexOf("window.addEventListener('keydown'")
 const keydownHandlerEnd = app.indexOf("window.addEventListener('keyup'", keydownHandlerStart)
 const keydownHandler = app.slice(keydownHandlerStart, keydownHandlerEnd)
@@ -108,8 +132,8 @@ const versionedAppUrl = index.match(/src="\/web\/undertale\/app\.js\?v=([^"]+)"/
 assert.ok(versionedAppUrl, '启动器脚本必须使用版本化 URL，避免旧页面缓存继续运行英文版')
 assert.ok(serviceWorker.includes(`app.js?v=${versionedAppUrl}`),
   'Service Worker 与启动页必须使用相同的新版本启动器 URL')
-assert.match(serviceWorker, /8bitgo-undertale-shell-2026-12-12-1/,
-  '发布新西班牙语启动器时必须换代 Service Worker 缓存')
+assert.match(serviceWorker, /8bitgo-undertale-shell-2026-12-14-1/,
+  '发布新语言启动器与云存档桥时必须换代 Service Worker 缓存')
 for (const item of distribution.files) {
   assert.ok(!item.path.startsWith('/') && !item.path.split('/').includes('..'), `授权清单存在不安全路径：${item.path}`)
   assert.ok(Number.isSafeInteger(item.bytes) && item.bytes >= 0, `授权清单文件大小无效：${item.path}`)
