@@ -285,8 +285,8 @@ export function makeJsdosConfigBundle(dosboxConf: string): Blob {
  * PC-98 的 FDI 是一张可启动软盘，不是「把 DOS 程序挂成 C: 再猜 EXE」的普通 DOS 包。
  *
  * 为了让 js-dos 同样走 URL bundle 入口（从而保留 fsChanges 存档机制），这里把原始 FDI
- * 原封不动地塞进一个极小 zip，再固定挂到 A: 后让 DOSBox-X 从 A: 启动。盘在包内使用固定的
- * ASCII 名，避免日文原始文件名受 DOS 代码页和 shell 引号影响；原始数据不会重压或复制。
+ * 原封不动地塞进一个极小 zip，再由 DOSBox-X 直接从镜像启动。盘在包内使用固定的 ASCII 名，
+ * 避免日文原始文件名受 DOS 代码页和 shell 引号影响；原始数据不会重压或复制。
  */
 const PC98_FDI_BUNDLE_NAME = '8BITGO.FDI'
 
@@ -338,10 +338,9 @@ export function makePc98FdiBundle(name: string, buf: ArrayBuffer, configOverride
     'prebuffer=25',
     '',
     '[autoexec]',
-    // PC-98 没有普通 DOS 模式的内置命令解释器；必须把 FDI 挂给软驱控制器并从 BIOS 引导。
-    // 即使盘内有 AUTOEXEC.BAT，也要先 boot a:，否则 BIOS 会停在欢迎画面，批处理根本不会执行。
-    `imgmount 0 ${PC98_FDI_BUNDLE_NAME} -fs none`,
-    'boot a:',
+    // BOOT 直接接收 PC-98 FDI 并负责挂接软驱、从镜像引导；手动 IMGMOUNT 再 BOOT A: 在
+    // js-dos 的 DOSBox-X WebAssembly 里会留下 BIOS 欢迎画面，AUTOEXEC.BAT 永远不会执行。
+    `boot ${PC98_FDI_BUNDLE_NAME}`,
     '',
   ].join('\n')
   const config = te.encode(mergeDosboxConfigOverride(base, pc98ConfigOverride(configOverride))) as Uint8Array<ArrayBuffer>
