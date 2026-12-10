@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { SectionHeader } from '@/components/ui/SectionHeader'
 import { HScroll } from '@/components/ui/HScroll'
@@ -203,6 +203,16 @@ export function TogetherSection({ games }: { games: Game[] }) {
  */
 export function CollectionsSection({ collections }: { collections: Collection[] }) {
   const t = useT()
+  // 首次渲染与 SSR 保持同一批数据；水合后随机抽样，避免随机数造成首屏水合不匹配。
+  const [visibleCollections, setVisibleCollections] = useState(() => collections.slice(0, 4))
+  useEffect(() => {
+    const shuffled = [...collections]
+    for (let i = shuffled.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1))
+      ;[shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]]
+    }
+    setVisibleCollections(shuffled.slice(0, 4))
+  }, [collections])
   if (!collections.length) return null
   return (
     <section className="container-x home-deferred-section home-deferred-section--collections">
@@ -213,7 +223,7 @@ export function CollectionsSection({ collections }: { collections: Collection[] 
         moreTo="/collections"
       />
       <div className="adaptive-entity-grid">
-        {collections.slice(0, 4).map((c) => (
+        {visibleCollections.map((c) => (
           <CollectionCard key={c.id} collection={c} deferCover />
         ))}
       </div>
