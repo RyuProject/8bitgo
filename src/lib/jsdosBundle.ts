@@ -332,6 +332,10 @@ export function makePc98FdiBundle(name: string, buf: ArrayBuffer, configOverride
     // PC-98 软件常依赖 CPU 节奏；auto 会在保护模式软件中放开，普通游戏也不会被硬锁死。
     'cycles=auto',
     '',
+    '[pc98]',
+    // 《魔法の塔》的说明要求 PC-98VX 以上；5MHz GDC 是 DOSBox-X 为部分 PC-98 游戏提供的兼容时钟。
+    'pc-98 start gdc at 5mhz=true',
+    '',
     '[mixer]',
     'rate=44100',
     'blocksize=1024',
