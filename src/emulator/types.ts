@@ -600,7 +600,7 @@ export interface RuntimeHandle {
   /** 仅当官方游戏 slug 与当前裸 ROM SHA-256 命中已核实配置时返回分数；其余情况为 null。 */
   readNesScore?: () => string | null
   /** 排行榜或调试采样按需计算当前已加载 ROM 的 SHA-256；不会在普通开局时运行。 */
-  readNesRomSha256?: () => Promise<string | null>
+  readNesRomSha256?: (retry?: boolean) => Promise<string | null>
   /** 暂停 / 继续 */
   setPaused?: (paused: boolean) => void
   /** 多盘游戏的站内换盘入口；只切换当前盘，不重启模拟器或游戏。 */

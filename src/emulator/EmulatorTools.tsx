@@ -495,7 +495,7 @@ function ReadyEmulatorTools({ handle, caps, gameName, gameSlug, catalogSlug, run
     setNesRamTraceStarting(true)
     try {
       // ROM 指纹只在用户显式启动采样时计算，不给普通玩家增加开局读盘或哈希开销。
-      const romSha256 = await handle.readNesRomSha256?.().catch(() => null) ?? null
+      const romSha256 = await handle.readNesRomSha256?.(true).catch(() => null) ?? null
       if (handleRef.current !== handle || !nesRamTraceAvailableRef.current) return
       const capture: NesRamTraceCapture = {
         startedAt: performance.now(),

@@ -49,4 +49,19 @@ const bad = createNesScoreReader({
 })
 assert.equal(await bad.prepare(), null, '哈希失败安全关闭分数识别')
 assert.equal(bad.read(), null)
-console.log('[ok] NES 分数读取缓存 ROM 哈希、持续读最新 RAM，并对未知 ROM / 错误安全关闭')
+
+let retryCalls = 0
+const retryable = createNesScoreReader({
+  gameSlug: 'sample-game',
+  profiles: [profile],
+  readRomSha256: async () => { retryCalls++; return retryCalls === 1 ? null : profile.romSha256 },
+  readSystemRam: () => ram,
+})
+assert.equal(await retryable.prepare(), null, '短暂读取失败仍安全关闭分数识别')
+assert.equal(await retryable.readRomSha256(), null, '退避窗口内避免每次 RAM 轮询都重新复制 ROM')
+assert.equal(retryCalls, 1)
+assert.equal(await retryable.readRomSha256(true), profile.romSha256, '显式采样可以立即重试失败的指纹读取')
+assert.equal(await retryable.prepare(), profile, '重试成功后分数布局可恢复匹配')
+assert.equal(await retryable.readRomSha256(), profile.romSha256)
+assert.equal(retryCalls, 2, '成功哈希被复用，不重复读取或复制 ROM')
+console.log('[ok] NES 分数读取缓存成功 ROM 哈希、限速重试失败项，持续读最新 RAM，并对未知 ROM 安全关闭')

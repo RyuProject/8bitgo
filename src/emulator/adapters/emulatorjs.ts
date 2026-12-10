@@ -6877,14 +6877,31 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
       ...(memoryReader ? { EmulatorJSGetMemoryData: memoryReader } : {}),
     }
     const readSystemRam = createSystemRamReader(memoryModule)
+    let lastRomHashFailure: string | null = null
+    const reportRomHashFailure = (reason: string) => {
+      if (lastRomHashFailure === reason) return
+      // 不写文件名或 ROM 字节；一次原因变化一条，避免持续失败时刷屏。
+      console.warn(`[8bitgo] NES ROM 指纹读取失败：${reason}`)
+      lastRomHashFailure = reason
+    }
     reader = createNesScoreReader({
       gameSlug: options.catalogSlug ?? '',
       profiles: NES_SCORE_PROFILES,
       readSystemRam: () => readSystemRam(),
-      readRomSha256: () => {
+      readRomSha256: async () => {
         const fs = manager.FS
-        if (!fs || typeof fs.readFile !== 'function' || !manager.fileName) return Promise.resolve(null)
-        return hashNesRomInFs({ readFile: fs.readFile.bind(fs) }, manager.fileName, frameWindow?.crypto?.subtle)
+        if (!fs || typeof fs.readFile !== 'function' || !manager.fileName) {
+          reportRomHashFailure('rom_unreadable')
+          return null
+        }
+        const digest = await hashNesRomInFs(
+          { readFile: fs.readFile.bind(fs) },
+          manager.fileName,
+          undefined,
+          reportRomHashFailure,
+        )
+        if (digest) lastRomHashFailure = null
+        return digest
       },
     })
     nesScoreReaders.set(manager, reader)
@@ -6905,9 +6922,9 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
             const manager = emuOf()?.gameManager
             return manager ? nesScoreReaderFor(manager).read() : null
           },
-          readNesRomSha256() {
+          readNesRomSha256(retry?: boolean) {
             const manager = emuOf()?.gameManager
-            return manager ? nesScoreReaderFor(manager).readRomSha256() : Promise.resolve(null)
+            return manager ? nesScoreReaderFor(manager).readRomSha256(retry) : Promise.resolve(null)
           },
         }
       : {}),

@@ -23,6 +23,14 @@ export interface NesScoreFileSystem {
   readFile: (path: string) => Uint8Array
 }
 
+/** 只记录阶段原因，不带 ROM 路径、内容或指纹，供失败现场排查。 */
+export type NesRomHashFailure =
+  | 'webcrypto_unavailable'
+  | 'invalid_file_name'
+  | 'rom_unreadable'
+  | 'rom_invalid_size'
+  | 'hash_failed'
+
 export interface NesScoreReaderOptions {
   gameSlug: string
   profiles: readonly NesScoreProfile[]
@@ -31,8 +39,8 @@ export interface NesScoreReaderOptions {
 }
 
 export interface NesScoreReader {
-  /** 共享 ROM 哈希请求；工具栏取版本与读取分数不能各自重复复制 / 哈希 ROM。 */
-  readRomSha256: () => Promise<string | null>
+  /** 共享成功值与进行中的请求；明确重试可绕过失败后的短退避。 */
+  readRomSha256: (retry?: boolean) => Promise<string | null>
   readSystemRam: (offset?: number, length?: number) => Uint8Array | null
   /** 第一次调用会异步完成 ROM 精确匹配；未知版本会永久安全关闭。 */
   prepare: () => Promise<NesScoreProfile | null>
@@ -89,43 +97,80 @@ export async function hashNesRomInFs(
   fs: NesScoreFileSystem,
   fileName: string,
   subtle: Pick<SubtleCrypto, 'digest'> | undefined = globalThis.crypto?.subtle,
+  onFailure?: (reason: NesRomHashFailure) => void,
 ): Promise<string | null> {
+  const fail = (reason: NesRomHashFailure) => {
+    try {
+      onFailure?.(reason)
+    } catch {
+      /* 诊断回调不能影响模拟器 */
+    }
+    return null
+  }
+  if (!subtle) return fail('webcrypto_unavailable')
+  if (!fileName.trim()) return fail('invalid_file_name')
+  const relative = fileName.replace(/^\/+/, '')
+  if (!relative || relative.split('/').some((part) => !part || part === '.' || part === '..')) return fail('invalid_file_name')
+
+  let bytes: Uint8Array
   try {
-    if (!subtle || !fileName.trim()) return null
-    const relative = fileName.replace(/^\/+/, '')
-    if (!relative || relative.split('/').some((part) => !part || part === '.' || part === '..')) return null
-    const bytes = fs.readFile(`/${relative}`)
-    // FS 在 EmulatorJS iframe 里，instanceof 会因跨 realm 失败；按 TypedArray 视图特征判断。
-    if (!ArrayBuffer.isView(bytes) || bytes.BYTES_PER_ELEMENT !== 1 || bytes.byteLength < 16 || bytes.byteLength > MAX_NES_SCORE_ROM_BYTES) return null
+    bytes = fs.readFile(`/${relative}`)
+  } catch {
+    return fail('rom_unreadable')
+  }
+  // FS 在 EmulatorJS iframe 里，instanceof 会因跨 realm 失败；按 TypedArray 视图特征判断。
+  if (!ArrayBuffer.isView(bytes) || bytes.BYTES_PER_ELEMENT !== 1 || bytes.byteLength < 16 || bytes.byteLength > MAX_NES_SCORE_ROM_BYTES) {
+    return fail('rom_invalid_size')
+  }
+  try {
     // MEMFS 可能返回 WASM heap 的视图；WebCrypto 只收到一份有界副本，不暴露也不改写模拟器内存。
     const owned = Uint8Array.from(bytes)
     const digest = await subtle.digest('SHA-256', owned.buffer)
     return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('')
   } catch {
-    return null
+    return fail('hash_failed')
   }
 }
 
 /**
- * 把昂贵的 ROM 指纹计算限制为每局最多一次，并将分数读数保持为同步、低成本 RAM 快照。
+ * 分数读取保持为同步、低成本 RAM 快照。成功的 ROM 指纹每局只算一次；失败要可重试，
+ * 因为引擎文件系统刚挂载、浏览器加密接口暂不可用时不能把一次空结果永久粘在这局里。
  * 未知版本只返回 null，不回退到同名游戏或相似 ROM 的地址配置。
  */
 export function createNesScoreReader(options: NesScoreReaderOptions): NesScoreReader {
   let hashPromise: Promise<string | null> | null = null
+  let cachedHash: string | null = null
+  let retryAfter = 0
   let profilePromise: Promise<NesScoreProfile | null> | null = null
   let selectedProfile: NesScoreProfile | null = null
-  const readRomSha256 = () => {
-    if (!hashPromise) {
-      hashPromise = Promise.resolve().then(options.readRomSha256).catch(() => null)
-    }
+  const readRomSha256 = (retry = false) => {
+    if (cachedHash) return Promise.resolve(cachedHash)
+    if (hashPromise) return hashPromise
+    if (!retry && Date.now() < retryAfter) return Promise.resolve(null)
+
+    const attempt = Promise.resolve().then(options.readRomSha256).catch(() => null)
+    hashPromise = attempt.then((hash) => {
+      if (hash) cachedHash = hash
+      else retryAfter = Date.now() + 5000
+      return hash
+    }).finally(() => {
+      hashPromise = null
+    })
     return hashPromise
   }
   const prepare = () => {
     if (!profilePromise) {
       profilePromise = readRomSha256().then((hash) => {
-        selectedProfile = hash ? findNesScoreProfile(options.profiles, options.gameSlug, hash) : null
+        if (!hash) {
+          // 失败结果只退避几秒，之后可由分数读取或显式采样重新探测。
+          profilePromise = null
+          selectedProfile = null
+          return null
+        }
+        selectedProfile = findNesScoreProfile(options.profiles, options.gameSlug, hash)
         return selectedProfile
       }).catch(() => {
+        profilePromise = null
         selectedProfile = null
         return null
       })

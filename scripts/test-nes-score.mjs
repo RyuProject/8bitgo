@@ -83,6 +83,12 @@ assert.equal(await hashNesRomInFs({ readFile: (path) => {
 } }, 'sample.nes', webcrypto.subtle), expected)
 const iframeRom = runInNewContext('new Uint8Array([78, 69, 83, 26, ...Array.from({ length: 32 }, (_, i) => i)])')
 assert.equal(await hashNesRomInFs({ readFile: () => iframeRom }, 'sample.nes', webcrypto.subtle), expected, '跨 iframe TypedArray 不能依赖 instanceof')
+assert.equal(await hashNesRomInFs({ readFile: () => rom }, 'sample.nes'), expected, '未传入 iframe 加密对象时使用宿主页 WebCrypto')
+let hashFailure = null
+assert.equal(await hashNesRomInFs({ readFile: () => { throw new Error('not found') } }, 'missing.nes', webcrypto.subtle, (reason) => { hashFailure = reason }), null)
+assert.equal(hashFailure, 'rom_unreadable', '失败诊断只保留阶段原因，不需要 ROM 内容')
+assert.equal(await hashNesRomInFs({ readFile: () => rom }, 'sample.nes', { digest: async () => { throw new Error('subtle failed') } }, (reason) => { hashFailure = reason }), null)
+assert.equal(hashFailure, 'hash_failed', 'WebCrypto 异常应保留可区分的阶段原因')
 assert.equal(await hashNesRomInFs({ readFile: () => { throw new Error('not found') } }, 'missing.nes', webcrypto.subtle), null)
 assert.equal(await hashNesRomInFs({ readFile: () => rom }, '../escape.nes', webcrypto.subtle), null, '路径异常不能读取 MEMFS 外的内容')
 
@@ -152,6 +158,8 @@ const adminEditor = readFileSync(new URL('../src/admin/GameForm.tsx', import.met
 const scoreAssistant = readFileSync(new URL('../src/admin/NesScoreProfileAssistant.tsx', import.meta.url), 'utf8')
 const detailPage = readFileSync(new URL('../src/pages/GameDetailPage.tsx', import.meta.url), 'utf8')
 const entryRules = readFileSync(new URL('../src/admin/nesScoreTraceEntry.ts', import.meta.url), 'utf8')
+const emulatorAdapter = readFileSync(new URL('../src/emulator/adapters/emulatorjs.ts', import.meta.url), 'utf8')
+const emulatorTools = readFileSync(new URL('../src/emulator/EmulatorTools.tsx', import.meta.url), 'utf8')
 assert.match(adminEditor, /NesScoreProfileAssistant/, 'NES 编辑器应挂载分数识别助手')
 assert.match(scoreAssistant, /NES 分数识别助手/, '识别助手应提供清楚的入口标题')
 assert.match(adminEditor, /nesRamTrace=1/, '编辑器入口应直接打开分数采样模式')
@@ -159,6 +167,10 @@ assert.match(adminEditor, /nesScoreTraceUnavailableReason/, '编辑器必须使�
 assert.match(entryRules, /ROM 有未保存的改动/, '未保存 ROM 时应阻止采样正式页面的旧 ROM')
 assert.match(detailPage, /runtimeOverride: nesRamTraceMode \? 'emulatorjs'/, '采样模式应临时固定 EmulatorJS')
 assert.match(detailPage, /core=\{nesRamTraceMode \? 'fceumm'/, '采样模式应固定可读 NES RAM 的 FCEUmm')
+assert.match(emulatorAdapter, /hashNesRomInFs\([\s\S]{0,180}manager\.fileName,\s*undefined,/, 'ROM 哈希应使用宿主页 WebCrypto，不依赖 iframe 的 crypto')
+assert.match(emulatorAdapter, /readNesRomSha256\(retry\?: boolean\)[\s\S]{0,180}readRomSha256\(retry\)/, '适配器必须把显式重试传给失败可恢复的哈希读取器')
+assert.doesNotMatch(emulatorAdapter, /manager\.fileName, frameWindow\?\.crypto\?\.subtle/, '不能把 iframe 的 SubtleCrypto 传给宿主页 ArrayBuffer')
+assert.match(emulatorTools, /readNesRomSha256\?\.\(true\)/, '采样按钮应明确重试此前失败的 ROM 指纹')
 const editableNes = { slug: 'sample-game', platform: 'nes', hidden: false, roms: { en: 'sample.nes' } }
 assert.equal(nesScoreTraceUnavailableReason({
   savedGame: editableNes, currentGame: editableNes, currentSlug: 'sample-game', personalLibrary: false,
