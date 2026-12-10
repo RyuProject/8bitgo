@@ -1642,12 +1642,19 @@ async function handle(request, env, url, cors) {
     if (strictIntegrityRequired && !manifest) {
       throw new HttpError(428, 'ROM 单发上传必须提供 SHA-256 清单', 'integrity_manifest_required')
     }
+    // 生产 Worker 会把有 Content-Length 的正文作为流直接交给 R2；此时正文没有 byteLength。
+    // 先用请求声明长度对齐摘要清单，FixedLengthStream 再验证实际流长度；无长度请求会被
+    // writeBody 有界读入内存，下面仍可核对真实 byteLength。
+    const declaredUploadLength = manifest ? declaredLength(request, limit) : null
+    if (manifest && declaredUploadLength !== null && declaredUploadLength !== manifest.size) {
+      throw new HttpError(400, 'ROM 上传长度与 SHA-256 清单不一致', 'invalid_integrity_manifest')
+    }
     // Unknown-length single uploads are bounded to 32 MiB. Larger uploads should
     // supply Content-Length or use the existing multipart endpoint, not allocate 512 MiB.
     const object = await writeBody(request, limit, body => {
       if (scopedCredential && typeof body?.byteLength === 'number' && body.byteLength !== scopedCredential.size) throw new HttpError(400, '上传长度与提交文件大小不符', 'submission_size_mismatch')
       // 长度不符必须在 R2 写入前拒绝；提交后才发现会留下带完整性标记、却永远无有效清单的对象。
-      if (manifest && body.byteLength !== manifest.size) {
+      if (manifest && typeof body?.byteLength === 'number' && body.byteLength !== manifest.size) {
         throw new HttpError(400, 'ROM 上传长度与 SHA-256 清单不一致', 'invalid_integrity_manifest')
       }
       return bucketForWrite(env, key).put(key, body, {
