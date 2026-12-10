@@ -2,6 +2,8 @@ export interface BuiltinWebGame {
   entry: string
   title: string
   isolated: boolean
+  /** 游戏详情页 ROM 语言下拉框可选的专用启动入口。 */
+  romLanguages?: Readonly<Partial<Record<string, string>>>
   /** 需要离开站内播放器、从用户点击时直接打开的新标签页地址。 */
   externalLaunchUrl?: string
 }

@@ -254,6 +254,19 @@ export function GameDetailPage() {
 
   // SEO：hook 必须在下面的 early return 之前调用，所以「还没取到」和「确实没有」都要在这里各给一套
   const lang = useLang()
+  const undertaleLanguageUrls = game?.platform === 'html5'
+    ? builtinWebGameFor(game.slug)?.romLanguages
+    : undefined
+  const undertaleRomLangs: RomSlotLang[] = undertaleLanguageUrls
+    ? (['zh-Hans', 'en'].filter((code) => undertaleLanguageUrls[code]) as RomSlotLang[])
+    : []
+  // 中文站默认简体中文，其他站点语言默认英文；玩家切换后由详情页 state 保留选择。
+  const undertaleRomLang = undertaleLanguageUrls
+    ? (romLang && undertaleLanguageUrls[romLang]
+        ? romLang
+        : lang.startsWith('zh') && undertaleLanguageUrls['zh-Hans'] ? 'zh-Hans' : 'en')
+    : undefined
+  const undertaleHtml5Url = undertaleRomLang ? undertaleLanguageUrls?.[undertaleRomLang] : undefined
   const translatedDescription =
     translated && game && translated.slug === game.slug && translated.lang === lang ? translated.text : null
   /**
@@ -670,15 +683,15 @@ export function GameDetailPage() {
                   dosboxConfig={game.dosboxConfig}
                   dosSaveHint={game.dosSaveHint}
                   biosUrl={biosUrl || undefined}
-                  romUrl={grindcraftHtml5Url ?? (rom.status === 'found' && hotfix.ready ? rom.url : undefined)}
-                  romChecking={!grindcraftHtml5Url && (rom.status === 'checking' || (rom.status === 'found' && !hotfix.ready))}
-                  romUnavailable={!grindcraftHtml5Url && rom.status === 'missing'}
-                  romUnreachable={!grindcraftHtml5Url && rom.unreachable}
-                  onRetryRom={rom.retry}
-                  onRomLoadFailed={rom.failover}
-                  romLangs={grindcraftHtml5Url ? [] : romLangs}
-                  romLang={grindcraftHtml5Url ? undefined : rom.lang}
-                  romLangSelection={grindcraftHtml5Url ? undefined : romLang}
+                  romUrl={grindcraftHtml5Url ?? undertaleHtml5Url ?? (rom.status === 'found' && hotfix.ready ? rom.url : undefined)}
+                  romChecking={!grindcraftHtml5Url && !undertaleHtml5Url && (rom.status === 'checking' || (rom.status === 'found' && !hotfix.ready))}
+                  romUnavailable={!grindcraftHtml5Url && !undertaleHtml5Url && rom.status === 'missing'}
+                  romUnreachable={!grindcraftHtml5Url && !undertaleHtml5Url && rom.unreachable}
+                  onRetryRom={undertaleHtml5Url ? undefined : rom.retry}
+                  onRomLoadFailed={undertaleHtml5Url ? undefined : rom.failover}
+                  romLangs={grindcraftHtml5Url ? [] : undertaleRomLangs.length ? undertaleRomLangs : romLangs}
+                  romLang={grindcraftHtml5Url ? undefined : undertaleRomLang ?? rom.lang}
+                  romLangSelection={grindcraftHtml5Url ? undefined : undertaleLanguageUrls ? (romLang ?? undertaleRomLang) : romLang}
                   onRomLangChange={setRomLang}
                   // 背景那张是糊到底再压一层黑底的，96×96 完全够用，没必要下 300×300
                   backdrop={stageBackdrop}

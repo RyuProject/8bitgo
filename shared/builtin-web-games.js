@@ -23,6 +23,16 @@ export const BUILTIN_WEB_GAMES = Object.freeze({
     // 与 terraria 同架构（.NET WASM + FNA + pthread 渲染），同样必须跨源隔离。
     isolated: true,
   }),
+  undertale: Object.freeze({
+    entry: 'https://undertale.8bitgo.com/web/undertale/?lang=en',
+    // 详情页沿用 ROM 语言下拉框；两种地址共用同一启动器，只由 lang 选择本机缓存的 data.win。
+    romLanguages: Object.freeze({
+      en: 'https://undertale.8bitgo.com/web/undertale/?lang=en',
+      'zh-Hans': 'https://undertale.8bitgo.com/web/undertale/?lang=zh-Hans',
+    }),
+    title: 'UNDERTALE · Auto-launch runner',
+    isolated: false,
+  }),
   minecraft: Object.freeze({
     entry: 'https://minecraft.8bitgo.com/web/Minecraft/',
     title: 'Minecraft (Eaglercraft 1.8)',
