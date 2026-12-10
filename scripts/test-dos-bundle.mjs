@@ -278,7 +278,7 @@ console.log('\n── PC-98：FDI 直接做成可启动的 DOSBox-X bundle ─�
   const config = new TextDecoder().decode((await readZipFile(bytes, '.jsdos/dosbox.conf')).data)
   const disk = (await readZipFile(bytes, '8BITGO.FDI')).data
   ok(bundle.passthrough === false && bundle.executable === null, 'FDI 进入独立 PC-98 启动流程，不走 DOS EXE 猜测')
-  ok(/\[dosbox\]\nmachine=pc98/i.test(config) && /boot 8BITGO\.FDI/i.test(config) && !/imgmount 0/i.test(config), '⭐ 直接把 FDI 交给 PC-98 BIOS 引导')
+  ok(/\[dosbox\]\nmachine=pc98/i.test(config) && /boot \/8BITGO\.FDI/i.test(config) && !/imgmount 0/i.test(config), '⭐ 以绝对路径把 bundle 根目录中的 FDI 交给 PC-98 BIOS 引导')
   ok(/\[cpu\][\s\S]*cycles=max/i.test(config), '安全的 CPU 覆盖仍可用于 PC-98 调优')
   ok(Buffer.from(disk).equals(Buffer.from(fdi)), 'FDI 字节原样存入 bundle，不解压 / 重压')
   await throwsWith(
@@ -321,7 +321,7 @@ console.log('\n── PC-98：FDI 直接做成可启动的 DOSBox-X bundle ─�
   }
   const gameBundle = makePc98FdiBundle('mtower.fdi', fatFdi.buffer)
   const gameConfig = new TextDecoder().decode((await readZipFile(await gameBundle.blob.arrayBuffer(), '.jsdos/dosbox.conf')).data)
-  ok(/boot 8BITGO\.FDI/i.test(gameConfig) && !/imgmount 0/i.test(gameConfig) && !/AUTOEXEC\.BAT/i.test(gameConfig), '⭐ FAT12 含系统文件和 AUTOEXEC 的游戏盘直接由 PC-98 BIOS 引导')
+  ok(/boot \/8BITGO\.FDI/i.test(gameConfig) && !/imgmount 0/i.test(gameConfig) && !/AUTOEXEC\.BAT/i.test(gameConfig), '⭐ FAT12 含系统文件和 AUTOEXEC 的游戏盘从 bundle 根目录直接引导')
 }
 
 console.log('\n── Daggerfall：启动参数与数据路径必须同时纠正 ──')

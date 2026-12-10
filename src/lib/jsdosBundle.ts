@@ -338,9 +338,9 @@ export function makePc98FdiBundle(name: string, buf: ArrayBuffer, configOverride
     'prebuffer=25',
     '',
     '[autoexec]',
-    // BOOT 直接接收 PC-98 FDI 并负责挂接软驱、从镜像引导；手动 IMGMOUNT 再 BOOT A: 在
-    // js-dos 的 DOSBox-X WebAssembly 里会留下 BIOS 欢迎画面，AUTOEXEC.BAT 永远不会执行。
-    `boot ${PC98_FDI_BUNDLE_NAME}`,
+    // js-dos 把 bundle 文件解压到虚拟文件系统根目录，而 DOSBox-X 的当前目录不保证是根目录。
+    // BOOT 使用绝对路径直接挂接并引导 FDI；相对路径找不到镜像时只会静默停在 BIOS 欢迎画面。
+    `boot /${PC98_FDI_BUNDLE_NAME}`,
     '',
   ].join('\n')
   const config = te.encode(mergeDosboxConfigOverride(base, pc98ConfigOverride(configOverride))) as Uint8Array<ArrayBuffer>
