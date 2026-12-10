@@ -59,7 +59,7 @@
   var CACHE_ROOT = 'file:' + DATA_VERSION + ':';
   var LOCALE_PREFIX = CACHE_ROOT + 'locale:' + (LOCALE || 'default') + ':';
   var SHARED_PREFIX = CACHE_ROOT + 'shared:';
-  // main.pak 随语言变化，其它动画和配置中英文共用。分开命名能避免玩过两种语言后重复占用约 70MB。
+  // main.pak 随语言变化，其它动画和配置跨语言共用。分开命名能避免玩过多种语言后重复占用约 70MB。
   function prefixFor(entry) { return entry.fs === 'main.pak' ? LOCALE_PREFIX : SHARED_PREFIX; }
   function cacheKey(entry) { return prefixFor(entry) + entry.fs; }
   function partPrefix(entry) { return 'part:' + DATA_VERSION + ':' + entry.sha256 + ':' + entry.size + ':' + RANGE_CHUNK_SIZE + ':'; }

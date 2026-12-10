@@ -63,7 +63,7 @@ for (const name of selected) {
     assert.ok(html.includes(`/html5-api/8bitgo-runtime-bridge.js?v=${bridgeVersion}`), `${name}/${file} 没有当前内容指纹的 Pages 运行桥`)
     if (name === 'pvz') {
       assert.match(html, /h==='8bitgo-pvz\.pages\.dev'/, `${name}/${file} 没有放行自己的固定 Pages 域名`)
-      if (file === 'cn/index.html' || file === 'en/index.html') {
+      if (file === 'cn/index.html' || file === 'en/index.html' || file === 'de/index.html') {
         assert.match(html, /PVZ_DATA_BASE=location\.origin\+'\/pvz-data\/'/, `${name}/${file} 没有使用 Pages 同源数据代理`)
         assert.doesNotMatch(html, /PVZ_DATA_BASE='https:\/\/download\.8bitgo\.com/, `${name}/${file} 未使用 Pages 同源数据代理`)
         assert.ok(html.includes(`/html5-api/8bitgo-game-sdk.min.js?v=${gameSdkVersion}`), `${name}/${file} 没有加载当前版本 8BitGo SDK`)

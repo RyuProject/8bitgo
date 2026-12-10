@@ -135,6 +135,9 @@ for (const [slug, entry] of [
   assert.deepEqual(conventionalKeys(game), [entry], `${slug} 应自动识别为站内 Web 游戏`)
   assert.equal(romProbeExpected(game, 'zh-Hans'), true, `${slug} 没配 VITE_ROM_BASE_URL 也应可播放`)
 }
+const pvz = { platform: 'html5', slug: 'plants-vs-zombies' }
+assert.deepEqual(conventionalKeys(pvz, 'de'), ['https://pvz.8bitgo.com/web/PvZ/de/'], 'PvZ 德语选择必须切到德语入口')
+assert.deepEqual(conventionalKeys(pvz, 'en'), ['https://pvz.8bitgo.com/web/PvZ/en/'], 'PvZ 英语选择必须切到英语入口')
 assert.equal(isolatedEmbedFor('terraria')?.embed, 'https://terraria.8bitgo.com/web/terraria/', 'Terraria 必须通过独立 Pages 走隔离薄壳')
 assert.equal(isolatedEmbedFor('diablo'), undefined, 'Diablo 不需要 COOP/COEP，保持普通详情页即可')
 
@@ -705,6 +708,7 @@ assert.equal(isolatedEmbedFor('diablo'), undefined, 'Diablo 不需要 COOP/COEP�
 
   const game = { roms: { en: 'g.en.zip', 'zh-Hans': 'g.zh.zip', ko: 'g.ko.zip', 'pt-BR': 'g.pt.zip' } }
   assert.deepEqual(romLangsOf(game), ['zh-Hans', 'en', 'ko', 'pt-BR'], '内置语言保留顺序，自定义槽稳定追加')
+  assert.deepEqual(romLangsOf({ slug: 'plants-vs-zombies', roms: {} }), ['zh-Hans', 'en', 'de'], 'PvZ 语言菜单只列出已接入的中文、英语和德语版本')
   assert.deepEqual(romCandidates(game, 'zh-Hans', 'ko').map((candidate) => candidate.lang), ['ko', 'en', 'zh-Hans', 'pt-BR'], '玩家可选自定义槽，未显式切换时自定义 ROM 仍在回退链')
   assert.deepEqual(playbackRomCandidatesForSelection({ platform: 'psx', ...game }, 'zh-Hans', 'pt-BR').map((candidate) => candidate.lang), ['pt-BR'], '手选自定义语言不会静默回退到其它版本')
 

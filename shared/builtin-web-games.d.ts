@@ -1,5 +1,6 @@
 export interface BuiltinWebGame {
   entry: string
+  languageEntries?: Readonly<Record<string, string>>
   title: string
   isolated: boolean
   /** 游戏详情页 ROM 语言下拉框可选的专用启动入口。 */
@@ -10,3 +11,4 @@ export interface BuiltinWebGame {
 
 export const BUILTIN_WEB_GAMES: Readonly<Record<string, BuiltinWebGame>>
 export function builtinWebGameFor(slug: string | undefined): BuiltinWebGame | undefined
+export function builtinWebGameEntryFor(slug: string | undefined, language?: string | null): string | undefined

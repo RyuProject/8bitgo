@@ -21,7 +21,7 @@ import { romArchiveRef } from '@/lib/romArchiveUrl'
 import { isRomPackUrl, romPackKey } from '../../shared/rom-pack-format.js'
 import { isStreamingDiscPlatform } from '../../shared/streaming-disc-platforms.js'
 import { html5EntryProblem, isHtml5EntryUrl, normalizeHtml5Entry } from '@/emulator/html5Entry'
-import { builtinWebGameFor } from '../../shared/builtin-web-games.js'
+import { builtinWebGameEntryFor, builtinWebGameFor } from '../../shared/builtin-web-games.js'
 import { chooseFasterRomRoute, chooseRomHost, ROM_ROUTE_RACE_MIN_BYTES, type RomHost } from './romRoute'
 import { alternateRomUrls, createRomHostRouteResolver, mirrorRomUrl as mirrorKnownRomUrl, primaryRomUrl } from './romHosts'
 import { rankRomRoutes, recordRomRouteFailure, recordRomRouteSuccess, romRouteOrigin } from './romRouteHealth'
@@ -276,7 +276,7 @@ export function explicitRomUrl(game: Game): string {
 }
 
 /** 约定 key：先探明文 <slug>.<ext>，再探旧的 <slug>.<ext>.8bg；zip 优先。 */
-export function conventionalKeys(game: Game): string[] {
+export function conventionalKeys(game: Game, language?: RomSlotLang | null): string[] {
   const prefix = getRomPrefix()
   const at = (name: string) => `${prefix ? `${prefix}/` : ''}${game.platform}/${name}`
   /**
@@ -289,7 +289,8 @@ export function conventionalKeys(game: Game): string[] {
   // 内置页保留站内入口；其它 HTML5 游戏必须由后台绑定网页 URL，不按 ROM key 猜文件。
   if (game.platform === 'html5') {
     const builtin = builtinWebGameFor(game.slug)
-    return builtin ? [builtin.entry] : []
+    const entry = builtinWebGameEntryFor(game.slug, language)
+    return builtin && entry ? [entry] : []
   }
   const exts = platformMap[game.platform]?.romExtensions ?? ['.zip']
   // 流式光盘运行时需要直接看到容器并按后缀选解析器；外层 ZIP 即使能探到也一定启动不了。
@@ -324,7 +325,7 @@ export function romProbeExpected(game: Game | undefined, lang: Lang, prefer?: Ro
   if (!game) return false
   if (game.platform === 'html5' && builtinWebGameFor(game.slug)?.externalLaunchUrl) return false
   const explicit = (game.platform === 'html5' ? playbackRomCandidates(game, lang, prefer) : romCandidates(game, lang, prefer)).map((c) => c.key)
-  const conventional = conventionalKeys(game)
+  const conventional = conventionalKeys(game, prefer)
   // 需要播放器加载的外链 / 站内绝对路径不依赖根地址；内置网页游戏正是后一种。
   if (explicit.some(selfContainedKey) || conventional.some(selfContainedKey)) return true
   // 根地址没配就是没接云端 ROM，这时老实显示「选择本地 ROM」，不要空转一帧
@@ -512,9 +513,10 @@ export function unbindKeyPatch(game: Pick<Game, 'rom' | 'roms' | 'romBackups' | 
  * 这款游戏到底绑了哪几种语言的 ROM（内置槽按固定顺序，自定义槽随后按代码排序）。
  * 播放器用它决定要不要显示「切换 ROM 语言」——只有一种语言时没什么可切的。
  */
-export function romLangsOf(game: Pick<Game, 'roms'>): RomSlotLang[] {
+export function romLangsOf(game: Pick<Game, 'roms'> & Partial<Pick<Game, 'slug'>>): RomSlotLang[] {
   const roms = game.roms ?? {}
   const present = new Set(Object.entries(roms).filter(([, value]) => typeof value === 'string' && value.trim()).map(([code]) => code))
+  for (const code of Object.keys(builtinWebGameFor(game.slug)?.languageEntries ?? {})) present.add(code)
   const builtinCodes = new Set<string>(ROM_LANGS)
   return [...ROM_LANGS.filter((code) => present.has(code)), ...[...present].filter((code) => !builtinCodes.has(code)).sort()]
 }
@@ -1340,7 +1342,7 @@ export function useRomUrl(game: Game | undefined, prefer?: RomSlotLang | null): 
    */
   const retry = useCallback(() => {
     if (game) {
-      const keys = [...playbackRomCandidatesForSelection(game, lang, prefer).map((c) => c.key), ...conventionalKeys(game)]
+      const keys = [...playbackRomCandidatesForSelection(game, lang, prefer).map((c) => c.key), ...conventionalKeys(game, prefer)]
       clearRomProbeCache(keys.map((key) => romUrlForKey(key)).filter(Boolean))
     }
     runtimeFailures.current.clear()
@@ -1369,7 +1371,7 @@ export function useRomUrl(game: Game | undefined, prefer?: RomSlotLang | null): 
     const bound = playbackRomCandidatesForSelection(game, lang, prefer)
     const chain = bound.length
       ? bound.map((candidate) => ({ key: candidate.key, lang: candidate.lang }))
-      : conventionalKeys(game).map((key) => ({ key, lang: undefined }))
+      : conventionalKeys(game, prefer).map((key) => ({ key, lang: prefer ?? undefined }))
     // 约定 key 是按 slug 猜出来的不同文件，不是同一份内容的备用源：网络失败时一个都不换
     if (scope === 'network' && !bound.length) return false
     runtimeFailures.current.add(state.key)
@@ -1466,7 +1468,7 @@ export function useRomUrl(game: Game | undefined, prefer?: RomSlotLang | null): 
     if (!mirrorFailed.current && getRomMirrorBase()) {
       const candidates = [
         ...playbackRomCandidatesForSelection(game, lang, prefer),
-        ...conventionalKeys(game).map((key) => ({ key })),
+        ...conventionalKeys(game, prefer).map((key) => ({ key, lang: prefer ?? undefined })),
       ]
       // 和 HEAD 探测同时预热各自的域名对；通常只有明文与密文两组。
       for (const candidate of candidates) {
@@ -1619,7 +1621,7 @@ export function useRomUrl(game: Game | undefined, prefer?: RomSlotLang | null): 
       }
 
       const base = getRomBase()
-      const conventional = conventionalKeys(game)
+      const conventional = conventionalKeys(game, prefer)
       const hasSelfContainedConvention = conventional.some(selfContainedKey)
       // 首页也静态使用 romUrlForKey；运行时注册表只在需要判断约定 ROM 时加载，避免挤进首页首屏。
       const registry = await importWithRetry(loadEmulatorRegistry, emulatorRegistryChunk, import.meta.url).catch((error) => {
@@ -1647,7 +1649,13 @@ export function useRomUrl(game: Game | undefined, prefer?: RomSlotLang | null): 
       if (directConventionalHtml) {
         const url = romUrlForKey(directConventionalHtml, base)
         probeController.abort()
-        if (!cancelled) setState({ status: 'found', url, key: directConventionalHtml })
+        const languageEntries = builtinWebGameFor(game.slug)?.languageEntries
+        if (!cancelled) setState({
+          status: 'found',
+          url,
+          key: directConventionalHtml,
+          lang: prefer ?? (languageEntries ? 'zh-Hans' : undefined),
+        })
         return
       }
 

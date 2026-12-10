@@ -58,6 +58,11 @@ export const BUILTIN_WEB_GAMES = Object.freeze({
   }),
   'plants-vs-zombies': Object.freeze({
     entry: 'https://pvz.8bitgo.com/web/PvZ/cn/',
+    languageEntries: Object.freeze({
+      'zh-Hans': 'https://pvz.8bitgo.com/web/PvZ/cn/',
+      en: 'https://pvz.8bitgo.com/web/PvZ/en/',
+      de: 'https://pvz.8bitgo.com/web/PvZ/de/',
+    }),
     title: 'Plants vs. Zombies',
     // PvZ Portable 是单线程 WASM；独立项目仍可在普通播放器 iframe 内运行和交换云存档。
     isolated: false,
@@ -76,4 +81,10 @@ export function builtinWebGameFor(slug) {
   return Object.prototype.hasOwnProperty.call(BUILTIN_WEB_GAMES, slug)
     ? BUILTIN_WEB_GAMES[slug]
     : undefined
+}
+
+/** 返回内置网页游戏所选语言的入口；没有独立语言页时继续用默认入口。 */
+export function builtinWebGameEntryFor(slug, language) {
+  const game = builtinWebGameFor(slug)
+  return (language && game?.languageEntries?.[language]) || game?.entry
 }

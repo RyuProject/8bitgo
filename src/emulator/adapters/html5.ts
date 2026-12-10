@@ -100,6 +100,7 @@ const CN_MIRRORED_PAGES_ENTRIES = [
   // 不依赖 Pages Worker 的 /pvz-data 代理，因此可在大陆先走 EdgeOne，失败仍退回 Pages。
   { pagesOrigin: 'https://pvz.8bitgo.com', path: '/web/PvZ/cn', readySelector: '#canvas' },
   { pagesOrigin: 'https://pvz.8bitgo.com', path: '/web/PvZ/en', readySelector: '#canvas' },
+  { pagesOrigin: 'https://pvz.8bitgo.com', path: '/web/PvZ/de', readySelector: '#canvas' },
   { pagesOrigin: 'https://cs16.8bitgo.com', path: '/web/cs16', readySelector: '#canvas' },
 ] as const
 /** 大陆入口在这段前台时间内没交出游戏页（生命周期桥 / 同源画布），就退回 Pages 一次 */
@@ -191,7 +192,7 @@ export function html5SaveBridgeOrigin(value: string | Blob, base = location.href
     if (game.origin === page.origin) return game.origin
     // 大陆镜像用本站精确域名承载 PvZ 源站副本；只有固定语言入口能拿存档桥权限。
     if (game.protocol === 'https:' && FIRST_PARTY_SITE_HOSTS.has(game.hostname.toLowerCase()) &&
-      /^\/web\/PvZ\/(?:cn|en)\/?$/.test(game.pathname)) return game.origin
+      /^\/web\/PvZ\/(?:cn|en|de)\/?$/.test(game.pathname)) return game.origin
     if (game.protocol === 'https:' && MANAGED_SAVE_BRIDGE_HOSTS.has(game.hostname.toLowerCase())) return game.origin
   } catch {
     /* 非法入口会在后面的 iframe 导航里按原有错误路径处理；这里只关闭存档能力。 */
@@ -244,7 +245,7 @@ export function versionHtml5Entry(value: string, base = location.href): string {
       migrated = true
     }
     const managedPvz = url.protocol === 'https:' && ['pvz.8bitgo.com', '8bitgo-pvz.pages.dev'].includes(url.hostname.toLowerCase())
-    if ((url.origin !== baseUrl.origin && !managedPvz) || !/^\/web\/PvZ\/(?:cn|en)\/?$/.test(url.pathname)) return migrated ? url.href : value
+    if ((url.origin !== baseUrl.origin && !managedPvz) || !/^\/web\/PvZ\/(?:cn|en|de)\/?$/.test(url.pathname)) return migrated ? url.href : value
     url.searchParams.set('shell', PVZ_SHELL_VERSION)
     return url.href
   } catch {
@@ -688,7 +689,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
       const url = new URL(frameEntry, location.href)
       const host = url.hostname.toLowerCase()
       const managedHost = ['pvz.8bitgo.com', '8bitgo-pvz.pages.dev'].includes(host) || FIRST_PARTY_SITE_HOSTS.has(host)
-      return url.protocol === 'https:' && managedHost && /^\/web\/PvZ\/(?:cn|en)\/?$/.test(url.pathname)
+      return url.protocol === 'https:' && managedHost && /^\/web\/PvZ\/(?:cn|en|de)\/?$/.test(url.pathname)
     } catch {
       return false
     }

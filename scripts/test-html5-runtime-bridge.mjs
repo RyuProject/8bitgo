@@ -126,7 +126,7 @@ test('父页协议：progress 带比例，非数字的比例丢掉，其它类�
 })
 
 test('PvZ 自动加载器在更新进度条时报给桥', () => {
-  for (const file of ['scripts/pvz-web/autoplay-snippet.html', 'public/web/PvZ/cn/index.html', 'public/web/PvZ/en/index.html']) {
+  for (const file of ['scripts/pvz-web/autoplay-snippet.html', 'public/web/PvZ/cn/index.html', 'public/web/PvZ/en/index.html', 'public/web/PvZ/de/index.html']) {
     const text = readFileSync(new URL(`../${file}`, import.meta.url), 'utf8')
     assert.ok(text.includes('bridge.reportProgress(p)'), `${file} 没有把下载进度报给生命周期桥`)
   }

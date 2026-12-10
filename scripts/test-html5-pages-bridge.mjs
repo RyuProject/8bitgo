@@ -5,6 +5,7 @@ import { html5SaveBridgeOrigin, isManagedSubwayLiveEntry, versionHtml5Entry } fr
 const main = 'https://8bitgo.com/games/pvz'
 assert.equal(html5SaveBridgeOrigin('/web/PvZ/cn', main), 'https://8bitgo.com')
 assert.equal(html5SaveBridgeOrigin('https://pvz.8bitgo.com/web/PvZ/cn/', main), 'https://pvz.8bitgo.com')
+assert.equal(html5SaveBridgeOrigin('https://pvz.8bitgo.com/web/PvZ/de/', main), 'https://pvz.8bitgo.com')
 assert.equal(html5SaveBridgeOrigin('https://cn.8bitgo.com/web/PvZ/cn/', main), 'https://cn.8bitgo.com')
 assert.equal(html5SaveBridgeOrigin('https://8bitgo-pvz.pages.dev/web/PvZ/cn/', main), 'https://8bitgo-pvz.pages.dev')
 assert.equal(html5SaveBridgeOrigin('https://digiverse.8bitgo.com/web/gamblers-table/', main), 'https://digiverse.8bitgo.com')
@@ -40,6 +41,7 @@ for (const entry of [
 }
 
 const versioned = new URL(versionHtml5Entry('https://pvz.8bitgo.com/web/PvZ/cn/', main))
+const versionedGerman = new URL(versionHtml5Entry('https://pvz.8bitgo.com/web/PvZ/de/', main))
 const adapterSource = readFileSync(new URL('../src/emulator/adapters/html5.ts', import.meta.url), 'utf8')
 assert.match(adapterSource, /const isManagedSubwayEntry = \(\) => isManagedSubwayLiveEntry\(frameEntry \?\? ''\)/,
   'Subway Surfers 的当前入口必须经过精确来源校验')
@@ -51,6 +53,8 @@ const shellVersion = adapterSource.match(/const PVZ_SHELL_VERSION = '([^']+)'/)?
 assert.ok(shellVersion, 'HTML5 适配器必须声明 PvZ shell 发布代次')
 assert.equal(versioned.origin, 'https://pvz.8bitgo.com')
 assert.equal(versioned.searchParams.get('shell'), shellVersion)
+assert.equal(versionedGerman.pathname, '/web/PvZ/de/')
+assert.equal(versionedGerman.searchParams.get('shell'), shellVersion)
 assert.equal(new URL(versionHtml5Entry('https://8bitgo-pvz.pages.dev/web/PvZ/cn/', main)).searchParams.get('shell'), shellVersion)
 assert.equal(versionHtml5Entry('https://example.com/web/PvZ/cn/', main), 'https://example.com/web/PvZ/cn/')
 
@@ -73,6 +77,7 @@ for (const [legacy, expected] of migrations) {
 
 const migratedPvz = versionHtml5Entry('/web/PvZ/cn/', main)
 assert.equal(html5SaveBridgeOrigin(migratedPvz, main), 'https://pvz.8bitgo.com')
+assert.equal(html5SaveBridgeOrigin(versionHtml5Entry('/web/PvZ/de/', main), main), 'https://pvz.8bitgo.com')
 assert.equal(versionHtml5Entry('/web/PvZ2/', main), '/web/PvZ2/')
 
 // 大陆 / TV 入口可能收到数据库保存的主站绝对旧地址；也要迁到带生命周期桥的 Pages 入口。
@@ -137,6 +142,7 @@ console.log('Pages 跨域运行桥：旧入口迁移、精确来源白名单、P
     `https://cn.8bitgo.com/web/PvZ/cn?shell=${shellVersion}`)
   assert.equal(cnMirrorHtml5Entry('https://pvz.8bitgo.com/web/PvZ/', ctxMain), null, 'PvZ 根提示頁不是可玩入口，不鏡像')
   assert.equal(cnMirrorHtml5Entry('https://pvz.8bitgo.com/web/PvZ/en/', ctxMain)?.url, 'https://cn.8bitgo.com/web/PvZ/en')
+  assert.equal(cnMirrorHtml5Entry('https://pvz.8bitgo.com/web/PvZ/de/', ctxMain)?.url, 'https://cn.8bitgo.com/web/PvZ/de')
   // 未逐文件核對過的 Pages 游戏不切；第三方入口、相似域名不切
   for (const other of ['https://diablo.8bitgo.com/web/diablo/', 'https://cs16.8bitgo.com.evil.com/web/cs16/', 'https://cs16.8bitgo.com/web/cs16x/']) {
     assert.equal(cnMirrorHtml5Entry(other, ctxMain), null, other)
@@ -179,6 +185,9 @@ console.log('Pages 跨域运行桥：旧入口迁移、精确来源白名单、P
   const renderedPvz = renderer('PvZ', 'cn')
   assert.ok(renderedPvz?.includes(`8bitgo-runtime-bridge.js?v=${sha('html5-api/8bitgo-runtime-bridge.js')}`))
   assert.ok(renderedPvz?.includes('body.game-mode canvas#canvas'))
+  const renderedPvzGerman = renderer('PvZ', 'de')
+  assert.ok(renderedPvzGerman?.includes(`8bitgo-runtime-bridge.js?v=${sha('html5-api/8bitgo-runtime-bridge.js')}`))
+  assert.ok(renderedPvzGerman?.includes('body.game-mode canvas#canvas'))
   assert.equal(renderer('PvZ'), null, '未登记的 PvZ 根提示页照发原文件')
   assert.equal(renderer('PvZ', 'other'), null, '不允许把未登记语言子目录当成注入入口')
   assert.equal(renderer('not-managed-game'), null, '未登记的游戏照发原文件')

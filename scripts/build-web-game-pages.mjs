@@ -202,10 +202,10 @@ for (const name of selected) {
     if (!existsSync(path)) throw new Error(`${name} 缺少要注入运行桥的入口：${file}`)
     if (name === 'pvz') {
       allowPvzPagesHost(path)
-      if (file === 'cn/index.html' || file === 'en/index.html') usePvzPagesDataProxy(path)
+      if (file === 'cn/index.html' || file === 'en/index.html' || file === 'de/index.html') usePvzPagesDataProxy(path)
     }
     injectRuntimeBridge(path, selector)
-    if (name === 'pvz' && (file === 'cn/index.html' || file === 'en/index.html')) injectPvzGameSdk(path)
+    if (name === 'pvz' && (file === 'cn/index.html' || file === 'en/index.html' || file === 'de/index.html')) injectPvzGameSdk(path)
     if (name === 'gamblers-table' && file === 'index.html') injectGameSdk(path, '#canvas', /<script\b[^>]*\bsrc=(['"])[^'"]*index\.js(?:\?[^'"]*)?\1[^>]*>/i)
     if (name === 'minecraft' && file === 'eaglercraft/index.html') injectMinecraftGameSdk(path)
     if (name === 'cs16' && file === 'index.html') injectCs16GameSdk(path)

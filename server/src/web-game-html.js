@@ -18,7 +18,7 @@ export const WEB_GAME_HTML_INJECTIONS = Object.freeze({
   pvz: Object.freeze({
     readySelector: 'body.game-mode canvas#canvas',
     sdkCanvasSelector: 'body.game-mode canvas#canvas',
-    subpaths: Object.freeze(['cn', 'en']),
+    subpaths: Object.freeze(['cn', 'en', 'de']),
     runtimeScript: /<script\b[^>]*\bsrc=(['"])[^'"]*pvz-wasm-loader\.js(?:\?[^'"]*)?\1[^>]*>/i,
   }),
   cs16: Object.freeze({

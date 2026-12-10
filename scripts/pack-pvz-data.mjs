@@ -8,7 +8,7 @@
   WASM FS，冷启动只请求一个约 50MB 的包，峰值也只多出当前文件。
 
   用法：
-    npm run pvz:pack -- --reanim <reanim目录> --cn-main <中文main.pak> --en-main <英文main.pak>
+    npm run pvz:pack -- --reanim <reanim目录> --cn-main <中文main.pak> --en-main <英文main.pak> [--de-main <德文main.pak>]
 */
 import { createHash } from 'node:crypto'
 import { createReadStream, createWriteStream, existsSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from 'node:fs'
@@ -25,13 +25,16 @@ const arg = (name) => {
 const reanimArg = arg('reanim')
 const cnMainArg = arg('cn-main')
 const enMainArg = arg('en-main')
+const deMainArg = arg('de-main')
 const reanimDir = resolve(reanimArg || '.')
 const cnMain = resolve(cnMainArg || '.')
 const enMain = resolve(enMainArg || '.')
+const deMain = deMainArg ? resolve(deMainArg) : ''
 const outputDir = resolve(arg('out') || join(repo, '.pvz-data'))
 if (!reanimArg || !cnMainArg || !enMainArg || !existsSync(reanimDir) || !statSync(reanimDir).isDirectory() ||
-    !existsSync(cnMain) || !statSync(cnMain).isFile() || !existsSync(enMain) || !statSync(enMain).isFile()) {
-  console.error('用法：npm run pvz:pack -- --reanim <reanim目录> --cn-main <中文main.pak> --en-main <英文main.pak>')
+    !existsSync(cnMain) || !statSync(cnMain).isFile() || !existsSync(enMain) || !statSync(enMain).isFile() ||
+    (deMain && (!existsSync(deMain) || !statSync(deMain).isFile()))) {
+  console.error('用法：npm run pvz:pack -- --reanim <reanim目录> --cn-main <中文main.pak> --en-main <英文main.pak> [--de-main <德文main.pak>]')
   process.exit(2)
 }
 
@@ -105,18 +108,32 @@ const bundle = {
   fileCount: files.length,
   unpackedBytes,
 }
-function manifest(mainFile, r2) {
+function mainEntry(mainFile, r2) {
+  return { r2, fs: 'main.pak', size: statSync(mainFile).size, sha256: sha256File(mainFile) }
+}
+function manifest(main) {
   return {
     format: '8bitgo.pvz.manifest.v2',
     files: [
-      { r2, fs: 'main.pak', size: statSync(mainFile).size, sha256: sha256File(mainFile) },
+      main,
       ...properties,
     ],
     bundles: [bundle],
   }
 }
-writeFileSync(join(publicRoot, 'cn/pvz-manifest.json'), JSON.stringify(manifest(cnMain, 'main.pak'), null, 2) + '\n')
-writeFileSync(join(publicRoot, 'en/pvz-manifest.json'), JSON.stringify(manifest(enMain, 'en-main.pak'), null, 2) + '\n')
+const germanManifestPath = join(publicRoot, 'de/pvz-manifest.json')
+let germanMain
+if (deMain) germanMain = mainEntry(deMain, 'de-main.pak')
+else {
+  const existing = JSON.parse(readFileSync(germanManifestPath, 'utf8'))
+  germanMain = existing.files?.find((entry) => entry.fs === 'main.pak')
+  if (!germanMain || germanMain.r2 !== 'de-main.pak' || !Number.isSafeInteger(germanMain.size) || !/^[0-9a-f]{64}$/.test(germanMain.sha256 || '')) {
+    throw new Error('德语清单缺少有效 main.pak；请传 --de-main <德文main.pak>')
+  }
+}
+writeFileSync(join(publicRoot, 'cn/pvz-manifest.json'), JSON.stringify(manifest(mainEntry(cnMain, 'main.pak')), null, 2) + '\n')
+writeFileSync(join(publicRoot, 'en/pvz-manifest.json'), JSON.stringify(manifest(mainEntry(enMain, 'en-main.pak')), null, 2) + '\n')
+writeFileSync(germanManifestPath, JSON.stringify(manifest(germanMain), null, 2) + '\n')
 writeFileSync(join(publicRoot, 'pvz-pack.json'), JSON.stringify({ ...bundle, localFile: `.pvz-data/${fileName}` }, null, 2) + '\n')
 
 console.log(`PvZ 流式包已生成：${finalFile}`)

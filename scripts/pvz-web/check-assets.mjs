@@ -10,7 +10,7 @@
     - properties/ 覆盖配置缺失只告警（退出码 1）
 
   用法：
-    node scripts/pvz-web/check-assets.mjs                  # 抽查 cn + en（每目录 30 条）
+    node scripts/pvz-web/check-assets.mjs                  # 抽查 cn + en + de（每目录 30 条）
     node scripts/pvz-web/check-assets.mjs --locale cn
     node scripts/pvz-web/check-assets.mjs --base https://pvz.8bitgo.com/pvz-data/
     node scripts/pvz-web/check-assets.mjs --limit 100      # 每目录抽查 100 条
@@ -30,7 +30,7 @@ function opt(name, dflt) {
 }
 const has = (name) => argv.includes('--' + name)
 
-const LOCALES = opt('locale', null) ? [opt('locale', null)] : ['cn', 'en']
+const LOCALES = opt('locale', null) ? [opt('locale', null)] : ['cn', 'en', 'de']
 const LIMIT = has('all') ? Infinity : Number(opt('limit', 30)) || 30
 const CONCURRENCY = Math.max(1, Number(opt('conc', 10)) || 10)
 // 默认检查 Pages 同源代理；它会从 download.8bitgo.com 取对象并保留 Range / ETag。
@@ -52,7 +52,7 @@ function safeRelativePath(value) {
 function validateManifest(locale, entries) {
   const errors = []
   const fsSeen = new Set()
-  const expectedMain = locale === 'en' ? 'en-main.pak' : 'main.pak'
+  const expectedMain = ({ cn: 'main.pak', en: 'en-main.pak', de: 'de-main.pak' })[locale] ?? 'main.pak'
   for (const [index, e] of entries.entries()) {
     if (!safeRelativePath(e.r2) || !safeRelativePath(e.fs)) errors.push(`第 ${index + 1} 项路径不安全`)
     if (fsSeen.has(e.fs)) errors.push(`fs 重复：${e.fs}`)

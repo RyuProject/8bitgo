@@ -38,7 +38,7 @@ if (catalog.format !== '8bitgo.pvz.gzip-pack.v1' || !/^packs\/reanim-[0-9a-f]{16
 if (!existsSync(file) || statSync(file).size !== catalog.size) throw new Error(`本地包缺失或长度不符：${file}`)
 const digest = createHash('sha256').update(readFileSync(file)).digest('hex')
 if (digest !== catalog.sha256 || !catalog.r2.includes(digest.slice(0, 16))) throw new Error('本地包 SHA-256 与清单不符')
-for (const locale of ['cn', 'en']) {
+for (const locale of ['cn', 'en', 'de']) {
   const manifest = JSON.parse(readFileSync(resolve(repo, `public/web/PvZ/${locale}/pvz-manifest.json`), 'utf8'))
   const bundle = manifest.bundles?.[0]
   if (!bundle || bundle.r2 !== catalog.r2 || bundle.sha256 !== catalog.sha256 || bundle.size !== catalog.size) {

@@ -135,6 +135,7 @@
     "pvz:check": "node scripts/check-pvz.mjs",
     "pvz:pack": "node scripts/pack-pvz-data.mjs",
     "pvz:upload": "node scripts/upload-pvz-r2.mjs",
+    "pvz:upload-locale": "node scripts/upload-pvz-locale.mjs",
     "pvz:sync-snippet": "node scripts/pvz-web/inject-autoplay.mjs",
     "test:pvz": "node scripts/test-pvz.mjs",
     "test:pvz-real": "node scripts/test-pvz-real.mjs",

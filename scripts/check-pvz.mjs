@@ -2,7 +2,7 @@
   PvZ 发布前的离线完整性检查。
 
   线上资源可达性由 pvz:check-assets 负责；这里专门挡住不需要联网也能发现的事故：
-  中英文片段分叉、英文包写错 FS 名、共用运行脚本漏进 dist、WASM 被误换，以及安全修复回退。
+  多语言片段分叉、语言包写错 FS 名、共用运行脚本漏进 dist、WASM 被误换，以及安全修复回退。
 */
 import { createHash } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
@@ -60,7 +60,7 @@ function safeRelativePath(value) {
     !value.split('/').some((part) => part === '.' || part === '..')
 }
 
-for (const locale of ['cn', 'en']) {
+for (const locale of ['cn', 'en', 'de']) {
   const htmlPath = resolve(root, locale, 'index.html')
   const manifestPath = resolve(root, locale, 'pvz-manifest.json')
   ok(existsSync(htmlPath), `${locale}/index.html 缺失`)
@@ -68,9 +68,11 @@ for (const locale of ['cn', 'en']) {
   if (!existsSync(htmlPath) || !existsSync(manifestPath)) continue
 
   const html = text(htmlPath)
-  const config = locale === 'cn'
-    ? "window.PVZ_LOCALE='zh';window.PVZ_MANIFEST_URL='cn/pvz-manifest.json?v=4';"
-    : "window.PVZ_LOCALE='en';window.PVZ_MANIFEST_URL='en/pvz-manifest.json?v=4';"
+  const config = ({
+    cn: "window.PVZ_LOCALE='zh';window.PVZ_MANIFEST_URL='cn/pvz-manifest.json?v=4';",
+    en: "window.PVZ_LOCALE='en';window.PVZ_MANIFEST_URL='en/pvz-manifest.json?v=4';",
+    de: "window.PVZ_LOCALE='de';window.PVZ_MANIFEST_URL='de/pvz-manifest.json?v=1';",
+  })[locale]
   ok(extractSnippet(html).trimEnd() === snippet.trimEnd(), `${locale}/index.html 的自动加载片段未与唯一来源同步（运行 npm run pvz:sync-snippet）`)
   ok((html.match(/PvZ_AUTOPLAY_START/g) || []).length === 1, `${locale}/index.html 自动加载片段重复`)
   ok(html.includes('<base href=/web/PvZ/>'), `${locale}/index.html 缺少固定 base`)
@@ -82,7 +84,7 @@ for (const locale of ['cn', 'en']) {
   ok(html.includes(`<script src=pvz-page.js?v=${SHELL_VERSION}></script>`), `${locale}/index.html 没有引用当前版本的共用运行脚本`)
   ok(html.includes('id=save-import-btn'), `${locale}/index.html 缺少游戏内读取存档按钮`)
   ok(html.includes('id=save-import-input'), `${locale}/index.html 缺少游戏内存档文件选择器`)
-  ok(!html.includes('const collectedFiles'), `${locale}/index.html 又出现内联运行脚本，中英文会再次分叉`)
+  ok(!html.includes('const collectedFiles'), `${locale}/index.html 又出现内联运行脚本，各语言入口会再次分叉`)
   ok(html.includes(config), `${locale}/index.html 语言或清单配置错误`)
   const engineAt = html.indexOf('<script src=pvz-portable.js async onerror=')
   const loaderAt = html.indexOf(`<script src=pvz-wasm-loader.js?v=${SHELL_VERSION}></script>`)
@@ -104,7 +106,7 @@ for (const locale of ['cn', 'en']) {
     ok(/^[0-9a-f]{64}$/.test(entry.sha256 || ''), `${locale} 清单 sha256 无效：${entry.fs}`)
   }
   const mains = entries.filter((entry) => entry.fs === 'main.pak')
-  const expectedR2 = locale === 'en' ? 'en-main.pak' : 'main.pak'
+  const expectedR2 = ({ cn: 'main.pak', en: 'en-main.pak', de: 'de-main.pak' })[locale]
   ok(mains.length === 1, `${locale} 必须恰好有一个 FS main.pak`)
   ok(mains[0] && mains[0].r2 === expectedR2, `${locale} main.pak 应映射到 ${expectedR2}`)
   ok(mains[0] && mains[0].size > 40 * 1024 * 1024, `${locale} main.pak 缺少可信长度`)
@@ -186,7 +188,7 @@ if (existsSync(packCatalogPath)) {
     ok(catalog.format === '8bitgo.pvz.gzip-pack.v1', 'pvz-pack.json format 错误')
     ok(/^packs\/reanim-[0-9a-f]{16}\.pvzpack\.gz$/.test(catalog.r2 || ''), 'pvz-pack.json r2 不是内容寻址路径')
     ok(/^[0-9a-f]{64}$/.test(catalog.sha256 || '') && catalog.r2?.includes(catalog.sha256.slice(0, 16)), 'pvz-pack.json 路径与 SHA-256 不一致')
-    for (const locale of ['cn', 'en']) {
+    for (const locale of ['cn', 'en', 'de']) {
       const manifest = JSON.parse(text(resolve(root, locale, 'pvz-manifest.json')))
       const bundle = manifest.bundles?.[0]
       ok(bundle?.r2 === catalog.r2 && bundle?.sha256 === catalog.sha256 && bundle?.size === catalog.size, `${locale} 清单与 pvz-pack.json 不一致`)
@@ -219,4 +221,4 @@ if (errors.length) {
   for (const error of errors) console.error('  - ' + error)
   process.exit(1)
 }
-console.log(`PvZ 检查通过（${useDist ? 'dist' : 'public'}）：中英文清单、共用运行脚本、缓存/存档保护和引擎哈希均正常`)
+console.log(`PvZ 检查通过（${useDist ? 'dist' : 'public'}）：多语言清单、共用运行脚本、缓存/存档保护和引擎哈希均正常`)
