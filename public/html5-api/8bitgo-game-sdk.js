@@ -1,8 +1,8 @@
 /**
  * 8BitGo 网页游戏 SDK v1。
  *
- * 这是游戏页主动接入的轻量桥：不加载第三方脚本、不改 WebGL 上下文。
- * 媒体桥只通过精确来源的消息请求截图、本地录制和直播画帧；云存档客户端只使用调用方显式传入的开放平台令牌。
+ * 这是游戏页主动接入的轻量桥：不改 WebGL 上下文。
+ * 媒体桥只通过精确来源的消息请求截图、本地录制和直播画帧；账号登录走明确授权的 OAuth + PKCE，云存档只使用调用方显式传入的开放平台令牌。
  */
 (() => {
   'use strict'
@@ -351,6 +351,140 @@
           remaining: Number(response.headers.get('X-RateLimit-Remaining') || 0),
           resetAt: Number(response.headers.get('X-RateLimit-Reset') || 0),
         } }
+      },
+    })
+  }
+
+  /**
+   * 创建 8BitGo 账号登录客户端。只走授权码 + PKCE；令牌只在调用方内存中返回，
+   * 不读取站内 Cookie、不写 localStorage，也不申请云存档权限。
+   */
+  const createLoginClient = ({ clientId, redirectUri } = {}) => {
+    const appId = String(clientId || '').trim()
+    const callback = String(redirectUri || '').trim()
+    if (!appId || appId.length > 128) throw new TypeError('请传入开放平台 AppID')
+    let callbackUrl
+    try { callbackUrl = new URL(callback) } catch { throw new TypeError('redirectUri 必须是有效的 HTTPS 地址') }
+    const localCallback = ['localhost', '127.0.0.1', '[::1]'].includes(callbackUrl.hostname)
+    if (callbackUrl.protocol !== 'https:' && !(localCallback && callbackUrl.protocol === 'http:')) {
+      throw new TypeError('redirectUri 必须使用 HTTPS')
+    }
+    if (callbackUrl.username || callbackUrl.password || callbackUrl.hash || callbackUrl.search) {
+      throw new TypeError('redirectUri 不得包含账号、密码、查询参数或片段')
+    }
+    if (callbackUrl.origin !== window.location.origin) {
+      throw new TypeError('redirectUri 必须与游戏页面同源，才能安全接收登录回调')
+    }
+
+    const randomBase64Url = (size = 32) => {
+      const bytes = new Uint8Array(size)
+      if (!window.crypto?.getRandomValues) throw new Error('当前浏览器无法生成安全随机数')
+      window.crypto.getRandomValues(bytes)
+      let binary = ''
+      for (const byte of bytes) binary += String.fromCharCode(byte)
+      return window.btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '')
+    }
+
+    const sha256Base64Url = async (value) => {
+      if (!window.crypto?.subtle) throw new Error('当前浏览器不支持安全的 PKCE 登录')
+      const digest = await window.crypto.subtle.digest('SHA-256', new TextEncoder().encode(value))
+      let binary = ''
+      for (const byte of new Uint8Array(digest)) binary += String.fromCharCode(byte)
+      return window.btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '')
+    }
+
+    return Object.freeze({
+      async login() {
+        if (window.location.protocol !== 'https:' && !localCallback) throw new Error('8BitGo 账号登录需要 HTTPS 游戏页面')
+        if (typeof BroadcastChannel !== 'function') throw new Error('当前浏览器不支持安全的登录回调，请升级浏览器')
+        // 先同步打开窗口，PKCE 摘要稍后才计算，避免浏览器拦截弹窗。
+        const state = randomBase64Url()
+        const verifier = randomBase64Url(48)
+        const popup = window.open('about:blank', `8bitgo-login-${Date.now()}`, 'popup,width=520,height=720,resizable=yes,scrollbars=yes')
+        if (!popup) throw new Error('登录窗口被浏览器拦截，请允许此站点打开弹窗后重试')
+        try { popup.opener = null } catch { /* 浏览器策略已隔离 opener */ }
+        let channel
+        try { channel = new BroadcastChannel(`8bitgo-oauth-${state}`) } catch {
+          try { popup.close() } catch { /* 忽略已关闭窗口 */ }
+          throw new Error('当前浏览器无法建立安全的登录回调通道')
+        }
+
+        return new Promise((resolve, reject) => {
+          let settled = false
+          let poll = 0
+          let deadline = 0
+          const finish = (error, value) => {
+            if (settled) return
+            settled = true
+            if (poll) window.clearInterval(poll)
+            if (deadline) window.clearTimeout(deadline)
+            channel.removeEventListener('message', onMessage)
+            channel.close()
+            try { if (!popup.closed) popup.close() } catch { /* 窗口可能已由浏览器关闭 */ }
+            if (error) reject(error)
+            else resolve(value)
+          }
+          const onMessage = async (event) => {
+            const message = event.data
+            if (!message || message.source !== '8bitgo-oauth-callback' || message.state !== state) return
+            if (message.error) return finish(new Error(String(message.error_description || message.error || '8BitGo 登录未完成').slice(0, 240)))
+            if (typeof message.code !== 'string' || message.code.length < 16 || message.code.length > 512) {
+              return finish(new Error('8BitGo 返回的授权码无效'))
+            }
+            try {
+              const body = new URLSearchParams({
+                grant_type: 'authorization_code', client_id: appId, redirect_uri: callback,
+                code: message.code, code_verifier: verifier,
+              })
+              const tokenResponse = await fetch('https://8bitgo.com/api/oauth/token', {
+                method: 'POST', credentials: 'omit', cache: 'no-store',
+                redirect: 'error',
+                headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body,
+              })
+              let tokenBody = null
+              try { tokenBody = await tokenResponse.json() } catch { /* 网关可能返回非 JSON 错误页 */ }
+              if (!tokenResponse.ok || typeof tokenBody?.access_token !== 'string') {
+                throw new Error(String(tokenBody?.error_description || '无法兑换 8BitGo 登录令牌').slice(0, 240))
+              }
+              const meResponse = await fetch('https://8bitgo.com/api/open/v1/me', {
+                credentials: 'omit', cache: 'no-store',
+                redirect: 'error',
+                headers: { Authorization: `Bearer ${tokenBody.access_token}` },
+              })
+              let me = null
+              try { me = await meResponse.json() } catch { /* API 错误 */ }
+              if (!meResponse.ok || me?.kind !== 'user' || String(me.client_id) !== appId || !String(me.user_id || '')) {
+                throw new Error(String(me?.error_description || '8BitGo 没有返回有效的账号身份'))
+              }
+              if (!String(me.scope || '').split(/\s+/).includes('profile')) throw new Error('登录授权缺少 profile 权限')
+              finish(null, {
+                accessToken: tokenBody.access_token,
+                expiresIn: Math.max(0, Number(tokenBody.expires_in) || 0),
+                userId: String(me.user_id),
+                scope: String(me.scope || ''),
+              })
+            } catch (error) {
+              finish(error instanceof Error ? error : new Error(String(error)))
+            }
+          }
+
+          channel.addEventListener('message', onMessage)
+          poll = window.setInterval(() => {
+            if (popup.closed) finish(new Error('8BitGo 登录窗口已关闭'))
+          }, 300)
+          deadline = window.setTimeout(() => finish(new Error('8BitGo 登录超时，请重试')), 5 * 60 * 1000)
+          sha256Base64Url(verifier).then((challenge) => {
+            const authorize = new URL('https://8bitgo.com/open/authorize')
+            authorize.searchParams.set('client_id', appId)
+            authorize.searchParams.set('redirect_uri', callback)
+            authorize.searchParams.set('response_type', 'code')
+            authorize.searchParams.set('scope', 'profile')
+            authorize.searchParams.set('state', state)
+            authorize.searchParams.set('code_challenge', challenge)
+            authorize.searchParams.set('code_challenge_method', 'S256')
+            popup.location.replace(authorize.toString())
+          }).catch((error) => finish(error instanceof Error ? error : new Error(String(error))))
+        })
       },
     })
   }
@@ -707,6 +841,7 @@
     captureScreenshot: screenshot,
     CloudSaveError,
     createCloudSaveClient,
+    createLoginClient,
     startRecording,
     stopRecording,
     startLiveCapture,
