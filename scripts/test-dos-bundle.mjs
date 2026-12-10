@@ -297,7 +297,8 @@ console.log('\n── PC-98：FDI 直接做成可启动的 DOSBox-X bundle ─�
     '后台配置不能把 PC-98 机器偷换成普通 DOSBox',
   )
 
-  // 魔法之塔的 FAT12 盘没有 DOS 系统文件，必须挂到 A: 后调用批处理；直接 boot 会停在黑屏。
+  // 魔法之塔的 FAT12 盘自带系统文件与 AUTOEXEC；仍必须由 PC-98 BIOS 从软驱引导，
+  // 不能只把它挂成逻辑 A: 后尝试执行批处理（那时 DOS 尚未启动）。
   const fatFdi = new Uint8Array(48 + 1_474_560)
   const fatHeader = new DataView(fatFdi.buffer)
   fatHeader.setUint16(4, 48, true)
@@ -313,11 +314,14 @@ console.log('\n── PC-98：FDI 直接做成可启动的 DOSBox-X bundle ─�
   fatView.setUint8(21, 0xf0)
   fatView.setUint16(22, 9, true)
   const rootEntry = 48 + 19 * 512
-  fatFdi.set(Buffer.from('AUTOEXECBAT'), rootEntry)
-  fatFdi[rootEntry + 11] = 0x20
+  for (const [index, name] of ['IO      SYS', 'MSDOS   SYS', 'COMMAND COM', 'AUTOEXECBAT'].entries()) {
+    const entry = rootEntry + index * 32
+    fatFdi.set(Buffer.from(name), entry)
+    fatFdi[entry + 11] = 0x20
+  }
   const gameBundle = makePc98FdiBundle('mtower.fdi', fatFdi.buffer)
   const gameConfig = new TextDecoder().decode((await readZipFile(await gameBundle.blob.arrayBuffer(), '.jsdos/dosbox.conf')).data)
-  ok(/imgmount A: 8BITGO\.FDI/i.test(gameConfig) && /A:\nAUTOEXEC\.BAT/i.test(gameConfig) && !/boot a:/i.test(gameConfig), '⭐ FAT12 游戏盘挂到 A: 并运行 AUTOEXEC.BAT')
+  ok(/imgmount 0 8BITGO\.FDI -fs none/i.test(gameConfig) && /boot a:/i.test(gameConfig) && !/AUTOEXEC\.BAT/i.test(gameConfig), '⭐ FAT12 含系统文件和 AUTOEXEC 的游戏盘也必须先由 PC-98 BIOS 从 A: 引导')
 }
 
 console.log('\n── Daggerfall：启动参数与数据路径必须同时纠正 ──')

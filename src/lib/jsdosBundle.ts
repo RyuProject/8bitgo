@@ -290,45 +290,11 @@ export function makeJsdosConfigBundle(dosboxConf: string): Blob {
  */
 const PC98_FDI_BUNDLE_NAME = '8BITGO.FDI'
 
-/** 判断常见 FAT12/16 软盘根目录里是否有 DOS 标准启动批处理。 */
-function pc98FdiHasAutoexec(buf: ArrayBuffer, dataOffset: number, dataSize: number): boolean {
-  if (dataSize < 512) return false
-  const view = new DataView(buf)
-  const bytesPerSector = view.getUint16(dataOffset + 11, true)
-  const reservedSectors = view.getUint16(dataOffset + 14, true)
-  const fatCount = view.getUint8(dataOffset + 16)
-  const rootEntryCount = view.getUint16(dataOffset + 17, true)
-  const totalSectors16 = view.getUint16(dataOffset + 19, true)
-  const sectorsPerFat = view.getUint16(dataOffset + 22, true)
-  const totalSectors32 = view.getUint32(dataOffset + 32, true)
-  const totalSectors = totalSectors16 || totalSectors32
-  if (
-    bytesPerSector !== 512 || reservedSectors < 1 || fatCount < 1 || fatCount > 4
-    || rootEntryCount < 1 || sectorsPerFat < 1 || totalSectors < 1
-    || totalSectors * bytesPerSector > dataSize
-  ) return false
-
-  const rootStart = dataOffset + (reservedSectors + fatCount * sectorsPerFat) * bytesPerSector
-  const rootBytes = rootEntryCount * 32
-  if (rootStart + rootBytes > dataOffset + dataSize) return false
-  for (let offset = rootStart; offset < rootStart + rootBytes; offset += 32) {
-    const first = view.getUint8(offset)
-    if (first === 0) return false
-    if (first === 0xe5) continue
-    const attributes = view.getUint8(offset + 11)
-    if (attributes & 0x18) continue
-    let shortName = ''
-    for (let index = 0; index < 11; index += 1) shortName += String.fromCharCode(view.getUint8(offset + index))
-    if (shortName === 'AUTOEXECBAT') return true
-  }
-  return false
-}
-
 /**
  * FDI 的头很小，但不能只凭扩展名把一个 HTML 错误页 / 半截下载交给 DOSBox-X：
  * 后者通常只给黑屏。这里只核对格式中稳定的头长、数据偏移和盘数据长度，不臆测机型。
  */
-function assertPc98FdiImage(name: string, buf: ArrayBuffer): boolean {
+function assertPc98FdiImage(name: string, buf: ArrayBuffer): void {
   if (!isPc98FdiFileName(name)) throw new Error('PC-98 模式只接受单个 .fdi 软盘镜像')
   if (buf.byteLength < 48) throw new Error('PC-98 FDI 镜像过小或下载不完整')
   const view = new DataView(buf)
@@ -340,7 +306,6 @@ function assertPc98FdiImage(name: string, buf: ArrayBuffer): boolean {
   if (dataOffset < 48 || dataSize === 0 || dataOffset > buf.byteLength || dataSize > buf.byteLength - dataOffset) {
     throw new Error('PC-98 FDI 镜像的磁盘数据范围无效或下载不完整')
   }
-  return pc98FdiHasAutoexec(buf, dataOffset, dataSize)
 }
 
 /** PC-98 的 machine / boot 由站点固定；普通 DOS 的高级调参仍可安全复用。 */
@@ -354,7 +319,7 @@ function pc98ConfigOverride(override?: string): string | undefined {
 }
 
 export function makePc98FdiBundle(name: string, buf: ArrayBuffer, configOverride?: string): BundleResult {
-  const hasAutoexec = assertPc98FdiImage(name, buf)
+  assertPc98FdiImage(name, buf)
   const image = new Uint8Array(buf) as Uint8Array<ArrayBuffer>
   const base = [
     '[sdl]',
@@ -373,11 +338,10 @@ export function makePc98FdiBundle(name: string, buf: ArrayBuffer, configOverride
     'prebuffer=25',
     '',
     '[autoexec]',
-    // 可引导镜像交给 PC-98 BIOS；FAT12 游戏盘则用内置 DOS 调用盘内 AUTOEXEC。
-    // 魔法之塔没有 DOS 系统文件，直接 boot 会停在 “No system files.”，所以不能一概 BIOS 启动。
-    ...(hasAutoexec
-      ? [`imgmount A: ${PC98_FDI_BUNDLE_NAME}`, 'A:', 'AUTOEXEC.BAT']
-      : [`imgmount 0 ${PC98_FDI_BUNDLE_NAME} -fs none`, 'boot a:']),
+    // PC-98 没有普通 DOS 模式的内置命令解释器；必须把 FDI 挂给软驱控制器并从 BIOS 引导。
+    // 即使盘内有 AUTOEXEC.BAT，也要先 boot a:，否则 BIOS 会停在欢迎画面，批处理根本不会执行。
+    `imgmount 0 ${PC98_FDI_BUNDLE_NAME} -fs none`,
+    'boot a:',
     '',
   ].join('\n')
   const config = te.encode(mergeDosboxConfigOverride(base, pc98ConfigOverride(configOverride))) as Uint8Array<ArrayBuffer>
