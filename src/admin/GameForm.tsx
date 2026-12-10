@@ -97,6 +97,7 @@ import {
 } from './gameMetadataSpec'
 import { Field, btnClass, inputClass } from './ui'
 import { nesScoreTraceUnavailableReason } from './nesScoreTraceEntry'
+import { NesScoreProfileAssistant } from './NesScoreProfileAssistant'
 import { RomOpenLink } from './RomOpenLink'
 import { fetchAdminGames, patchGame } from '@/services/store'
 import { api, apiEnabled } from '@/services/api'
@@ -2182,25 +2183,11 @@ export function GameForm({
           </Field>
         )}
         {form.platform === 'nes' && (
-          <div className="col-span-full rounded-lg border border-line bg-surface-2 p-3">
-            <div className="flex flex-wrap items-start justify-between gap-3">
-              <div className="min-w-0 flex-1">
-                <p className="text-sm font-semibold">NES 分数识别</p>
-                <p className="mt-1 text-xs text-muted">
-                  打开专用采样模式后，开始游戏并用工具栏的「RAM」按钮（手机上在「⋯」里）记录不同分数，再下载候选 JSON。采样页临时使用 EmulatorJS / FCEUmm，不会改动已保存的模拟器设置。
-                </p>
-                <p className="mt-1 text-xs text-dim">候选地址仍需人工核对；核实 ROM SHA-256、地址和编码后，才可加入分数配置。</p>
-              </div>
-              {nesScoreTraceReason
-                ? <span className="max-w-sm text-xs text-dim">{nesScoreTraceReason}</span>
-                : <Link
-                    to={`/games/${encodeURIComponent(initial!.slug)}?nesRamTrace=1`}
-                    target="_blank"
-                    rel="noreferrer"
-                    className={btnClass.secondary}
-                  >打开分数采样页</Link>}
-            </div>
-          </div>
+          <NesScoreProfileAssistant
+            gameSlug={currentGameSlug}
+            samplingHref={initial ? `/games/${encodeURIComponent(initial.slug)}?nesRamTrace=1` : undefined}
+            samplingReason={nesScoreTraceReason}
+          />
         )}
         {!personalLibrary && <Field label="首页排序">
           <input

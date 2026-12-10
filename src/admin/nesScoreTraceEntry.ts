@@ -1,4 +1,159 @@
 import type { Game } from '@/types'
+import { analyzeNesRamTrace, type NesRamTraceAnalysis } from '@/emulator/nesRamTraceAnalysis'
+import type { NesScoreEncoding } from '@/emulator/nesScore'
+
+export interface NesRamTraceSample {
+  atMs: number
+  ramHex: string
+}
+
+export interface NesRamTraceLabel {
+  atMs: number
+  score: string
+  sampleIndex: number
+}
+
+export interface NesRamTraceFile {
+  schema: '8bitgo.nes-ram-trace.v1'
+  gameName: string
+  catalogSlug: string | null
+  runtime: string
+  platform: string
+  core: string
+  romSha256: string | null
+  createdAt: string
+  ramBytes: number
+  labels: NesRamTraceLabel[]
+  samples: NesRamTraceSample[]
+}
+
+export interface NesRamTraceCandidate {
+  byteOffsets: number[]
+  encoding: NesScoreEncoding
+  matchedLabels: number
+  totalLabels: number
+  matchMode: 'display-exact' | 'numeric-equivalent' | 'partial'
+  decodedScores: Array<string | null>
+  rawBytesByLabel: string[]
+}
+
+export const NES_RAM_TRACE_FILE_MAX_BYTES = 24 * 1024 * 1024
+
+/** 校验导入文件的最小结构；坏文件只在本机被拒绝，不把内容发到服务器。 */
+export function parseNesRamTraceFile(text: string): NesRamTraceFile {
+  let value: unknown
+  try {
+    value = JSON.parse(text)
+  } catch {
+    throw new Error('文件不是有效的 JSON。请重新从 NES 分数采样面板下载。')
+  }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error('文件内容格式不正确。请上传 NES 分数采样 JSON。')
+  }
+  const row = value as Record<string, unknown>
+  if (row.schema !== '8bitgo.nes-ram-trace.v1') {
+    throw new Error('这不是 8BitGo 的 NES RAM 样本文件。请从分数采样面板下载 JSON。')
+  }
+  if (row.platform !== 'nes' || row.runtime !== 'emulatorjs') {
+    throw new Error('样本不是由 NES 分数采样模式生成的，不能用于正式配置。')
+  }
+  if (row.core !== 'fceumm') {
+    throw new Error('样本使用的不是 FCEUmm 核心；请从 NES 分数采样入口重新采集。')
+  }
+  if (!Array.isArray(row.samples) || row.samples.length < 2 || row.samples.length > 4096) {
+    throw new Error('样本数量不正确。请至少保留两帧 RAM 快照后再导入。')
+  }
+  const ramBytes = Number(row.ramBytes)
+  if (!Number.isSafeInteger(ramBytes) || ramBytes < 1 || ramBytes > 64 * 1024) {
+    throw new Error('RAM 快照大小无效，无法扫描。')
+  }
+  const samples = row.samples.map((sample, index): NesRamTraceSample => {
+    if (!sample || typeof sample !== 'object' || Array.isArray(sample)) {
+      throw new Error(`第 ${index + 1} 帧 RAM 快照格式不正确。`)
+    }
+    const item = sample as Record<string, unknown>
+    const ramHex = typeof item.ramHex === 'string' ? item.ramHex : ''
+    const atMs = Number(item.atMs)
+    if (!Number.isFinite(atMs) || atMs < 0 || ramHex.length !== ramBytes * 2 || !/^[\da-f]+$/i.test(ramHex)) {
+      throw new Error(`第 ${index + 1} 帧 RAM 数据不完整，文件可能已损坏。`)
+    }
+    return { atMs, ramHex }
+  })
+  const labels: NesRamTraceLabel[] = Array.isArray(row.labels)
+    ? row.labels.flatMap((label) => {
+        if (!label || typeof label !== 'object' || Array.isArray(label)) return []
+        const item = label as Record<string, unknown>
+        const score = typeof item.score === 'string' ? item.score.trim() : ''
+        const sampleIndex = Number(item.sampleIndex)
+        const atMs = Number(item.atMs)
+        if (!/^\d+$/.test(score.replace(/[\s,._]/g, '')) || !Number.isInteger(sampleIndex) || sampleIndex < 0 || sampleIndex >= samples.length || !Number.isFinite(atMs)) return []
+        return [{ score, sampleIndex, atMs }]
+      })
+    : []
+  const digest = typeof row.romSha256 === 'string' && /^[a-f\d]{64}$/i.test(row.romSha256)
+    ? row.romSha256.toLowerCase()
+    : null
+  return {
+    schema: '8bitgo.nes-ram-trace.v1',
+    gameName: typeof row.gameName === 'string' ? row.gameName : '',
+    catalogSlug: typeof row.catalogSlug === 'string' && row.catalogSlug.trim() ? row.catalogSlug.trim() : null,
+    runtime: String(row.runtime),
+    platform: String(row.platform),
+    core: typeof row.core === 'string' ? row.core : '',
+    romSha256: digest,
+    createdAt: typeof row.createdAt === 'string' ? row.createdAt : '',
+    ramBytes,
+    labels,
+    samples,
+  }
+}
+
+export function analyzeNesRamTraceFile(trace: NesRamTraceFile, labels = trace.labels): NesRamTraceAnalysis {
+  return analyzeNesRamTrace(labels, trace.samples)
+}
+
+/** 旧 JSON 可在本机补上“最后一帧对应的画面分数”，免得回到原始文件手动改索引。 */
+export function markNesRamTraceLastSample(trace: NesRamTraceFile, score: string): NesRamTraceFile {
+  const normalizedScore = score.trim()
+  if (!/^\d+$/.test(normalizedScore.replace(/[\s,._]/g, ''))) {
+    throw new Error('只输入画面上的分数数字，并保留开头的 0。')
+  }
+  const sampleIndex = trace.samples.length - 1
+  const sample = trace.samples[sampleIndex]
+  const labels = trace.labels.filter((label) => label.sampleIndex !== sampleIndex)
+  labels.push({ atMs: sample.atMs, score: normalizedScore, sampleIndex })
+  return { ...trace, labels }
+}
+
+export function formatNesRamTraceAddress(offsets: readonly number[]): string {
+  if (!offsets.length) return '地址未知'
+  const first = offsets[0]
+  const last = offsets[offsets.length - 1]
+  const hex = (offset: number) => `$${offset.toString(16).toUpperCase().padStart(4, '0')}`
+  const contiguous = offsets.every((offset, index) => offset === first + index)
+  return contiguous && offsets.length > 1 ? `${hex(first)}–${hex(last)}` : offsets.map(hex).join(', ')
+}
+
+/** 把已选候选转成配置表可接受的 JSON 对象，避免维护者改写花括号或手算地址。 */
+export function buildNesScoreProfileSnippet({
+  gameSlug,
+  romSha256,
+  version,
+  candidate,
+}: {
+  gameSlug: string
+  romSha256: string
+  version: string
+  candidate: NesRamTraceCandidate
+}): string {
+  return JSON.stringify({
+    gameSlug,
+    romSha256,
+    version,
+    byteOffsets: candidate.byteOffsets,
+    encoding: candidate.encoding,
+  }, null, 2)
+}
 
 type TraceGame = Pick<Game, 'slug' | 'platform' | 'hidden' | 'roms' | 'rom'>
 

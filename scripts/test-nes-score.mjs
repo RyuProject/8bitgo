@@ -4,7 +4,13 @@ import assert from 'node:assert/strict'
 import { createHash, webcrypto } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { runInNewContext } from 'node:vm'
-import { nesScoreTraceUnavailableReason } from '../src/admin/nesScoreTraceEntry.ts'
+import {
+  analyzeNesRamTraceFile,
+  buildNesScoreProfileSnippet,
+  markNesRamTraceLastSample,
+  nesScoreTraceUnavailableReason,
+  parseNesRamTraceFile,
+} from '../src/admin/nesScoreTraceEntry.ts'
 import { decodeNesScore, findNesScoreProfile, hashNesRomInFs } from '../src/emulator/nesScore.ts'
 
 const hash = 'a'.repeat(64)
@@ -96,10 +102,58 @@ assert.equal(reader.analyzeNesRamTrace(
   [{ score: '1', sampleIndex: 0 }, { score: '2', sampleIndex: 1 }, { score: '3', sampleIndex: 2 }], traceSamples,
 ).status, 'scanned')
 
+const popeyeRam = (bytes) => {
+  const snapshot = new Uint8Array(0x800)
+  snapshot.set(bytes, 0x340)
+  return snapshot
+}
+const toTraceSample = (atMs, bytes) => ({
+  atMs,
+  ramHex: [...popeyeRam(bytes)].map((byte) => byte.toString(16).padStart(2, '0')).join(''),
+})
+const popeyeTrace = parseNesRamTraceFile(JSON.stringify({
+  schema: '8bitgo.nes-ram-trace.v1',
+  gameName: 'Popeye',
+  catalogSlug: 'popeye-nes-2',
+  runtime: 'emulatorjs',
+  platform: 'nes',
+  core: 'fceumm',
+  romSha256: hash,
+  createdAt: new Date(0).toISOString(),
+  ramBytes: 0x800,
+  labels: [
+    { atMs: 0, score: '000000', sampleIndex: 0 },
+    { atMs: 1000, score: '000300', sampleIndex: 1 },
+  ],
+  samples: [
+    toTraceSample(0, [0, 0, 0, 0, 0, 0]),
+    toTraceSample(1000, [0, 0, 0, 3, 0, 0]),
+    toTraceSample(2000, [0, 0, 1, 6, 0, 0]),
+  ],
+}))
+const popeyeMarked = markNesRamTraceLastSample(popeyeTrace, '001600')
+const popeyeAnalysis = analyzeNesRamTraceFile(popeyeMarked)
+assert.equal(popeyeAnalysis.status, 'scanned', '补记暂停分数后应立即重扫候选')
+const popeyeCandidate = popeyeAnalysis.candidates.find((candidate) =>
+  candidate.byteOffsets.join(',') === [0x340, 0x341, 0x342, 0x343, 0x344, 0x345].join(',') &&
+  candidate.encoding.kind === 'decimal-digits' && candidate.encoding.byteOrder === 'big',
+)
+assert.deepEqual(popeyeCandidate?.decodedScores, ['000000', '000300', '001600'])
+const popeyeProfile = JSON.parse(buildNesScoreProfileSnippet({
+  gameSlug: 'popeye-nes-2',
+  romSha256: hash,
+  version: 'test ROM',
+  candidate: popeyeCandidate,
+}))
+assert.deepEqual(popeyeProfile.byteOffsets, [0x340, 0x341, 0x342, 0x343, 0x344, 0x345])
+assert.deepEqual(popeyeProfile.encoding, { kind: 'decimal-digits', byteOrder: 'big' })
+
 const adminEditor = readFileSync(new URL('../src/admin/GameForm.tsx', import.meta.url), 'utf8')
+const scoreAssistant = readFileSync(new URL('../src/admin/NesScoreProfileAssistant.tsx', import.meta.url), 'utf8')
 const detailPage = readFileSync(new URL('../src/pages/GameDetailPage.tsx', import.meta.url), 'utf8')
 const entryRules = readFileSync(new URL('../src/admin/nesScoreTraceEntry.ts', import.meta.url), 'utf8')
-assert.match(adminEditor, /NES 分数识别/, 'NES 编辑器应提供清晰的分数采样入口')
+assert.match(adminEditor, /NesScoreProfileAssistant/, 'NES 编辑器应挂载分数识别助手')
+assert.match(scoreAssistant, /NES 分数识别助手/, '识别助手应提供清楚的入口标题')
 assert.match(adminEditor, /nesRamTrace=1/, '编辑器入口应直接打开分数采样模式')
 assert.match(adminEditor, /nesScoreTraceUnavailableReason/, '编辑器必须使用采样入口安全门禁')
 assert.match(entryRules, /ROM 有未保存的改动/, '未保存 ROM 时应阻止采样正式页面的旧 ROM')
