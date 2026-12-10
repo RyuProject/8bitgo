@@ -167,7 +167,26 @@ assert.match(adminEditor, /nesScoreTraceUnavailableReason/, '编辑器必须使�
 assert.match(entryRules, /ROM 有未保存的改动/, '未保存 ROM 时应阻止采样正式页面的旧 ROM')
 assert.match(detailPage, /runtimeOverride: nesRamTraceMode \? 'emulatorjs'/, '采样模式应临时固定 EmulatorJS')
 assert.match(detailPage, /core=\{nesRamTraceMode \? 'fceumm'/, '采样模式应固定可读 NES RAM 的 FCEUmm')
-assert.match(emulatorAdapter, /hashNesRomInFs\([\s\S]{0,180}manager\.fileName,\s*undefined,/, 'ROM 哈希应使用宿主页 WebCrypto，不依赖 iframe 的 crypto')
+const nesReaderAdapter = emulatorAdapter.slice(
+  emulatorAdapter.indexOf('const nesScoreReaders'),
+  emulatorAdapter.indexOf('return {', emulatorAdapter.indexOf('const nesScoreReaders')),
+)
+assert.match(nesReaderAdapter, /const nesScoreReaderFor = \(emu: EjsEmulator\)/, 'NES 指纹必须从 EmulatorJS 实例读取 ROM 文件名')
+assert.match(nesReaderAdapter, /hashNesRomInFs\([\s\S]{0,220}romFileName,\s*undefined,/, 'ROM 哈希应使用引擎实例的文件名和宿主页 WebCrypto')
+assert.doesNotMatch(nesReaderAdapter, /manager\.fileName/, 'gameManager 只持有 FS，不应从它读取 ROM 文件名')
+assert.match(nesReaderAdapter, /rom_file_name_missing/, '缺少 ROM 文件名时应产出明确的诊断原因')
+const mameRomSelection = emulatorAdapter.slice(
+  emulatorAdapter.indexOf('const relocateMameRom'),
+  emulatorAdapter.indexOf('const relocateMameBios', emulatorAdapter.indexOf('const relocateMameRom')),
+)
+assert.match(mameRomSelection, /const name = emu\.fileName/, 'MAME ROM 重定位应读取实际传给 callMain 的文件名')
+assert.match(mameRomSelection, /emu\.fileName = `roms\/\$\{name\}`/, 'MAME ROM 重定位必须更新 EmulatorJS 实例的路径')
+const ndsRomSelection = emulatorAdapter.slice(
+  emulatorAdapter.indexOf('const selectNdsArchiveRom'),
+  emulatorAdapter.indexOf('const selectPsxChd', emulatorAdapter.indexOf('const selectNdsArchiveRom')),
+)
+assert.match(ndsRomSelection, /emu\.fileName = ndsArchiveEntry/, 'NDS ZIP 选择应修改 EmulatorJS 实例的启动路径')
+assert.doesNotMatch(ndsRomSelection, /gameManager\.fileName/, 'NDS 文件名不属于 gameManager')
 assert.match(emulatorAdapter, /readNesRomSha256\(retry\?: boolean\)[\s\S]{0,180}readRomSha256\(retry\)/, '适配器必须把显式重试传给失败可恢复的哈希读取器')
 assert.doesNotMatch(emulatorAdapter, /manager\.fileName, frameWindow\?\.crypto\?\.subtle/, '不能把 iframe 的 SubtleCrypto 传给宿主页 ArrayBuffer')
 assert.match(emulatorTools, /readNesRomSha256\?\.\(true\)/, '采样按钮应明确重试此前失败的 ROM 指纹')

@@ -26,6 +26,8 @@ export interface NesScoreFileSystem {
 /** 只记录阶段原因，不带 ROM 路径、内容或指纹，供失败现场排查。 */
 export type NesRomHashFailure =
   | 'webcrypto_unavailable'
+  | 'rom_fs_unavailable'
+  | 'rom_file_name_missing'
   | 'invalid_file_name'
   | 'rom_unreadable'
   | 'rom_invalid_size'

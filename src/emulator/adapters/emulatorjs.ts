@@ -70,7 +70,7 @@ import { ensureParentDir } from '../fsWrite'
 import { canonicalMameRomset } from '../mameRomset'
 import { fastForwardBoot, mameBootFastForwardFrames } from '../mameBootSkip'
 import { ejsInputDefaultOptions, nesVirtualPad, repairEjsSeats, restoredButtonIds } from '../ejsSeats'
-import { createNesScoreReader, hashNesRomInFs } from '../nesScore'
+import { createNesScoreReader, hashNesRomInFs, type NesRomHashFailure } from '../nesScore'
 import { NES_SCORE_PROFILES } from '@/data/nesScoreProfiles'
 import { identifyKnownMameArcadeMedia, mameDiskSatisfies, readMameChdHeader, type MameArcadeDiskProfile } from '@/lib/mameArcadeMedia'
 import { identifyNamcoMameSet, type NamcoMameMatch } from '@/lib/namcoMameSets'
@@ -804,11 +804,6 @@ interface EjsGameManager {
     }
   }
   /**
-   * 引擎解析出的 ROM 文件名（含扩展名，不含路径）。startGame 里会拿它拼内容路径
-   * callMain(["/" + fileName])，mame-current 靠改写它换内容目录（见 relocateMameRom）。
-   */
-  fileName?: string
-  /**
    * 核心自报的选项表（就是核心的 retro_core_options_v2），新版本才有 ——
    * 引擎自己的设置菜单就是拿它建的。屏幕布局那一项从这里认（见 dualScreen.ts）。
    * 拿不到时返回 null；老一点的构建连这个 cwrap 都没有，所以调用前要判空。
@@ -847,6 +842,7 @@ const POINTER_FIRST = new Set<PlatformId>(['nds'])
 interface EjsEmulator {
   netplay?: EjsNetplay
   gameManager?: EjsGameManager
+  /** 引擎实例真正交给 callMain 的 ROM 路径；文件系统本身属于 gameManager。 */
   fileName?: string
   downloadType?: { rom?: unknown }
   download?: (url: string, type: unknown) => Promise<unknown>
@@ -5987,7 +5983,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
          * 所以直接把 EJS_gameName 写成 `roms/<romset>.zip`：blob 游戏 URL 走 §2.7 那个补丁
          * 取 EJS_gameName 当文件名，引擎的 writeFile 会自动建出中间目录，callMain 拿到的
          * 就是 `/roms/<romset>.zip`。这条路**不依赖任何运行时时序**（早先靠 beforeStart 钩子
-         * 改 gameManager.fileName，线上出现过「代码已部署、ROM 也对，却照样回菜单」）。
+         * 改模拟器实例的 fileName，线上出现过「代码已部署、ROM 也对，却照样回菜单」）。
          *
          * ⚠️ 这条只对「引擎拿 EJS_gameName 当文件名」的情形生效（blob 游戏 URL）。http(s)
          * 直链时文件名取 URL 尾段，仍要靠下面 relocateMameRom 钩子改 fileName。两条都留着。
@@ -6280,7 +6276,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
          *
          * 为什么还需要它：上面给 EJS_gameName 加 roms/ 前缀那条只在「引擎拿 EJS_gameName
          * 当文件名」时生效（blob 游戏 URL）。**http(s) 直链时文件名取 URL 尾段**，
-         * 那就还得靠这里把 gameManager.fileName 改写掉。
+         * 那就还得靠这里把 EmulatorJS 实例的 fileName 改写掉。
          *
          * 顺带把引擎自己下载的平台级 BIOS 也镜像进 /roms —— 那份的落点是引擎定的（根目录，
          * 文件名取 URL 尾段），我们改不了它的行为，只能开局前搬一次。
@@ -6290,7 +6286,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
           ? (emu: EjsEmulator) => {
               const gm = emu.gameManager
               const fs = gm?.FS
-              const name = gm?.fileName
+              const name = emu.fileName
               if (!gm || !fs || !name || name.includes('/')) return
               try {
                 fs.mkdir?.('/roms')
@@ -6305,7 +6301,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
               } catch {
                 /* 同上 */
               }
-              gm.fileName = `roms/${name}`
+              emu.fileName = `roms/${name}`
               console.info(`[emulatorjs] mame-current：内容路径改为 /roms/${name}（核心要从父目录解析 rompath）`)
             }
           : undefined
@@ -6537,8 +6533,8 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
         const selectNdsArchiveRom = options.platform === 'nds'
           ? (emu: EjsEmulator) => {
               if (!ndsArchiveEntry || !emu.gameManager) return
-              const before = emu.gameManager.fileName
-              emu.gameManager.fileName = ndsArchiveEntry
+              const before = emu.fileName
+              emu.fileName = ndsArchiveEntry
               console.info(`[emulatorjs] NDS ZIP 内容：${before || '未选择'} → ${ndsArchiveEntry}`)
             }
           : undefined
@@ -6550,7 +6546,6 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
         const selectPsxChd = options.platform === 'psx' && core === PSX_CHD_CORE && /\.chd$/i.test(engineGameName)
           ? (emu: EjsEmulator) => {
               const name = engineGameName.split('/').pop() || engineGameName
-              if (emu.gameManager) emu.gameManager.fileName = name
               emu.fileName = name
             }
           : undefined
@@ -6863,10 +6858,16 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     window.setTimeout(tearDown, 1500)
   }
 
-  const nesScoreReaders = new WeakMap<EjsGameManager, ReturnType<typeof createNesScoreReader>>()
-  const nesScoreReaderFor = (manager: EjsGameManager) => {
-    let reader = nesScoreReaders.get(manager)
-    if (reader) return reader
+  const nesScoreReaders = new WeakMap<EjsGameManager, {
+    fileName: string | undefined
+    reader: ReturnType<typeof createNesScoreReader>
+  }>()
+  const nesScoreReaderFor = (emu: EjsEmulator) => {
+    const manager = emu.gameManager
+    if (!manager) return null
+    const fileName = typeof emu.fileName === 'string' ? emu.fileName : undefined
+    const existing = nesScoreReaders.get(manager)
+    if (existing && existing.fileName === fileName) return existing.reader
     const frameWindow = iframe.contentWindow as (Window & Record<string, unknown>) | null
     const frameMemoryReader = frameWindow?.EmulatorJSGetMemoryData as ((region: string) => Uint8Array | undefined) | undefined
     const moduleMemoryReader = manager.Module?.EmulatorJSGetMemoryData
@@ -6878,25 +6879,32 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     }
     const readSystemRam = createSystemRamReader(memoryModule)
     let lastRomHashFailure: string | null = null
-    const reportRomHashFailure = (reason: string) => {
+    const reportRomHashFailure = (reason: NesRomHashFailure) => {
       if (lastRomHashFailure === reason) return
       // 不写文件名或 ROM 字节；一次原因变化一条，避免持续失败时刷屏。
       console.warn(`[8bitgo] NES ROM 指纹读取失败：${reason}`)
       lastRomHashFailure = reason
     }
-    reader = createNesScoreReader({
+    const reader = createNesScoreReader({
       gameSlug: options.catalogSlug ?? '',
       profiles: NES_SCORE_PROFILES,
       readSystemRam: () => readSystemRam(),
       readRomSha256: async () => {
         const fs = manager.FS
-        if (!fs || typeof fs.readFile !== 'function' || !manager.fileName) {
-          reportRomHashFailure('rom_unreadable')
+        if (!fs || typeof fs.readFile !== 'function') {
+          reportRomHashFailure('rom_fs_unavailable')
+          return null
+        }
+        // 引擎把选中的 ROM 名字放在 EJS_emulator 上；gameManager 只拥有 FS。
+        // 读错对象会把空名字拼成根目录 `/`，看起来像 ROM 下载失败但实际文件早已启动成功。
+        const romFileName = typeof emu.fileName === 'string' ? emu.fileName : ''
+        if (!romFileName.trim()) {
+          reportRomHashFailure('rom_file_name_missing')
           return null
         }
         const digest = await hashNesRomInFs(
           { readFile: fs.readFile.bind(fs) },
-          manager.fileName,
+          romFileName,
           undefined,
           reportRomHashFailure,
         )
@@ -6904,7 +6912,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
         return digest
       },
     })
-    nesScoreReaders.set(manager, reader)
+    nesScoreReaders.set(manager, { fileName, reader })
     return reader
   }
 
@@ -6914,17 +6922,17 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     ...(options.platform === 'nes' && core === 'fceumm'
       ? {
           readSystemRam(offset?: number, length?: number) {
-            const manager = emuOf()?.gameManager
-            const reader = manager ? nesScoreReaderFor(manager) : null
+            const emu = emuOf()
+            const reader = emu ? nesScoreReaderFor(emu) : null
             return reader?.readSystemRam(offset, length) ?? null
           },
           readNesScore() {
-            const manager = emuOf()?.gameManager
-            return manager ? nesScoreReaderFor(manager).read() : null
+            const emu = emuOf()
+            return emu ? nesScoreReaderFor(emu)?.read() ?? null : null
           },
           readNesRomSha256(retry?: boolean) {
-            const manager = emuOf()?.gameManager
-            return manager ? nesScoreReaderFor(manager).readRomSha256(retry) : Promise.resolve(null)
+            const emu = emuOf()
+            return emu ? nesScoreReaderFor(emu)?.readRomSha256(retry) ?? Promise.resolve(null) : Promise.resolve(null)
           },
         }
       : {}),
