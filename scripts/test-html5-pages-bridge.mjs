@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { html5SaveBridgeOrigin, versionHtml5Entry } from '../src/emulator/adapters/html5.ts'
+import { html5SaveBridgeOrigin, isManagedSubwayLiveEntry, versionHtml5Entry } from '../src/emulator/adapters/html5.ts'
 
 const main = 'https://8bitgo.com/games/pvz'
 assert.equal(html5SaveBridgeOrigin('/web/PvZ/cn', main), 'https://8bitgo.com')
@@ -17,8 +17,36 @@ assert.equal(html5SaveBridgeOrigin('https://pvz.8bitgo.com/web/PvZ/cn/', 'https:
 // PokeCatch 是未经本站管理、也未接入 postMessage 存档协议的第三方页面；不可开放云存档桥。
 assert.equal(html5SaveBridgeOrigin('https://pokecatch-online.netlify.app/', main), null)
 
+// Subway Surfers 的跨源画帧只允许它自己的 Pages / 自定义入口及本站对应游戏路径。
+for (const entry of [
+  'https://8bitgo-subway-surfers.pages.dev/',
+  'https://8bitgo-subway-surfers.pages.dev/web/subway-surfers/',
+  'https://subway-surfers.8bitgo.com/',
+  'https://subway-surfers.8bitgo.com/web/subway-surfers/',
+  'https://8bitgo.com/web/subway-surfers/',
+  '/web/subway-surfers/index.html',
+]) {
+  assert.equal(isManagedSubwayLiveEntry(entry, main), true, `${entry} 应允许使用受信任的 SDK 直播帧桥`)
+}
+for (const entry of [
+  'http://8bitgo-subway-surfers.pages.dev/',
+  'https://8bitgo-subway-surfers.pages.dev.evil.example/',
+  'https://8bitgo-other.pages.dev/web/subway-surfers/',
+  'https://8bitgo-subway-surfers.pages.dev/other-app/',
+  'https://8bitgo.com/web/subway-surfers-evil/',
+  'https://8bitgo.com/games/subway-surfers',
+]) {
+  assert.equal(isManagedSubwayLiveEntry(entry, main), false, `${entry} 不应获得跨源 SDK 直播采集权限`)
+}
+
 const versioned = new URL(versionHtml5Entry('https://pvz.8bitgo.com/web/PvZ/cn/', main))
 const adapterSource = readFileSync(new URL('../src/emulator/adapters/html5.ts', import.meta.url), 'utf8')
+assert.match(adapterSource, /const isManagedSubwayEntry = \(\) => isManagedSubwayLiveEntry\(frameEntry \?\? ''\)/,
+  'Subway Surfers 的当前入口必须经过精确来源校验')
+assert.match(adapterSource, /isManagedGamblersTableEntry\(\) \|\| isManagedSubwayEntry\(\)/,
+  'Subway Surfers 必须进入受信任的 SDK 采集白名单')
+assert.match(adapterSource, /if \(!isManagedGameSdkEntry\(\)\) return false/,
+  '跨源 SDK 直播采集必须保留受信任入口限制')
 const shellVersion = adapterSource.match(/const PVZ_SHELL_VERSION = '([^']+)'/)?.[1]
 assert.ok(shellVersion, 'HTML5 适配器必须声明 PvZ shell 发布代次')
 assert.equal(versioned.origin, 'https://pvz.8bitgo.com')

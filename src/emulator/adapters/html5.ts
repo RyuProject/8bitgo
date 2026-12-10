@@ -29,6 +29,9 @@ const GAME_SDK_VERSION = 1
 const GAME_SDK_TIMEOUT_MS = 15_000
 const PVZ_SHELL_VERSION = '20261209-unlimited-local-save-import'
 const FIRST_PARTY_SITE_HOSTS = new Set(['8bitgo.com', 'www.8bitgo.com', 'cn.8bitgo.com', 'tv.8bitgo.com'])
+const SUBWAY_SURFERS_PAGES_HOST = '8bitgo-subway-surfers.pages.dev'
+const SUBWAY_SURFERS_CUSTOM_HOST = 'subway-surfers.8bitgo.com'
+const SUBWAY_SURFERS_PATHS = new Set(['/web/subway-surfers', '/web/subway-surfers/index.html'])
 const LEGACY_PAGES_ENTRIES = [
   ['/web/PvZ', 'https://pvz.8bitgo.com'],
   ['/web/diablo', 'https://diablo.8bitgo.com'],
@@ -43,6 +46,28 @@ const MANAGED_SAVE_BRIDGE_HOSTS = new Set([
   'pvz.8bitgo.com',
   '8bitgo-pvz.pages.dev',
 ])
+
+/**
+ * Subway Surfers 的独立 Pages 页面带本站 SDK，但跨源画帧只能由明确受信任的游戏页主动提供。
+ * 入口既可能保存为 Pages 根地址（随后 302 到游戏目录），也可能已保存成最终入口路径；
+ * 这里按 HTTPS + 精确主机 + 精确路径放行，避免相似域名或同项目下其它页面获得采集权限。
+ */
+export function isManagedSubwayLiveEntry(entry: string, baseUrl = 'https://8bitgo.com/'): boolean {
+  try {
+    const url = new URL(entry, baseUrl)
+    if (url.protocol !== 'https:') return false
+    const host = url.hostname.toLowerCase()
+    const path = url.pathname.replace(/\/+$/, '') || '/'
+    const isSubwayPath = SUBWAY_SURFERS_PATHS.has(path)
+    if (host === SUBWAY_SURFERS_PAGES_HOST || host === SUBWAY_SURFERS_CUSTOM_HOST) {
+      // Pages 项目和自定义游戏域名的根路径会由 Worker 重定向到 config.entry。
+      return path === '/' || isSubwayPath
+    }
+    return FIRST_PARTY_SITE_HOSTS.has(host) && isSubwayPath
+  } catch {
+    return false
+  }
+}
 
 /**
  * 大陆访客的 Pages 游戏改走 EdgeOne 入口（2026-11-22）。
@@ -686,8 +711,10 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     }
   }
 
+  const isManagedSubwayEntry = () => isManagedSubwayLiveEntry(frameEntry ?? '')
+
   const isManagedGameSdkEntry = () =>
-    isManagedPvzEntry() || isManagedMinecraftEntry() || isManagedCs16Entry() || isManagedGamblersTableEntry()
+    isManagedPvzEntry() || isManagedMinecraftEntry() || isManagedCs16Entry() || isManagedGamblersTableEntry() || isManagedSubwayEntry()
 
   const clearRemoteLiveCanvas = () => {
     remoteLiveSession = ''
