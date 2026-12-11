@@ -22,7 +22,7 @@ const AdminLayout = lazyNamed(() => import('@/admin/AdminLayout'), 'AdminLayout'
 const AdminOverview = lazyNamed(() => import('@/admin/AdminOverview'), 'AdminOverview')
 const AdminDiagnostics = lazyNamed(() => import('@/admin/AdminDiagnostics'), 'AdminDiagnostics')
 const AdminAi = lazyNamed(() => import('@/admin/AdminAi'), 'AdminAi')
-const AdminNesScore = lazyNamed(() => import('@/admin/AdminNesScore'), 'AdminNesScore')
+const AdminNesScore = lazyNamed(() => import('@/pages/PlayLocalPage'), 'AdminNesScore')
 const AdminGames = lazyNamed(() => import('@/admin/AdminGames'), 'AdminGames')
 const AdminPosts = lazyNamed(() => import('@/admin/AdminPosts'), 'AdminPosts')
 const AdminUsers = lazyNamed(() => import('@/admin/AdminUsers'), 'AdminUsers')

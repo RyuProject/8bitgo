@@ -244,3 +244,6 @@ export function PlayLocalPage() {
     </div>
   )
 }
+
+// 复用本页已有的播放器懒加载入口，避免后台工具另开一个播放器入口后拆出全站共享请求。
+export { AdminNesScore } from '@/admin/AdminNesScore'

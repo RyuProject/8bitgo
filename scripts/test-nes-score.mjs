@@ -199,6 +199,7 @@ const emulatorTools = readFileSync(new URL('../src/emulator/EmulatorTools.tsx', 
 const standalonePage = readFileSync(new URL('../src/admin/AdminNesScore.tsx', import.meta.url), 'utf8')
 const appRoutes = readFileSync(new URL('../src/AppRoutes.tsx', import.meta.url), 'utf8')
 const adminLayout = readFileSync(new URL('../src/admin/AdminLayout.tsx', import.meta.url), 'utf8')
+const playLocalPage = readFileSync(new URL('../src/pages/PlayLocalPage.tsx', import.meta.url), 'utf8')
 assert.match(adminEditor, /NesScoreProfileAssistant/, 'NES 编辑器应挂载分数识别助手')
 assert.match(scoreAssistant, /NES 分数识别助手/, '识别助手应提供清楚的入口标题')
 assert.match(adminEditor, /nesRamTrace=1/, '编辑器入口应直接打开分数采样模式')
@@ -234,6 +235,8 @@ assert.match(standalonePage, /MAX_SCORE_SAMPLES = 512/, '独立工作台应支�
 assert.doesNotMatch(standalonePage, /120_000|120000|2 分钟|2分钟/, '独立工作台不能有两分钟自动停止限制')
 assert.match(standalonePage, /selectNesRamTraceLabels/, '独立工作台应覆盖不同分数并分布抽取历史样本')
 assert.match(appRoutes, /path="nes-score"[\s\S]*AdminNesScore/, 'NES 分数识别页应注册为后台独立路由')
+assert.match(appRoutes, /const AdminNesScore = lazyNamed\(\(\) => import\('\@\/pages\/PlayLocalPage'\), 'AdminNesScore'\)/, '独立工具页应复用本地游玩懒加载入口，避免增加各模拟器的 ROM 共享请求')
+assert.match(playLocalPage, /export \{ AdminNesScore \} from '\@\/admin\/AdminNesScore'/, '本地游玩懒加载入口应导出独立 NES 工具页面')
 assert.match(adminLayout, /\/admin\/nes-score.*NES 分数识别/, '后台导航应提供 NES 分数识别入口')
 assert.match(readFileSync(new URL('../src/emulator/EmulatorPlayer.tsx', import.meta.url), 'utf8'), /onRuntimeHandleChange\?\.\(observableHandle\)/, '页面应能拿到运行中的 NES RAM 读取句柄')
 const editableNes = { slug: 'sample-game', platform: 'nes', hidden: false, roms: { en: 'sample.nes' } }
