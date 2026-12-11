@@ -45,7 +45,7 @@ import { getT, fmt } from '@/services/i18n'
 import { onCnSite } from '@/services/cnHost'
 import { alternateRomUrls, reachableRomAssetUrl } from '@/services/romHosts'
 import { rankRomRoutes, recordRomRouteFailure, recordRomRouteTransfer, ROUTE_MIN_SAMPLE_BYTES } from '@/services/romRouteHealth'
-import { isMatchingContinuation, rescueSlowBody } from '../slowBodyRescue'
+import { isMatchingContinuation, isMatchingFullReplacement, keepAbortLinkedUntilBodySettles, rescueSlowBody } from '../slowBodyRescue'
 import { fetchRomRouteAttempt, formatRomRouteDiagnostics, isRetryableRomFetchFailure, type RomRouteDiagnostic } from '../romFetchRetry'
 import { classifyRomRoute } from '@/services/romHostConfig'
 import { romCacheStatusFromHeaders } from '@/services/romCacheStatus'
@@ -1983,7 +1983,13 @@ function installNetTap(
    * 正文持续滴流时，从同一对象的另一条线路用 Range 接着下（见 slowBodyRescue.ts，2026-11-30《拳皇 2003》neogeo.zip 23KB/s）。
    * 引擎直取的 ROM / BIOS 正文中断时优先用 Range 接续；接续不了也把线路和状态报告给玩家。
    */
-  const withSlowBodyRescue = (url: string, res: Response, init: RequestInit | undefined, engineTimeoutRecovered = false): Response => {
+  const withSlowBodyRescue = (
+    url: string,
+    res: Response,
+    init: RequestInit | undefined,
+    engineTimeoutRecovered = false,
+    integrityTask?: ReturnType<typeof fetchRomIntegrityManifest>,
+  ): Response => {
     if (!res.body || res.status !== 200 || !critical(url) || !isHttpRequest(url)) return res
     if ((init?.method || 'GET').toUpperCase() !== 'GET' || init?.body) return res
     const requestHeaders = new Headers(init?.headers ?? undefined)
@@ -2001,6 +2007,10 @@ function installNetTap(
     const body = rescueSlowBody(res.body, {
       total,
       etag: res.headers.get('etag'),
+      expected: integrityTask ? async () => {
+        const manifest = await integrityTask
+        return manifest ? { total: manifest.size, etag: manifest.etag } : undefined
+      } : undefined,
       ReadableStreamCtor,
       onSlow: (loaded, elapsedMs) => {
         try {
@@ -2025,7 +2035,7 @@ function installNetTap(
         diagLog('adapter', 'error', `[download] ROM 正文所有线路均失败：${detail}`)
         ctx.onFailed(0, absolute, phaseOf(url), detail, 'network')
       },
-      openAlternate: async (offset, signal) => {
+      openAlternate: async (offset, signal, expected) => {
         for (const candidate of candidates) {
           if (!ctx.live() || signal.aborted || (init?.signal?.aborted && !engineTimeoutRecovered)) return null
           const controller = new AbortController()
@@ -2033,15 +2043,31 @@ function installNetTap(
           signal.addEventListener('abort', stop, { once: true })
           if (!engineTimeoutRecovered) init?.signal?.addEventListener('abort', stop, { once: true })
           const timer = setTimeout(stop, 6_000)
+          const cleanup = () => {
+            clearTimeout(timer)
+            signal.removeEventListener('abort', stop)
+            if (!engineTimeoutRecovered) init?.signal?.removeEventListener('abort', stop)
+          }
+          let linked = false
           try {
-            const alt = await origFetch!.call(win, candidate, {
+            const knownTotal = expected?.total ?? total
+            const knownEtag = expected?.etag ?? res.headers.get('etag')
+            const headers = knownTotal > 0 ? { Range: `bytes=${offset}-`, ...(knownEtag ? { 'If-Range': knownEtag } : {}) } : undefined
+            const response = await origFetch!.call(win, candidate, {
               cache: init?.cache,
               credentials: init?.credentials,
               mode: init?.mode,
-              headers: { Range: `bytes=${offset}-` },
+              headers,
               signal: controller.signal,
             })
-            if (isMatchingContinuation(alt, offset, total, res.headers.get('etag'))) {
+            // 只把超时用于等响应头；玩家离页或本局取消的信号继续绑定到备用正文读完。
+            clearTimeout(timer)
+            const alt = keepAbortLinkedUntilBodySettles(response, cleanup, ReadableStreamCtor, W.Response!)
+            linked = true
+            const matches = knownTotal > 0
+              ? isMatchingContinuation(alt, offset, knownTotal, knownEtag)
+              : offset === 0 && isMatchingFullReplacement(alt, knownEtag)
+            if (matches) {
               switchedRoute = candidate
               routeAttempts.push({ url: candidate, status: alt.status, note: 'Range 接续成功' })
               return alt
@@ -2055,9 +2081,7 @@ function installNetTap(
             routeAttempts.push({ url: candidate, error })
             try { recordRomRouteFailure(candidate, 'network') } catch { /* 同上 */ }
           } finally {
-            clearTimeout(timer)
-            signal.removeEventListener('abort', stop)
-            if (!engineTimeoutRecovered) init?.signal?.removeEventListener('abort', stop)
+            if (!linked) cleanup()
           }
         }
         return null
@@ -2095,8 +2119,10 @@ function installNetTap(
         }
         return res
       }
+      const integrityRequired = res.headers.get('X-8BitGo-Integrity-Required') === 'sha256-v1'
+      const integrityTask = integrityRequired ? startIntegrityTask(url) : undefined
       if (!coreDataKey) {
-        try { res = withSlowBodyRescue(url, res, init, recoveredAfterEngineTimeout.has(res)) } catch { /* 包不上就照常读原线路 */ }
+        try { res = withSlowBodyRescue(url, res, init, recoveredAfterEngineTimeout.has(res), integrityTask) } catch { /* 包不上就照常读原线路 */ }
       }
       // 先在原始响应流上记首字节；必校验响应会先被校验器完整读取，放在后面的进度流里会误记成“首字节”。
       if (phase === 'rom' && isHttpRequest(url) && res.body) {
@@ -2112,8 +2138,8 @@ function installNetTap(
           // 浏览器无法包裹原始流时，原有 ROM 加载继续；这里只少一条观测样本。
         }
       }
-      if (res.headers.get('X-8BitGo-Integrity-Required') === 'sha256-v1') {
-        const integrityTask = startIntegrityTask(url)
+      if (integrityRequired) {
+        const requiredIntegrityTask = integrityTask ?? startIntegrityTask(url)
         /*
           校验器要整份读完才把字节交给引擎；读的过程中也要给看门狗心跳、给条子真实进度。
           2026-11-30《拳皇 2003》：neogeo.zip 以 23KB/s 读了两分钟，期间一个进度事件都没有，120 秒看门狗先判了超时。
@@ -2139,7 +2165,7 @@ function installNetTap(
           }
         }
         try {
-          res = await verifyRomResponse(url, res, undefined, integrityTask)
+          res = await verifyRomResponse(url, res, undefined, requiredIntegrityTask)
           res = preserveResponseUrl(res, responseUrl)
         } catch (error) {
           const detail = error instanceof Error ? error.message : String(error)

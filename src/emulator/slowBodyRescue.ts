@@ -15,11 +15,13 @@ export interface SlowBodyRescueOptions {
   total: number
   /** 原响应的 ETag；有就要求备用线路一致 */
   etag?: string | null
+  /** 边缘响应没有 Content-Length 时，允许用并行取得的可信 ROM 清单补全大小与版本。 */
+  expected?: () => Promise<{ total: number; etag?: string | null } | undefined>
   /**
    * 在另一条线路上请求 [offset, total) 的字节。返回 null = 没有可用线路。
    * 调用方负责只尝试同一对象的地址（路径、romv 相同）。
    */
-  openAlternate: (offset: number, signal: AbortSignal) => Promise<Response | null>
+  openAlternate: (offset: number, signal: AbortSignal, expected?: { total: number; etag?: string | null }) => Promise<Response | null>
   /** 换线成功后回调（诊断用） */
   onSwitch?: (offset: number, elapsedMs: number, reason: 'slow' | 'read-error' | 'truncated') => void
   /** 判定线路偏慢时回调，可把样本记进线路记分板 */
@@ -63,10 +65,65 @@ export function isMatchingContinuation(res: Response, offset: number, total: num
   return true
 }
 
+/** 零字节时只能整份换线；若源站已给版本标签，备用对象必须匹配。 */
+export function isMatchingFullReplacement(res: Response, etag?: string | null): boolean {
+  if (res.status !== 200 || !res.body || res.headers.get('content-encoding')) return false
+  const replacementTag = res.headers.get('etag')
+  return !etag || replacementTag === etag
+}
+
+/** 将取消信号保持到备用正文消费结束，避免只取消请求头后留下后台下载。 */
+export function keepAbortLinkedUntilBodySettles(
+  response: Response,
+  onSettled: () => void,
+  ReadableStreamCtor: typeof ReadableStream = ReadableStream,
+  ResponseCtor: typeof Response = Response,
+): Response {
+  if (!response.body) {
+    onSettled()
+    return response
+  }
+  const reader = response.body.getReader()
+  let settled = false
+  const settle = () => {
+    if (settled) return
+    settled = true
+    try { onSettled() } catch { /* 清理回调不能改变正文结果 */ }
+  }
+  try {
+    const body = new ReadableStreamCtor<Uint8Array>({
+      async pull(controller) {
+        try {
+          const result = await reader.read()
+          if (result.done) {
+            settle()
+            controller.close()
+          } else if (result.value) {
+            controller.enqueue(result.value)
+          }
+        } catch (error) {
+          settle()
+          controller.error(error)
+        }
+      },
+      async cancel(reason) {
+        settle()
+        await reader.cancel(reason)
+      },
+    })
+    return new ResponseCtor(body, { status: response.status, statusText: response.statusText, headers: response.headers })
+  } catch (error) {
+    settle()
+    throw error
+  }
+}
+
 export function rescueSlowBody(body: ReadableStream<Uint8Array>, opts: SlowBodyRescueOptions): ReadableStream<Uint8Array> {
   const Ctor = opts.ReadableStreamCtor ?? ReadableStream
   let expectedTotal = Number.isSafeInteger(opts.total) && opts.total > 0 ? opts.total : 0
   let hasTotal = expectedTotal > 0
+  let expectedTag = opts.etag
+  let expectedTask: Promise<{ total: number; etag?: string | null } | undefined> | undefined
   const now = opts.now ?? (() => (typeof performance !== 'undefined' ? performance.now() : Date.now()))
   const minElapsedMs = opts.minElapsedMs ?? DEFAULT_MIN_ELAPSED_MS
   const minRemainingMs = opts.minRemainingMs ?? DEFAULT_MIN_REMAINING_MS
@@ -81,19 +138,43 @@ export function rescueSlowBody(body: ReadableStream<Uint8Array>, opts: SlowBodyR
   type ReadResult = ReadableStreamReadResult<Uint8Array>
   let pending: Promise<ReadResult> | null = null
 
+  const expectedRom = async () => {
+    if (hasTotal) return { total: expectedTotal, etag: expectedTag }
+    if (!opts.expected) return undefined
+    expectedTask ??= opts.expected().then((value) => {
+      if (!value || !Number.isSafeInteger(value.total) || value.total <= 0) return undefined
+      expectedTotal = value.total
+      hasTotal = true
+      expectedTag = value.etag ?? expectedTag
+      return value
+    }, () => undefined)
+    try { return await expectedTask } catch { return undefined }
+  }
+
   const shouldRescue = (): boolean => {
-    if (tried || !hasTotal || loaded >= expectedTotal) return false
+    if (tried || (hasTotal && loaded >= expectedTotal)) return false
     const elapsed = now() - startedAt
     if (elapsed < minElapsedMs) return false
+    if (!hasTotal) return loaded === 0 && Boolean(opts.expected)
     const rate = loaded / Math.max(1, elapsed)
     if (rate >= maxRate) return false
     const remainingMs = loaded > 0 ? (expectedTotal - loaded) / rate : Infinity
     return remainingMs > minRemainingMs
   }
 
+  // 清单由下载适配器与 ROM 并行发起；这里马上订阅结果，让未知 Content-Length 也能按实测速率判慢。
+  if (opts.expected) void expectedRom()
+
   /** 尝试换线。成功返回 true，此后 reader 指向新响应 */
   const trySwitch = async (reason: 'slow' | 'read-error' | 'truncated'): Promise<boolean> => {
-    if (tried || (!hasTotal && reason !== 'read-error')) return false
+    if (tried) return false
+    const expected = await expectedRom()
+    if (expected) {
+      expectedTotal = expected.total
+      expectedTag = expected.etag ?? expectedTag
+      hasTotal = true
+    }
+    // 没有可信总长时，已有前缀只接受备用 206 的 Content-Range；禁止改走整份 GET。
     tried = true
     const offset = loaded
     const elapsed = now() - startedAt
@@ -102,24 +183,26 @@ export function rescueSlowBody(body: ReadableStream<Uint8Array>, opts: SlowBodyR
     }
     let alt: Response | null = null
     try {
-      alt = await opts.openAlternate(offset, altController.signal)
+      alt = await opts.openAlternate(offset, altController.signal, expected)
     } catch {
       alt = null
     }
     if (!alt) return false
     // 等备用线路时原请求可能又收到了字节：起点对不上就放弃这次换线，继续原线路
-    if (loaded !== offset || !isMatchingContinuation(alt, offset, expectedTotal, opts.etag)) {
+    const matches = hasTotal
+      ? isMatchingContinuation(alt, offset, expectedTotal, expectedTag)
+      : offset > 0
+        ? isMatchingContinuation(alt, offset, 0, expectedTag)
+        : isMatchingFullReplacement(alt, expectedTag)
+    if (loaded !== offset || !matches) {
       void alt.body?.cancel().catch(() => {})
       return false
     }
     if (!hasTotal) {
       const range = /^bytes\s+\d+-(\d+)\/(\d+)$/i.exec(alt.headers.get('content-range') ?? '')
-      expectedTotal = Number(range?.[2] ?? 0)
+      expectedTotal = offset > 0 ? Number(range?.[2] ?? 0) : Number(alt.headers.get('content-length') || 0)
       hasTotal = expectedTotal > 0
-      if (!hasTotal) {
-        void alt.body?.cancel().catch(() => {})
-        return false
-      }
+      expectedTag = alt.headers.get('etag') ?? expectedTag
     }
     const old = reader
     reader = alt.body!.getReader()

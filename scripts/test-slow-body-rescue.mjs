@@ -2,7 +2,7 @@
 // 2026-11-30 诊断 #4475《拳皇 2003》：neogeo.zip 在 download.8bitgo.com 上 23KB/s，120 秒看门狗先报超时。
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { rescueSlowBody, isMatchingContinuation } from '../src/emulator/slowBodyRescue.ts'
+import { rescueSlowBody, isMatchingContinuation, isMatchingFullReplacement, keepAbortLinkedUntilBodySettles } from '../src/emulator/slowBodyRescue.ts'
 
 let failed = 0
 const check = async (name, fn) => {
@@ -161,23 +161,102 @@ await check('总长未知时读流中断可从备用线路推断总长并接续'
   assert.equal(switchReason, 'read-error')
 })
 
+await check('没有 Content-Length 时用并行完整性清单验证大小，再从另一线路续传', async () => {
+  const log = {}
+  let requestedOffset = -1
+  let expectedCalls = 0
+  const out = rescueSlowBody(trickle(0, 16, 400, log), {
+    ...fast,
+    total: 0,
+    expected: async () => { expectedCalls++; return { total: TOTAL, etag: '"v1"' } },
+    openAlternate: async (offset, _signal, expected) => {
+      requestedOffset = offset
+      assert.equal(expected.total, TOTAL)
+      return continuation(offset)
+    },
+  })
+  assert.deepEqual(await readAll(out), bytes)
+  assert.equal(requestedOffset, 0)
+  assert.equal(expectedCalls, 1)
+  assert.equal(log.cancelled, true)
+})
+
+await check('长度清单不可用且尚未收到字节时，可整份换到备用线路', async () => {
+  const log = {}
+  let requestedOffset = -1
+  const out = rescueSlowBody(trickle(0, 16, 400, log), {
+    ...fast,
+    total: 0,
+    etag: '"v1"',
+    expected: async () => undefined,
+    openAlternate: async (offset) => {
+      requestedOffset = offset
+      return new Response(trickle(0, 1024, 1), { status: 200, headers: { etag: '"v1"' } })
+    },
+  })
+  assert.deepEqual(await readAll(out), bytes)
+  assert.equal(requestedOffset, 0)
+  assert.equal(log.cancelled, true)
+})
+
+await check('备用正文读完或取消后才解除中止信号监听', async () => {
+  let settled = 0
+  const response = new Response(new ReadableStream({ start(controller) { controller.enqueue(bytes.slice(0, 8)); controller.close() } }))
+  const linked = keepAbortLinkedUntilBodySettles(response, () => { settled++ })
+  assert.equal(settled, 0)
+  assert.deepEqual(await readAll(linked.body), bytes.slice(0, 8))
+  assert.equal(settled, 1)
+})
+
+await check('无完整性清单时，不能在已交出部分正文后切换为整份下载', async () => {
+  let requestedOffset = -1
+  let sent = false
+  const source = new ReadableStream({
+    async pull(controller) {
+      if (!sent) {
+        sent = true
+        controller.enqueue(bytes.slice(0, 32))
+        return
+      }
+      await delay(10)
+      controller.error(new TypeError('source broke'))
+    },
+  })
+  const out = rescueSlowBody(source, {
+    ...fast,
+    total: 0,
+    expected: async () => undefined,
+    openAlternate: async (offset) => {
+      requestedOffset = offset
+      return new Response(trickle(0, 1024, 1), { status: 200 })
+    },
+  })
+  await assert.rejects(readAll(out), /source broke/)
+  assert.equal(requestedOffset, 32, '有前缀时尝试的请求必须从当前偏移开始')
+})
+
 await check('isMatchingContinuation：只接正好接得上的同版本 206', () => {
   assert.equal(isMatchingContinuation(continuation(100), 100, TOTAL, '"v1"'), true)
   assert.equal(isMatchingContinuation(continuation(100), 100, 0, '"v1"'), true, '未知长度时从有效 Content-Range 推断总长')
   assert.equal(isMatchingContinuation(continuation(100), 101, TOTAL, '"v1"'), false)
   assert.equal(isMatchingContinuation(new Response('x', { status: 200 }), 0, TOTAL), false)
+  assert.equal(isMatchingFullReplacement(new Response('x', { status: 200, headers: { etag: '"v1"' } }), '"v1"'), true)
+  assert.equal(isMatchingFullReplacement(new Response('x', { status: 200, headers: { etag: '"v2"' } }), '"v1"'), false)
 })
 
 await check('接线：emulatorjs 适配器在引擎直取的整份 ROM / BIOS 上套救援，校验期间也有心跳', () => {
   const src = readFileSync(new URL('../src/emulator/adapters/emulatorjs.ts', import.meta.url), 'utf8')
-  assert.match(src, /res = withSlowBodyRescue\(url, res, init, recoveredAfterEngineTimeout\.has\(res\)\)/)
+  assert.match(src, /res = withSlowBodyRescue\(url, res, init, recoveredAfterEngineTimeout\.has\(res\), integrityTask\)/)
   assert.match(src, /if \(requestHeaders\.has\('range'\)\) return res/, '带 Range 的请求不套')
-  assert.match(src, /headers: \{ Range: `bytes=\$\{offset\}-` \}/)
-  assert.match(src, /isMatchingContinuation\(alt, offset, total/)
+  assert.match(src, /Range: `bytes=\$\{offset\}-`/)
+  assert.match(src, /isMatchingContinuation\(alt, offset, knownTotal/)
+  assert.match(src, /isMatchingFullReplacement\(alt, knownEtag\)/)
+  assert.match(src, /keepAbortLinkedUntilBodySettles\(response, cleanup/)
+  assert.match(src, /const integrityRequired = res\.headers\.get\('X-8BitGo-Integrity-Required'\)/)
   assert.match(src, /onUnrecovered: \(error, loaded, expected\)/)
   assert.match(src, /failureLabel = errorName === 'TimeoutError'[\s\S]*?formatRomRouteDiagnostics\(routeAttempts\)/, '正文错误展示状态摘要，不暴露原始 URL / 签名参数')
   assert.match(src, /const beating = res\.body\.pipeThrough/, '必校验响应读取期间给看门狗心跳')
-  assert.ok(src.indexOf('const beating = res.body.pipeThrough') < src.indexOf('res = await verifyRomResponse(url, res, undefined, integrityTask)'))
+  assert.ok(src.indexOf('const beating = res.body.pipeThrough') < src.indexOf('res = await verifyRomResponse(url, res, undefined, requiredIntegrityTask)'))
 })
 
 if (failed) {

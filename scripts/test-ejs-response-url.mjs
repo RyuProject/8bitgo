@@ -29,7 +29,7 @@ const rebuilt = [...body.matchAll(/new W\.Response!\((?!'')/g)].length
 const wrapped = [...body.matchAll(/preserveResponseUrl\(new W\.Response!\(/g)].length
 assert.ok(rebuilt >= 2, '拦截器结构变了，更新本测试')
 assert.equal(wrapped, rebuilt, '拦截器里每个重建的响应都必须经 preserveResponseUrl 带回原地址')
-assert.match(body, /res = await verifyRomResponse\(url, res, undefined, integrityTask\)\s*res = preserveResponseUrl\(res, responseUrl\)/, 'SHA-256 校验后的响应也要保留地址')
+assert.match(body, /res = await verifyRomResponse\(url, res, undefined, requiredIntegrityTask\)\s*res = preserveResponseUrl\(res, responseUrl\)/, 'SHA-256 校验后的响应也要保留地址')
 assert.match(body, /new URL\(url, win\.document\.baseURI\)\.href/, '相对地址要按 iframe 文档解析成绝对地址')
 
 const integrity = readFileSync(new URL('../src/services/romIntegrity.ts', import.meta.url), 'utf8')
@@ -49,7 +49,7 @@ assert.match(hook, /method,\s*hasBody: Boolean\(init\?\.body\)/, '只换没有�
 assert.match(hook, /critical: critical\(url\),\s*http: isHttpRequest\(url\)/, '只给站内 ROM / BIOS 这类开局必需文件换线')
 assert.match(hook, /recoveringEngineTimeout[\s\S]*?recoveredAfterEngineTimeout\.add\(res\)/, '超时后的备用响应要把恢复状态传给正文救援')
 assert.match(hook, /if \(init\?\.signal\?\.aborted && !recoveringEngineTimeout\) break/, '普通故障后调用方取消时不继续尝试下一条线路')
-assert.match(adapter, /withSlowBodyRescue\(url, res, init, recoveredAfterEngineTimeout\.has\(res\)\)/, '主线路超时后的备用正文仍可按 Range 续接')
+assert.match(adapter, /withSlowBodyRescue\(url, res, init, recoveredAfterEngineTimeout\.has\(res\), integrityTask\)/, '主线路超时后的备用正文仍可按 Range 续接')
 assert.match(hook, /alternateRomUrls\(absolute\)/, '候选必须是同一对象的另一条线路')
 assert.match(hook, /res\.status >= 400[\s\S]*continue/, '备用线路返回 HTTP 错误时继续试下一条')
 assert.match(hook, /res\.status === 408 \|\| res\.status === 425 \|\| res\.status === 429 \|\| res\.status >= 500/, '备用线路超时、限流和服务端错误要计入健康分')
