@@ -3252,7 +3252,7 @@ curl -sI https://8bitgo.com/web/diablo/static/media/Diablo.<hash>.wasm | grep -i
 |---|---|
 | `public/web/terraria/`（入口 + assets + 图标，约 800KB） | git |
 | `_framework/`（134.9MiB，单个 wasm 100,104,513 字节） | R2 `web/terraria/_framework/`，不进 git、也不进 `dist`（已加进 `vite.config.ts` 的 `HUGE_STATIC`） |
-| 获授权发行包里的 `Content/`（16,007 个原始文件 + 204 个旧路径兼容项，展开 232.9MiB；tar.gz 187.2MiB） | R2 `web/terraria/terraria-content-d60b5ae0bb4fd0a9.tar.gz`，不进 git 或 Pages |
+| 获授权发行包里的 `Content/`（16,007 个原始文件 + 205 个旧路径兼容项，展开 232.9MiB；tar.gz 187.2MiB） | R2 `web/terraria/terraria-content-d197a13788c62733.tar.gz`，不进 git 或 Pages |
 | 上游的 `sw.js` / `MILESTONE` | **不发**（前者作用域是站点根，后者只有它用） |
 
 线上取用是**同源**的：`/web/terraria/_framework/<文件>` → `server/src/terraria.js` 优先流式转发

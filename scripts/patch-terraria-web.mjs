@@ -371,7 +371,16 @@ if (!oldHasContent.includes('".ContentExists"') || !oldHasContent.includes('"Fon
   process.exit(1)
 }
 const compatibleHasContent = `async function hasContent(){try{const content=await rootFolder.getDirectoryHandle("Content",{create:!1});for(const name of["Fonts","Images","Sounds"])await content.getDirectoryHandle(name,{create:!1});let installed=!1;for(const marker of[".ContentExists-${contentVersion}",".ContentExists"])try{await rootFolder.getFileHandle(marker,{create:!1});installed=!0;break}catch{}if(!installed)return!1;let migrated=!1;try{await rootFolder.getFileHandle(".TerrariaUiAliasesV1",{create:!1});migrated=!0}catch{}if(!migrated){try{const images=await content.getDirectoryHandle("Images",{create:!1}),ui=await images.getDirectoryHandle("UI",{create:!1}),missing=[];for await(const[name,entry]of ui)if(entry.kind==="file"&&name.toLowerCase().endsWith(".xnb"))try{await images.getFileHandle(name,{create:!1})}catch{missing.push([name,entry])}for(let i=0;i<missing.length;i+=4)await Promise.all(missing.slice(i,i+4).map(async([name,entry])=>{const file=await entry.getFile(),target=await images.getFileHandle(name,{create:!0});await file.stream().pipeTo(await target.createWritable())}))}catch(error){if(error.name!=="NotFoundError")throw error}await rootFolder.getFileHandle(".TerrariaUiAliasesV1",{create:!0})}return!0}catch{return!1}}`
-source = source.slice(0, hasContentStartAt) + compatibleHasContent + source.slice(hasContentEndAt)
+const aliasMarkerRead = '.TerrariaUiAliasesV1'
+const aliasMarkerWrite = 'await rootFolder.getFileHandle(".TerrariaUiAliasesV1",{create:!0})'
+if (compatibleHasContent.split(aliasMarkerWrite).length !== 2) {
+  console.error('✖ 找不到唯一的旧素材迁移标记写入点')
+  process.exit(1)
+}
+const compatibleHasContentV2 = compatibleHasContent
+  .replace(aliasMarkerWrite, 'try{await images.getFileHandle("MiniMinotaur.xnb",{create:!1})}catch(error){if(error.name!=="NotFoundError")throw error;try{const source=await images.getFileHandle("Projectile_398.xnb",{create:!1}),file=await source.getFile(),target=await images.getFileHandle("MiniMinotaur.xnb",{create:!0});await file.stream().pipeTo(await target.createWritable())}catch(error){if(error.name!=="NotFoundError")throw error}}await rootFolder.getFileHandle(".TerrariaUiAliasesV2",{create:!0})')
+  .replaceAll(aliasMarkerRead, '.TerrariaUiAliasesV2')
+source = source.slice(0, hasContentStartAt) + compatibleHasContentV2 + source.slice(hasContentEndAt)
 
 // tar-stream 默认等每个 OPFS 文件完整写完才读下一个；设备有余量时用小型有界队列并行写，
 // 同时把目录句柄缓存起来。每个文件只在内存里缓冲自身，队列按设备内存限制在 1–4 个，避免整包入内存。

@@ -102,7 +102,7 @@ try {
   if (maxPathLength > 240) throw new Error(`素材路径过长，无法可靠导入浏览器：${maxPathLength} 字节`)
 
   // 网页移植版仍按旧版路径请求 Images/<文件名>；发行包把这批 UI 资源放到了 Images/UI/。
-  // 在归档副本里补旧路径硬链接，兼容旧运行时，不改原素材目录，也不重复占用打包机磁盘。
+  // 在归档副本里补旧路径普通文件，兼容旧运行时，不改原素材目录。
   packagingScratch = mkdtempSync(join(tmpdir(), '8bitgo-terraria-pack-'))
   const stagedContent = join(packagingScratch, 'Content')
   stageTree(extracted, stagedContent)
@@ -120,6 +120,14 @@ try {
       compatibilityAliases++
       compatibilityAliasBytes += statSync(destination).size
     }
+  }
+  // 浏览器移植版仍请求旧名 MiniMinotaur；当前官方素材改用 Projectile_398 编号保存同一宠物贴图。
+  const legacyMinotaur = join(stagedContent, 'Images', 'MiniMinotaur.xnb')
+  const numberedMinotaur = join(stagedContent, 'Images', 'Projectile_398.xnb')
+  if (!existsSync(legacyMinotaur) && existsSync(numberedMinotaur)) {
+    copyFileSync(numberedMinotaur, legacyMinotaur)
+    compatibilityAliases++
+    compatibilityAliasBytes += statSync(legacyMinotaur).size
   }
 
   const output = outputArg ? resolve(outputArg) : join(outputDir, 'terraria-content.tar.gz')
@@ -143,7 +151,8 @@ try {
     .split('\n').filter(Boolean)
   const regularFiles = verbose.filter((line) => line.startsWith('-')).length
   const hardLinks = verbose.filter((line) => line.startsWith('h')).length
-  if (regularFiles !== files + compatibilityAliases || hardLinks > 0 || !listed.includes('Content/Images/ChestStack_0.xnb')) {
+  if (regularFiles !== files + compatibilityAliases || hardLinks > 0 ||
+      !listed.includes('Content/Images/ChestStack_0.xnb') || !listed.includes('Content/Images/MiniMinotaur.xnb')) {
     throw new Error(`归档没有完整写入普通文件或旧版 UI 兼容资源（普通文件 ${regularFiles}/${files + compatibilityAliases}，硬链接 ${hardLinks}）`)
   }
   const packedBytes = statSync(staging).size
