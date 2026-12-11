@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import worker from '../src/index.js'
-import { environment, req } from './fixtures.mjs'
+import { environment, req, streamChunks } from './fixtures.mjs'
 
 const hash = (bytes) => createHash('sha256').update(bytes).digest('hex')
 const key = 'roms/nes/integrity-test.nes'
@@ -139,6 +139,46 @@ test('single PUT publishes its ETag-bound manifest in the same Worker request', 
   const sidecar = `_integrity/${hash(new TextEncoder().encode(`${atomicKey}\n${object.httpEtag}`))}.json`
   assert.equal(env.ROMS.objects.has(sidecar), true)
   assert.equal((await worker.fetch(req(`/${sidecar}`), env)).status, 404, '内部 sidecar 不能通过公开对象路由读取')
+})
+
+test('strict single PUT accepts a valid manifest when a known-length body is streamed to R2', async () => {
+  class FixedLengthShim extends TransformStream {
+    constructor(expected) {
+      let total = 0
+      super({
+        transform(chunk, controller) {
+          total += chunk.byteLength
+          if (total > expected) throw Error('too many bytes')
+          controller.enqueue(chunk)
+        },
+        flush() { if (total !== expected) throw Error('too few bytes') },
+      })
+    }
+  }
+  const previous = globalThis.FixedLengthStream
+  globalThis.FixedLengthStream = FixedLengthShim
+  try {
+    const env = environment()
+    env.REQUIRE_ALL_ROM_INTEGRITY = 'true'
+    const streamedKey = 'roms/nes/integrity-strict-streamed-put.nes'
+    const manifest = { ...payload(), key: streamedKey }
+    const header = Buffer.from(JSON.stringify(manifest)).toString('base64url')
+    const put = await worker.fetch(req(`/${streamedKey}`, 'PUT', streamChunks([
+      bytes.subarray(0, 7), bytes.subarray(7),
+    ]), {
+      'Content-Length': String(bytes.length),
+      'X-8BG-Integrity-Required': 'sha256-v1',
+      'X-8BG-Integrity-Manifest': header,
+    }, true), env)
+
+    assert.equal(put.status, 200, await put.clone().text())
+    assert.equal((await put.json()).integrityPublished, true)
+    assert.equal(env.ROMS.stats.streamWrites, 1, '已知长度的正文应保持流式写入')
+    assert.deepEqual(env.ROMS.objects.get(streamedKey).data, bytes)
+  } finally {
+    if (previous === undefined) delete globalThis.FixedLengthStream
+    else globalThis.FixedLengthStream = previous
+  }
 })
 
 test('global strict mode rejects legacy single PUTs before publishing bytes and validates size before R2 write', async () => {
