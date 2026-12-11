@@ -100,6 +100,21 @@ if (!bundle.includes('navigator.deviceMemory') || !bundle.includes('new Blob(chu
     bundle.includes('console.log(`extracted ${T} ${D}`)')) {
   fail('素材解包必须使用内存受限的并发写入、双阶段进度，且不能逐文件刷日志')
 }
+const opfsWorkerFile = join(runtimeDir, 'assets/opfs-write-worker.js')
+if (!existsSync(opfsWorkerFile) || statSync(opfsWorkerFile).size === 0) fail('缺少 OPFS 同步写入 Worker')
+const opfsWorker = readFileSync(opfsWorkerFile, 'utf8')
+try {
+  execFileSync(join(root, 'node_modules/.bin/esbuild'), [opfsWorkerFile, '--outfile=/dev/null', '--log-level=warning'], { stdio: 'pipe' })
+} catch (e) {
+  const detail = String(e.stderr || e.message).split('\n').slice(0, 6).join('\n')
+  fail(`OPFS Worker 语法错误：\n${detail}`)
+}
+const opfsWorkerVersion = createHash('sha256').update(opfsWorker).digest('hex').slice(0, 16)
+if (!bundle.includes(`/web/terraria/assets/opfs-write-worker.js?v=${opfsWorkerVersion}`) ||
+    !bundle.includes('async function makePool(count)') || !bundle.includes('pool.write([...parts,name].join("/"),body)') ||
+    !opfsWorker.includes('createSyncAccessHandle') || !opfsWorker.includes('access.write(value.subarray(written)')) {
+  fail('本站素材安装没有使用版本化的 OPFS Worker 同步写入，并保留旧浏览器回退')
+}
 
 // 补丁必须在位（与 patch-terraria-web.mjs 的 FORBIDDEN_AFTER_PATCH 同源）
 const forbidden = [

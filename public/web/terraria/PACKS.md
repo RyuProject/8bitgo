@@ -24,6 +24,9 @@
 首次打开时自动开始安装。页面只显示进度条，不显示说明文字；浏览器优先从启用 CNAME 优选的
 `download.8bitgo.com` 流式读取 R2；优选请求 6 秒内没有响应头会中止并回退到 Pages Worker 同源地址
 `/game-data/terraria-content-527eb940f2dcef1d.tar.gz`。页面边收边解压到当前浏览器的 OPFS；
+本站素材安装会把 OPFS 文件写入交给同源 Worker：Worker 能创建同步 OPFS 句柄时逐块写入并一次提交，
+页面主线程继续绘制进度；浏览器不支持或 Worker 初始化失败时退回 `createWritable()`。并发仍按设备内存
+限制在 1–4 个文件，避免为了提速把整包或大量大文件留在内存；DevTools Performance 里只留下一个总解包区间，不逐文件刷日志。
 整个过程不上传用户文件或存档。素材只在该浏览器安装一次，之后本机启动不需要再次下载。
 玩家仍可从电脑导入自己的 `Content/` 或上传已有归档。
 

@@ -3304,7 +3304,7 @@ npm run terraria:upload -- --bucket <R2桶名> --zip <构建zip>   # q11 预压 
 - `performance.getEntriesByType('resource')` 里**没有任何跨源请求**（出现 velzie.rip / jsdelivr 就是补丁掉了）；
 - 引导页出来、`_framework` 请求约 117 条 / 约 134MB、控制台 0 错误。
 
-首次打开会自动安装本站素材，页面只显示进度条、不显示说明文字。浏览器优先从 `download.8bitgo.com` CNAME 优选域名下载约 187.2MiB 的压缩素材包，线路失败则回退 Pages Worker 同源地址；下载进度占前 15%，随后按 OPFS 文件写入进度更新。解包器缓存目录句柄、按设备内存使用 1–4 路有界并发，并去掉逐文件控制台日志；素材与存档不会上传。版本标记变化时自动补装当前素材包。
+首次打开会自动安装本站素材，页面只显示进度条、不显示说明文字。浏览器优先从 `download.8bitgo.com` CNAME 优选域名下载约 187.2MiB 的压缩素材包，线路失败则回退 Pages Worker 同源地址；下载进度占前 15%，随后按 OPFS 文件写入进度更新。解包器缓存目录句柄、按设备内存使用 1–4 路有界并发；本站素材安装优先由同源 Worker 用 `createSyncAccessHandle()` 逐块写 OPFS，能力探测失败则回退 `createWritable()`；DevTools Performance 只记录一个总解包区间，不逐文件刷日志。素材与存档不会上传。版本标记变化时自动补装当前素材包。`npm run test:terraria` 覆盖 Worker 的能力回退、覆盖写入与失败释放；发版前还要按上节在真实浏览器验证首次安装和进入游戏。
 
 想上架成游戏：平台选 `html5`、slug 必须是 `terraria`；`shared/builtin-web-games.js` 会自动识别
 `/web/terraria`，并把详情页入口切到带 COOP/COEP 的 `/play/terraria` 隔离薄壳，不再要求手绑 ROM。

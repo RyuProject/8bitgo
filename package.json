@@ -120,7 +120,7 @@
     "terraria:patch": "node scripts/patch-terraria-web.mjs",
     "terraria:check": "node scripts/check-terraria-web.mjs",
     "terraria:upload": "node scripts/upload-terraria-r2.mjs",
-    "test:terraria": "node scripts/test-terraria-web.mjs && node scripts/check-terraria-web.mjs",
+    "test:terraria": "node scripts/test-terraria-extract-worker.mjs && node scripts/test-terraria-web.mjs && node scripts/check-terraria-web.mjs",
     "celeste:patch": "node scripts/patch-celeste-web.mjs",
     "celeste:check": "node scripts/check-celeste-web.mjs",
     "celeste:upload": "node scripts/upload-celeste-r2.mjs",
