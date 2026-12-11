@@ -356,13 +356,13 @@
   }
 
   /**
-   * 创建 8BitGo 账号登录客户端。只走授权码 + PKCE；令牌只在调用方内存中返回，
-   * 不读取站内 Cookie、不写 localStorage，也不申请云存档权限。
+   * 创建 8BitGo 账号登录客户端。只负责授权码 + PKCE；由调用方的服务器兑换授权码，
+   * 这样机密客户端的 AppKey 不会进入浏览器，也不读取站内 Cookie 或申请云存档权限。
    */
   const createLoginClient = ({ clientId, redirectUri } = {}) => {
     const appId = String(clientId || '').trim()
     const callback = String(redirectUri || '').trim()
-    if (!appId || appId.length > 128) throw new TypeError('请传入开放平台 AppID')
+    if (!appId) throw new TypeError('请传入开放平台 AppID')
     let callbackUrl
     try { callbackUrl = new URL(callback) } catch { throw new TypeError('redirectUri 必须是有效的 HTTPS 地址') }
     const localCallback = ['localhost', '127.0.0.1', '[::1]'].includes(callbackUrl.hostname)
@@ -431,41 +431,7 @@
             if (typeof message.code !== 'string' || message.code.length < 16 || message.code.length > 512) {
               return finish(new Error('8BitGo 返回的授权码无效'))
             }
-            try {
-              const body = new URLSearchParams({
-                grant_type: 'authorization_code', client_id: appId, redirect_uri: callback,
-                code: message.code, code_verifier: verifier,
-              })
-              const tokenResponse = await fetch('https://8bitgo.com/api/oauth/token', {
-                method: 'POST', credentials: 'omit', cache: 'no-store',
-                redirect: 'error',
-                headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body,
-              })
-              let tokenBody = null
-              try { tokenBody = await tokenResponse.json() } catch { /* 网关可能返回非 JSON 错误页 */ }
-              if (!tokenResponse.ok || typeof tokenBody?.access_token !== 'string') {
-                throw new Error(String(tokenBody?.error_description || '无法兑换 8BitGo 登录令牌').slice(0, 240))
-              }
-              const meResponse = await fetch('https://8bitgo.com/api/open/v1/me', {
-                credentials: 'omit', cache: 'no-store',
-                redirect: 'error',
-                headers: { Authorization: `Bearer ${tokenBody.access_token}` },
-              })
-              let me = null
-              try { me = await meResponse.json() } catch { /* API 错误 */ }
-              if (!meResponse.ok || me?.kind !== 'user' || String(me.client_id) !== appId || !String(me.user_id || '')) {
-                throw new Error(String(me?.error_description || '8BitGo 没有返回有效的账号身份'))
-              }
-              if (!String(me.scope || '').split(/\s+/).includes('profile')) throw new Error('登录授权缺少 profile 权限')
-              finish(null, {
-                accessToken: tokenBody.access_token,
-                expiresIn: Math.max(0, Number(tokenBody.expires_in) || 0),
-                userId: String(me.user_id),
-                scope: String(me.scope || ''),
-              })
-            } catch (error) {
-              finish(error instanceof Error ? error : new Error(String(error)))
-            }
+            finish(null, { code: message.code, codeVerifier: verifier, state })
           }
 
           channel.addEventListener('message', onMessage)

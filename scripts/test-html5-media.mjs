@@ -567,8 +567,6 @@ console.log('\n── 独立游戏 SDK 截图与录制 RPC ──')
 
   const channels = new Map()
   const authorizeUrls = []
-  const exchangeRequests = []
-  const identityRequests = []
   let randomByte = 0
   class TestBroadcastChannel {
     constructor(name) { this.name = name; this.listeners = new Set(); channels.set(name, this) }
@@ -605,23 +603,11 @@ console.log('\n── 独立游戏 SDK 截图与录制 RPC ──')
     addEventListener() {}, removeEventListener() {}, setTimeout, clearTimeout, setInterval, clearInterval,
   }
   const loginDocument = { referrer: '', readyState: 'complete', documentElement: {}, querySelectorAll: () => [], querySelector: () => null }
-  const fetchLogin = async (url, options) => {
-    if (url === 'https://8bitgo.com/api/oauth/token') {
-      const body = new URLSearchParams(options.body)
-      exchangeRequests.push({ url, method: options.method, body, redirect: options.redirect })
-      return { ok: true, status: 200, json: async () => ({ access_token: 'test-access-token', expires_in: 900 }) }
-    }
-    if (url === 'https://8bitgo.com/api/open/v1/me') {
-      identityRequests.push({ redirect: options.redirect, credentials: options.credentials })
-      ok(options.headers.Authorization === 'Bearer test-access-token', 'SDK uses the returned bearer only for the 8BitGo identity check')
-      return { ok: true, status: 200, json: async () => ({ client_id: 'app_stoneage', kind: 'user', user_id: 'user-42', scope: 'profile', expires_at: new Date(Date.now() + 900000).toISOString() }) }
-    }
-    throw new Error(`Unexpected SDK request: ${url}`)
-  }
   runInNewContext(sdkSource, {
     window: loginWindow, document: loginDocument, BroadcastChannel: TestBroadcastChannel,
     MutationObserver: undefined, Blob, performance, console, URL, URLSearchParams, TextEncoder,
-    fetch: fetchLogin, requestAnimationFrame: () => 0, cancelAnimationFrame() {}, createImageBitmap: async () => null,
+    fetch: async (url) => { throw new Error(`Login SDK must not send browser requests: ${url}`) },
+    requestAnimationFrame: () => 0, cancelAnimationFrame() {}, createImageBitmap: async () => null,
   })
   const loginSdk = loginWindow.EightBitGoGameSDK
   assert.throws(() => loginSdk.createLoginClient({
@@ -635,10 +621,8 @@ console.log('\n── 独立游戏 SDK 截图与录制 RPC ──')
   const authorize = new URL(authorizeUrls[0])
   ok(authorize.searchParams.get('scope') === 'profile' && authorize.searchParams.get('code_challenge_method') === 'S256', '登录只申请 profile 并使用 S256 PKCE')
   ok(!authorize.href.includes('access_token') && popup.opener === null, 'OAuth URL 不含令牌且弹窗不保留 opener')
-  ok(exchangeRequests.length === 1 && exchangeRequests[0].method === 'POST' && exchangeRequests[0].body.get('grant_type') === 'authorization_code', 'SDK 通过授权码 POST 兑换用户令牌')
-  ok(exchangeRequests[0].redirect === 'error' && identityRequests[0]?.redirect === 'error', 'OAuth API 重定向被拒绝，令牌不会跟随跳转离开 8BitGo')
-  ok(exchangeRequests[0].body.get('code_verifier')?.length >= 43 && exchangeRequests[0].body.get('redirect_uri') === 'https://stoneage.8bitgo.com/8bitgo-oauth-callback.html', '令牌兑换绑定 PKCE verifier 与精确回调地址')
-  ok(loginResult.accessToken === 'test-access-token' && loginResult.userId === 'user-42' && popup.closed, 'SDK 返回已核验的用户身份并关闭授权窗口')
+  ok(loginResult.code === 'test-authorization-code' && loginResult.codeVerifier?.length >= 43, 'SDK 将一次性授权码和 PKCE verifier 交给调用方服务器')
+  ok(loginResult.state === authorize.searchParams.get('state') && popup.closed, '回调 state 与授权请求匹配，SDK 随后关闭授权窗口')
 
   const canvaslessMessages = []
   const canvaslessWindow = { parent: { postMessage: (...args) => canvaslessMessages.push(args) }, GAME_CONFIG: {}, addEventListener() {}, removeEventListener() {}, setTimeout, clearTimeout }
