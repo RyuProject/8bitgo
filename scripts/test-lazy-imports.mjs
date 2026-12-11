@@ -62,7 +62,7 @@ const BASE = 'https://8bitgo.com/assets/'
 
 /* ---------- 在 VM 里跑助手 ---------- */
 function makeHelper({ chromium = true, modern = true, fetchImpl, cssImpl = () => true, links = [], cssLinks = [], scripts = [], timings = {} } = {}) {
-  const calls = { vite: [], fetch: [], css: [] }
+  const calls = { vite: [], fetch: [], css: [], warn: [] }
   const moduleLinks = links.map((href) => ({ href: new URL(href, BASE).href, rel: 'modulepreload', sheet: null }))
   const stylesheetLinks = cssLinks.map((href) => ({ href: new URL(href, BASE).href, rel: 'stylesheet', sheet: {} }))
   const makeLink = () => {
@@ -119,6 +119,7 @@ function makeHelper({ chromium = true, modern = true, fetchImpl, cssImpl = () =>
       calls.vite.push(deps ? [...deps] : deps)
       return baseModule()
     },
+    console: { warn: (...args) => calls.warn.push(args.join(' ')) },
     fetch: async (href, init) => {
       calls.fetch.push(href)
       return fetchImpl(href, init)
@@ -161,15 +162,14 @@ const IMPORTER = `${BASE}index-X.js`
 }
 
 {
-  // 1b. 持续失败：仅两次 link 请求，输出可供诊断与恢复逻辑使用的 CSS 文件名
+  // 1b. 持续失败：只重试一次，页面仍能加载，告警标出缺失样式
+  let imported = false
   const { preload, calls } = makeHelper({ timings: { __8bitgoWarmRetryMs: '[1]' }, cssImpl: () => false })
-  const error = await preload(async () => 'unreachable', ['./Page-P.css'], IMPORTER).then(() => null, (e) => e)
-  assert.ok(error)
+  assert.equal(await preload(async () => { imported = true; return 'page-with-shell-styles' }, ['./Page-P.css'], IMPORTER), 'page-with-shell-styles')
+  assert.ok(imported, 'CSS 失效不能阻断懒加载页面和游戏流程')
   assert.equal(calls.css.length, 2, 'CSS 有界重试一次，不能循环请求')
-  assert.deepEqual(JSON.parse(JSON.stringify(error[PRELOAD_FAILURE_PROP])), { failed: ['Page-P.css'] })
-  assert.deepEqual(JSON.parse(JSON.stringify(preloadFailure(error))), { failed: ['Page-P.css'] })
-  assert.equal(retryableImportError(error), true)
-  assert.match(error.message, /Unable to preload CSS for Page-P\.css/)
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.vite)), [[]], '样式失败后仍由 Vite 执行页面模块')
+  assert.match(calls.warn.join(' '), /Page-P\.css/, '持续失败必须留下样式文件名供诊断')
 }
 
 {

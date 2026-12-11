@@ -427,7 +427,7 @@ export function GameDetailPage() {
       : resolveRuntime({
           platform: platform.id,
           ext: rom.status === 'found' ? extOf(rom.url) : undefined,
-          runtimeOverride: (hotfix.runtime as typeof game.runtime | undefined) ?? game.runtime,
+          runtimeOverride: nesRamTraceMode ? 'emulatorjs' : (hotfix.runtime as typeof game.runtime | undefined) ?? game.runtime,
         }) ?? runtimesFor(platform.id)[0] ?? resolveRuntime(platform.id)!
   /*
     外链 HTML5 游戏自带账号登录只能在顶层页面完成时，给玩家一条「去新标签页登录」的提示。
@@ -435,6 +435,8 @@ export function GameDetailPage() {
     这样提示随首屏 HTML 一起出来，水合后换成实际选中的那条也不会让版面跳一下。
   */
   const embedLogin = platform.id !== 'html5'
+  // 管理员从 NES 编辑器进入采样模式时，临时固定可读 RAM 的 FCEUmm，不改游戏保存的引擎 / 核心配置。
+  const nesRamTraceMode = playerPlatform.id === 'nes' && searchParams.get('nesRamTrace') === '1'
     ? null
     : rom.status === 'found'
       ? html5EmbedLoginFor(rom.url)
@@ -609,7 +611,7 @@ export function GameDetailPage() {
                   platform={playerPlatform}
                   gameName={game.title}
                   gameSlug={game.slug}
-                  runtime={grindcraftHtml5Url ? 'html5' : (hotfix.runtime as typeof game.runtime | undefined) ?? game.runtime}
+                  runtime={grindcraftHtml5Url ? 'html5' : nesRamTraceMode ? 'emulatorjs' : (hotfix.runtime as typeof game.runtime | undefined) ?? game.runtime}
                   startupVisitId={startupVisitId}
                   maxPlayers={game.multiplayer ? game.players : 1}
                   invite={invite}
@@ -622,7 +624,7 @@ export function GameDetailPage() {
                 onMatchPlayerChange={setMatchPlayer}
                   icon={game.icon}
                   // 这一款指定的核心（街机尤其需要），以及平台级 BIOS（Neo Geo 缺了起不来）
-                  core={hotfix.core ?? game.core}
+                  core={nesRamTraceMode ? 'fceumm' : hotfix.core ?? game.core}
                   genres={game.genres}
                   arcadeRomData={game.arcadeRomData}
                   arcadeMameDisks={game.arcadeMameDisks}

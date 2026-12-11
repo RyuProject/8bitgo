@@ -30,7 +30,7 @@ import { abortOrphanUpload, listOrphanUploads, listPendingUploads, type OrphanUp
 import { pickMainSwf } from '@/lib/swfBundle'
 import { platformMap } from '@/data/platforms'
 import { cx } from '@/lib/format'
-import { slugify } from './GameForm'
+import { slugify } from './slugify'
 import { PlatformBiosPanel } from './PlatformBiosPanel'
 import { SystemImageSourcesPanel } from './SystemImageSourcesPanel'
 import { RomCleanupPanel } from './RomCleanupPanel'

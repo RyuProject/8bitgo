@@ -49,15 +49,16 @@ console.log('\n街机启动链体检')
 const emulatorjsAdapter = await readFile(new URL('../src/emulator/adapters/emulatorjs.ts', import.meta.url), 'utf8')
 await check('EmulatorJS 在 ROM 请求发出前报告阶段开始', () => {
   const fetchAt = emulatorjsAdapter.indexOf('win.fetch = async function')
-  const fetchStart = emulatorjsAdapter.indexOf('let res = await fetchRomWithFailover(input, url, init, coreDataKey)', fetchAt)
-  assert.ok(fetchAt >= 0 && fetchStart > fetchAt, '引擎 fetch 探针位置缺失')
-  assert.match(emulatorjsAdapter.slice(fetchAt, fetchStart), /const phase = phaseOf\(url\)[\s\S]*phase === 'rom' && ctx\.live\(\)[\s\S]*ctx\.onRomLoadStart\?\.\(\)/,
+  const fetchStart = emulatorjsAdapter.indexOf('const phase = phaseOf(url)', fetchAt)
+  const fetchCall = emulatorjsAdapter.indexOf('res = await fetchRomWithFailover(input, url, init, coreDataKey)', fetchStart)
+  assert.ok(fetchAt >= 0 && fetchStart > fetchAt && fetchCall > fetchStart, '引擎 fetch 探针位置缺失')
+  assert.match(emulatorjsAdapter.slice(fetchStart, fetchCall), /phase === 'rom' && ctx\.live\(\)[\s\S]*ctx\.onRomLoadStart\?\.\(\)/,
     'ROM 计时必须早于原始 fetch，包含首字节等待')
-  assert.match(emulatorjsAdapter.slice(fetchAt, fetchStart), /reportRomNetworkStage\(url, 'start'\)/,
+  assert.match(emulatorjsAdapter.slice(fetchStart, fetchCall), /reportRomNetworkStage\(url, 'start'\)/,
     'EmulatorJS 自己下载的远端 ROM 必须计入网络请求开始')
-  const firstByteTap = emulatorjsAdapter.indexOf("reportRomNetworkStage(url, 'first-byte')", fetchStart)
-  const integrityCheck = emulatorjsAdapter.indexOf("if (res.headers.get('X-8BitGo-Integrity-Required') === 'sha256-v1')", fetchStart)
-  assert.ok(firstByteTap > fetchStart && firstByteTap < integrityCheck,
+  const firstByteTap = emulatorjsAdapter.indexOf("reportRomNetworkStage(url, 'first-byte')", fetchCall)
+  const integrityCheck = emulatorjsAdapter.indexOf('res = await verifyRomResponse(url, res, undefined, requiredIntegrityTask)', fetchCall)
+  assert.ok(firstByteTap > fetchCall && firstByteTap < integrityCheck,
     'ROM 首字节要在完整性校验读取原始流时计时，不能等校验结束后才误报')
   assert.match(emulatorjsAdapter, /isHttpEmulatorJsRequest\(url, \[win\.document\.baseURI, ctx\.gameUrl\]\)/,
     'srcdoc 的 null origin 应回退到文档或 ROM 基址，同时保留本机 blob 排除')
@@ -527,12 +528,13 @@ await check('核心实际读取只记录自托管核心数据文件且不同核�
 
 await check('EmulatorJS 核心实际读取复用原 fetch 流，不复制或额外请求正文', () => {
   const fetchAt = emulatorjsAdapter.indexOf('win.fetch = async function')
-  const fetchStart = emulatorjsAdapter.indexOf('let res = await fetchRomWithFailover(input, url, init, coreDataKey)', fetchAt)
-  const firstByte = emulatorjsAdapter.indexOf("ctx.onCoreLoadEvent?.('first-byte', coreDataKey)", fetchStart)
+  const fetchStart = emulatorjsAdapter.indexOf('const phase = phaseOf(url)', fetchAt)
+  const fetchCall = emulatorjsAdapter.indexOf('res = await fetchRomWithFailover(input, url, init, coreDataKey)', fetchStart)
+  const firstByte = emulatorjsAdapter.indexOf("ctx.onCoreLoadEvent?.('first-byte', coreDataKey)", fetchCall)
   const complete = emulatorjsAdapter.indexOf("ctx.onCoreLoadEvent?.('complete', coreDataKey)", firstByte)
-  assert.ok(fetchAt >= 0 && fetchStart > fetchAt, '核心下载必须走现有 fetch 探针')
-  assert.ok(firstByte > fetchStart && complete > firstByte, '首字节与结束需在同一响应流中报告')
-  assert.match(emulatorjsAdapter.slice(fetchAt, complete), /pipeThrough\([\s\S]*TransformStream/,
+  assert.ok(fetchAt >= 0 && fetchStart > fetchAt && fetchCall > fetchStart, '核心下载必须走现有 fetch 探针')
+  assert.ok(firstByte > fetchCall && complete > firstByte, '首字节与结束需在同一响应流中报告')
+  assert.match(emulatorjsAdapter.slice(fetchCall, complete), /pipeThrough\([\s\S]*TransformStream/,
     '阶段观测必须复用已有直通流，不能 tee 或缓冲复制核心正文')
 })
 

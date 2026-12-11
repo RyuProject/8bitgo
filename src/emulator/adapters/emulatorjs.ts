@@ -44,7 +44,7 @@ import { getT, fmt } from '@/services/i18n'
 import { onCnSite } from '@/services/cnHost'
 import { alternateRomUrls, reachableRomAssetUrl } from '@/services/romHosts'
 import { rankRomRoutes, recordRomRouteFailure, recordRomRouteTransfer, ROUTE_MIN_SAMPLE_BYTES } from '@/services/romRouteHealth'
-import { rescueSlowBody } from '../slowBodyRescue'
+import { keepAbortLinkedUntilBodySettles, rescueSlowBody } from '../slowBodyRescue'
 import { classifyRomRoute } from '@/services/romHostConfig'
 import { romCacheStatusFromHeaders } from '@/services/romCacheStatus'
 import { getLang } from '@/services/lang'
@@ -67,8 +67,8 @@ import { ensureParentDir } from '../fsWrite'
 import { canonicalMameRomset } from '../mameRomset'
 import { fastForwardBoot, mameBootFastForwardFrames } from '../mameBootSkip'
 import { ejsInputDefaultOptions, nesVirtualPad, repairEjsSeats, restoredButtonIds } from '../ejsSeats'
-import { hashNesRomInFs } from '../nesScore'
-import { identifyKnownMameArcadeMedia, mameDiskSatisfies, readMameChdHeader, type MameArcadeDiskProfile } from '@/lib/mameArcadeMedia'
+import type { NesScoreProfile } from '../nesScore'
+import type { MameArcadeDiskProfile } from '@/lib/mameArcadeMedia'
 import { identifyNamcoMameSet, type NamcoMameMatch } from '@/lib/namcoMameSets'
 import {
   identifyMameCatalogSets,
@@ -79,9 +79,8 @@ import {
 } from '@/lib/mameSetCatalog'
 import { combinedRomProgress, gateProgressUntilRomComplete } from '../romProgress'
 import { chdCompressors, psxCoreForPreparedName, psxCoreForTransfer, PSX_CHD_AUDIO_LATENCY_MS, PSX_CHD_COMPAT_CORE, PSX_CHD_CORE } from '../psxChd'
-import { canStreamPsxChd, preparePsxRangeDisc, preparePsxRangePlaylist, type PsxRangeMedia, type PsxRangeFs } from '../psxRangeDisc'
+import type { PsxRangeMedia, PsxRangeFs } from '../psxRangeDisc'
 import { isPsxM3uUrl } from '../psxM3u'
-import { MAME_CHD_MAX_BYTES, mameChdCacheKey } from '../mameChdWarm'
 import { emulatorJsCoreDataKey, emulatorJsCoreRoute, warmEmulatorJsStart } from '../ejsStartWarm'
 import { usesBuiltInGbaHleBios } from '../gbaFallback'
 import { writeFsInjections, type FsInjection } from '../fsInjection'
@@ -92,7 +91,7 @@ import { ndsAudioLatencyMs } from '../ndsAudio'
 import { disposeNdsWfcRuntime, installNdsWfcRuntime, isWorldAtWarNdsRomHeader, loadNdsWfcSettings, ndsWfcMacAddress, prepareNdsWfcSession, saveNdsWfcSettings } from '../ndsWfc'
 import { FBNEO_LOWMEM_CORE } from '../fbneoLowmem'
 import { PSX_LOWMEM_CORE } from '../psxLowmem'
-import type { SystemRamReader } from '../libretroMemory'
+import { createSystemRamReader, type SystemRamReader } from '../libretroMemory'
 import { canAllocateWasmMemory, preflightPagesFor, WASM_PAGE_BYTES } from '../ejsCoreMemory'
 import {
   NDS_PERFORMANCE_SAMPLE_MS,
@@ -736,10 +735,6 @@ interface EjsNetplay {
 }
 interface EjsGameManager {
   getState: () => Uint8Array
-  /** FCEUmm 的 Libretro system RAM 快照读取；每次返回复制后的字节，不暴露 WASM 堆视图。 */
-  readSystemRam?: SystemRamReader
-  /** 当前 ROM 的系统 RAM 上分数配置命中后提供的只读解码入口。 */
-  readNesScore?: () => string | null
   /** EmulatorJS 的光盘控制封装；M3U 多盘游戏可在运行中切换当前盘。 */
   getDiskCount?: () => number
   getCurrentDisk?: () => number
@@ -774,6 +769,7 @@ interface EjsGameManager {
    */
   Module?: {
     HEAPU8?: Uint8Array
+    EmulatorJSGetMemoryData?: (region: string) => Uint8Array | undefined
     cwrap?: (
       name: string,
       returnType: string,
@@ -1349,7 +1345,7 @@ function mameDiskPath(disk: Pick<MameArcadeDiskSource, 'romset' | 'name'>): stri
  * 解码器，不能把“文件头正确”宣传成完整扇区校验。MAME 随后的真实读取仍会校验数据块。
  * 与 BIOS 不同，CHD 缺失后 MAME 往往安静地回到菜单，因而此函数故意抛错并由 required 注入阻止开局。
  */
-function fetchMameDiskBytes(
+async function fetchMameDiskBytes(
   disk: MameArcadeDiskSource,
   onBeat: () => void,
   onProgress: MountOptions['onProgress'],
@@ -1357,6 +1353,11 @@ function fetchMameDiskBytes(
   onRomLoadStart?: MountOptions['onRomLoadStart'],
 ): Promise<Blob> {
   onRomLoadStart?.()
+  // 只有启用了 MAME 专属 CHD 的街机游戏才需要读 CHD 头和缓存键实现；其他主机不应下载这段代码。
+  const [{ MAME_CHD_MAX_BYTES, mameChdCacheKey }, { readMameChdHeader }] = await Promise.all([
+    import('../mameChdWarm'),
+    import('@/lib/mameArcadeMedia'),
+  ])
   if (!disk.url) return Promise.reject(new Error('媒体盘没有可访问的下载地址'))
   if (!Number.isSafeInteger(disk.storedBytes) || disk.storedBytes < 124 || disk.storedBytes > MAME_CHD_MAX_BYTES) {
     return Promise.reject(new Error('媒体盘声明的压缩容量不合法'))
@@ -1752,8 +1753,8 @@ function installNetTap(
     onCoreLoadEvent?: MountOptions['onCoreLoadEvent']
     /** 有任何网络动静就拍一下，卡死检测靠它判断「引擎还有没有在动」 */
     onBeat: () => void
-    /** 开不了局的文件下载失败了（HTTP 4xx / 5xx） */
-    onFailed: (status: number, url: string, phase: LoadPhase, detail?: string) => void
+    /** 开不了局的 ROM / BIOS / 核心请求失败（HTTP 响应或网络请求被拒绝） */
+    onFailed: (status: number, url: string, phase: LoadPhase, detail?: string, failureKind?: 'network') => void
   },
 ) {
   const emit = throttleProgress(ctx.onProgress)
@@ -1799,6 +1800,22 @@ function installNetTap(
    */
   const critical = (url: string): boolean =>
     isCriticalEmulatorJsDownload(url, ctx.gameUrl, ctx.biosUrl)
+  const isTransientRomHttpStatus = (status: number) =>
+    status === 408 || status === 425 || status === 429 || status >= 500
+  const describeFetchFailure = (failure: unknown): string => {
+    const value = failure && typeof failure === 'object' ? failure as { name?: unknown; message?: unknown; status?: unknown } : null
+    const status = Number(value?.status)
+    if (Number.isFinite(status) && status > 0) return `HTTP ${status}`
+    const name = typeof value?.name === 'string' && value.name ? `${value.name}: ` : ''
+    // 浏览器异常有时会把请求地址拼进 message；诊断只保留错误类型和文本，避免泄露带签名的查询参数。
+    const message = String(value?.message ?? failure ?? '未知错误')
+      .replace(/https?:\/\/[^\s)'"<>]+/gi, '[URL]')
+      .replace(/\s+/g, ' ')
+      .slice(0, 120)
+    return `${name}${message}`
+  }
+  const routeFailure = (url: string, failure: unknown) => `${classifyRomRoute(url)}: ${describeFetchFailure(failure)}`
+  const failedHttpResponses = new WeakMap<Response, string>()
 
   /** 按 URL 认这一趟在下什么。认不出来的（socket.io 之类）一律算配套资源 */
   const phaseOf = (url: string): LoadPhase => emulatorJsDownloadPhase(url, ctx.gameUrl)
@@ -1808,72 +1825,68 @@ function installNetTap(
   /**
    * ⚠️ **主路必须包 fetch，不能只包 XHR。**
    *
-   * 这整个探针本来只包了 `XMLHttpRequest.prototype`，而自建的 `emulator.min.js` 里
-   * `XMLHttpRequest` 只出现 4 次、**全部属于内嵌的 socket.io（engine.io polling）**；
-   * 引擎自己的 `downloadFile` 和 `loader.js` 早就改用 `fetch` 了。也就是说核心、
-   * `*-wasm.data`、ROM、BIOS **没有一趟走 XHR**，下面那段 XHR 代码线上一次都不会执行。
+   * 早期探针只包了 `XMLHttpRequest.prototype`，而自建的 `emulator.min.js` 里 XHR
+   * 只用于内嵌的 socket.io（engine.io polling）；核心、ROM、BIOS 都走 fetch。
+   * 所以这里必须先包 fetch，XHR 只留作联机轮询的补充观测。
    *
-   * 三个后果（都实测得出来）：
-   *   · `onFailed` / `critical()` 是死代码。BIOS 的 objectKey 配错 → 引擎自己 catch 成
-   *     `startGameError("Network Error")` 且那个 promise **永不 resolve** ——
-   *     玩家看到「引擎报错：Network Error」，管理员分不清是断网、没绑 BIOS 还是 key 打错。
-   *   · 卡死检测失去唯一的网络心跳，只剩 `.ejs_loading_text` 的文案变化；而那行字
-   *     **只有响应带 Content-Length 时才逐帧更新**（静态层用 chunked / 动态 gzip 就没有），
-   *     于是核心明明在正常下载，30 秒后却报「加载在 Download Game Core 这一步停住了」。
-   *   · 街机后半程（核心 8~40MB）没有任何真实进度，条子靠合成计时器爬到 99% 然后钉死。
-   *
-   * 实现上用 `TransformStream` 直通计数，**不用 `tee()`** —— tee 出来的两路读速不一致时
+   * 只包 XHR 时曾出现三种漏诊：浏览器把 fetch rejection 收成 `Network Error`；没有下载心跳而误判卡死；
+   * 核心下载没有真实进度。现在 fetch 的失败和响应流都在下方统一观测。
+   * 用 `TransformStream` 直通计数，**不用 `tee()`** —— tee 出来的两路读速不一致时
    * 快的那路会把数据缓冲在内存里，而这里下的正是几十上百 MB 的东西。
    */
   const origFetch = win.fetch as typeof fetch | undefined
   /**
    * 小卡带（NES / GB / GBA）与 BIOS 由引擎直取，旧逻辑一条线路连接失败就整局失败，播放器原地重试三次都打同一个域名。
    * 2026-11-30～12-01 香港 iOS（rom.8bitgo.com，Load failed）与澳洲 Edge（cn-assets，Failed to fetch）各连失败数次，
-   * 而同一对象的其它线路正常。网络层断开，以及线路返回 5xx / 429 时，按 alternateRomUrls 换同一对象的另一条线路；
+   * 而同一对象的其它线路正常。网络层断开，以及线路返回 408 / 425 / 429 / 5xx 时，按 alternateRomUrls 换同一对象的另一条线路；
    * 404 等 4xx 仍不换：那是对象本身的结论。路径与 romv 相同，SHA-256 清单按路径取，校验照旧。
    */
   const romFailoverUrls = (url: string, init: RequestInit | undefined, failure: unknown): string[] => {
-    // ⚠️ 引擎的 fetch 在 iframe 里，TypeError 跨 realm 不能 instanceof；HTTP 5xx / 429 是可换线的瞬时线路故障。
+    // ⚠️ 引擎的 fetch 在 iframe 里，TypeError 跨 realm 不能 instanceof；HTTP 408 / 425 / 429 / 5xx 是可换线的瞬时线路故障。
     const status = Number((failure as { status?: unknown } | null)?.status)
-    const serverFailure = status >= 500 || status === 429
-    if (!serverFailure && (failure as { name?: unknown } | null)?.name !== 'TypeError') return []
+    const transientFailure = isTransientRomHttpStatus(status)
+    if (!transientFailure && (failure as { name?: unknown } | null)?.name !== 'TypeError') return []
     if (init?.signal?.aborted) return []
     const method = (init?.method || 'GET').toUpperCase()
     if (method !== 'GET' || init?.body) return []
     if (!critical(url) || !isHttpRequest(url)) return []
     let absolute: string
     try { absolute = new URL(url, win.document.baseURI).href } catch { return [] }
-    try { recordRomRouteFailure(absolute, serverFailure ? 'server' : 'network') } catch { /* 记分板只影响后续排序 */ }
+    try { recordRomRouteFailure(absolute, transientFailure ? 'server' : 'network') } catch { /* 记分板只影响后续排序 */ }
     return rankRomRoutes(alternateRomUrls(absolute))
   }
   const fetchRomFailover = async (url: string, candidates: string[], init: RequestInit | undefined, firstError: unknown): Promise<Response> => {
     let lastError = firstError
-    const firstStatus = Number((firstError as { status?: unknown } | null)?.status)
-    const firstFailureText = firstStatus >= 500 || firstStatus === 429 ? `HTTP ${firstStatus}` : '网络连接失败'
+    const attempts = [routeFailure(url, firstError)]
     for (const candidate of candidates) {
       if (!ctx.live()) break
       try {
         const res = await origFetch!.call(win, candidate, init)
         if (res.status >= 400) {
           void res.body?.cancel().catch(() => {})
-          if (res.status >= 500 || res.status === 429) {
+          attempts.push(routeFailure(candidate, { status: res.status }))
+          if (isTransientRomHttpStatus(res.status)) {
             try { recordRomRouteFailure(candidate, 'server') } catch { /* 线路分数不能影响开局 */ }
           }
-          lastError = new TypeError(`备用线路 HTTP ${res.status}`)
+          lastError = Object.assign(new TypeError(`备用线路 HTTP ${res.status}`), { status: res.status })
           continue
         }
-        diagLog('adapter', 'warn', `[download] ${safeHost(url)} ${firstFailureText}，引擎直取改走 ${safeHost(candidate)}`)
+        diagLog('adapter', 'warn', `[download] ROM 直取线路 ${classifyRomRoute(url)} 失败后改走 ${classifyRomRoute(candidate)}，备用请求成功`)
         return res
       } catch (error) {
         lastError = error
+        attempts.push(routeFailure(candidate, error))
         if ((error as { name?: unknown } | null)?.name !== 'TypeError') break
         try { recordRomRouteFailure(candidate, 'network') } catch { /* 同上 */ }
       }
     }
-    throw lastError
+    const detail = attempts.join('；').slice(0, 360)
+    const exhausted = new TypeError(`ROM 请求在所有可用线路均失败：${detail}`)
+    ;(exhausted as TypeError & { cause?: unknown }).cause = lastError
+    throw exhausted
   }
   /**
-   * 引擎直取会把 HTTP 5xx / 429 当作最终响应，而不是抛异常；只拦截这类瞬时线路错误换同对象重取。
+   * 引擎直取会把 HTTP 错误状态当作最终响应，而不是抛异常；只拦截 408 / 425 / 429 / 5xx 这类瞬时线路错误换同对象重取。
    * 备用线路全失败时保留原响应，让既有失败诊断拿到真实状态和正文；成功时才取消原错误响应。
    */
   const fetchRomWithFailover = async (
@@ -1891,7 +1904,7 @@ function installNetTap(
       return fetchRomFailover(url, candidates, init, error)
     }
 
-    if (res.status < 500 && res.status !== 429) return res
+    if (!isTransientRomHttpStatus(res.status)) return res
     const candidates = ctx.live() && !coreDataKey ? romFailoverUrls(url, init, res) : []
     if (!candidates.length) return res
     try {
@@ -1899,7 +1912,9 @@ function installNetTap(
       try { void res.body?.cancel().catch(() => {}) } catch { /* 错误响应若不能取消，也不能丢掉已经拿到的有效备用响应 */ }
       return fallback
     } catch (error) {
-      diagLog('adapter', 'warn', `[download] ${safeHost(url)} HTTP ${res.status}，备用线路均未恢复：`, error)
+      const detail = error instanceof Error ? error.message : String(error)
+      failedHttpResponses.set(res, detail.slice(0, 360))
+      diagLog('adapter', 'warn', `[download] ROM 线路 ${classifyRomRoute(url)} 返回 HTTP ${res.status}，备用线路均未恢复：${detail.slice(0, 360)}`)
       return res
     }
   }
@@ -1908,17 +1923,22 @@ function installNetTap(
     TransformStream?: typeof TransformStream
   }
   /**
-   * 正文持续滴流时，从同一对象的另一条线路用 Range 接着下（见 slowBodyRescue.ts，2026-11-30《拳皇 2003》neogeo.zip 23KB/s）。
-   * 只管引擎直取的整份 ROM / BIOS（GET、200、未压缩、有总长、没带 Range），核心与分片下载各有自己的机制。
+   * 正文持续滴流时，从同一对象的另一条线路用 Range 接着下；没有 Content-Length 时用已并行取得的可信清单补总长。
+   * 若一字节都没收到且没有清单，则允许从备用线路整份重取。核心与分片下载各有自己的机制。
    */
-  const withSlowBodyRescue = (url: string, res: Response, init: RequestInit | undefined): Response => {
+  const withSlowBodyRescue = (
+    url: string,
+    res: Response,
+    init: RequestInit | undefined,
+    integrityTask?: ReturnType<typeof fetchRomIntegrityManifest>,
+  ): Response => {
     if (!res.body || res.status !== 200 || !critical(url) || !isHttpRequest(url)) return res
     if ((init?.method || 'GET').toUpperCase() !== 'GET' || init?.body) return res
     const requestHeaders = new Headers(init?.headers ?? undefined)
     if (requestHeaders.has('range')) return res
     if (res.headers.get('content-encoding')) return res
     const total = Number(res.headers.get('content-length') || 0)
-    if (!Number.isSafeInteger(total) || total <= 0) return res
+    const safeTotal = Number.isSafeInteger(total) && total > 0 ? total : 0
     let absolute: string
     try { absolute = new URL(url, win.document.baseURI).href } catch { return res }
     const candidates = rankRomRoutes(alternateRomUrls(absolute))
@@ -1926,8 +1946,11 @@ function installNetTap(
     const ReadableStreamCtor = (win as unknown as { ReadableStream?: typeof ReadableStream }).ReadableStream
     if (typeof ReadableStreamCtor !== 'function') return res
     const body = rescueSlowBody(res.body, {
-      total,
+      total: safeTotal,
       etag: res.headers.get('etag'),
+      expected: integrityTask
+        ? () => integrityTask.then((manifest) => manifest ? { total: manifest.size, etag: manifest.etag } : undefined, () => undefined)
+        : undefined,
       ReadableStreamCtor,
       onSlow: (loaded, elapsedMs) => {
         try {
@@ -1938,30 +1961,43 @@ function installNetTap(
       onSwitch: (offset, elapsedMs) => {
         diagLog('adapter', 'warn', `[download] ${safeHost(url)} ${Math.round(elapsedMs / 1000)} 秒只收到 ${offset} 字节，引擎直取改从备用线路接着下`)
       },
-      openAlternate: async (offset, signal) => {
+      openAlternate: async (offset, signal, expected) => {
         for (const candidate of candidates) {
           if (!ctx.live() || signal.aborted || init?.signal?.aborted) return null
           const controller = new AbortController()
           const stop = () => controller.abort()
+          let linked = false
+          const cleanup = () => {
+            signal.removeEventListener('abort', stop)
+            init?.signal?.removeEventListener('abort', stop)
+          }
           signal.addEventListener('abort', stop, { once: true })
           init?.signal?.addEventListener('abort', stop, { once: true })
+          if (signal.aborted || init?.signal?.aborted) stop()
           const timer = setTimeout(stop, 6_000)
           try {
+            const headers: Record<string, string> = expected
+              ? { Range: `bytes=${offset}-` }
+              : {}
+            if (expected?.etag && !/^W\//i.test(expected.etag)) headers['If-Range'] = expected.etag
             const alt = await origFetch!.call(win, candidate, {
               cache: init?.cache,
               credentials: init?.credentials,
               mode: init?.mode,
-              headers: { Range: `bytes=${offset}-` },
+              headers,
               signal: controller.signal,
             })
-            if (alt.status === 206) return alt
+            const expectedStatus = expected ? alt.status === 206 : offset === 0 && alt.status === 200
+            if (expectedStatus && alt.body) {
+              linked = true
+              return keepAbortLinkedUntilBodySettles(alt, cleanup, ReadableStreamCtor, W.Response!)
+            }
             void alt.body?.cancel().catch(() => {})
           } catch {
             try { recordRomRouteFailure(candidate, 'network') } catch { /* 同上 */ }
           } finally {
             clearTimeout(timer)
-            signal.removeEventListener('abort', stop)
-            init?.signal?.removeEventListener('abort', stop)
+            if (!linked) cleanup()
           }
         }
         return null
@@ -1981,7 +2017,22 @@ function installNetTap(
       }
       if (phase === 'rom' && ctx.live()) ctx.onRomLoadStart?.()
       reportRomNetworkStage(url, 'start')
-      let res = await fetchRomWithFailover(input, url, init, coreDataKey)
+      let res: Response
+      try {
+        res = await fetchRomWithFailover(input, url, init, coreDataKey)
+      } catch (error) {
+        const errorName = (error as { name?: unknown } | null)?.name
+        if (ctx.live() && phase === 'rom' && isHttpRequest(url) && !init?.signal?.aborted && errorName !== 'AbortError') {
+          // 引擎会把 fetch rejection 简化成“Network Error”；这里先把实际尝试过的线路和浏览器错误交给播放器。
+          const rawDetail = describeFetchFailure(error)
+          const detail = rawDetail.includes('ROM 请求在所有可用线路均失败')
+            ? rawDetail
+            : `${classifyRomRoute(url)}: ${rawDetail}；没有备用线路成功恢复请求`
+          diagLog('adapter', 'error', `[rom-fetch] ROM 请求失败；线路与结果：${detail}`)
+          ctx.onFailed(0, url, phase, detail, 'network')
+        }
+        throw error
+      }
       let responseUrl = res.url || url
       if (!res.url && url) {
         // 相对地址按 iframe 文档解析成绝对地址；srcdoc 的 base 是外层游戏页，空串或相对串都会被 XHR 兜底误取成那一页。
@@ -1992,11 +2043,17 @@ function installNetTap(
 
       // 4xx / 5xx 必须在这里截住 —— 交给 EmulatorJS 的话它会死锁，见 critical() 的说明
       if (res.status >= 400) {
-        if (critical(url)) ctx.onFailed(res.status, url, phaseOf(url))
+        if (critical(url)) {
+          const detail = failedHttpResponses.get(res) ?? routeFailure(url, { status: res.status })
+          ctx.onFailed(res.status, url, phaseOf(url), detail, isTransientRomHttpStatus(res.status) ? 'network' : undefined)
+        }
         return res
       }
+      const integrityRequired = res.headers.get('X-8BitGo-Integrity-Required') === 'sha256-v1'
+      // 清单元数据与下载并行取；边缘代理没有 Content-Length 时，续传仍可据此验证范围与版本。
+      const integrityTask = integrityRequired ? startIntegrityTask(url) : undefined
       if (!coreDataKey) {
-        try { res = withSlowBodyRescue(url, res, init) } catch { /* 包不上就照常读原线路 */ }
+        try { res = withSlowBodyRescue(url, res, init, integrityTask) } catch { /* 包不上就照常读原线路 */ }
       }
       // 先在原始响应流上记首字节；必校验响应会先被校验器完整读取，放在后面的进度流里会误记成“首字节”。
       if (phase === 'rom' && isHttpRequest(url) && res.body) {
@@ -2012,8 +2069,8 @@ function installNetTap(
           // 浏览器无法包裹原始流时，原有 ROM 加载继续；这里只少一条观测样本。
         }
       }
-      if (res.headers.get('X-8BitGo-Integrity-Required') === 'sha256-v1') {
-        const integrityTask = startIntegrityTask(url)
+      if (integrityRequired) {
+        const requiredIntegrityTask = integrityTask ?? startIntegrityTask(url)
         /*
           校验器要整份读完才把字节交给引擎；读的过程中也要给看门狗心跳、给条子真实进度。
           2026-11-30《拳皇 2003》：neogeo.zip 以 23KB/s 读了两分钟，期间一个进度事件都没有，120 秒看门狗先判了超时。
@@ -2039,7 +2096,7 @@ function installNetTap(
           }
         }
         try {
-          res = await verifyRomResponse(url, res, undefined, integrityTask)
+          res = await verifyRomResponse(url, res, undefined, requiredIntegrityTask)
           res = preserveResponseUrl(res, responseUrl)
         } catch (error) {
           const detail = error instanceof Error ? error.message : String(error)
@@ -2369,6 +2426,8 @@ async function arcadeBlobFrom(
   entries: readonly ZipFileEntry[],
 ): Promise<PreparedArcadeRom> {
   const hack = hackOfEntries(entries)
+  // MAME 的板卡与 CHD 指纹表只用于街机启动，不能跟着 NES / PSX 等 EJS 游戏一起下载。
+  const { identifyKnownMameArcadeMedia } = await import('@/lib/mameArcadeMedia')
   const mameMedia = identifyKnownMameArcadeMedia(entries, name)
   // FBNeo 索引没有的 Namco System 11/12：按 MAME 源码 CRC 精确认出来，播放器据此纠正核心与包名
   const namcoSet = hack ? null : identifyNamcoMameSet(entries, name)
@@ -5539,6 +5598,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
           options.onRomLoadStart?.()
           try {
             if (!PSX_RANGE_ENABLED) throw new Error('本站尚未启用 PS1 多盘流式读取')
+            const { preparePsxRangePlaylist } = await import('../psxRangeDisc')
             preparedPsxRange = await preparePsxRangePlaylist(
               remoteGameUrl,
               prepareAbort.signal,
@@ -5563,9 +5623,15 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
             failLoad(message, 'runtime', { keepEdge: true })
             return
           }
-        } else if (PSX_RANGE_ENABLED && !isFile && canStreamPsxChd(options.platform, remoteGameUrl)) {
+        } else if (
+          PSX_RANGE_ENABLED &&
+          !isFile &&
+          options.platform === 'psx' &&
+          await import('../psxRangeDisc').then(({ canStreamPsxChd }) => canStreamPsxChd(options.platform, remoteGameUrl))
+        ) {
           options.onRomLoadStart?.()
           try {
+            const { preparePsxRangeDisc } = await import('../psxRangeDisc')
             preparedPsxRange = await preparePsxRangeDisc(
               remoteGameUrl,
               discNameFor(remoteGameUrl, options.gameName),
@@ -5973,6 +6039,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
           2026-10-27～11-06 两款共 30 多次「缺少必需的媒体盘 cap-jjk-3.chd / cap-33s-2.chd」，全是能玩的游戏被挡住。
         */
         if (detectedMameMedia && isMameCurrentCore(core)) {
+          const { mameDiskSatisfies } = await import('@/lib/mameArcadeMedia')
           const missing = detectedMameMedia.disks.find((expected) =>
             !activeMameDisks.some((disk) => mameDiskSatisfies(disk, expected)))
           if (missing) {
@@ -6578,15 +6645,17 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
           onRomNetworkStage: options.onRomNetworkStage,
           onCoreLoadEvent: options.onCoreLoadEvent,
           onBeat: beat,
-          onFailed: (status, url, phase, detail) => failLoad(
+          onFailed: (status, url, phase, detail, failureKind) => failLoad(
             phase === 'engine'
               // 核心是自托管运行时的一部分；不要把它误说成“游戏文件”，更不能放任引擎
               // 回落到已知不兼容的 4.3.0-pre CDN 地址并把坏核心写进 IndexedDB。
               ? `${rt.ejsLoadFailed}${detail ? `：${detail}` : ''}`
-              : `${fmt(rt.ejsRomFailed, { status: String(status), url })}${detail ? `：${detail}` : ''}`,
+              : failureKind === 'network' || status === 0
+                ? fmt(rt.ejsRomNetworkFailed, { detail: detail || `${classifyRomRoute(url)}: 网络请求失败` })
+                : `${fmt(rt.ejsRomFailed, { status: String(status), url })}${detail ? `：${detail}` : ''}`,
             phase === 'engine'
               ? 'runtime'
-              : status === 408 || status === 425 || status === 429 || status >= 500
+              : failureKind === 'network' || status === 0 || status === 408 || status === 425 || status === 429 || status >= 500
                 ? 'network'
                 : 'content',
           ),
@@ -6796,23 +6865,103 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     window.setTimeout(tearDown, 1500)
   }
 
+  let nesRamModule: EjsGameManager['Module'] | null = null
+  let nesRamReader: SystemRamReader | null = null
+  let nesRomSha256Promise: Promise<string | null> | null = null
+  let nesRomSha256Value: string | null = null
+  let nesRomRetryAfter = 0
+  let nesRomManager: EjsGameManager | null = null
+  let nesRomFileName: string | null = null
+  let nesRomGeneration = 0
+  let nesScoreProfile: NesScoreProfile | null = null
+  let nesScoreModule: typeof import('../nesScore') | null = null
+  let nesScoreModulesPromise: Promise<[
+    typeof import('../nesScore'),
+    typeof import('@/data/nesScoreProfiles'),
+  ]> | null = null
+
+  const loadNesScoreModules = () => {
+    nesScoreModulesPromise ??= Promise.all([
+      import('../nesScore'),
+      import('@/data/nesScoreProfiles'),
+    ]).then((modules) => {
+      nesScoreModule = modules[0]
+      return modules
+    })
+    return nesScoreModulesPromise
+  }
+
+  const readNesSystemRam = (offset?: number, length?: number): Uint8Array | null => {
+    const module = emuOf()?.gameManager?.Module
+    if (!module) return null
+    if (module !== nesRamModule) {
+      nesRamModule = module
+      nesRamReader = createSystemRamReader(module)
+    }
+    return nesRamReader?.(offset, length) ?? null
+  }
+
+  const readNesRomSha256 = (): Promise<string | null> => {
+    const emu = emuOf()
+    const manager = emu?.gameManager
+    const fs = manager?.FS
+    // 引擎把当前 ROM 文件名放在 Emulator 实例上；管理器只负责 MEMFS。错读管理器会让精确指纹永远空缺。
+    const fileName = typeof emu?.fileName === 'string' ? emu.fileName : ''
+    if (manager !== nesRomManager || fileName !== nesRomFileName) {
+      nesRomGeneration += 1
+      nesRomManager = manager ?? null
+      nesRomFileName = fileName
+      nesRomSha256Promise = null
+      nesRomSha256Value = null
+      nesRomRetryAfter = 0
+      nesScoreProfile = null
+    }
+    if (nesRomSha256Value) return Promise.resolve(nesRomSha256Value)
+    if (nesRomSha256Promise) return nesRomSha256Promise
+    if (!fs || typeof fs.readFile !== 'function' || !fileName.trim() || Date.now() < nesRomRetryAfter) return Promise.resolve(null)
+    const readRomFile = fs.readFile.bind(fs)
+    const generation = nesRomGeneration
+    nesRomSha256Promise = loadNesScoreModules().then(async ([score, profiles]) => {
+      const digest = await score.hashNesRomInFs({ readFile: readRomFile }, fileName)
+      // 切换模拟器实例或 ROM 后，旧 Promise 不能把上一个游戏的配置写回新的一局。
+      if (generation !== nesRomGeneration) return null
+      if (digest) {
+        nesRomSha256Value = digest
+        nesScoreProfile = score.findNesScoreProfile(
+          profiles.NES_SCORE_PROFILES,
+          options.catalogSlug?.trim() || options.gameSlug?.trim() || '',
+          digest,
+        )
+      } else {
+        // FS 刚挂载时文件可能还不可读；短暂退避后允许下一次采样重新探测。
+        nesRomRetryAfter = Date.now() + 5000
+      }
+      return digest
+    }).catch(() => {
+      if (generation === nesRomGeneration) nesRomRetryAfter = Date.now() + 5000
+      return null
+    }).finally(() => {
+      if (generation === nesRomGeneration) nesRomSha256Promise = null
+    })
+    return nesRomSha256Promise
+  }
+
   return {
     caps,
     destroy,
     ...(options.platform === 'nes' && core === 'fceumm'
       ? {
           readSystemRam(offset?: number, length?: number) {
-            return emuOf()?.gameManager?.readSystemRam?.(offset, length) ?? null
+            return readNesSystemRam(offset, length)
           },
           readNesScore() {
-            return emuOf()?.gameManager?.readNesScore?.() ?? null
+            // SHA-256 只需计算一次；首帧尚未完成时返回 null，后续读取会用精确 ROM 配置解码。
+            void readNesRomSha256()
+            const ram = readNesSystemRam()
+    return nesScoreProfile && ram ? nesScoreModule?.decodeNesScore(ram, nesScoreProfile) ?? null : null
           },
           readNesRomSha256() {
-            const manager = emuOf()?.gameManager
-            const fs = manager?.FS
-            if (!fs || typeof fs.readFile !== 'function' || !manager.fileName) return Promise.resolve(null)
-            const frameWindow = iframe.contentWindow as (Window & Record<string, unknown>) | null
-            return hashNesRomInFs({ readFile: fs.readFile.bind(fs) }, manager.fileName, frameWindow?.crypto?.subtle)
+            return readNesRomSha256()
           },
         }
       : {}),
@@ -6935,8 +7084,8 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
         return null
       }
       if (!state?.length) return null
-      // 复制一份：核心里的那块内存随时可能被覆写
-      return new Blob([new Uint8Array(state).slice().buffer], { type: 'application/octet-stream' })
+      // 核心内存会被下一帧覆写，只复制一次到独立缓冲区；连续 new + slice 会把大状态额外复制两遍。
+      return new Blob([state.slice().buffer], { type: 'application/octet-stream' })
     },
     async loadState(data: ArrayBuffer) {
       const gm = emuOf()?.gameManager

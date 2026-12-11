@@ -21,8 +21,10 @@ Object.defineProperty(FakeScript.prototype, 'src', {
 FakeScript.prototype.setAttribute = function(name, value) { this[name] = value }
 const originalAttribute = FakeScript.prototype.setAttribute
 const requested = []
-let respond = () => new Response(wasmBytes.slice(), { headers: { 'content-type': 'application/wasm', 'content-length': String(wasmBytes.byteLength) } })
+class FrameResponse extends Response {}
+let respond = () => new FrameResponse(wasmBytes.slice(), { headers: { 'content-type': 'application/wasm', 'content-length': String(wasmBytes.byteLength) } })
 const win = {
+  Response: FrameResponse,
   HTMLScriptElement: FakeScript,
   fetch: async (input) => {
     requested.push(String(input))
@@ -42,11 +44,13 @@ assert.equal(attrScript.integrity, 'sha256-+My0oa+3Vop1GeXKFMGbjj4ranc4gvSdg/r/O
 
 const verified = await win.fetch(`${root}${modernWasm}`)
 assert.equal(verified.status, 200)
+assert.ok(verified instanceof FrameResponse, '验签后的 WASM 响应必须保持 iframe 的 Response realm，Ruffle 核心依赖 instanceof')
 assert.equal(verified.headers.get('content-length'), null)
+assert.ok(await WebAssembly.compileStreaming(verified.clone()) instanceof WebAssembly.Module, '重建响应仍保留 application/wasm，可直接流式编译')
 assert.deepEqual(new Uint8Array(await verified.arrayBuffer()), wasmBytes)
 assert.equal(requested.length, 1, '摘要必须复用真实下载，不应为验签重复请求核心')
 
-respond = () => new Response(new Uint8Array([0, 1, 2, 3]))
+respond = () => new FrameResponse(new Uint8Array([0, 1, 2, 3]))
 await assert.rejects(() => win.fetch(`${root}${modernWasm}`), /Ruffle WASM SHA-256 不匹配/)
 
 const passthrough = new Response('font')

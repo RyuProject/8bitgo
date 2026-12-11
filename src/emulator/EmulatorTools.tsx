@@ -100,9 +100,10 @@ function timeAgo(ts: number, lang: string): string {
  */
 const BTN = 'inline-flex h-11 min-w-11 items-center justify-center gap-1 rounded-md border border-line px-2 text-muted transition-colors hover:border-brand hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand focus-visible:ring-offset-2 focus-visible:ring-offset-surface disabled:opacity-40 sm:h-8 sm:min-w-8 sm:px-1.5'
 const BTN_ON = 'border-brand bg-brand-soft text-brand-hover'
-const NES_RAM_TRACE_DURATION_MS = 30_000
+const NES_RAM_TRACE_DURATION_MS = 120_000
 const NES_RAM_TRACE_INTERVAL_MS = 250
 const NES_RAM_TRACE_MAX_BYTES = 64 * 1024
+const NES_RAM_TRACE_MAX_CAPTURE_BYTES = 8 * 1024 * 1024
 
 interface NesRamTraceSample {
   atMs: number
@@ -399,11 +400,17 @@ function ReadyEmulatorTools({ handle, caps, gameName, gameSlug, catalogSlug, run
   const [nesRamTraceScore, setNesRamTraceScore] = useState('')
   const [nesRamTraceSlug, setNesRamTraceSlug] = useState(catalogSlug ?? '')
   const [nesRamTraceCounts, setNesRamTraceCounts] = useState({ samples: 0, labels: 0 })
+  const [nesRamTraceDownloaded, setNesRamTraceDownloaded] = useState(false)
   const nesRamTraceRef = useRef<NesRamTraceCapture | null>(null)
   const nesRamTraceTimerRef = useRef<number | null>(null)
   const nesRamTraceAvailable = Boolean(nesRamTrace && runtimeId === 'emulatorjs' && handle.readSystemRam)
   const nesRamTraceAvailableRef = useRef(nesRamTraceAvailable)
   nesRamTraceAvailableRef.current = nesRamTraceAvailable
+
+  useEffect(() => {
+    // 正式游戏页的 slug 由路由提供；异步到达时也要补进导出文件，免得样本被当成本地 ROM。
+    if (catalogSlug) setNesRamTraceSlug(catalogSlug)
+  }, [catalogSlug])
 
   // 存档归档需要「哪个引擎 + 哪个游戏」两个坐标；缺一个就只能走文件导入导出。
   // ⚠️ 必须过 asSaveRuntime 白名单，不能直接把 RuntimeId 断言成 SaveRuntime ——
@@ -475,6 +482,7 @@ function ReadyEmulatorTools({ handle, caps, gameName, gameSlug, catalogSlug, run
         romSha256,
         samples: [],
         labels: [],
+      setNesRamTraceDownloaded(false)
         durationMs: 0,
       }
       nesRamTraceRef.current = capture
@@ -491,7 +499,11 @@ function ReadyEmulatorTools({ handle, caps, gameName, gameSlug, catalogSlug, run
         const current = nesRamTraceRef.current
         if (!current) return finishNesRamTrace()
         const elapsed = performance.now() - current.startedAt
-        if (elapsed >= NES_RAM_TRACE_DURATION_MS) return finishNesRamTrace(true)
+        const ramBytes = (current.samples[0]?.ramHex.length ?? 0) / 2
+        const capturedBytes = current.samples.length * ramBytes
+        if (elapsed >= NES_RAM_TRACE_DURATION_MS || capturedBytes >= NES_RAM_TRACE_MAX_CAPTURE_BYTES) {
+          return finishNesRamTrace(true)
+        }
         if (captureNesRamSnapshot() !== null && current.samples.length % 4 === 0) {
           setNesRamTraceCounts({ samples: current.samples.length, labels: current.labels.length })
         }
@@ -510,6 +522,9 @@ function ReadyEmulatorTools({ handle, caps, gameName, gameSlug, catalogSlug, run
     const sampleIndex = captureNesRamSnapshot()
     if (sampleIndex === null) {
       say(tt.nesRamTraceReadFail)
+    // 采样自动结束后仍可在暂停画面补记；把这份额外快照也计入实际时长。
+    capture.durationMs = Math.max(capture.durationMs, capture.samples[sampleIndex].atMs)
+    setNesRamTraceDownloaded(false)
       return
     }
     capture.labels.push({ atMs: capture.samples[sampleIndex].atMs, score, sampleIndex })
@@ -534,6 +549,8 @@ function ReadyEmulatorTools({ handle, caps, gameName, gameSlug, catalogSlug, run
       durationMs: capture.durationMs,
       labels: capture.labels,
       samples: capture.samples,
+    // 下载后保留快照以便补记；只有再次下载最新版本，才能开始新一轮覆盖它。
+    setNesRamTraceDownloaded(true)
       candidateScan: analyzeNesRamTrace(capture.labels, capture.samples),
     }
     downloadBlob(new Blob([JSON.stringify(payload)], { type: 'application/json' }), mediaFileName(gameName, 'nes-ram-trace.json'))
@@ -550,6 +567,7 @@ function ReadyEmulatorTools({ handle, caps, gameName, gameSlug, catalogSlug, run
     setVolume(handle?.volume ?? 1)
     setMouseInv(Boolean(handle?.mouseInverted))
     setMouseSensitivity(handle.mouseSensitivity ?? DOS_MOUSE_SENSITIVITY_DEFAULT)
+    setNesRamTraceDownloaded(false)
     setGbaVideoMode(handle.gbaVideoMode ?? 'pixel')
     setNesRamTraceActive(false)
     setNesRamTraceStarting(false)
@@ -577,6 +595,7 @@ function ReadyEmulatorTools({ handle, caps, gameName, gameSlug, catalogSlug, run
   useEffect(() => {
     if (nesRamTraceAvailable) return
     clearNesRamTraceTimer()
+    setNesRamTraceDownloaded(false)
     nesRamTraceRef.current = null
     setNesRamTraceActive(false)
     setNesRamTraceStarting(false)
@@ -1504,17 +1523,19 @@ function ReadyEmulatorTools({ handle, caps, gameName, gameSlug, catalogSlug, run
             <p className="font-semibold text-fg">{tt.nesRamTraceTitle}</p>
             <p className="mt-1 text-muted">{tt.nesRamTraceHint}</p>
           </div>
-          <label className="grid gap-1 text-muted">
-            <span>{tt.nesRamTraceSlug}</span>
-            <input
-              value={nesRamTraceSlug}
-              onChange={(event) => setNesRamTraceSlug(event.target.value)}
-              disabled={nesRamTraceActive || nesRamTraceStarting}
-              className="h-9 rounded border border-line bg-surface px-2 text-fg"
-              autoComplete="off"
-              spellCheck={false}
-            />
-          </label>
+          {!catalogSlug && (
+            <label className="grid gap-1 text-muted">
+              <span>{tt.nesRamTraceSlug}</span>
+              <input
+                value={nesRamTraceSlug}
+                onChange={(event) => setNesRamTraceSlug(event.target.value)}
+                disabled={nesRamTraceActive || nesRamTraceStarting}
+                className="h-9 rounded border border-line bg-surface px-2 text-fg"
+                autoComplete="off"
+                spellCheck={false}
+              />
+            </label>
+          )}
           <label className="grid gap-1 text-muted">
             <span>{tt.nesRamTraceScore}</span>
             <input
@@ -1533,14 +1554,25 @@ function ReadyEmulatorTools({ handle, caps, gameName, gameSlug, catalogSlug, run
                 {tt.nesRamTraceStop}
               </button>
             ) : (
-              <button type="button" className={BTN} disabled={nesRamTraceStarting} onClick={() => void startNesRamTrace()}>
-                {nesRamTraceStarting ? tt.nesRamTraceStarting : tt.nesRamTraceStart}
+              placeholder="001600"
+              aria-label={tt.nesRamTraceScore}
+              <button
+                type="button"
+                className={BTN}
+                disabled={nesRamTraceStarting || Boolean(nesRamTraceRef.current?.samples.length && !nesRamTraceDownloaded)}
+                onClick={() => void startNesRamTrace()}
+              >
+                {nesRamTraceStarting
+                  ? tt.nesRamTraceStarting
+                  : nesRamTraceRef.current?.samples.length && !nesRamTraceDownloaded
+                    ? tt.nesRamTraceDownloadBeforeRestart
+                    : tt.nesRamTraceStart}
               </button>
             )}
             <button
               type="button"
               className={BTN}
-              disabled={!nesRamTraceActive || !nesRamTraceScore.trim()}
+              disabled={!nesRamTraceRef.current || !nesRamTraceScore.trim()}
               onClick={markNesRamTraceScore}
             >
               {tt.nesRamTraceMark}
@@ -1559,10 +1591,12 @@ function ReadyEmulatorTools({ handle, caps, gameName, gameSlug, catalogSlug, run
               samples: String(nesRamTraceCounts.samples),
               labels: String(nesRamTraceCounts.labels),
             })}
-            {nesRamTraceRef.current?.romSha256 && (
-              <span title={nesRamTraceRef.current.romSha256}>
-                {' · '}{tt.nesRamTraceRom}: {nesRamTraceRef.current.romSha256.slice(0, 12)}…
-              </span>
+            {nesRamTraceRef.current && (
+              nesRamTraceRef.current.romSha256
+                ? <span title={nesRamTraceRef.current.romSha256}>
+                    {' · '}{tt.nesRamTraceRom}: {nesRamTraceRef.current.romSha256.slice(0, 12)}…
+                  </span>
+                : <span className="text-brand-hover">{' · '}{tt.nesRamTraceHashMissing}</span>
             )}
           </p>
         </div>

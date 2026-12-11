@@ -100,6 +100,8 @@ function romIntegrityManifestUrls(rawUrl: string, key: string, version: string):
     primary,
     new URL(rawUrl, base).origin,
     String(env?.VITE_ROM_DOWNLOAD_URL || ''),
+    // 直连 R2 的公开 Worker 域不经过 ROM 优选 CNAME；三条常用线路同时异常时仍可取到可信大小与校验清单。
+    'https://assets.8bitgo.com',
     // 管理员或用户在本地选择的 ROM 优选域也可能和当前 ROM 地址不同；它同样是可信读取域。
     configuredBase(),
     String(env?.VITE_ROM_BASE_URL || ''),

@@ -1,1 +1,34 @@
-{ "core": "mgba", "buildStart": "2025-06-14T18:10:32+00:00", "buildEnd": "2025-06-14T18:11:47+00:00", "options": {} }
+{
+  "core": "mgba",
+  "buildStart": "2025-06-14T18:10:32+00:00",
+  "buildEnd": "2025-06-14T18:11:47+00:00",
+  "options": {},
+  "memory": {
+    "initialBytes": 33554432,
+    "maximumBytes": 2147483648,
+    "sourceInitialBytes": 134217728,
+    "allowMemoryGrowth": true
+  },
+  "memoryDerivation": {
+    "method": "memory section initial pages only; wasm instructions, data, glue and save-state ABI unchanged",
+    "variants": [
+      {
+        "file": "mgba-wasm.data",
+        "archiveSha256": "52d4a05b4348129a31d9f92f4a6f79177a67c1525fa16f3ed3a9903bacdf7660",
+        "wasmSha256": "3e0b1f7dcda95ca3e60fb1a66d265c64b83a2bfcbb3a0040b0d9142b4ba7dc48",
+        "sourceWasmSha256": null,
+        "staticTopBytes": 5811808,
+        "alreadyPatched": true
+      },
+      {
+        "file": "mgba-legacy-wasm.data",
+        "archiveSha256": "8a249ffa7be507cad3a0d853d0bcbc9fe95cdba990ca748e7b8cb906441ad3b6",
+        "wasmSha256": "5b7836a9489475704185511ca5254e3e15606206f5a149989f0e8e7fddef338c",
+        "sourceWasmSha256": null,
+        "staticTopBytes": 5811488,
+        "alreadyPatched": true
+      }
+    ]
+  },
+  "sha256": "52d4a05b4348129a31d9f92f4a6f79177a67c1525fa16f3ed3a9903bacdf7660"
+}

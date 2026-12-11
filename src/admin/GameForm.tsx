@@ -96,7 +96,10 @@ import {
   type ParsedGameMetadata,
 } from './gameMetadataSpec'
 import { Field, btnClass, inputClass } from './ui'
+import { nesScoreTraceUnavailableReason } from './nesScoreTraceEntry'
+import { NesScoreProfileAssistant } from './NesScoreProfileAssistant'
 import { RomOpenLink } from './RomOpenLink'
+import { slugify } from './slugify'
 import { fetchAdminGames, patchGame } from '@/services/store'
 import { api, apiEnabled } from '@/services/api'
 import { objectReferenceMatches, planRomObjectDeletion, unbindRomObjectKeys, type PlatformBiosRefs } from './romDeletePlan'
@@ -208,17 +211,6 @@ async function cleanupRejectedDiscSource(
     : deletion === null
       ? { handled: true, warning: `临时 ISO ${request.sourceKey} 的删除结果无法确认，请在 ROM 存储页核对` }
       : { handled: true }
-}
-
-export function slugify(text: string): string {
-  return text
-    .toLowerCase()
-    .normalize('NFKD')
-    .replace(/[^\w\s-]/g, '')
-    .trim()
-    .replace(/[\s_]+/g, '-')
-    .replace(/-+/g, '-')
-    .replace(/^-|-$/g, '')
 }
 
 /**
@@ -463,6 +455,13 @@ export function GameForm({
     : allRomLangs
 
   const hasUnsavedChanges = () => JSON.stringify({ form, tagsText }) !== initialSnapshot.current
+  const currentGameSlug = slugify(form.slug || form.title)
+  const nesScoreTraceReason = nesScoreTraceUnavailableReason({
+    savedGame: initial,
+    currentGame: form,
+    currentSlug: currentGameSlug,
+    personalLibrary,
+  })
   // 文件选择后会先做本地校验、识别和覆盖确认，活动账本在这些步骤后才开始计数。
   // 保存 / 最小化不能只看账本，否则会把仍在预检的文件当成“没有上传任务”。
   const hasSelectedUploadFiles = () => {
@@ -1469,6 +1468,7 @@ export function GameForm({
         {[
           ['game-basic', '基础信息'],
           ['game-runtime', '平台与运行'],
+          ...(form.platform === 'nes' ? [['game-nes-score', 'NES 分数识别']] : []),
           ['game-roms', '游戏文件'],
           ['game-media', '展示与简介'],
           ['game-publish', '发布设置'],
@@ -2170,6 +2170,14 @@ export function GameForm({
         </Field>}
       </div>
       </section>
+
+      {form.platform === 'nes' && (
+        <NesScoreProfileAssistant
+          gameSlug={currentGameSlug}
+          samplingHref={initial ? `/games/${encodeURIComponent(initial.slug)}?nesRamTrace=1` : undefined}
+          samplingReason={nesScoreTraceReason}
+        />
+      )}
 
       <section id="game-roms" className="scroll-mt-14 space-y-4 rounded-xl border border-line p-4">
         <header className="flex flex-wrap items-start justify-between gap-2">

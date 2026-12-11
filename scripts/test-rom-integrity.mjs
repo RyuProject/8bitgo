@@ -425,7 +425,7 @@ try {
         }, { once: true })
       })
     }
-    assert.equal(url.origin, 'https://download.8bitgo.com')
+    assert.ok(url.origin === 'https://assets.8bitgo.com' || url.origin === 'https://download.8bitgo.com')
     return new Response(JSON.stringify({ etag: hedgeEtag, size: tiny.byteLength, manifest: hedgeManifest }), {
       headers: { 'Content-Type': 'application/json' },
     })
@@ -435,7 +435,7 @@ try {
   assert.deepEqual(loadedHedgeManifest, hedgeManifest)
   assert.ok(Date.now() - hedgeStartedAt < 1_000, '第三条线路应在两个 150ms 阶梯后返回，不等前两条各自 2.5 秒超时')
   assert.deepEqual([...abortedHedgeOrigins].sort(), ['https://rom.8bitgo.com', 'https://roms.8bitgo.com'], '有效清单胜出后立即取消所有慢线路')
-  assert.deepEqual(hedgeOrigins, ['https://roms.8bitgo.com', 'https://rom.8bitgo.com', 'https://download.8bitgo.com'])
+  assert.deepEqual(hedgeOrigins, ['https://roms.8bitgo.com', 'https://rom.8bitgo.com', 'https://assets.8bitgo.com'])
 
   // 只有一个可信清单地址时仍须等它的有效响应，不能把 150ms 竞速窗口误当总超时。
   globalThis.localStorage = { getItem: (key) => key === '8bitgo.rom.api' ? 'https://rom.8bitgo.com' : null }
@@ -463,9 +463,10 @@ try {
   try {
     const transientKey = 'roms/integrity-test/manifest-transient.gba'
     const transientEtag = '"manifest-transient-v1"'
+    let failTransiently = true
     globalThis.fetch = async (input) => {
       transientFetches++
-      if (transientFetches <= 2) throw new TypeError('temporary network outage')
+      if (failTransiently) throw new TypeError('temporary network outage')
       const url = new URL(String(input))
       assert.equal(url.searchParams.get('key'), transientKey)
       return new Response(JSON.stringify({ etag: transientEtag, size: tiny.byteLength,
@@ -474,11 +475,14 @@ try {
       })
     }
     const transientUrl = `https://rom.8bitgo.com/${transientKey}?romv=manifest-transient-v1`
-    assert.equal(await fetchRomIntegrityManifest(transientUrl), null, '双线路临时失败保留兼容回退结果')
+    assert.equal(await fetchRomIntegrityManifest(transientUrl), null, '所有可信线路临时失败时保留兼容回退结果')
+    const failedAttempts = transientFetches
+    assert.ok(failedAttempts >= 3, '新增 assets 直连后，清单故障会遍历更多同桶线路')
+    failTransiently = false
     fakeNow += 30_001
     assert.equal((await fetchRomIntegrityManifest(transientUrl))?.key, transientKey,
       '短暂网络故障的版本化清单缓存到期后会重新获取')
-    assert.equal(transientFetches, 3)
+    assert.equal(transientFetches, failedAttempts + 1)
   } finally { Date.now = originalNow }
 
   const responseUrl = `https://rom.8bitgo.com/${tinyManifest.key}?romv=manifest-shape-v1`
@@ -693,7 +697,7 @@ try {
   assert.equal(manifestRetryRequests, 3, '初次双域请求失败后只发起一次新的清单获取')
   assert.equal(manifestRetryRomRequests, 1, '重试清单期间不重复下载 ROM 首片')
 
-  // 两次清单获取仍不可用时，立即停下；不能拿重复下载 ROM 来伪装网络重试。
+  // 两轮清单获取的所有可信线路仍不可用时立即停下；不能拿重复下载 ROM 来伪装网络重试。
   const manifestUnavailableKey = 'roms/integrity-test/manifest-unavailable.gba'
   const manifestUnavailableEtag = '"manifest-unavailable-v1"'
   const manifestUnavailableUrl = `https://rom.8bitgo.com/${manifestUnavailableKey}?romv=manifest-unavailable-v1`
@@ -719,7 +723,7 @@ try {
     fetchImpl: globalThis.fetch,
   }), RomIntegrityManifestUnavailableError,
   '强制清单经过一次有界重取仍不可用时必须明确拒绝')
-  assert.equal(manifestUnavailableRequests, 4, '失败时只执行两轮受限的双域清单请求')
+  assert.equal(manifestUnavailableRequests, 6, '失败时只执行两轮受限的三线路清单请求')
   assert.equal(manifestUnavailableRomRequests, 1, '清单失败后不能重复下载同一个首片')
   globalThis.fetch = fetchBeforeManifestRetry
 

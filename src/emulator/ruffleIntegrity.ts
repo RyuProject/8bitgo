@@ -33,7 +33,11 @@ export function applyRuffleScriptIntegrity(script: HTMLScriptElement, rawUrl: st
 }
 
 /** 核心 WASM 在交给 WebAssembly 编译器前完整核验；失败不返回原响应供 Ruffle 兜底使用。 */
-export async function verifyRuffleWasmResponse(response: Response, name: string): Promise<Response> {
+export async function verifyRuffleWasmResponse(
+  response: Response,
+  name: string,
+  ResponseCtor: typeof Response = Response,
+): Promise<Response> {
   const expected = RUFFLE_RUNTIME_SHA256[name]
   if (!expected || !name.endsWith('.wasm')) throw new Error(`未知的 Ruffle WASM 核心：${name}`)
   if (!response.ok || response.status !== 200 || !response.body) {
@@ -56,7 +60,8 @@ export async function verifyRuffleWasmResponse(response: Response, name: string)
   const headers = new Headers(response.headers)
   headers.delete('content-encoding')
   headers.delete('content-length')
-  return new Response(bytes, { status: 200, statusText: response.statusText, headers })
+  // Ruffle 的 wasm-bindgen 加载器用 iframe 自己的 `Response` 做 instanceof；主页面构造的同源响应跨 realm 也会判 false。
+  return new ResponseCtor(bytes, { status: 200, statusText: response.statusText, headers })
 }
 
 /**
@@ -77,7 +82,8 @@ export function installRuffleRuntimeIntegrity(
     const response = await originalFetch.call(win, input, init)
     const name = runtimeFile(requested, getRoot(), doc.baseURI)
     if (!name?.endsWith('.wasm')) return response
-    return verifyRuffleWasmResponse(response, name)
+    // 保持响应对象属于 Ruffle iframe 的 realm，否则它会把 Response 当成 wasm 字节数组而启动失败。
+    return verifyRuffleWasmResponse(response, name, win.Response)
   }
   win.fetch = wrappedFetch
 
