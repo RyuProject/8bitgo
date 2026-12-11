@@ -6482,19 +6482,6 @@ export function EmulatorPlayer({
               </span>
             </label>
           )}
-          {/*
-            详情页设计稿在这里总有一颗语言标签。只绑了一种语言时没得切，只把它是哪种语言写出来
-            （不是按钮：没有底部阴影、不接点击，免得看着能点、点了没反应）。窄屏收起，给主控件让位。
-          */}
-          {pagePresentation && romLangs?.length === 1 && !inRoom && !session?.live && (
-            <span
-              title={t.player.romLangTitle}
-              className="inline-flex h-8 items-center rounded-2xl border-2 border-line-strong bg-surface px-3 text-xs font-bold text-fg max-sm:hidden"
-            >
-              <span className="sr-only">{t.player.romLang}: </span>
-              {romLanguageLabel(romLangs[0]!)}
-            </span>
-          )}
           {status === 'running' && handle?.caps.has('discControl') && handle.discControl && !inRoom && !session?.live && (
             <div ref={discControlRef} className="relative">
               <Button

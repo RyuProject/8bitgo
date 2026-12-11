@@ -345,12 +345,6 @@ function PagePlayerLauncher({
           <span aria-hidden className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-[10px] text-muted">▾</span>
         </label>
       )}
-      {props.romLangs?.length === 1 && (
-        <span title={t.player.romLangTitle} className="inline-flex h-8 items-center rounded-2xl border-2 border-line-strong bg-surface px-3 text-xs font-bold text-fg max-sm:hidden">
-          <span className="sr-only">{t.player.romLang}: </span>
-          {romLanguageLabel(props.romLangs[0]!)}
-        </span>
-      )}
     </DetailStageFrame>
   )
 }
