@@ -11,7 +11,7 @@ import { readFileSync } from 'node:fs'
 import { runInNewContext } from 'node:vm'
 import { transformSync } from 'esbuild'
 import { preserveResponseUrl } from '../src/services/romIntegrity.ts'
-import { fetchRomRouteAttempt, isRetryableRomFetchFailure } from '../src/emulator/romFetchRetry.ts'
+import { fetchRomRouteAttempt, formatRomRouteDiagnostics, isRetryableRomFetchFailure } from '../src/emulator/romFetchRetry.ts'
 
 const plain = new Response('x')
 assert.equal(plain.url, '', '前提：重建的 Response 默认没有地址')
@@ -52,9 +52,11 @@ assert.match(hook, /if \(init\?\.signal\?\.aborted && !recoveringEngineTimeout\)
 assert.match(adapter, /withSlowBodyRescue\(url, res, init, recoveredAfterEngineTimeout\.has\(res\)\)/, '主线路超时后的备用正文仍可按 Range 续接')
 assert.match(hook, /alternateRomUrls\(absolute\)/, '候选必须是同一对象的另一条线路')
 assert.match(hook, /res\.status >= 400[\s\S]*continue/, '备用线路返回 HTTP 错误时继续试下一条')
-assert.match(hook, /res\.status >= 500 \|\| res\.status === 429/, '备用线路 5xx / 429 要计入该线路健康分')
-assert.match(hook, /if \(res\.status < 500 && res\.status !== 429\) return res/, '4xx（尤其 404）不应被误当成瞬时线路错误')
-assert.match(hook, /备用线路均未恢复[\s\S]*?return res/, '全部备用线路失败时保留原始响应与状态')
+assert.match(hook, /res\.status === 408 \|\| res\.status === 425 \|\| res\.status === 429 \|\| res\.status >= 500/, '备用线路超时、限流和服务端错误要计入健康分')
+assert.match(hook, /isRetryableRomFetchFailure\(res,/, '只有瞬时状态换线，404 等对象错误不重试')
+assert.match(hook, /formatRomRouteDiagnostics\(attempts\)/, '耗尽备用线路时保留逐线路状态')
+assert.match(hook, /failedRouteResponseDetails\.set\(res, detail\)/, 'HTTP 换线耗尽时把逐线路诊断交给下游统一报错')
+assert.match(adapter, /failedRouteResponseDetails\.get\(res\) \|\| formatRomRouteDiagnostics/, '下游只报一次失败并保留逐线路状态')
 assert.match(hook, /ctx\.live\(\) && !coreDataKey \? romFailoverUrls/, '核心文件不走 ROM 线路换线')
 
 // 运行实际换线 helpers：生产 #4836 的 GBA 请求收到 rom.8bitgo.com HTTP 502，备用线路随后也失败。
@@ -73,16 +75,20 @@ const runScenario = async ({ original, alternate, init, coreDataKey = '' }) => {
     URL,
     Response,
     fetchRomRouteAttempt,
+    formatRomRouteDiagnostics,
     isRetryableRomFetchFailure,
     recoveredAfterEngineTimeout: new WeakSet(),
+    failedRouteResponseDetails: new WeakMap(),
     win,
-    ctx: { live: () => true },
+    ctx: { live: () => true, onFailed: (...args) => messages.push(['failed', ...args]) },
     critical: (url) => String(url).includes('/roms/'),
+    phaseOf: () => 'rom',
     isHttpRequest: (url) => /^https?:/i.test(String(url)),
     recordRomRouteFailure: (url, kind) => routeFailures.push([String(url), kind]),
     alternateRomUrls: () => ['https://download.8bitgo.com/roms/test.gba', 'https://cn-assets.8bitgo.com/roms/test.gba'],
     rankRomRoutes: (urls) => urls,
     safeHost: (url) => new URL(url).host,
+    safeStr: (error) => String(error?.message ?? error),
     diagLog: (...args) => messages.push(args),
     origFetch: {
       async call(_win, input, requestInit) {
@@ -152,6 +158,15 @@ const rateLimit = await runScenario({
 assert.equal(rateLimit.response.status, 200, '429 也应触发同对象线路切换')
 assert.deepEqual(rateLimit.routeFailures.map(([, kind]) => kind), ['server'])
 
+for (const status of [408, 425]) {
+  const retryableStatus = await runScenario({
+    original: new Response('temporary error', { status }),
+    alternate: [['https://download.8bitgo.com/roms/test.gba', new Response('ok', { status: 200 })]],
+  })
+  assert.equal(retryableStatus.response.status, 200, `HTTP ${status} 应切换到备用线路`)
+  assert.deepEqual(retryableStatus.routeFailures.map(([, kind]) => kind), ['server'])
+}
+
 const noRetry = await runScenario({
   original: new Response('gateway error', { status: 502 }),
   alternate: [['https://download.8bitgo.com/roms/test.gba', new Response('should not fetch', { status: 200 })]],
@@ -180,4 +195,5 @@ const preservedFailure = await runScenario({
 })
 assert.equal(preservedFailure.response.status, 502)
 assert.equal(await preservedFailure.response.text(), 'original 502 body', '换线全失败时保留原错误响应供诊断')
+assert.match(String(preservedFailure.messages), /rom\.8bitgo\.com：HTTP 502.*download\.8bitgo\.com：HTTP 503/)
 console.log('test-ejs-response-url: ok')

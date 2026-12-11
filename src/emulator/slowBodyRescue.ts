@@ -11,7 +11,7 @@
  */
 
 export interface SlowBodyRescueOptions {
-  /** 原响应的总字节数（未压缩的 Content-Length）。不知道就不救。 */
+  /** 原响应的总字节数（未压缩的 Content-Length）；未知时仍包装正文以报告读流错误。 */
   total: number
   /** 原响应的 ETag；有就要求备用线路一致 */
   etag?: string | null
@@ -21,9 +21,13 @@ export interface SlowBodyRescueOptions {
    */
   openAlternate: (offset: number, signal: AbortSignal) => Promise<Response | null>
   /** 换线成功后回调（诊断用） */
-  onSwitch?: (offset: number, elapsedMs: number) => void
+  onSwitch?: (offset: number, elapsedMs: number, reason: 'slow' | 'read-error' | 'truncated') => void
   /** 判定线路偏慢时回调，可把样本记进线路记分板 */
   onSlow?: (loaded: number, elapsedMs: number) => void
+  /** 正文读取抛错或提前结束时回调，可记录源线路与已收到的字节数 */
+  onReadFailure?: (error: unknown, loaded: number) => void
+  /** 备用线路也无法接续时回调；此时必须让播放器看到失败，不能把半份 ROM 交给核心 */
+  onUnrecovered?: (error: unknown, loaded: number, total: number) => void
   /** 首字节后至少观察这么久 */
   minElapsedMs?: number
   /** 预计剩余时间超过这么久才救 */
@@ -47,7 +51,11 @@ export function isMatchingContinuation(res: Response, offset: number, total: num
   if (res.headers.get('content-encoding')) return false
   const range = /^bytes\s+(\d+)-(\d+)\/(\d+)$/i.exec(res.headers.get('content-range') ?? '')
   if (!range) return false
-  if (Number(range[1]) !== offset || Number(range[2]) !== total - 1 || Number(range[3]) !== total) return false
+  const start = Number(range[1])
+  const end = Number(range[2])
+  const responseTotal = Number(range[3])
+  if (start !== offset || end !== responseTotal - 1 || end < start) return false
+  if (total > 0 && (end !== total - 1 || responseTotal !== total)) return false
   const altTag = res.headers.get('etag')
   if (etag && altTag && altTag !== etag) return false
   // 原响应有 ETag 而备用线路没给：无法确认是同一版本，宁可不接
@@ -57,8 +65,8 @@ export function isMatchingContinuation(res: Response, offset: number, total: num
 
 export function rescueSlowBody(body: ReadableStream<Uint8Array>, opts: SlowBodyRescueOptions): ReadableStream<Uint8Array> {
   const Ctor = opts.ReadableStreamCtor ?? ReadableStream
-  const total = opts.total
-  if (!Number.isSafeInteger(total) || total <= 0) return body
+  let expectedTotal = Number.isSafeInteger(opts.total) && opts.total > 0 ? opts.total : 0
+  let hasTotal = expectedTotal > 0
   const now = opts.now ?? (() => (typeof performance !== 'undefined' ? performance.now() : Date.now()))
   const minElapsedMs = opts.minElapsedMs ?? DEFAULT_MIN_ELAPSED_MS
   const minRemainingMs = opts.minRemainingMs ?? DEFAULT_MIN_REMAINING_MS
@@ -74,21 +82,24 @@ export function rescueSlowBody(body: ReadableStream<Uint8Array>, opts: SlowBodyR
   let pending: Promise<ReadResult> | null = null
 
   const shouldRescue = (): boolean => {
-    if (tried || loaded >= total) return false
+    if (tried || !hasTotal || loaded >= expectedTotal) return false
     const elapsed = now() - startedAt
     if (elapsed < minElapsedMs) return false
     const rate = loaded / Math.max(1, elapsed)
     if (rate >= maxRate) return false
-    const remainingMs = loaded > 0 ? (total - loaded) / rate : Infinity
+    const remainingMs = loaded > 0 ? (expectedTotal - loaded) / rate : Infinity
     return remainingMs > minRemainingMs
   }
 
   /** 尝试换线。成功返回 true，此后 reader 指向新响应 */
-  const trySwitch = async (): Promise<boolean> => {
+  const trySwitch = async (reason: 'slow' | 'read-error' | 'truncated'): Promise<boolean> => {
+    if (tried || (!hasTotal && reason !== 'read-error')) return false
     tried = true
     const offset = loaded
     const elapsed = now() - startedAt
-    try { opts.onSlow?.(offset, elapsed) } catch { /* 观测回调不影响下载 */ }
+    if (reason === 'slow') {
+      try { opts.onSlow?.(offset, elapsed) } catch { /* 观测回调不影响下载 */ }
+    }
     let alt: Response | null = null
     try {
       alt = await opts.openAlternate(offset, altController.signal)
@@ -97,15 +108,24 @@ export function rescueSlowBody(body: ReadableStream<Uint8Array>, opts: SlowBodyR
     }
     if (!alt) return false
     // 等备用线路时原请求可能又收到了字节：起点对不上就放弃这次换线，继续原线路
-    if (loaded !== offset || !isMatchingContinuation(alt, offset, total, opts.etag)) {
+    if (loaded !== offset || !isMatchingContinuation(alt, offset, expectedTotal, opts.etag)) {
       void alt.body?.cancel().catch(() => {})
       return false
+    }
+    if (!hasTotal) {
+      const range = /^bytes\s+\d+-(\d+)\/(\d+)$/i.exec(alt.headers.get('content-range') ?? '')
+      expectedTotal = Number(range?.[2] ?? 0)
+      hasTotal = expectedTotal > 0
+      if (!hasTotal) {
+        void alt.body?.cancel().catch(() => {})
+        return false
+      }
     }
     const old = reader
     reader = alt.body!.getReader()
     pending = null
     void old.cancel().catch(() => {})
-    try { opts.onSwitch?.(offset, elapsed) } catch { /* 同上 */ }
+    try { opts.onSwitch?.(offset, elapsed, reason) } catch { /* 同上 */ }
     return true
   }
 
@@ -125,17 +145,31 @@ export function rescueSlowBody(body: ReadableStream<Uint8Array>, opts: SlowBodyR
       for (;;) {
         if (!pending) pending = reader.read()
         const current = pending
-        const winner = tried ? await current : await raceTick(current)
+        let winner: ReadResult | 'tick'
+        try {
+          winner = tried ? await current : await raceTick(current)
+        } catch (error) {
+          try { opts.onReadFailure?.(error, loaded) } catch { /* 观测回调不能改变下载结果 */ }
+          if (await trySwitch('read-error')) continue
+          try { opts.onUnrecovered?.(error, loaded, hasTotal ? expectedTotal : 0) } catch { /* 同上 */ }
+          controller.error(error)
+          altController.abort()
+          return
+        }
         if (winner === 'tick') {
           // 换线成功后 pending 已清空，下一轮从新响应读；没换成就继续等原来那次读
-          if (shouldRescue()) await trySwitch()
+          if (shouldRescue()) await trySwitch('slow')
           continue
         }
         pending = null
         const { done, value } = winner
         if (done) {
-          if (loaded !== total) {
-            controller.error(new TypeError(`下载被截断：收到 ${loaded} / ${total} 字节`))
+          if (hasTotal && loaded !== expectedTotal) {
+            const truncated = new TypeError(`下载被截断：收到 ${loaded} / ${expectedTotal} 字节`)
+            try { opts.onReadFailure?.(truncated, loaded) } catch { /* 同上 */ }
+            if (await trySwitch('truncated')) continue
+            try { opts.onUnrecovered?.(truncated, loaded, expectedTotal) } catch { /* 同上 */ }
+            controller.error(truncated)
           } else {
             controller.close()
           }
@@ -143,7 +177,7 @@ export function rescueSlowBody(body: ReadableStream<Uint8Array>, opts: SlowBodyR
           return
         }
         if (value && value.byteLength) {
-          if (loaded + value.byteLength > total) {
+          if (hasTotal && loaded + value.byteLength > expectedTotal) {
             controller.error(new TypeError('下载长度超过声明大小'))
             void reader.cancel().catch(() => {})
             altController.abort()

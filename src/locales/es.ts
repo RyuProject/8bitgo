@@ -1767,6 +1767,7 @@ const es: Translation = {
     ejsMameDiskFailed: 'No se pudo cargar el disco de medios MAME {disk}.chd: {msg}',
     ejsArcadeRomDownloadFailed: 'No se pudo descargar el archivo de arcade: {msg}',
     ejsRomFailed: 'No se pudo descargar el archivo del juego (HTTP {status}): {url}',
+    ejsRomNetworkFailed: 'Fallaron las rutas del archivo del juego: {detail}',
     ejsStalled: 'La carga se ha quedado atascada en «{stage}». Pulsa «Reintentar»; si sigue fallando, infórmanos',
     ejsLoadFailed: 'No se pudo cargar el emulador. Revisa tu conexión y pulsa «Reintentar»; si sigue fallando, infórmanos',
     eka2l1Desc: 'Versión de EKA2L1 para navegador en WebAssembly; cada sesión prepara en memoria un dispositivo N-Gage y el juego',

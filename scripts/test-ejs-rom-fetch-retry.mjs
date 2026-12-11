@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { fetchRomRouteAttempt, isRetryableRomFetchFailure, ROM_ROUTE_RESPONSE_TIMEOUT_MS } from '../src/emulator/romFetchRetry.ts'
+import { fetchRomRouteAttempt, formatRomRouteDiagnostics, isRetryableRomFetchFailure, ROM_ROUTE_RESPONSE_TIMEOUT_MS } from '../src/emulator/romFetchRetry.ts'
 
 let failed = 0
 const check = async (name, fn) => {
@@ -28,6 +28,7 @@ await check('当前 ROM 请求被引擎 abort、页面仍在开局时按线路�
   assert.equal(isRetryableRomFetchFailure(Object.assign(new Error('timeout'), { name: 'TimeoutError' }), context({ signalAborted: true })), true)
   assert.equal(isRetryableRomFetchFailure(Object.assign(new Error('failed'), { name: 'TypeError' }), context()), true)
   assert.equal(isRetryableRomFetchFailure({ status: 502 }, context()), true)
+  for (const status of [408, 425, 429, 500, 503]) assert.equal(isRetryableRomFetchFailure({ status }, context()), true, `HTTP ${status} 应换线`)
 })
 
 await check('用户取消、非开局、外链、非 GET、带请求体与对象 404 均不换线', () => {
@@ -37,10 +38,23 @@ await check('用户取消、非开局、外链、非 GET、带请求体与对象
   assert.equal(isRetryableRomFetchFailure(aborted, context()), false)
   assert.equal(isRetryableRomFetchFailure(new TypeError('network error after caller abort'), context({ signalAborted: true })), false)
   assert.equal(isRetryableRomFetchFailure({ status: 404 }, context()), false)
+  assert.equal(isRetryableRomFetchFailure({ status: 401 }, context()), false)
   assert.equal(isRetryableRomFetchFailure(new TypeError('offline'), context({ method: 'POST' })), false)
   assert.equal(isRetryableRomFetchFailure(new TypeError('offline'), context({ hasBody: true })), false)
   assert.equal(isRetryableRomFetchFailure(new TypeError('offline'), context({ critical: false })), false)
   assert.equal(isRetryableRomFetchFailure(new TypeError('offline'), context({ http: false })), false)
+})
+
+await check('错误诊断只显示线路主机和 HTTP / 网络状态，不泄露 ROM 路径或签名参数', () => {
+  const detail = formatRomRouteDiagnostics([
+    { url: 'https://rom.8bitgo.com/private/game.gba?token=secret', status: 503 },
+    { url: 'https://mirror.8bitgo.com/private/game.gba?sig=secret', error: new TypeError('fetch failed') },
+    { url: 'https://cn-assets.8bitgo.com/file.gba', error: Object.assign(new Error('timed out'), { name: 'TimeoutError' }) },
+  ])
+  assert.match(detail, /rom\.8bitgo\.com：HTTP 503/)
+  assert.match(detail, /mirror\.8bitgo\.com：网络连接失败/)
+  assert.match(detail, /cn-assets\.8bitgo\.com：响应超时/)
+  assert.doesNotMatch(detail, /private|token|secret|sig=/)
 })
 
 await check('超时后的备用请求换新 signal，成功后会清掉等待响应头的计时器', async () => {

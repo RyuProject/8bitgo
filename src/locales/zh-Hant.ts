@@ -1712,6 +1712,7 @@ const zhHant: Translation = {
     ejsMameDiskFailed: 'MAME 媒體碟 {disk}.chd 無法載入：{msg}',
     ejsArcadeRomDownloadFailed: '街機遊戲檔案下載失敗：{msg}',
     ejsRomFailed: '遊戲檔案下載失敗（HTTP {status}）：{url}',
+    ejsRomNetworkFailed: '遊戲檔案線路請求失敗：{detail}',
     ejsStalled: '載入在「{stage}」這一步停住了。點「重試」再來一次；一直不行請回報給我們',
     eka2l1Desc: 'EKA2L1 的瀏覽器 WebAssembly 移植；每局在記憶體裡裝好 N-Gage 裝置與遊戲後啟動',
     eka2l1NoFirmware: '本站尚未設定 N-Gage 裝置韌體，塞班遊戲暫時無法啟動。',

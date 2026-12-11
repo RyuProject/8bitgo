@@ -1767,6 +1767,7 @@ const en: Translation = {
     ejsMameDiskFailed: 'The MAME media disc {disk}.chd could not be loaded: {msg}',
     ejsArcadeRomDownloadFailed: 'Could not download the arcade game file: {msg}',
     ejsRomFailed: 'Could not download the game file (HTTP {status}): {url}',
+    ejsRomNetworkFailed: 'Game file route request failed: {detail}',
     ejsStalled: 'Loading got stuck at “{stage}”. Press Retry; if it keeps failing, please report it',
     ejsLoadFailed: 'The emulator failed to load. Check your connection and press Retry; if it keeps failing, please report it',
     eka2l1Desc: 'Browser WebAssembly port of EKA2L1; each session sets up an N-Gage device and the game in memory',

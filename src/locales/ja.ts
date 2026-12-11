@@ -1705,6 +1705,7 @@ const ja: Translation = {
     ejsMameDiskFailed: 'MAME メディアディスク {disk}.chd を読み込めません：{msg}',
     ejsArcadeRomDownloadFailed: 'アーケードゲームのファイルをダウンロードできませんでした：{msg}',
     ejsRomFailed: 'ゲームファイルをダウンロードできませんでした（HTTP {status}）：{url}',
+    ejsRomNetworkFailed: 'ゲームファイルの各ルートで失敗しました：{detail}',
     ejsStalled: '読み込みが「{stage}」で止まりました。「再試行」を押してください。繰り返す場合はご報告ください',
     ejsLoadFailed: 'エミュレーターを読み込めませんでした。接続を確認して「再試行」を押してください。繰り返す場合はご報告ください',
     eka2l1Desc: 'EKA2L1 のブラウザー向け WebAssembly 版。毎回メモリー上に N-Gage 端末とゲームを用意して起動します',

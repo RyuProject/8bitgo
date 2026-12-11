@@ -1773,6 +1773,7 @@ const fr: Translation = {
     ejsMameDiskFailed: 'Impossible de charger le disque média MAME {disk}.chd : {msg}',
     ejsArcadeRomDownloadFailed: "Échec du téléchargement du fichier d'arcade : {msg}",
     ejsRomFailed: 'Échec du téléchargement du fichier de jeu (HTTP {status}) : {url}',
+    ejsRomNetworkFailed: 'Échec de toutes les routes du fichier de jeu : {detail}',
     ejsStalled: 'Le chargement est bloqué à « {stage} ». Appuie sur « Réessayer » ; si ça continue, signale-le-nous',
     ejsLoadFailed: 'L’émulateur n’a pas pu se charger. Vérifie ta connexion et appuie sur « Réessayer » ; si ça continue, signale-le-nous',
     eka2l1Desc: 'Portage WebAssembly d’EKA2L1 pour navigateur ; chaque session prépare en mémoire un appareil N-Gage et le jeu',

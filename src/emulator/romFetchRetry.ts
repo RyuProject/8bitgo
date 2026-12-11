@@ -18,12 +18,40 @@ export function isRetryableRomFetchFailure(failure: unknown, context: FailureCon
   const detail = failure && typeof failure === 'object' ? failure as { name?: unknown; status?: unknown } : {}
   const name = String(detail.name ?? '')
   const status = Number(detail.status)
-  const serverFailure = status >= 500 || status === 429
+  const transientHttpFailure = status === 408 || status === 425 || status === 429 || status >= 500
   const activeRequestTimeout = (name === 'AbortError' || name === 'TimeoutError') && context.signalAborted && context.live
 
   if (!context.live || !context.critical || !context.http || context.method !== 'GET' || context.hasBody) return false
   if (context.signalAborted && !activeRequestTimeout) return false
-  return serverFailure || name === 'TypeError' || activeRequestTimeout
+  return transientHttpFailure || name === 'TypeError' || activeRequestTimeout
+}
+
+export interface RomRouteDiagnostic {
+  url: string
+  status?: number
+  error?: unknown
+  note?: string
+}
+
+/** 诊断里只暴露线路主机和结果，避免把 ROM 路径、令牌或签名查询串显示给玩家。 */
+export function formatRomRouteDiagnostics(attempts: RomRouteDiagnostic[]): string {
+  const rows = attempts.slice(0, 8).map(({ url, status, error, note }) => {
+    let host = '?'
+    try { host = new URL(url).host || '?' } catch { /* 相对地址只作兜底 */ }
+    const item = error && typeof error === 'object' ? error as { name?: unknown; message?: unknown } : {}
+    const name = String(item.name ?? '')
+    const result = status !== undefined
+      ? `HTTP ${status}`
+      : name === 'TimeoutError' || name === 'AbortError'
+        ? '响应超时'
+        : name === 'TypeError'
+          ? '网络连接失败'
+          : name
+            ? `请求失败（${name.slice(0, 32)}）`
+            : '请求失败'
+    return `${host}：${result}${note ? `，${note.slice(0, 48)}` : ''}`
+  })
+  return rows.length ? rows.join('；').slice(0, 700) : '没有可用线路结果'
 }
 
 type RouteFetch = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>

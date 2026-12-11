@@ -1789,6 +1789,7 @@ export const zhHans = {
     ejsMameDiskFailed: 'MAME 媒体盘 {disk}.chd 无法加载：{msg}',
     ejsArcadeRomDownloadFailed: '街机游戏文件下载失败：{msg}',
     ejsRomFailed: '游戏文件下载失败（HTTP {status}）：{url}',
+    ejsRomNetworkFailed: '游戏文件线路请求失败：{detail}',
     ejsStalled: '加载在「{stage}」这一步停住了。点「重试」再来一次；一直不行请反馈给我们',
     eka2l1Desc: 'EKA2L1 的浏览器 WebAssembly 移植；每局在内存里装好 N-Gage 设备与游戏后启动',
     eka2l1NoFirmware: '本站还没有配置 N-Gage 设备固件，塞班游戏暂时无法启动。',

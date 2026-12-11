@@ -45,8 +45,8 @@ import { getT, fmt } from '@/services/i18n'
 import { onCnSite } from '@/services/cnHost'
 import { alternateRomUrls, reachableRomAssetUrl } from '@/services/romHosts'
 import { rankRomRoutes, recordRomRouteFailure, recordRomRouteTransfer, ROUTE_MIN_SAMPLE_BYTES } from '@/services/romRouteHealth'
-import { rescueSlowBody } from '../slowBodyRescue'
-import { fetchRomRouteAttempt, isRetryableRomFetchFailure } from '../romFetchRetry'
+import { isMatchingContinuation, rescueSlowBody } from '../slowBodyRescue'
+import { fetchRomRouteAttempt, formatRomRouteDiagnostics, isRetryableRomFetchFailure, type RomRouteDiagnostic } from '../romFetchRetry'
 import { classifyRomRoute } from '@/services/romHostConfig'
 import { romCacheStatusFromHeaders } from '@/services/romCacheStatus'
 import { getLang } from '@/services/lang'
@@ -1769,7 +1769,7 @@ function installNetTap(
     /** 有任何网络动静就拍一下，卡死检测靠它判断「引擎还有没有在动」 */
     onBeat: () => void
     /** 开不了局的文件下载失败了（HTTP 4xx / 5xx） */
-    onFailed: (status: number, url: string, phase: LoadPhase, detail?: string) => void
+    onFailed: (status: number, url: string, phase: LoadPhase, detail?: string, failureKind?: 'network' | 'content') => void
   },
 ) {
   const emit = throttleProgress(ctx.onProgress)
@@ -1844,11 +1844,13 @@ function installNetTap(
   const origFetch = win.fetch as typeof fetch | undefined
   /** 引擎先 abort 主线路、再收到备用响应时，后续正文救援不能把那次超时当成用户取消。 */
   const recoveredAfterEngineTimeout = new WeakSet<Response>()
+  /** HTTP 备用线路耗尽后仍把原响应交给下游截错；用弱映射保留逐线路结果，避免提前报两次。 */
+  const failedRouteResponseDetails = new WeakMap<Response, string>()
   /**
    * 小卡带（NES / GB / GBA）与 BIOS 由引擎直取，旧逻辑一条线路连接失败就整局失败，播放器原地重试三次都打同一个域名。
    * 2026-11-30～12-01 香港 iOS（rom.8bitgo.com，Load failed）与澳洲 Edge（cn-assets，Failed to fetch）各连失败数次，
    * 2026-12-07 中国大陆 GBA / 街机现场又显示引擎自己的 30 秒无响应头超时会 abort fetch。网络断开、开局期间的这类超时、
-   * 以及 5xx / 429 都按 alternateRomUrls 换同一对象；
+   * 以及 408 / 425 / 429 / 5xx 都按 alternateRomUrls 换同一对象；
    * 404 等 4xx 仍不换：那是对象本身的结论。路径与 romv 相同，SHA-256 清单按路径取，校验照旧。
    */
   const romFailoverUrls = (url: string, init: RequestInit | undefined, failure: unknown): string[] => {
@@ -1866,16 +1868,20 @@ function installNetTap(
     try { absolute = new URL(url, win.document.baseURI).href } catch { return [] }
     const failureName = (failure as { name?: unknown } | null)?.name
     const status = Number((failure as { status?: unknown } | null)?.status)
-    const failureKind = status >= 500 || status === 429 ? 'server' : failureName === 'AbortError' || failureName === 'TimeoutError' ? 'timeout' : 'network'
+    const failureKind = status === 408 || status === 425 || status === 429 || status >= 500 ? 'server' : failureName === 'AbortError' || failureName === 'TimeoutError' ? 'timeout' : 'network'
     try { recordRomRouteFailure(absolute, failureKind) } catch { /* 记分板只影响后续排序 */ }
     return rankRomRoutes(alternateRomUrls(absolute))
   }
   const fetchRomFailover = async (url: string, candidates: string[], init: RequestInit | undefined, firstError: unknown): Promise<Response> => {
     let lastError = firstError
+    let primaryUrl = url
+    try { primaryUrl = new URL(url, win.document.baseURI).href } catch { /* 诊断仍保留传入地址 */ }
+    const attempts: RomRouteDiagnostic[] = []
     const firstStatus = Number((firstError as { status?: unknown } | null)?.status)
+    attempts.push(firstStatus ? { url: primaryUrl, status: firstStatus } : { url: primaryUrl, error: firstError })
     const firstName = (firstError as { name?: unknown } | null)?.name
     const recoveringEngineTimeout = (firstName === 'AbortError' || firstName === 'TimeoutError') && Boolean(init?.signal?.aborted) && ctx.live()
-    const firstFailureText = firstStatus >= 500 || firstStatus === 429
+    const firstFailureText = firstStatus === 408 || firstStatus === 425 || firstStatus === 429 || firstStatus >= 500
       ? `HTTP ${firstStatus}`
       : firstName === 'AbortError' || firstName === 'TimeoutError'
         ? '当前线路等待响应头超时'
@@ -1890,18 +1896,21 @@ function installNetTap(
           () => ctx.live(),
         )
         if (res.status >= 400) {
+          attempts.push({ url: res.url || candidate, status: res.status, note: '备用线路返回错误' })
           void res.body?.cancel().catch(() => {})
-          if (res.status >= 500 || res.status === 429) {
+          if (res.status === 408 || res.status === 425 || res.status === 429 || res.status >= 500) {
             try { recordRomRouteFailure(candidate, 'server') } catch { /* 线路分数不能影响开局 */ }
           }
-          lastError = new TypeError(`备用线路 HTTP ${res.status}`)
+          lastError = Object.assign(new TypeError(`备用线路 HTTP ${res.status}`), { status: res.status })
           continue
         }
+        attempts.push({ url: res.url || candidate, status: res.status, note: '备用线路请求成功' })
         if (init?.signal?.aborted && ctx.live()) recoveredAfterEngineTimeout.add(res)
-        diagLog('adapter', 'warn', `[download] ${safeHost(url)} ${firstFailureText}，引擎直取改走 ${safeHost(candidate)}`)
+        diagLog('adapter', 'warn', `[download] ${safeHost(primaryUrl)} ${firstFailureText}，引擎直取改走 ${safeHost(candidate)}`)
         return res
       } catch (error) {
         lastError = error
+        attempts.push({ url: candidate, error })
         const name = (error as { name?: unknown } | null)?.name
         if (!ctx.live() || !['TypeError', 'AbortError', 'TimeoutError'].includes(String(name))) break
         // 新的超时 signal 已和原请求分离；若原请求在一次普通 TypeError / HTTP 故障后才被取消，
@@ -1910,11 +1919,11 @@ function installNetTap(
         try { recordRomRouteFailure(candidate, name === 'TimeoutError' || name === 'AbortError' ? 'timeout' : 'network') } catch { /* 同上 */ }
       }
     }
-    throw lastError
+    const diagnostic = formatRomRouteDiagnostics(attempts)
+    throw Object.assign(new Error(diagnostic), { name: 'RomRouteFailure', cause: lastError, routeDiagnostics: diagnostic })
   }
   /**
-   * 引擎直取会把 HTTP 5xx / 429 当作最终响应，而不是抛异常；只拦截这类瞬时线路错误换同对象重取。
-   * 备用线路全失败时保留原响应，让既有失败诊断拿到真实状态和正文；成功时才取消原错误响应。
+   * 引擎直取会把瞬时 HTTP 错误当作最终响应，而不是抛异常；换线耗尽时保留原响应并先报出各线路结果。
    */
   const fetchRomWithFailover = async (
     input: RequestInfo | URL,
@@ -1927,11 +1936,32 @@ function installNetTap(
       res = await origFetch!.call(win, input as RequestInfo, init)
     } catch (error) {
       const candidates = ctx.live() && !coreDataKey ? romFailoverUrls(url, init, error) : []
-      if (!candidates.length) throw error
-      return fetchRomFailover(url, candidates, init, error)
+      if (!candidates.length) {
+        // 引擎会把 fetch rejection 压成笼统的 Network Error；在它接手前保留真实主机与失败类型。
+        if (critical(url) && ctx.live()) {
+          const routeUrl = (() => { try { return new URL(url, win.document.baseURI).href } catch { return url } })()
+          ctx.onFailed(0, url, phaseOf(url), formatRomRouteDiagnostics([{ url: routeUrl, error }]), 'network')
+        }
+        throw error
+      }
+      try {
+        return await fetchRomFailover(url, candidates, init, error)
+      } catch (retryError) {
+        const detail = safeStr(retryError)
+        diagLog('adapter', 'error', `[download] ROM 全线路失败：${detail}`)
+        if (critical(url) && ctx.live()) ctx.onFailed(0, url, phaseOf(url), detail, 'network')
+        throw retryError
+      }
     }
 
-    if (res.status < 500 && res.status !== 429) return res
+    if (!isRetryableRomFetchFailure(res, {
+      signalAborted: Boolean(init?.signal?.aborted),
+      live: ctx.live(),
+      method: (init?.method || 'GET').toUpperCase(),
+      hasBody: Boolean(init?.body),
+      critical: critical(url),
+      http: isHttpRequest(url),
+    })) return res
     const candidates = ctx.live() && !coreDataKey ? romFailoverUrls(url, init, res) : []
     if (!candidates.length) return res
     try {
@@ -1939,7 +1969,9 @@ function installNetTap(
       try { void res.body?.cancel().catch(() => {}) } catch { /* 错误响应若不能取消，也不能丢掉已经拿到的有效备用响应 */ }
       return fallback
     } catch (error) {
-      diagLog('adapter', 'warn', `[download] ${safeHost(url)} HTTP ${res.status}，备用线路均未恢复：`, error)
+      const detail = safeStr(error)
+      diagLog('adapter', 'error', `[download] ROM 全线路失败：${detail}`)
+      failedRouteResponseDetails.set(res, detail)
       return res
     }
   }
@@ -1949,22 +1981,23 @@ function installNetTap(
   }
   /**
    * 正文持续滴流时，从同一对象的另一条线路用 Range 接着下（见 slowBodyRescue.ts，2026-11-30《拳皇 2003》neogeo.zip 23KB/s）。
-   * 只管引擎直取的整份 ROM / BIOS（GET、200、未压缩、有总长、没带 Range），核心与分片下载各有自己的机制。
+   * 引擎直取的 ROM / BIOS 正文中断时优先用 Range 接续；接续不了也把线路和状态报告给玩家。
    */
   const withSlowBodyRescue = (url: string, res: Response, init: RequestInit | undefined, engineTimeoutRecovered = false): Response => {
     if (!res.body || res.status !== 200 || !critical(url) || !isHttpRequest(url)) return res
     if ((init?.method || 'GET').toUpperCase() !== 'GET' || init?.body) return res
     const requestHeaders = new Headers(init?.headers ?? undefined)
     if (requestHeaders.has('range')) return res
-    if (res.headers.get('content-encoding')) return res
-    const total = Number(res.headers.get('content-length') || 0)
-    if (!Number.isSafeInteger(total) || total <= 0) return res
+    const contentEncoded = Boolean(res.headers.get('content-encoding'))
+    const contentLength = Number(res.headers.get('content-length') || 0)
+    const total = !contentEncoded && Number.isSafeInteger(contentLength) && contentLength > 0 ? contentLength : 0
     let absolute: string
-    try { absolute = new URL(url, win.document.baseURI).href } catch { return res }
-    const candidates = rankRomRoutes(alternateRomUrls(absolute))
-    if (!candidates.length) return res
+    try { absolute = new URL(res.url || url, win.document.baseURI).href } catch { return res }
+    const candidates = !contentEncoded ? rankRomRoutes(alternateRomUrls(absolute)) : []
     const ReadableStreamCtor = (win as unknown as { ReadableStream?: typeof ReadableStream }).ReadableStream
     if (typeof ReadableStreamCtor !== 'function') return res
+    const routeAttempts: RomRouteDiagnostic[] = [{ url: absolute, status: res.status, note: '正文传输中' }]
+    let switchedRoute = ''
     const body = rescueSlowBody(res.body, {
       total,
       etag: res.headers.get('etag'),
@@ -1975,8 +2008,22 @@ function installNetTap(
           else recordRomRouteFailure(absolute, 'stall')
         } catch { /* 记分板只影响后续排序 */ }
       },
-      onSwitch: (offset, elapsedMs) => {
-        diagLog('adapter', 'warn', `[download] ${safeHost(url)} ${Math.round(elapsedMs / 1000)} 秒只收到 ${offset} 字节，引擎直取改从备用线路接着下`)
+      onReadFailure: (error, loaded) => {
+        const reason = String((error as { message?: unknown } | null)?.message ?? '')
+        try { recordRomRouteFailure(absolute, /截断|stall/i.test(reason) ? 'stall' : 'network') } catch { /* 记分板只影响后续排序 */ }
+        routeAttempts[0] = { url: absolute, status: res.status, note: `正文中断，已收 ${loaded}${total > 0 ? ` / ${total}` : ''} 字节` }
+      },
+      onSwitch: (offset, elapsedMs, reason) => {
+        const cause = reason === 'slow' ? `${Math.round(elapsedMs / 1000)} 秒仅收到 ${offset} 字节` : reason === 'truncated' ? `正文提前结束（${offset} / ${total} 字节）` : `正文读流失败（已收 ${offset} 字节）`
+        diagLog('adapter', 'warn', `[download] ${safeHost(absolute)} ${cause}，已从 ${safeHost(switchedRoute)} 接续`)
+      },
+      onUnrecovered: (error, loaded, expected) => {
+        if (!ctx.live() || (init?.signal?.aborted && !engineTimeoutRecovered)) return
+        const errorName = String((error as { name?: unknown } | null)?.name ?? '')
+        const failureLabel = errorName === 'TimeoutError' || errorName === 'AbortError' ? '正文读取超时' : errorName === 'TypeError' ? '正文网络读取失败' : '正文读取失败'
+        const detail = `${formatRomRouteDiagnostics(routeAttempts)}；已收 ${loaded}${expected > 0 ? ` / ${expected}` : ''} 字节；${failureLabel}`
+        diagLog('adapter', 'error', `[download] ROM 正文所有线路均失败：${detail}`)
+        ctx.onFailed(0, absolute, phaseOf(url), detail, 'network')
       },
       openAlternate: async (offset, signal) => {
         for (const candidate of candidates) {
@@ -1994,9 +2041,18 @@ function installNetTap(
               headers: { Range: `bytes=${offset}-` },
               signal: controller.signal,
             })
-            if (alt.status === 206) return alt
+            if (isMatchingContinuation(alt, offset, total, res.headers.get('etag'))) {
+              switchedRoute = candidate
+              routeAttempts.push({ url: candidate, status: alt.status, note: 'Range 接续成功' })
+              return alt
+            }
+            routeAttempts.push({ url: candidate, status: alt.status, note: alt.status === 206 ? 'Content-Range / ETag 不匹配' : 'Range 接续要求 HTTP 206' })
+            if (alt.status === 408 || alt.status === 425 || alt.status === 429 || alt.status >= 500) {
+              try { recordRomRouteFailure(candidate, 'server') } catch { /* 同上 */ }
+            }
             void alt.body?.cancel().catch(() => {})
-          } catch {
+          } catch (error) {
+            routeAttempts.push({ url: candidate, error })
             try { recordRomRouteFailure(candidate, 'network') } catch { /* 同上 */ }
           } finally {
             clearTimeout(timer)
@@ -2032,7 +2088,11 @@ function installNetTap(
 
       // 4xx / 5xx 必须在这里截住 —— 交给 EmulatorJS 的话它会死锁，见 critical() 的说明
       if (res.status >= 400) {
-        if (critical(url)) ctx.onFailed(res.status, url, phaseOf(url))
+        if (critical(url)) {
+          const networkFailure = res.status === 408 || res.status === 425 || res.status === 429 || res.status >= 500
+          const detail = failedRouteResponseDetails.get(res) || formatRomRouteDiagnostics([{ url: responseUrl, status: res.status }])
+          ctx.onFailed(res.status, url, phaseOf(url), detail, networkFailure ? 'network' : 'content')
+        }
         return res
       }
       if (!coreDataKey) {
@@ -2182,7 +2242,11 @@ function installNetTap(
       }
       // 4xx / 5xx 必须在这里截住 —— 交给 EmulatorJS 的话它会死锁，见上面的说明
       if (this.status >= 400) {
-        if (critical(url)) ctx.onFailed(this.status, url, phase)
+        if (critical(url)) {
+          const networkFailure = this.status === 408 || this.status === 425 || this.status === 429 || this.status >= 500
+          const detail = formatRomRouteDiagnostics([{ url, status: this.status }])
+          ctx.onFailed(this.status, url, phase, detail, networkFailure ? 'network' : 'content')
+        }
         return
       }
       // 下完这一趟就把条推满，别停在 97% 上等解压。
@@ -6634,18 +6698,17 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
           onRomNetworkStage: options.onRomNetworkStage,
           onCoreLoadEvent: options.onCoreLoadEvent,
           onBeat: beat,
-          onFailed: (status, url, phase, detail) => failLoad(
-            phase === 'engine'
+          onFailed: (status, url, phase, detail, failureKind) => {
+            const message = phase === 'engine'
               // 核心是自托管运行时的一部分；不要把它误说成“游戏文件”，更不能放任引擎
               // 回落到已知不兼容的 4.3.0-pre CDN 地址并把坏核心写进 IndexedDB。
               ? `${rt.ejsLoadFailed}${detail ? `：${detail}` : ''}`
-              : `${fmt(rt.ejsRomFailed, { status: String(status), url })}${detail ? `：${detail}` : ''}`,
-            phase === 'engine'
-              ? 'runtime'
-              : status === 408 || status === 425 || status === 429 || status >= 500
-                ? 'network'
-                : 'content',
-          ),
+              : failureKind === 'network'
+                ? fmt(rt.ejsRomNetworkFailed, { detail: detail || formatRomRouteDiagnostics([{ url, status: status || undefined }]) })
+                : `${fmt(rt.ejsRomFailed, { status: String(status), url: safeHost(url) })}${detail ? `：${detail}` : ''}`
+            const scope = phase === 'engine' ? 'runtime' : failureKind === 'network' || status === 408 || status === 425 || status === 429 || status >= 500 ? 'network' : 'content'
+            failLoad(message, scope, { keepEdge: phase !== 'engine' })
+          },
         })
 
         // 联机资源在上面并行预取，但无论单人还是邀请局都不在首帧前等它们。

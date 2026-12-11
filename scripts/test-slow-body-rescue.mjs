@@ -80,20 +80,90 @@ await check('备用线路版本 / 起点 / 编码对不上：不接，继续原�
   }
 })
 
-await check('原响应提前结束：报截断错误，不把半份文件交给引擎', async () => {
+await check('原响应提前结束且没有可接续线路：报截断错误，不把半份文件交给引擎', async () => {
   const short = new ReadableStream({
     start(controller) { controller.enqueue(bytes.slice(0, 100)); controller.close() },
   })
   await assert.rejects(readAll(rescueSlowBody(short, { ...fast, total: TOTAL, openAlternate: async () => null })), /截断/)
 })
 
-await check('总长未知时原样返回，不包装', async () => {
-  const body = trickle(0, 512, 1)
-  assert.equal(rescueSlowBody(body, { total: 0, openAlternate: async () => null }), body)
+await check('HTTP 200 正文提前结束后，用同版本 Range 线路接续完整 ROM', async () => {
+  const short = new ReadableStream({
+    start(controller) { controller.enqueue(bytes.slice(0, 100)); controller.close() },
+  })
+  let sourceFailure
+  let switchReason
+  const out = rescueSlowBody(short, {
+    ...fast, total: TOTAL, etag: '"v1"',
+    onReadFailure: (error, loaded) => { sourceFailure = { error, loaded } },
+    onSwitch: (_offset, _elapsed, reason) => { switchReason = reason },
+    openAlternate: async (offset) => continuation(offset),
+  })
+  assert.deepEqual(await readAll(out), bytes)
+  assert.equal(sourceFailure.loaded, 100)
+  assert.match(sourceFailure.error.message, /截断/)
+  assert.equal(switchReason, 'truncated')
+})
+
+await check('正文读流中途抛错后切到备用线路接续', async () => {
+  const broken = new ReadableStream({
+    start(controller) {
+      controller.enqueue(bytes.slice(0, 333))
+      controller.error(new TypeError('connection reset'))
+    },
+  })
+  let switchReason
+  const out = rescueSlowBody(broken, {
+    ...fast, total: TOTAL, etag: '"v1"',
+    onSwitch: (_offset, _elapsed, reason) => { switchReason = reason },
+    openAlternate: async (offset) => continuation(offset),
+  })
+  assert.deepEqual(await readAll(out), bytes)
+  assert.equal(switchReason, 'read-error')
+})
+
+await check('总长未知时仍包装并报告正文读流失败；没有可用备用线路时错误不丢失', async () => {
+  const broken = new ReadableStream({ start(controller) { controller.error(new TypeError('network reset')) } })
+  let reported
+  let requestedOffset
+  const out = rescueSlowBody(broken, {
+    total: 0,
+    openAlternate: async (offset) => { requestedOffset = offset; return null },
+    onUnrecovered: (error, loaded, total) => { reported = { error, loaded, total } },
+  })
+  await assert.rejects(readAll(out), /network reset/)
+  assert.equal(requestedOffset, 0)
+  assert.equal(reported.error.message, 'network reset')
+  assert.deepEqual([reported.loaded, reported.total], [0, 0])
+})
+
+await check('总长未知时读流中断可从备用线路推断总长并接续', async () => {
+  let sent = false
+  const broken = new ReadableStream({
+    pull(controller) {
+      if (!sent) {
+        sent = true
+        controller.enqueue(bytes.slice(0, 257))
+      } else {
+        controller.error(new TypeError('network reset'))
+      }
+    },
+  })
+  let offsetUsed
+  let switchReason
+  const out = rescueSlowBody(broken, {
+    total: 0, etag: '"v1"',
+    openAlternate: async (offset) => { offsetUsed = offset; return continuation(offset) },
+    onSwitch: (_offset, _elapsed, reason) => { switchReason = reason },
+  })
+  assert.deepEqual(await readAll(out), bytes)
+  assert.equal(offsetUsed, 257)
+  assert.equal(switchReason, 'read-error')
 })
 
 await check('isMatchingContinuation：只接正好接得上的同版本 206', () => {
   assert.equal(isMatchingContinuation(continuation(100), 100, TOTAL, '"v1"'), true)
+  assert.equal(isMatchingContinuation(continuation(100), 100, 0, '"v1"'), true, '未知长度时从有效 Content-Range 推断总长')
   assert.equal(isMatchingContinuation(continuation(100), 101, TOTAL, '"v1"'), false)
   assert.equal(isMatchingContinuation(new Response('x', { status: 200 }), 0, TOTAL), false)
 })
@@ -103,6 +173,9 @@ await check('接线：emulatorjs 适配器在引擎直取的整份 ROM / BIOS �
   assert.match(src, /res = withSlowBodyRescue\(url, res, init, recoveredAfterEngineTimeout\.has\(res\)\)/)
   assert.match(src, /if \(requestHeaders\.has\('range'\)\) return res/, '带 Range 的请求不套')
   assert.match(src, /headers: \{ Range: `bytes=\$\{offset\}-` \}/)
+  assert.match(src, /isMatchingContinuation\(alt, offset, total/)
+  assert.match(src, /onUnrecovered: \(error, loaded, expected\)/)
+  assert.match(src, /failureLabel = errorName === 'TimeoutError'[\s\S]*?formatRomRouteDiagnostics\(routeAttempts\)/, '正文错误展示状态摘要，不暴露原始 URL / 签名参数')
   assert.match(src, /const beating = res\.body\.pipeThrough/, '必校验响应读取期间给看门狗心跳')
   assert.ok(src.indexOf('const beating = res.body.pipeThrough') < src.indexOf('res = await verifyRomResponse(url, res, undefined, integrityTask)'))
 })
