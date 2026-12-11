@@ -57,8 +57,9 @@ export function parseRange(value, size) {
   return { offset: a, length: end - a + 1 }
 }
 function isWebGameKey(key) {
-  // PvZ 页面也使用下载域取大资源；它们和 CS 游戏一样存放在独立网页游戏桶。
-  return key.startsWith('web/cs15/') || key.startsWith('web/cs16/') || key.startsWith('PvZ/properties/')
+  // PvZ、CS 与宝可梦暮光的大资源从下载域直读网页游戏桶，下载域才能使用优选线路。
+  return key.startsWith('web/cs15/') || key.startsWith('web/cs16/') ||
+    key.startsWith('web/pokemon-twilight/') || key.startsWith('PvZ/properties/')
 }
 function readBuckets(env, key) {
   // CS 的大包已经迁到独立桶。迁移期仍回退旧 ROM 桶，避免漏传一个对象就让线上整局黑屏；

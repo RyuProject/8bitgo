@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import worker from '../src/index.js'
+import worker, { cachePolicy, edgeCacheEligible } from '../src/index.js'
 import { r2BodyResponseInit } from '../src/http.js'
 import { Bucket, environment, req, count, streamChunks } from './fixtures.mjs'
 
@@ -146,6 +146,31 @@ test('CS1.5 and CS1.6 assets prefer WEBGAMES and fall back to the legacy ROMS bu
   assert.equal(await (await worker.fetch(req('/web/cs16/zstd-v1/fallback.json'),e)).text(),'legacy-cs16')
   assert.equal(count(e.WEBGAMES,'get'),3)
   assert.equal(count(e.ROMS,'get'),1)
+})
+test('Pokemon Twilight chunks use WEBGAMES through the preferred download host with CORS and Range', async () => {
+  const e=environment(); e.WEBGAMES=new Bucket('webgames')
+  const key='web/pokemon-twilight/83abd7ee35b4cbfa5af29356ca2a29eb942c803a9f80a2a1070ddd82013e2424/gzip-16m/part-00.bin.gz'
+  e.ROMS.seed(key,'wrong-bucket')
+  e.WEBGAMES.seed(key,'abcdef')
+  const objectUrl=new URL(`https://download.8bitgo.com/${key}`)
+  assert.equal(cachePolicy(e,objectUrl),'public, max-age=31536000, s-maxage=31536000, immutable')
+  assert.equal(edgeCacheEligible(req(`/${key}`,'GET',undefined,{Origin:'https://8bitgo-pokemon-twilight.pages.dev'}),objectUrl,{'Access-Control-Allow-Origin':'*'}),true)
+  const rawKey='web/pokemon-twilight/83abd7ee35b4cbfa5af29356ca2a29eb942c803a9f80a2a1070ddd82013e2424/chunks/part-00.bin'
+  const rawUrl=new URL(`https://download.8bitgo.com/${rawKey}`)
+  assert.equal(cachePolicy(e,rawUrl),'public, max-age=31536000, s-maxage=31536000, immutable')
+  assert.equal(edgeCacheEligible(req(`/${rawKey}`,'GET',undefined,{Origin:'https://8bitgo-pokemon-twilight.pages.dev'}),rawUrl,{'Access-Control-Allow-Origin':'*'}),true)
+
+  const response=await worker.fetch(req(`/${key}`,'GET',undefined,{
+    Origin:'https://8bitgo-pokemon-twilight.pages.dev',
+    Range:'bytes=1-3',
+  }),e)
+  assert.equal(response.status,206)
+  assert.equal(await response.text(),'bcd')
+  assert.equal(response.headers.get('Content-Range'),'bytes 1-3/6')
+  assert.equal(response.headers.get('Access-Control-Allow-Origin'),'*')
+  assert.equal(response.headers.get('Cache-Control'),'public, max-age=31536000, s-maxage=31536000, immutable')
+  assert.equal(count(e.WEBGAMES,'get'),1)
+  assert.equal(count(e.ROMS,'get'),0)
 })
 test('a Worker deployment without WEBGAMES keeps serving legacy CS assets', async () => {
   const e=environment(); e.ROMS.seed('web/cs16/zstd-v1/catalog.json','legacy')

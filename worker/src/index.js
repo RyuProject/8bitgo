@@ -220,10 +220,11 @@ export function edgeCacheEligible(request, url, cors) {
   /*
    * Sockdrive 不能进 Cache API。线上实测 Cloudflare 在 cache.put/cache.match 后会丢掉 R2 的
    * Content-Encoding，却保留原始 Brotli 字节：MISS 能解码，HIT 则把压缩字节当 JSON / 磁盘块，
-   * 新玩家直接黑屏。浏览器自己的 immutable HTTP 缓存仍然生效；这里只放真正按内容哈希命名、
-   * 且不依赖 HTTP 内容编码还原语义的 CS16 Zstd 分片。
+   * 新玩家直接黑屏。浏览器自己的 immutable HTTP 缓存仍然生效；Worker Cache API 只缓存按内容寻址、
+   * 且播放器把响应字节当作原始数据处理的 CS16 Zstd 与宝可梦暮光游戏分块。
    */
-  const immutablePath = /^\/web\/cs16\/zstd-v1\/chunks\/[a-f0-9]{64}\.zst$/.test(url.pathname)
+  const immutablePath = /^\/web\/cs16\/zstd-v1\/chunks\/[a-f0-9]{64}\.zst$/.test(url.pathname) ||
+    /^\/web\/pokemon-twilight\/[a-f0-9]{64}\/(?:gzip-16m\/part-\d{2}\.bin\.gz|chunks\/part-\d{2}\.bin)$/.test(url.pathname)
   return versioned || immutablePath || COVER_IMAGE_PATH.test(url.pathname) || PREVIEW_VIDEO_PATH.test(url.pathname)
 }
 
@@ -469,9 +470,10 @@ function writeCacheControl(env) { return cacheValue(env, 'OBJECT_CACHE_CONTROL',
  * 服务端在不 HEAD 一次的前提下无法从 key 推断内容版本。
  */
 export function cachePolicy(env, url) {
-  // CS16 分片的路径本身就是压缩字节 SHA-256；它不会被原地替换，可以安全缓存一年。
+  // 这些静态资源按内容寻址且不原地替换；它们不走 ROM 的版本查询参数，可以安全缓存一年。
   if (
     /^\/web\/cs16\/zstd-v1\/chunks\/[a-f0-9]{64}\.zst$/.test(url?.pathname || '') ||
+    /^\/web\/pokemon-twilight\/[a-f0-9]{64}\/(?:gzip-16m\/part-\d{2}\.bin\.gz|chunks\/part-\d{2}\.bin)$/.test(url?.pathname || '') ||
     immutableSockdrivePath(url?.pathname || '') ||
     contentAddressedMediaVersion(url?.pathname || '')
   ) {
