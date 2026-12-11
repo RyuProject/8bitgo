@@ -1,4 +1,4 @@
-const APP_VERSION = '2026.12.11.7'
+const APP_VERSION = '2026.12.12.1'
 const OPFS_ROOT = '8bitgo-undertale'
 // 旧版固定写 library-v1；新版每次导入写独立目录，成功后才切换，失败或取消时旧副本照常可玩。
 const LIBRARY_DIR = 'library-v1'

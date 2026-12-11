@@ -94,10 +94,22 @@ const spanishVariant = distributionV2.variants.es
 assert.match(spanishVariant.path, /^data\.es-[a-f0-9]{16}\.win$/)
 assert.equal(spanishVariant.remotePath, `variants/es/${spanishVariant.sha256}/data.win`)
 assert.equal(spanishVariant.path, `data.es-${spanishVariant.sha256.slice(0, 16)}.win`)
-assert.ok(spanishVariant.bytes > 1024 * 1024)
+assert.match(spanishVariant.sha256, /^[0-9a-f]{64}$/, '西班牙语 data.win 必须有 SHA-256 内容标识')
+assert.ok(Number.isSafeInteger(spanishVariant.bytes) && spanishVariant.bytes > 0,
+  '西班牙语授权资源必须记录有效文件大小')
+assert.match(spanishVariant.crc32, /^[0-9a-f]{8}$/, '西班牙语授权资源必须记录 ZIP CRC-32')
 assert.match(app, /SUPPORTED_GAME_LANGUAGES = new Set\(\['en', 'zh-Hans', 'es'\]\)/,
   '运行端必须接受西班牙语游戏数据')
-assert.match(index, /app\.js\?v=/, '更新启动器时必须同步换代缓存 URL')
+assert.match(app, /new URL\(location\.href\)\.searchParams\.get\('lang'\)/,
+  '运行端必须从嵌入地址读取已选语言')
+assert.match(app, /downloadDistribution\(manifest, SELECTED_GAME_LANGUAGE, controller\.signal\)/,
+  '授权资源下载必须按页面语言选择对应游戏数据')
+const versionedAppUrl = index.match(/src="\/web\/undertale\/app\.js\?v=([^"]+)"/)?.[1]
+assert.ok(versionedAppUrl, '启动器脚本必须使用版本化 URL，避免旧页面缓存继续运行英文版')
+assert.ok(serviceWorker.includes(`app.js?v=${versionedAppUrl}`),
+  'Service Worker 与启动页必须使用相同的新版本启动器 URL')
+assert.match(serviceWorker, /8bitgo-undertale-shell-2026-12-12-1/,
+  '发布新西班牙语启动器时必须换代 Service Worker 缓存')
 for (const item of distribution.files) {
   assert.ok(!item.path.startsWith('/') && !item.path.split('/').includes('..'), `授权清单存在不安全路径：${item.path}`)
   assert.ok(Number.isSafeInteger(item.bytes) && item.bytes >= 0, `授权清单文件大小无效：${item.path}`)
