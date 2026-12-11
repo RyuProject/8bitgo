@@ -15,6 +15,7 @@
  * `_framework/` 不在检查范围：生产中它在 R2，由 server/src/terraria.js 代理回源，
  * 本机想跑起来时把上游那份放到 public/web/terraria/_framework/（已 gitignore）即可。
  */
+import { createHash } from 'node:crypto'
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import { dirname, join, posix } from 'node:path'
 import { execFileSync } from 'node:child_process'
@@ -57,6 +58,10 @@ for (const relative of referenced) {
 const bundleFile = join(runtimeDir, 'assets/index.js')
 if (!existsSync(bundleFile)) fail('缺少 assets/index.js')
 const bundle = readFileSync(bundleFile, 'utf8')
+const bundleVersion = createHash('sha256').update(bundle).digest('hex').slice(0, 16)
+if (!index.includes(`src="./assets/index.js?v=${bundleVersion}"`)) {
+  fail('index.html 必须按 bundle 内容哈希引用 JavaScript，避免边缘缓存继续运行旧启动逻辑')
+}
 const contentArchive = WEB_GAME_PAGES.terraria.contentArchive
 if (!contentArchive?.path || !/^[a-f0-9]{64}$/.test(contentArchive.sha256) ||
     !Number.isSafeInteger(contentArchive.sizeBytes) || !Number.isSafeInteger(contentArchive.fileCount)) {

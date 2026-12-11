@@ -30,6 +30,7 @@
  * ⚠️ 不部署 `sw.js` 与 `MILESTONE`：前者是上游那个根作用域的 service worker，
  * 后者只有 sw.js 会读。两者都留在上游包里，本站一律不发。
  */
+import { createHash } from 'node:crypto'
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { execFileSync } from 'node:child_process'
@@ -421,8 +422,22 @@ if (!source.includes('import("/web/terraria/_framework/dotnet.js")')) {
 }
 
 mkdirSync(join(targetDir, 'assets'), { recursive: true })
-writeFileSync(join(targetDir, 'assets/index.js'), source)
+const bundlePath = join(targetDir, 'assets/index.js')
+writeFileSync(bundlePath, source)
+const bundleVersion = createHash('sha256').update(source).digest('hex').slice(0, 16)
+const indexPath = join(targetDir, 'index.html')
+let indexHtml = readFileSync(indexPath, 'utf8')
+const scriptPrefix = 'src="./assets/index.js'
+if (indexHtml.split(scriptPrefix).length !== 2) {
+  console.error('✖ index.html 必须且只能有一个 Terraria JavaScript 入口，拒绝发布不可刷新的旧缓存地址')
+  process.exit(1)
+}
+const scriptStart = indexHtml.indexOf(scriptPrefix)
+const scriptEnd = indexHtml.indexOf('"', scriptStart + scriptPrefix.length)
+indexHtml = indexHtml.slice(0, scriptStart) + `src="./assets/index.js?v=${bundleVersion}"` + indexHtml.slice(scriptEnd + 1)
+writeFileSync(indexPath, indexHtml)
 console.log(`✔ 写入 public/web/terraria/assets/index.js（${source.length} 字节）`)
+console.log(`✔ index.html 按 bundle SHA-256 加版本号（${bundleVersion}）`)
 
 if (srcDir) {
   if (!existsSync(srcDir)) {
