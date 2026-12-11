@@ -428,6 +428,15 @@ export default defineConfig(({ mode }) => {
               name: 'dos-player-tools',
               test: /[\\/]src[\\/](?:emulator[\\/](dosMouse|dosPad)|lib[\\/]dosExtras)\.ts$/,
             },
+            {
+              /*
+                8BitGo 的 ROM 目录、归档地址和完整性清单由同一批游戏启动入口共同读取。
+                Rolldown 会把它们拆成三个共享 chunk，让每种模拟器都多发两次请求；并入 roms 后
+                字节仍只取一次，同时守住懒加载扇出预算，弱网开局少两个失败点。
+              */
+              name: 'rom-catalog',
+              test: /[\\/]src[\\/](?:services[\\/](roms|romIntegrityData)|lib[\\/]romArchiveUrl)\.ts$/,
+            },
           ],
         },
       },
