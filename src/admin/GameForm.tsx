@@ -1487,6 +1487,7 @@ export function GameForm({
         {[
           ['game-basic', '基础信息'],
           ['game-runtime', '平台与运行'],
+          ...(form.platform === 'nes' ? [['game-nes-score', 'NES 分数识别']] : []),
           ['game-roms', '游戏文件'],
           ['game-media', '展示与简介'],
           ['game-publish', '发布设置'],
@@ -2182,13 +2183,6 @@ export function GameForm({
             </p>
           </Field>
         )}
-        {form.platform === 'nes' && (
-          <NesScoreProfileAssistant
-            gameSlug={currentGameSlug}
-            samplingHref={initial ? `/games/${encodeURIComponent(initial.slug)}?nesRamTrace=1` : undefined}
-            samplingReason={nesScoreTraceReason}
-          />
-        )}
         {!personalLibrary && <Field label="首页排序">
           <input
             type="number"
@@ -2207,6 +2201,14 @@ export function GameForm({
         </Field>}
       </div>
       </section>
+
+      {form.platform === 'nes' && (
+        <NesScoreProfileAssistant
+          gameSlug={currentGameSlug}
+          samplingHref={initial ? `/games/${encodeURIComponent(initial.slug)}?nesRamTrace=1` : undefined}
+          samplingReason={nesScoreTraceReason}
+        />
+      )}
 
       <section id="game-roms" className="scroll-mt-14 space-y-4 rounded-xl border border-line p-4">
         <header className="flex flex-wrap items-start justify-between gap-2">

@@ -164,7 +164,7 @@ export function NesScoreProfileAssistant({ gameSlug, samplingHref, samplingReaso
   const shownCandidates = showAllCandidates ? candidateList : candidateList.slice(0, candidateLimit)
 
   return (
-    <section className="col-span-full overflow-hidden rounded-xl border border-line bg-surface-2">
+    <section id="game-nes-score" className="scroll-mt-14 overflow-hidden rounded-xl border border-line bg-surface-2">
       <header className="flex flex-wrap items-start justify-between gap-3 border-b border-line p-4">
         <div className="min-w-0 flex-1">
           <h3 className="text-sm font-semibold">NES 分数识别助手</h3>
