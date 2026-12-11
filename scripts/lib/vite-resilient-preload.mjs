@@ -9,7 +9,7 @@
  * 详情页一次要拉 21 个这样的 chunk（14 个不到 4KB），3G 上任何一个抖一下，整页就进兜底页、自动刷新。
  *
  * 现在：JS 依赖先用 fetch() 取一遍（完整读完正文，写进 HTTP 缓存），失败按网络错误 / 5xx 重试一次；CSS 用 stylesheet link
- * 单独等待并重试，成功后跳过 Vite 的 CSS 插入逻辑。这样失败的 stylesheet 会被移除，不会留在文档里让下一次导入误认为已加载。
+ * 单独等待并重试，成功后跳过 Vite 的 CSS 插入逻辑。CSS 连续失败会移除坏链接并继续导入页面模块，避免样式偶发故障阻断开局。
  * fetch() 的失败不进模块表：重试过还取不下来时抛一个打了标记的错误、**不碰模块表**，
  * src/services/moduleLinkRecovery.ts 的 importWithRetry 据此再走一遍完整加载（又会先暖缓存），而不是换查询串。
  *
@@ -106,12 +106,6 @@ function __8bitgoWarm(href) {
   });
   return promise;
 }
-function __8bitgoCssError(href) {
-  const name = href.split("/").pop().split("?")[0];
-  const error = new TypeError("Unable to preload CSS for " + name + " (dependency warm-up failed)");
-  Object.defineProperty(error, ${JSON.stringify(PRELOAD_FAILURE_PROP)}, { value: { failed: [name] }, configurable: true });
-  return error;
-}
 function __8bitgoWarmCss(href) {
   if (__8bitgoCssWarmed[href]) return __8bitgoCssWarmed[href];
   const promise = (async () => {
@@ -156,7 +150,7 @@ function __8bitgoWarmCss(href) {
         });
         return requestHref;
       } catch (error) {
-        if (attempt >= __8bitgoWarmRetryMs.length) throw __8bitgoCssError(href);
+        if (attempt >= __8bitgoWarmRetryMs.length) throw error;
         await __8bitgoSleep(__8bitgoWarmRetryMs[attempt]);
       }
     }
@@ -202,10 +196,16 @@ export const __vitePreload = function preload(baseModule, deps, importerUrl) {
     if (isCssPreloadUrl(new URL(href))) css.push(dep);
     else if (!loaded.has(href)) js.push(href);
   }
-  const warmCss = () => css.length
-    ? Promise.all(css.map((dep) => __8bitgoWarmCss(new URL(assetsURL(dep, importerUrl), import.meta.url).href)))
-      .then(() => __vitePreloadVite(baseModule, [], importerUrl))
-    : __vitePreloadVite(baseModule, [], importerUrl);
+  const warmCss = () => {
+    if (!css.length) return __vitePreloadVite(baseModule, [], importerUrl);
+    return Promise.all(css.map((dep) => {
+      const href = new URL(assetsURL(dep, importerUrl), import.meta.url).href;
+      return __8bitgoWarmCss(href).catch(() => {
+        const name = href.split("/").pop().split("?")[0];
+        try { console.warn("[8BitGo] 样式加载失败，继续打开页面：" + name); } catch (error) {}
+      });
+    })).then(() => __vitePreloadVite(baseModule, [], importerUrl));
+  };
   if (!js.length) return warmCss();
   const failed = [];
   return Promise.all(js.map((href) => __8bitgoWarm(href).catch(() => {

@@ -14,8 +14,8 @@ import vm from 'node:vm'
 const adapter = readFileSync(new URL('../src/emulator/adapters/emulatorjs.ts', import.meta.url), 'utf8')
 {
   // 两者之间只允许插入校验期间的心跳包装，不能有任何提前 return 绕过校验器
-  const integrityAt = adapter.indexOf('const integrityTask = startIntegrityTask(url)')
-  const verifyAt = adapter.indexOf('res = await verifyRomResponse(url, res, undefined, integrityTask)')
+  const integrityAt = adapter.indexOf('const integrityTask = integrityRequired ? startIntegrityTask(url) : undefined')
+  const verifyAt = adapter.indexOf('res = await verifyRomResponse(url, res, undefined, requiredIntegrityTask)')
   assert.ok(integrityAt > 0 && verifyAt > integrityAt, '必校验响应即使没有可用清单地址，也必须进入失败关闭的完整性校验器')
   assert.doesNotMatch(adapter.slice(integrityAt, verifyAt), /\breturn\b/, '校验器之前不能提前返回响应')
 }

@@ -52,7 +52,7 @@ const {
 } = await import('../src/services/roms.ts')
 const {
   reachableRomAssetUrl, clearReachableRomOrigins, mirrorRomUrl, canonicalRomUrl, primaryRomUrl, createRomHostRouteResolver,
-  rememberRomHostForUrl,
+  rememberRomHostForUrl, alternateRomUrls,
 } = await import('../src/services/romHosts.ts')
 const { chooseRomHost, readCachedRomHost, clearRomHostChoice } = await import('../src/services/romRoute.ts')
 
@@ -101,6 +101,13 @@ await check('明文与 8BG ROM 都能在优选域和大陆镜像间保持同一�
   assert.equal(mirrorRomUrl(packed), `${mirror}/roms/nes/demo.nes.8bg`, '基础域密文可命中 EdgeOne 镜像')
   assert.equal(canonicalRomUrl(`${mirror}/roms/nes/demo.nes`), `${base}/roms/nes/demo.nes`, '切线路后缓存身份仍统一')
   assert.equal(mirrorRomUrl('https://outside.example.com/roms/demo.nes'), '', '外站 URL 不误映射')
+  const failoverUrls = alternateRomUrls(`${mirror}/roms/nes/demo.nes?romv=abc`)
+  assert.deepEqual(failoverUrls, [
+    'https://rom.example.com/roms/nes/demo.nes?romv=abc',
+    `${base}/roms/nes/demo.nes?romv=abc`,
+    'https://assets.8bitgo.com/roms/nes/demo.nes?romv=abc',
+  ], '优选域和镜像都失败后，应保留指向同一 R2 对象的 assets 直连线路')
+  assert.deepEqual(alternateRomUrls('https://outside.example.com/roms/demo.nes'), [], '外站地址不能被改写到本站 R2')
 
   clearRomHostChoice()
   rememberRomHostForUrl(`${mirror}/roms/nes/demo.nes`)

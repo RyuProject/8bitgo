@@ -11,6 +11,7 @@ import type { CaptureSources, Capability, MountOptions, PadButton, RuntimeHandle
 import { flashKeysFor, keyDesc, type KeyDesc } from '../flashKeys'
 import { loadGameBytes } from '../romLoader'
 import { isRomNetworkFailure } from '../loadProgress'
+import { classifyRuffleFailure } from '../ruffleFailure'
 import { assertSwf, assertSwfBlob, MAX_SWF_BYTES } from '@/lib/romValidation'
 import { captureCanvasScreenshot } from '../recorder'
 import { usableVideoSize } from '../videoTuning'
@@ -50,7 +51,7 @@ import { flashLegacyBundleRules, type FlashUrlRewriteRule } from '../flashLegacy
 import { installFlashLegacyLoginRedirect } from '../flashLegacyLogin'
 import { installRuffleCrashGuard } from '../ruffleCrash'
 import { installRuffleWordShortcutGuard } from '../ruffleWordShortcutGuard'
-import { warmRuffleCore } from '../prewarm'
+import { warmRuffleCore } from '../ruffleWarm'
 import { subscribeHttpWarmActivity } from '../httpWarm'
 import { diagLog, registerDiagnosticSnapshot, watchFramePerformance } from '@/services/startupDiagnostics'
 
@@ -531,7 +532,6 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
 
   let destroyed = false
   let runtimeFatalReported = false
-  let ruffleLoadStarted = false
   let gameBytesFailureScope: 'network' | 'content' | null = null
   let manuallyPaused = false
   let backgroundPlaybackRequired = false
@@ -1144,7 +1144,6 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
          * metadataReady 会在 abort 时形成无人接收的 rejection，污染全局错误上报。
         */
         markStage('Ruffle load()', `核心预热${coreWarmMs >= 0 ? '已完成' : '未完成'}`)
-        ruffleLoadStarted = true
         await Promise.all([
           Promise.resolve().then(() => api!.load(loadOptions)).then(() => {
             // load() 回来 = 核心已下载编译、SWF 已交给 WASM；之后的等待是 SWF 自己的首帧
@@ -1228,9 +1227,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
         // WASM fatal guard 和 load() 可能同时观察到同一次崩溃；前者已经通知播放器时不能
         // 再把同一故障当作 ROM 损坏上报，否则会触发重复重试 / 备用 ROM 切换。
         if (runtimeFatalReported) return
-        const errorScope = gameBytesFailureScope ?? (ruffleLoadStarted
-          ? isRomNetworkFailure(err) ? 'network' : 'content'
-          : 'runtime')
+        const errorScope = classifyRuffleFailure(err, gameBytesFailureScope)
         options.onError?.(fmt(rt.flashLoadFailed, { msg: err instanceof Error ? err.message : String(err) }), errorScope)
       }
     }

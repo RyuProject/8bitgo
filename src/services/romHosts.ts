@@ -93,6 +93,23 @@ export function alternateRomUrl(url: string, base = ENV_ROM_BASE, mirror = ENV_R
 export function alternateRomUrls(url: string, base = ENV_ROM_BASE, mirror = ENV_ROM_MIRROR): string[] {
   if (!url) return []
   const candidates: string[] = []
+  let sourceUrl: URL
+  try {
+    sourceUrl = new URL(url, typeof location === 'undefined' ? 'https://8bitgo.invalid/' : location.href)
+  } catch {
+    return []
+  }
+  const trustedOrigins = new Set([base, mirror, ENV_ROM_DOWNLOAD].filter(Boolean).flatMap((value) => {
+    try { return [new URL(value).origin] } catch { return [] }
+  }))
+  // rom / download 的优选 CNAME 与 EdgeOne 镜像可能同时失效；assets 是同一 R2 桶的直连 Worker 域，保留为最后一道可读线路。
+  let directAssetUrl = ''
+  if (sourceUrl.pathname.startsWith('/roms/') && trustedOrigins.has(sourceUrl.origin) && sourceUrl.origin !== 'https://assets.8bitgo.com') {
+    const directAsset = new URL(sourceUrl.href)
+    directAsset.protocol = 'https:'
+    directAsset.host = 'assets.8bitgo.com'
+    directAssetUrl = directAsset.href
+  }
   const downloadUrl = downloadRomUrl(url, base, mirror)
   if (downloadUrl) candidates.push(downloadUrl)
   if (mirror && url.startsWith(`${mirror}/`)) candidates.push(canonicalRomUrl(url, base, mirror))
@@ -109,6 +126,7 @@ export function alternateRomUrls(url: string, base = ENV_ROM_BASE, mirror = ENV_
     if (canonical) candidates.push(canonical)
     if (mirrorUrl) candidates.push(mirrorUrl)
   }
+  if (directAssetUrl) candidates.push(directAssetUrl)
   return [...new Set(candidates.filter((candidate) => candidate && candidate !== url))]
 }
 

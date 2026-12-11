@@ -12,11 +12,21 @@ import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { isRomPackUrl } from '../src/emulator/romLoader.ts'
-import { warmRuffleCore } from '../src/emulator/prewarm.ts'
+import { warmRuffleCore } from '../src/emulator/ruffleWarm.ts'
 import { subscribeHttpWarmActivity } from '../src/emulator/httpWarm.ts'
+import { classifyRuffleFailure } from '../src/emulator/ruffleFailure.ts'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const read = (path) => readFileSync(join(root, path), 'utf8')
+
+console.log('── Flash 错误归因不污染 ROM 备用列表 ──')
+assert.equal(classifyRuffleFailure(new Error('Failed to begin SWF load: Error: Failed to load Ruffle WASM')), 'runtime',
+  'WASM 初始化失败必须归运行时，不能把正常 SWF 当坏 ROM')
+assert.equal(classifyRuffleFailure(Object.assign(new Error('Failed to load Ruffle WASM'), { cause: new TypeError('Failed to fetch') })), 'network',
+  'Ruffle 核心的网络异常要保留为网络失败')
+assert.equal(classifyRuffleFailure(new Error('invalid SWF'), 'content'), 'content',
+  '只有下载器或 SWF 校验确认内容错误时才归内容故障')
+assert.equal(classifyRuffleFailure(new Error('unknown startup error'), 'network'), 'network')
 
 console.log('── 8BG 地址识别 ──')
 assert.equal(isRomPackUrl('https://cn-assets.8bitgo.com/roms/flash/fireboy.zh-Hans.swf.8bg?romv=abc'), true)

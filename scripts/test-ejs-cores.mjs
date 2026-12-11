@@ -24,10 +24,12 @@
  * 引擎是自托管、提交在仓库里的，所以这一步是离线、确定的。
  */
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { assertGrowableGlue, inspectWasm } from './build-pcsx-lowmem-core.mjs'
 import { CORE_OPTIONS, MELONDSDS_VERSION, REQUIRED_SELF_BUILT_CORES, SELF_BUILT_CORES } from '../src/config/emulators.ts'
 import { platforms } from '../src/data/platforms.ts'
 import {
@@ -277,6 +279,34 @@ check('核心构建报告改走 metadata 别名，浏览器拦截 /reports/ 时�
     const source = readFileSync(join(coresDir, 'reports', `${core}.json`))
     const alias = readFileSync(join(coresDir, 'metadata', `${core}.json`))
     assert.ok(source.equals(alias), `${core} 的 metadata 别名必须与上游报告逐字节相同`)
+  }
+})
+
+check('GBA 与 NDS 核心将 128 MiB 固定起步改为 32 MiB 并保留按需增长', () => {
+  const sevenZip = existsSync('/opt/homebrew/bin/7zz') || existsSync('/usr/local/bin/7zz') ? '7zz' : '7z'
+  const variants = [
+    ['mgba', 'mgba-wasm.data'],
+    ['mgba', 'mgba-legacy-wasm.data'],
+    ['melondsds', 'melondsds-wasm.data'],
+  ]
+  for (const [core, archiveName] of variants) {
+    const archive = join(coresDir, archiveName)
+    const member = `${core}_libretro.wasm`
+    const wasm = execFileSync(sevenZip, ['x', '-so', archive, member], { maxBuffer: 16 * 1024 * 1024 })
+    const js = execFileSync(sevenZip, ['x', '-so', archive, `${core}_libretro.js`], { maxBuffer: 2 * 1024 * 1024 }).toString('utf8')
+    const info = inspectWasm(wasm)
+    assert.equal(info.memory.minPages, 512, `${archiveName} 初始页数必须是 32 MiB`)
+    assert.equal(info.memory.maxPages, 32768, `${archiveName} 最大页数必须保留 2 GiB`)
+    assert.ok(info.memory.minPages * 65536 >= Math.max(info.dataEnd, info.stackPointer) + 16 * 1024 * 1024,
+      `${archiveName} 静态数据、栈和 16 MiB 起步堆必须放得下`)
+    assertGrowableGlue(js)
+  }
+  for (const core of ['mgba', 'melondsds']) {
+    const report = JSON.parse(readFileSync(join(coresDir, 'reports', `${core}.json`), 'utf8'))
+    const alias = readFileSync(join(coresDir, 'metadata', `${core}.json`))
+    assert.equal(report.memory?.initialBytes, 32 * 1024 * 1024, `${core} 报告要记录新的起步内存`)
+    assert.equal(report.memory?.maximumBytes, 2 * 1024 * 1024 * 1024, `${core} 报告保留 2 GiB 上限`)
+    assert.ok(alias.equals(readFileSync(join(coresDir, 'reports', `${core}.json`))), `${core} metadata 必须与核心报告同步`)
   }
 })
 
