@@ -11,6 +11,7 @@ import { installAudioTap, type AudioTap } from '../audioTap'
 import { captureCanvasScreenshot } from '../recorder'
 import { findHtml5Canvas, html5CanvasCapabilities, html5MediaBridge } from '../html5Media'
 import { dispatchHtml5RuntimeSignal, html5CanvasHasFrame, html5RuntimeSignal } from '../html5Lifecycle'
+import { html5PopupMayEscapeSandbox } from '../html5PopupPolicy'
 import { cloudSaveAccountTag, recordAutoSaveConflict } from '@/services/saves'
 import { coverCdnHint, onCnSite } from '@/services/cnHost'
 import { hotfixFlags } from '@/services/hotfixFlags'
@@ -444,10 +445,11 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
    * 游戏需要脚本、存储、手柄和全屏，但不应借嵌入页直接改写 8BitGo 顶层窗口。
    * 不给 allow-top-navigation；这样第三方页面即使被攻破，也不能把玩家整页带走。
    */
-  iframe.setAttribute(
-    'sandbox',
-    'allow-scripts allow-same-origin allow-forms allow-modals allow-pointer-lock allow-popups allow-downloads',
-  )
+  const sandboxFlags = [
+    'allow-scripts', 'allow-same-origin', 'allow-forms', 'allow-modals', 'allow-pointer-lock', 'allow-popups', 'allow-downloads',
+  ]
+  if (html5PopupMayEscapeSandbox(options.gameSlug, frameEntry)) sandboxFlags.push('allow-popups-to-escape-sandbox')
+  iframe.setAttribute('sandbox', sandboxFlags.join(' '))
 
   /**
    * 网页游戏只交换存档二进制，不碰登录令牌和 API 地址。
