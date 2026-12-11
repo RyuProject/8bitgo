@@ -65,11 +65,21 @@ const contentFile = `terraria-content-${contentArchive.sha256.slice(0, 16)}.tar.
 if (contentArchive.path !== `/game-data/${contentFile}` || contentArchive.objectKey !== `web/terraria/${contentFile}` || contentArchive.sizeBytes <= 0) {
   fail('Terraria 素材 URL、R2 键和完整 SHA-256 必须指向同一版本')
 }
-if (!bundle.includes(contentArchive.path) || !bundle.includes('从本站安装素材（首次下载')) {
-  fail('引导页没有接上当前版本的本站素材安装入口')
+const optimizedUrl = new URL(contentArchive.optimizedUrl)
+if (optimizedUrl.hostname !== 'download.8bitgo.com' || optimizedUrl.pathname !== `/${contentArchive.objectKey}` ||
+    optimizedUrl.searchParams.get('v') !== contentArchive.sha256) {
+  fail('Terraria 素材主线路必须使用带 SHA-256 版本号的 download 优选域名')
 }
-if (!bundle.includes('location.origin') || !bundle.includes('只保存在当前浏览器')) {
-  fail('素材下载必须走当前域名并说明本机保存')
+if (!bundle.includes(contentArchive.optimizedUrl) || !bundle.includes(contentArchive.path) || !bundle.includes(`this.next="simpledownload"`)) {
+  fail('首次打开 Terraria 时必须自动安装当前版本的本站素材')
+}
+if (!bundle.includes('location.origin') || !bundle.includes('this.extracting=!0,this.percent=0;try{let s=new URL') ||
+    !bundle.includes('s=new URL("/game-data/')) {
+  fail('素材安装必须优先走优选线路、保留同源回退，并在收到响应前显示进度')
+}
+if (!bundle.includes('h("div",{class:"step",style:"width:100%;margin:auto"},h(Progress,{percent:use(this.percent)}))') ||
+    bundle.includes('正在下载并解压本站素材') || bundle.includes('h("img",{src:"logo.png"}),')) {
+  fail('首次安装画面只能显示进度条')
 }
 
 // 补丁必须在位（与 patch-terraria-web.mjs 的 FORBIDDEN_AFTER_PATCH 同源）

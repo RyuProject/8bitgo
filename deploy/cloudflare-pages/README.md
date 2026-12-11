@@ -42,7 +42,7 @@ npm run pages:web-game:deploy -- pvz
 
 Diablo、Celeste、Terraria 的大 WASM/.NET 文件不会复制进 Pages：各自的 `_worker.js` 会从 `https://assets.8bitgo.com` 取 R2 对象并同源转发。若以后更换 R2 域名，在对应 Pages 项目里设置 `RUNTIME_ASSET_BASE_URL`。
 
-Terraria 获授权发行包中的 `Content/` 另存为 R2 对象 `web/terraria/terraria-content-8830e64fee30edbe.tar.gz`，不放入 Git 或 Pages 静态目录。Terraria Pages Worker 只代理配置中固定的 `/game-data/terraria-content-8830e64fee30edbe.tar.gz`，首次安装由玩家主动点击后流式解包到浏览器 OPFS；不收集玩家本地文件或存档。
+Terraria 获授权发行包中的 `Content/` 另存为 R2 对象 `web/terraria/terraria-content-e6d9b8bb64fafd8e.tar.gz`，不放入 Git 或 Pages 静态目录。首次访问时浏览器优先从启用 CNAME 优选的 `download.8bitgo.com` 流式读取，优选线路失败则经 Pages Worker 同源路由回退；素材自动解包到浏览器 OPFS，页面只显示进度条，不收集玩家本地文件或存档。
 
 PvZ 的 `main.pak` 和动画包仍存放在网页游戏资源桶，玩家从 `download.8bitgo.com/PvZ/properties/`
 读取。构建后的中英文页面会把数据基址改成同源 `/pvz-data/`，由 Pages Worker 从下载域

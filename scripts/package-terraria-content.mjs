@@ -84,7 +84,11 @@ try {
   rmSync(staging, { force: true })
   mkdirSync(finalDirectory, { recursive: true })
   console.log(`· 打包 Content/：${files.toLocaleString()} 个文件，${(unpackedBytes / 1048576).toFixed(1)} MiB`)
-  execFileSync('tar', ['-czf', staging, '-C', dirname(extracted), 'Content'], { stdio: 'inherit' })
+  // macOS 解压器会给素材打 quarantine 扩展属性；BSD tar 默认把它们写进 PAX，浏览器解包器会多写无用的 ._ 文件。
+  execFileSync('tar', ['--no-xattrs', '--no-acls', '--no-fflags', '--no-mac-metadata', '-czf', staging, '-C', dirname(extracted), 'Content'], {
+    stdio: 'inherit',
+    env: { ...process.env, COPYFILE_DISABLE: '1' },
+  })
 
   const listed = execFileSync('tar', ['-tzf', staging], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 })
     .split('\n').filter(Boolean)

@@ -188,10 +188,46 @@ const JS_PATCHES = [
     marker: '从本站安装素材（首次下载',
   },
   {
-    what: '本站素材归档走 Pages 同源地址',
+    what: '本站素材归档优先走 CNAME 优选下载域名',
     find: 'new URL(void 0,location.href).href',
-    replace: `new URL("${contentArchive.path}",location.origin).href`,
-    marker: contentArchive.path,
+    replace: `new URL("${contentArchive.optimizedUrl}",location.origin).href`,
+    marker: contentArchive.optimizedUrl,
+  },
+  {
+    what: '优选线路不可用时回退同源下载',
+    find: `this.mount=async()=>{try{let s=new URL("${contentArchive.optimizedUrl}",location.origin).href,g=await realFetch(s);`,
+    replace: `this.mount=async()=>{try{let s=new URL("${contentArchive.optimizedUrl}",location.origin).href,g;try{g=await realFetch(s)}catch{}if(!g||g.status!=200||Number(g.headers.get("Content-Length"))>0&&Number(g.headers.get("Content-Length"))!=${contentArchive.sizeBytes}){if(g?.body)await g.body.cancel().catch(()=>{});s=new URL("${contentArchive.path}",location.origin).href;g=await realFetch(s)}`,
+    marker: 'g=await realFetch(s)}catch{}if(!g||g.status!=200',
+  },
+  {
+    what: '首次访问直接开始本站素材安装',
+    find: 'this.next=""',
+    replace: 'this.next="simpledownload"',
+    marker: 'this.next="simpledownload"',
+  },
+  {
+    what: '安装画面只保留进度条，不显示游戏标题图片',
+    find: 'h("img",{src:"logo.png"}),',
+    replace: '',
+    marker: 'class:"main"',
+  },
+  {
+    what: '安装画面移除介绍卡片外框',
+    find: 'h("div",{class:"container tcontainer"},use(this.next,s=>',
+    replace: 'h("div",{class:"container tcontainer",style:"border:0;background:none;box-shadow:none;padding:0;width:min(38rem,90vw)"},use(this.next,s=>',
+    marker: 'width:min(38rem,90vw)',
+  },
+  {
+    what: '收到响应前也显示安装进度条',
+    find: `this.mount=async()=>{try{let s=new URL("${contentArchive.optimizedUrl}",location.origin).href,g;try{`,
+    replace: `this.mount=async()=>{this.extracting=!0,this.percent=0;try{let s=new URL("${contentArchive.optimizedUrl}",location.origin).href,g;try{`,
+    marker: 'this.extracting=!0,this.percent=0;try{let s=new URL',
+  },
+  {
+    what: '带版本查询串时仍识别 gzip 归档',
+    find: 's.endsWith(".gz")',
+    replace: 'new URL(s).pathname.endsWith(".gz")',
+    marker: 'new URL(s).pathname.endsWith(".gz")',
   },
   {
     what: '本站素材下载与本地解压说明',
@@ -204,6 +240,12 @@ const JS_PATCHES = [
     find: 'this.status=`Failed to download file: ${s}`',
     replace: 'this.status=`素材下载或解压失败：${s}`',
     marker: '素材下载或解压失败',
+  },
+  {
+    what: '安装画面仅显示进度条',
+    find: `h("div",{class:"step"},h("p",{class:"center"},"正在下载并解压本站素材；首次约 ${contentSizeMiB} MiB，完成后只保存在当前浏览器。"),$if(use(this.extracting),h(Progress,{percent:use(this.percent)})),$if(use(this.status),h("div",{class:"error"},use(this.status))))`,
+    replace: `h("div",{class:"step",style:"width:100%;margin:auto"},h(Progress,{percent:use(this.percent)}))`,
+    marker: 'h("div",{class:"step",style:"width:100%;margin:auto"},h(Progress',
   },
   {
     what: '拷贝本机目录页：说明与路径提示',
