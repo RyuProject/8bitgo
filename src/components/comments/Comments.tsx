@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { GameComment } from '@/types'
+import type { GameComment, RatingVote } from '@/types'
 import { useAuthReady, useCurrentUser } from '@/services/auth'
 import { openAuthModal } from '@/services/authModal'
 import { fmt, useT } from '@/services/i18n'
@@ -107,6 +107,7 @@ function CommentsPanel({ target, variant = 'default' }: { target: CommentTarget;
   const [tagEditor, setTagEditor] = useState(false)
   const [tagError, setTagError] = useState('')
   const [replyTo, setReplyTo] = useState<GameComment | null>(null)
+  const [selectedVote, setSelectedVote] = useState<RatingVote | null>(null)
   const [sending, setSending] = useState(false)
   const sendingRef = useRef<object | null>(null)
   const [formError, setFormError] = useState('')
@@ -182,6 +183,7 @@ function CommentsPanel({ target, variant = 'default' }: { target: CommentTarget;
     setMore(false)
     setLoadMoreError('')
     setReplyTo(null)
+    setSelectedVote(null)
     setText('')
     setGameTag('')
     setTagInput('')
@@ -204,6 +206,7 @@ function CommentsPanel({ target, variant = 'default' }: { target: CommentTarget;
     setTagEditor(false)
     setTagError('')
     setReplyTo(null)
+    setSelectedVote(null)
     setFormError('')
     setFormNotice('')
     sendingRef.current = null
@@ -213,6 +216,11 @@ function CommentsPanel({ target, variant = 'default' }: { target: CommentTarget;
   const submit = async () => {
     const content = draftText.trim()
     if (!ownsDraft || !content || sending || sendingRef.current || !authReady) return
+    const isGameReview = kind === 'game' && !draftReplyTo
+    if (isGameReview && !selectedVote) {
+      setFormError(t.ratings.rate)
+      return
+    }
     const tag = kind === 'game' ? normalizeGameTag(gameTag) : null
     if (tag === undefined) {
       setTagError(c.tagInvalid)
@@ -224,7 +232,7 @@ function CommentsPanel({ target, variant = 'default' }: { target: CommentTarget;
     }
     const host = `${kind}:${slug}`
     const epoch = hostEpoch.current
-    const signature = JSON.stringify([host, draftOwnerKey, content, draftReplyTo?.id ?? null, tag])
+    const signature = JSON.stringify([host, draftOwnerKey, content, draftReplyTo?.id ?? null, tag, isGameReview ? selectedVote : null])
     let clientRequestId = requestAttempts.current.get(signature)
     if (!clientRequestId) {
       clientRequestId = newCommentRequestId()
@@ -241,7 +249,7 @@ function CommentsPanel({ target, variant = 'default' }: { target: CommentTarget;
     setFormError('')
     setFormNotice('')
     try {
-      const created = await postComment({ kind, slug }, content, draftReplyTo?.id, clientRequestId, tag ?? undefined)
+      const created = await postComment({ kind, slug }, content, draftReplyTo?.id, clientRequestId, tag ?? undefined, isGameReview ? selectedVote ?? undefined : undefined)
       if (requestAttempts.current.get(signature) === clientRequestId) requestAttempts.current.delete(signature)
       // 发表期间已经换到别的游戏 / 文章：评论已经存上了，但不能插进新宿主的列表
       if (draftOwnerRef.current !== draftOwnerKey || hostRef.current !== host || hostEpoch.current !== epoch) return
@@ -252,8 +260,9 @@ function CommentsPanel({ target, variant = 'default' }: { target: CommentTarget;
         // 列表是最新在前，所以新评论插在最前面
         setItems((prev) => [created, ...prev])
         setTotal((n) => n + 1)
-        if (kind === 'game' && tag) void refreshRating(slug).catch(() => {})
       }
+      // 游客自己的评分在审核前不会进入汇总，但要刷新 mine 状态以显示「待审核」。
+      if (isGameReview) void refreshRating(slug).catch(() => {})
       setText('')
       setGameTag('')
       setTagInput('')
@@ -283,7 +292,7 @@ function CommentsPanel({ target, variant = 'default' }: { target: CommentTarget;
     const removed = items.find((item) => item.id === id)
     setItems((prev) => prev.filter((x) => x.id !== id))
     setTotal((n) => Math.max(0, n - 1))
-    if (kind === 'game' && removed?.tag) void refreshRating(slug).catch(() => {})
+    if (kind === 'game' && removed) void refreshRating(slug).catch(() => {})
   }
 
   const onEdited = (next: GameComment) => {
@@ -409,9 +418,9 @@ function CommentsPanel({ target, variant = 'default' }: { target: CommentTarget;
             {!authReady && <p className="mt-1.5 text-[11px] text-dim">{c.authChecking}</p>}
             {authReady && !user && <p className="mt-1.5 text-[11px] text-dim">{c.guestHint}</p>}
             <div className={cx('flex items-center justify-between gap-2', card ? 'mt-[11px]' : 'mt-2')}>
-              {card && kind === 'game' ? (
+              {kind === 'game' && !draftReplyTo ? (
                 <div className="flex min-w-0 items-center gap-2">
-                  <GameRatingActions gameSlug={slug} />
+                  <GameRatingActions gameSlug={slug} selectedVote={selectedVote} onSelect={setSelectedVote} />
                   {remaining < 50 && <span className="text-[11px] text-live">{fmt(c.remaining, { n: remaining })}</span>}
                 </div>
               ) : (
@@ -424,14 +433,14 @@ function CommentsPanel({ target, variant = 'default' }: { target: CommentTarget;
                 <button
                   type="button"
                   onClick={() => void submit()}
-                  disabled={!draftText.trim() || sending || !authReady}
+                  disabled={!draftText.trim() || (kind === 'game' && !draftReplyTo && !selectedVote) || sending || !authReady}
                   className="inline-flex h-8 shrink-0 items-center gap-2 rounded-2xl border-2 border-[#dfe4ea] bg-white px-3 text-xs font-bold text-[#263329] shadow-[0_4px_0_0_#dfe4ea] transition-[transform,box-shadow,background-color] duration-100 hover:bg-surface-2 active:translate-y-[3px] active:shadow-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50"
                 >
                   <span aria-hidden>💬</span>
                   {sending ? c.submitting : c.submitCard}
                 </button>
               ) : (
-                <Button size="md" onClick={() => void submit()} disabled={!draftText.trim() || sending || !authReady}>
+                <Button size="md" onClick={() => void submit()} disabled={!draftText.trim() || (kind === 'game' && !draftReplyTo && !selectedVote) || sending || !authReady}>
                   {sending ? c.submitting : c.submit}
                 </Button>
               )}

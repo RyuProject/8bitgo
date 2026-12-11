@@ -890,6 +890,7 @@ const patches = [
         vote       TINYINT UNSIGNED NOT NULL DEFAULT 0,
         weight     DECIMAL(2,1)    NOT NULL,
         country    CHAR(2)         NOT NULL DEFAULT 'XX',
+        review_comment_id BIGINT UNSIGNED NULL,
         created_at TIMESTAMP(3)    NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
         updated_at TIMESTAMP(3)    NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
         UNIQUE KEY uniq_rating_user (game_id, user_id),
@@ -897,11 +898,26 @@ const patches = [
         UNIQUE KEY uniq_rating_ip (game_id, anon_ip),
         KEY idx_rating_game_time (game_id, created_at DESC),
         KEY idx_rating_user_time (user_id, created_at DESC),
+        KEY idx_rating_review_comment (review_comment_id),
         CONSTRAINT fk_rating_game FOREIGN KEY (game_id) REFERENCES games(id) ON DELETE CASCADE,
         CONSTRAINT fk_rating_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
         CONSTRAINT chk_rating_score CHECK (score BETWEEN 1 AND 5),
         CONSTRAINT chk_rating_vote CHECK (vote IN (0, 1))
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`),
+  },
+  {
+    name: 'game_ratings.review_comment_id（评分必须关联游戏评论）',
+    table: 'game_ratings',
+    needed: async () => !(await hasColumn('game_ratings', 'review_comment_id')) || !(await hasIndex('game_ratings', 'idx_rating_review_comment')),
+    run: async () => {
+      if (!(await hasColumn('game_ratings', 'review_comment_id'))) {
+        // 旧评分先留空，统计只纳入新规则下有公开评论关联的评分；避免伪造历史评论正文。
+        await conn.query('ALTER TABLE `game_ratings` ADD COLUMN `review_comment_id` BIGINT UNSIGNED NULL AFTER `country`')
+      }
+      if (!(await hasIndex('game_ratings', 'idx_rating_review_comment'))) {
+        await conn.query('ALTER TABLE `game_ratings` ADD INDEX `idx_rating_review_comment` (`review_comment_id`)')
+      }
+    },
   },
   {
     name: 'friend_links（首页特别鸣谢 / 友情链接）',
@@ -1515,9 +1531,9 @@ const patches = [
       if (Number(invalid?.n ?? 0) > 0) return true
       // 上次迁移若在回填缓存前中断，下次启动继续修复，不把旧加权平均误当成百分比。
       const drift = await one(`SELECT COUNT(*) AS n FROM games g
-        WHERE g.rating_sum <> COALESCE((SELECT SUM(r.vote) FROM game_ratings r WHERE r.game_id = g.id), 0)
-           OR g.rating_weight <> COALESCE((SELECT COUNT(*) FROM game_ratings r WHERE r.game_id = g.id), 0)
-           OR g.rating_count <> COALESCE((SELECT COUNT(*) FROM game_ratings r WHERE r.game_id = g.id), 0)`)
+        WHERE g.rating_sum <> COALESCE((SELECT SUM(r.vote) FROM game_ratings r JOIN game_comments c ON c.id = r.review_comment_id WHERE r.game_id = g.id AND c.pending_review = 0 AND c.hidden = 0 AND c.deleted_at IS NULL), 0)
+           OR g.rating_weight <> COALESCE((SELECT COUNT(*) FROM game_ratings r JOIN game_comments c ON c.id = r.review_comment_id WHERE r.game_id = g.id AND c.pending_review = 0 AND c.hidden = 0 AND c.deleted_at IS NULL), 0)
+           OR g.rating_count <> COALESCE((SELECT COUNT(*) FROM game_ratings r JOIN game_comments c ON c.id = r.review_comment_id WHERE r.game_id = g.id AND c.pending_review = 0 AND c.hidden = 0 AND c.deleted_at IS NULL), 0)`)
       return Number(drift?.n ?? 0) > 0
     },
     run: async () => {
@@ -1538,9 +1554,9 @@ const patches = [
       await conn.query('UPDATE `game_ratings` SET `score` = IF(`vote` = 1, 5, 1)')
       // 列表缓存切换为好评人数 / 总票数，不能继续把匿名半权混进用户看到的比例。
       await conn.query(`UPDATE games g SET
-        g.rating_sum = COALESCE((SELECT SUM(r.vote) FROM game_ratings r WHERE r.game_id = g.id), 0),
-        g.rating_weight = COALESCE((SELECT COUNT(*) FROM game_ratings r WHERE r.game_id = g.id), 0),
-        g.rating_count = COALESCE((SELECT COUNT(*) FROM game_ratings r WHERE r.game_id = g.id), 0)`)
+        g.rating_sum = COALESCE((SELECT SUM(r.vote) FROM game_ratings r JOIN game_comments c ON c.id = r.review_comment_id WHERE r.game_id = g.id AND c.pending_review = 0 AND c.hidden = 0 AND c.deleted_at IS NULL), 0),
+        g.rating_weight = COALESCE((SELECT COUNT(*) FROM game_ratings r JOIN game_comments c ON c.id = r.review_comment_id WHERE r.game_id = g.id AND c.pending_review = 0 AND c.hidden = 0 AND c.deleted_at IS NULL), 0),
+        g.rating_count = COALESCE((SELECT COUNT(*) FROM game_ratings r JOIN game_comments c ON c.id = r.review_comment_id WHERE r.game_id = g.id AND c.pending_review = 0 AND c.hidden = 0 AND c.deleted_at IS NULL), 0)`)
     },
   },
   {

@@ -22,10 +22,11 @@
  * /api 的默认响应头就是 no-store（见 index.js），保持默认即可。
  */
 import { Router } from 'express'
-import { query, queryOne } from '../db.js'
+import { query, queryOne, withTransaction } from '../db.js'
 import { optionalUser, requireUser, requireAbility, hasAbility } from '../auth.js'
 import { commentRowToApi, countryOf, dateTimeIso, readI18nMap } from '../mappers.js'
 import { take, takeAnonymous, clientKey, isMeaningfulIp } from '../rateLimit.js'
+import { applyRating, recomputeSql } from '../ratings-repo.js'
 
 export const commentsRouter = Router()
 
@@ -111,9 +112,8 @@ function pageParams(req) {
  * 前端就能直接画引用卡片，不用为每条回复再打一次请求（N+1）。
  * 只带一层 —— 卡片里要的就是「回复谁、说了什么」这一句，不做整棵树。
  *
- * 第三个是投票：把作者当前的好/差选择带出来，避免重复查询。
- * 走的是 game_ratings 上 (game_id, user_id) 的唯一索引，一行一次索引查找。
- * 不在 game_comments 上冗余存一份，是因为评价是用户对游戏的当前选择，不属于单条发言。
+ * 第三个是评分：通过 review_comment_id 找这条评论对应的好/差；只给迁移前尚未关联评论的
+ * 登录旧评分保留作者回显。review_comment_id 同时让游客评论也能显示自己的待审评分。
  */
 const SELECT_COLS = `
   c.*, u.nickname, u.avatar, u.role, u.email, r.score AS rating_score, r.vote AS rating_vote,
@@ -126,7 +126,8 @@ const FROM_JOINS = `
   LEFT JOIN users u ON u.id = c.user_id
   LEFT JOIN game_comments p ON p.id = c.parent_id
   LEFT JOIN users pu ON pu.id = p.user_id
-  LEFT JOIN game_ratings r ON r.game_id = c.game_id AND r.user_id = c.user_id`
+  LEFT JOIN game_ratings r ON r.review_comment_id = c.id
+    OR (r.review_comment_id IS NULL AND c.user_id IS NOT NULL AND r.game_id = c.game_id AND r.user_id = c.user_id)`
 
 /* ==========================================================
  * 后台
@@ -239,13 +240,17 @@ commentsRouter.patch('/admin/:id', requireAbility('comments:review'), async (req
     }
     const column = hasHidden ? 'hidden' : 'pending_review'
     const value = hasHidden ? req.body.hidden : req.body.pendingReview
-    const r = hasReview && value === false
-      ? await query('UPDATE game_comments SET hidden = IF(pending_review = 1, 0, hidden), pending_review = 0 WHERE id = ?', [id])
-      : await query(`UPDATE game_comments SET ${column} = ? WHERE id = ?`, [value ? 1 : 0, id])
-    // MySQL 对「重复设成同一状态」可能报告 0 changed rows；先确认存在，保持管理操作幂等。
-    if (!r.affectedRows && !(await queryOne('SELECT id FROM game_comments WHERE id = ?', [id]))) {
-      return res.status(404).json({ error: '评论不存在' })
-    }
+    const current = await queryOne('SELECT id, game_id FROM game_comments WHERE id = ?', [id])
+    if (!current) return res.status(404).json({ error: '评论不存在' })
+    await withTransaction(async (run) => {
+      if (hasReview && value === false) {
+        await run('UPDATE game_comments SET hidden = IF(pending_review = 1, 0, hidden), pending_review = 0 WHERE id = ?', [id])
+      } else {
+        await run(`UPDATE game_comments SET ${column} = ? WHERE id = ?`, [value ? 1 : 0, id])
+      }
+      // 评分是否有效取决于这条评论的公开状态，必须和审核/隐藏更新同事务重算列表聚合。
+      if (current.game_id != null) await run(recomputeSql(1), [current.game_id])
+    })
     res.json({ ok: true, ...(hasHidden ? { hidden: value } : { pendingReview: value }) })
   } catch (e) {
     next(e)
@@ -257,8 +262,12 @@ commentsRouter.delete('/admin/:id', requireAbility('comments:review'), async (re
   try {
     const id = Number(req.params.id)
     if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: '评论 ID 不合法' })
-    const r = await query('DELETE FROM game_comments WHERE id = ?', [id])
-    if (!r.affectedRows) return res.status(404).json({ error: '评论不存在' })
+    const current = await queryOne('SELECT id, game_id FROM game_comments WHERE id = ?', [id])
+    if (!current) return res.status(404).json({ error: '评论不存在' })
+    await withTransaction(async (run) => {
+      await run('DELETE FROM game_comments WHERE id = ?', [id])
+      if (current.game_id != null) await run(recomputeSql(1), [current.game_id])
+    })
     res.json({ ok: true })
   } catch (e) {
     next(e)
@@ -408,7 +417,8 @@ async function loadOne(id, opts) {
  *
  * 宿主二选一：游戏详情页传 gameSlug，博客文章页传 postSlug。
  *
- * 评价由独立的 /api/ratings 处理。评论可以附一个游戏标签，但标签跟随评论审核状态公开。
+ * 顶层游戏评论同时提交好评 / 差评；评论与评分共用事务，游客审核通过前不计入评分。
+ * 回复和文章评论不属于游戏评分。游戏评论可以附标签，标签跟随评论审核状态公开。
  *
  * 登录用户按用户和 IP 限流并立即公开；游客按 IP 和全站总量限流，写入待审核队列。
  * IP 那道只在拿得到真实 IP 时才算 —— 反代没透传时所有人都塌缩成同一个值，
@@ -471,31 +481,67 @@ commentsRouter.post('/', optionalUser, async (req, res, next) => {
       parentId = parent.id
     }
 
+    const rawVote = req.body?.vote
+    const isGameReview = target.col === 'game_id' && parentId === null
+    const vote = rawVote === 'good' ? 1 : rawVote === 'bad' ? 0 : null
+    if (isGameReview && vote === null) return res.status(400).json({ error: '游戏评论必须选择好评或差评' })
+    if (!isGameReview && rawVote != null) return res.status(400).json({ error: '只有游戏评价可以附带评分' })
+
+    const anonIdRaw = String(req.body?.anonId ?? '').trim()
+    const anonId = /^[A-Za-z0-9]{32}$/.test(anonIdRaw) ? anonIdRaw : null
+    if (isGameReview && !req.user && !anonId) return res.status(400).json({ error: '缺少评分身份标识，请刷新页面后重试' })
+
     const country = countryFromRequest(req)
 
     // target.col 只可能是 'game_id' / 'post_id'，另一个宿主列留 NULL
     const pendingReview = !req.user
     let r
     try {
-      r = await query(
-        `INSERT INTO game_comments (${target.col}, user_id, parent_id, content, game_tag, country, pending_review, client_request_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-        [target.id, req.user?.id ?? null, parentId, content, tag, country, pendingReview ? 1 : 0, clientRequestId],
-      )
+      r = await withTransaction(async (run) => {
+        const inserted = await run(
+          `INSERT INTO game_comments (${target.col}, user_id, parent_id, content, game_tag, country, pending_review, client_request_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+          [target.id, req.user?.id ?? null, parentId, content, tag, country, pendingReview ? 1 : 0, clientRequestId],
+        )
+        if (isGameReview) {
+          const requestIp = clientKey(req)
+          const anonIp = isMeaningfulIp(requestIp) ? String(requestIp).slice(0, 45) : null
+          const identity = { userId: req.user?.id ?? null, anonId, anonIp }
+          await applyRating(run, {
+            gameId: target.id,
+            ...identity,
+            vote,
+            country,
+            reviewCommentId: inserted.insertId,
+          })
+          await run(recomputeSql(1), [target.id])
+        }
+        return inserted
+      })
     } catch (e) {
-      if (!clientRequestId || e?.code !== 'ER_DUP_ENTRY') throw e
+      if (e?.code === 'RATING_IP_TAKEN') {
+        return res.status(409).json({ error: e.message, code: 'rating_ip_taken' })
+      }
+      if (e?.code !== 'ER_DUP_ENTRY') throw e
+      if (!clientRequestId) return res.status(409).json({ error: '评分正在处理，请重试' })
       // INSERT 成功但响应丢失后，重试会撞唯一键。只有完全相同的作者、宿主、正文和引用
       // 才返回原结果；复用请求键发另一条内容只回冲突，不能覆盖或泄漏已有评论。
       const existing = await queryOne(
-        `SELECT id, ${target.col}, user_id, parent_id, content, game_tag, hidden, deleted_at FROM game_comments WHERE client_request_id = ?`,
+        `SELECT c.id, c.${target.col}, c.user_id, c.parent_id, c.content, c.game_tag, c.hidden, c.deleted_at,
+                r.vote AS review_vote
+           FROM game_comments c
+           LEFT JOIN game_ratings r ON r.review_comment_id = c.id
+          WHERE c.client_request_id = ?`,
         [clientRequestId],
       )
-      if (!existing) throw e
+      // 可能是同一个评分身份的并发唯一键冲突（而非评论请求键），让前端重试即可。
+      if (!existing) return res.status(409).json({ error: '评分正在处理，请重试' })
       const sameRequest =
         String(existing[target.col]) === String(target.id) &&
         String(existing.user_id ?? '') === String(req.user?.id ?? '') &&
         String(existing.parent_id ?? '') === String(parentId ?? '') &&
         String(existing.content) === content &&
-        String(existing.game_tag ?? '') === String(tag ?? '')
+        String(existing.game_tag ?? '') === String(tag ?? '') &&
+        String(existing.review_vote ?? '') === String(isGameReview ? vote : '')
       if (!sameRequest) return res.status(409).json({ error: '评论请求已被使用，请重新提交' })
       if (Number(existing.hidden ?? 0) !== 0 || existing.deleted_at) return res.status(409).json({ error: '评论状态已变化，请刷新后重试' })
       const repeated = await loadOne(existing.id)
@@ -575,7 +621,7 @@ commentsRouter.delete('/:id', requireUser, async (req, res, next) => {
   try {
     const id = Number(req.params.id)
     if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: '评论 ID 不合法' })
-    const row = await queryOne('SELECT id, user_id, deleted_at FROM game_comments WHERE id = ?', [id])
+    const row = await queryOne('SELECT id, game_id, user_id, deleted_at FROM game_comments WHERE id = ?', [id])
     if (!row) return res.status(404).json({ error: '评论不存在' })
     // requireUser 已经放进来了，这里再问一次「有没有审核权限」是为了让管理员和志愿者
     // 也能从前台直接清理，不必先进后台
@@ -584,7 +630,12 @@ commentsRouter.delete('/:id', requireUser, async (req, res, next) => {
       return res.status(403).json({ error: '只能删除自己的评论' })
     }
     // 已经删过就当成功：用户连点两次删除不该看到一个 404
-    if (!row.deleted_at) await query('UPDATE game_comments SET deleted_at = CURRENT_TIMESTAMP(3) WHERE id = ?', [id])
+    if (!row.deleted_at) {
+      await withTransaction(async (run) => {
+        await run('UPDATE game_comments SET deleted_at = CURRENT_TIMESTAMP(3) WHERE id = ?', [id])
+        if (row.game_id != null) await run(recomputeSql(1), [row.game_id])
+      })
+    }
     res.json({ ok: true })
   } catch (e) {
     next(e)

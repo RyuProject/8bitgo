@@ -492,7 +492,7 @@ const en: Translation = {
     beFirst: 'Be the first to rate it',
     yours: 'Your rating',
     yourScore: 'You rated it {n}',
-    rate: 'Choose good or bad',
+    rate: 'Choose good or bad, then write a comment',
     clear: 'Tap again to clear your vote',
     saving: 'Saving…',
     failed: 'Could not save your rating',

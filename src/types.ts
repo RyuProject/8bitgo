@@ -613,6 +613,8 @@ export interface MyRating {
   weight: number
   /** true = 这票是匿名投的。登录后再投会顶掉匿名票 */
   anonymous: boolean
+  /** 游客评论待审、评论隐藏 / 删除或尚未关联评论时为 true。 */
+  pendingReview?: boolean
   updatedAt?: string | null
 }
 

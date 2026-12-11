@@ -278,6 +278,11 @@ export function AdminComments() {
                     </p>
                   )}
                   <p className="whitespace-pre-wrap break-words">{item.content}</p>
+                  {item.gameSlug && item.vote && (
+                    <span className={cx('mt-1 inline-flex rounded px-1.5 py-0.5 text-xs', item.vote === 'good' ? 'bg-online/10 text-online' : 'bg-live/10 text-live')}>
+                      {item.vote === 'good' ? '👍 好评' : '👎 差评'}
+                    </span>
+                  )}
                   {item.editedAt && <span className="text-[11px] text-dim">（已编辑）</span>}
                 </td>
                 <td className="whitespace-nowrap px-3 py-2 tabular-nums text-xs text-muted">

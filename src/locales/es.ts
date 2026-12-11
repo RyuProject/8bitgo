@@ -492,7 +492,7 @@ const es: Translation = {
     beFirst: 'Sé el primero en valorarlo',
     yours: 'Tu valoración',
     yourScore: 'Le has dado {n}',
-    rate: 'Elige bueno o malo',
+    rate: 'Elige bueno o malo y escribe un comentario',
     clear: 'Vuelve a tocar para quitar tu voto',
     saving: 'Guardando…',
     failed: 'No se pudo guardar tu valoración',

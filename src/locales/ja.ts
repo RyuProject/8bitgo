@@ -487,7 +487,7 @@ const ja: Translation = {
     beFirst: '最初の評価をどうぞ',
     yours: 'あなたの評価',
     yourScore: 'あなたは {n} 点をつけました',
-    rate: '良い・悪いを選択',
+    rate: '良い・悪いを選び、コメントを入力',
     clear: 'もう一度押すと投票を取り消せます',
     saving: '送信中…',
     failed: '評価を保存できませんでした',

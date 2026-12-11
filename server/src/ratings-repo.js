@@ -50,7 +50,11 @@ export const BAYES_SCORE_SQL =
  */
 export async function ratingStats(gameId) {
   const rows = await query(
-    'SELECT vote, COUNT(*) AS n, SUM(weight) AS w FROM game_ratings WHERE game_id = ? GROUP BY vote',
+    `SELECT r.vote, COUNT(*) AS n, SUM(r.weight) AS w
+       FROM game_ratings r
+       JOIN game_comments c ON c.id = r.review_comment_id
+      WHERE r.game_id = ? AND c.pending_review = 0 AND c.hidden = 0 AND c.deleted_at IS NULL
+      GROUP BY r.vote`,
     [gameId],
   )
   const distribution = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 }
@@ -100,9 +104,9 @@ export async function recomputeGameRatings(gameIds) {
  * 路由那边拿 withTransaction 给的 run 来跑它。
  */
 export const recomputeSql = (n = 1) => `UPDATE games g SET
-       g.rating_sum    = COALESCE((SELECT SUM(r.vote)   FROM game_ratings r WHERE r.game_id = g.id), 0),
-       g.rating_weight = COALESCE((SELECT COUNT(*)      FROM game_ratings r WHERE r.game_id = g.id), 0),
-       g.rating_count  = COALESCE((SELECT COUNT(*)                FROM game_ratings r WHERE r.game_id = g.id), 0)
+       g.rating_sum    = COALESCE((SELECT SUM(r.vote) FROM game_ratings r JOIN game_comments c ON c.id = r.review_comment_id WHERE r.game_id = g.id AND c.pending_review = 0 AND c.hidden = 0 AND c.deleted_at IS NULL), 0),
+       g.rating_weight = COALESCE((SELECT COUNT(*) FROM game_ratings r JOIN game_comments c ON c.id = r.review_comment_id WHERE r.game_id = g.id AND c.pending_review = 0 AND c.hidden = 0 AND c.deleted_at IS NULL), 0),
+       g.rating_count  = COALESCE((SELECT COUNT(*) FROM game_ratings r JOIN game_comments c ON c.id = r.review_comment_id WHERE r.game_id = g.id AND c.pending_review = 0 AND c.hidden = 0 AND c.deleted_at IS NULL), 0)
      WHERE g.id IN (${Array.from({ length: n }, () => '?').join(', ')})`
 
 /**
@@ -129,10 +133,14 @@ export async function gamesRatedBy(userId) {
 export async function findRating(run, gameId, { userId, anonId }, lock = false) {
   const forUpdate = lock ? ' FOR UPDATE' : ''
   if (userId) {
-    return (await run(`SELECT * FROM game_ratings WHERE game_id = ? AND user_id = ?${forUpdate}`, [gameId, userId]))[0] ?? null
+    return (await run(`SELECT r.*, c.pending_review AS review_pending, c.hidden AS review_hidden, c.deleted_at AS review_deleted_at
+                         FROM game_ratings r LEFT JOIN game_comments c ON c.id = r.review_comment_id
+                        WHERE r.game_id = ? AND r.user_id = ?${forUpdate}`, [gameId, userId]))[0] ?? null
   }
   if (anonId) {
-    return (await run(`SELECT * FROM game_ratings WHERE game_id = ? AND anon_id = ?${forUpdate}`, [gameId, anonId]))[0] ?? null
+    return (await run(`SELECT r.*, c.pending_review AS review_pending, c.hidden AS review_hidden, c.deleted_at AS review_deleted_at
+                         FROM game_ratings r LEFT JOIN game_comments c ON c.id = r.review_comment_id
+                        WHERE r.game_id = ? AND r.anon_id = ?${forUpdate}`, [gameId, anonId]))[0] ?? null
   }
   return null
 }
@@ -151,22 +159,7 @@ export class RatingIpTakenError extends Error {
 }
 
 /**
- * 写入一票并同步聚合。返回 { created }。
- *
- * 只有这一个实现，所有入口共用同一套身份去重和限流规则。
- *
- * 整件事在一个事务里：先 FOR UPDATE 锁住这一票，写完立刻按明细重算 games 上的聚合列。
- */
-export async function submitRating({ gameId, userId = null, anonId = null, anonIp = null, vote, country = 'XX' }) {
-  return withTransaction(async (run) => {
-    const r = await applyRating(run, { gameId, userId, anonId, anonIp, vote, country })
-    await run(recomputeSql(1), [gameId])
-    return r
-  })
-}
-
-/**
- * 写入那一票本身，不碰聚合列 —— 事务和重算都由调用方管。
+ * 写入一条与评论绑定的评分，不碰聚合列 —— 事务和重算都由调用方管。
  *
  * 拆出来是为了能测：去重规则（谁顶掉谁、什么时候是新票）是这套东西里唯一有真实
  * 出错空间的部分，而它全是 SQL。抽成「收一个 run 就干活」的形状之后，
@@ -174,7 +167,8 @@ export async function submitRating({ gameId, userId = null, anonId = null, anonI
  * 不必在测试里再抄一遍同形的语句 —— 抄的那份和真身迟早会分叉。
  * 见 scripts/test-ratings.mjs。
  */
-export async function applyRating(run, { gameId, userId = null, anonId = null, anonIp = null, vote, country = 'XX' }) {
+export async function applyRating(run, { gameId, userId = null, anonId = null, anonIp = null, vote, country = 'XX', reviewCommentId = null }) {
+  if (!reviewCommentId) throw new Error('评分必须关联一条游戏评论')
   /**
    * 登录用户如果之前在同一个浏览器里匿名评过，把那张匿名票撤掉 ——
    * 不撤的话同一个人在同一款游戏上占着 1.0 + 0.5 两票。
@@ -220,19 +214,20 @@ export async function applyRating(run, { gameId, userId = null, anonId = null, a
   if (existing) {
     // 匿名行顺手把 anon_id / anon_ip 刷成这次的值：换浏览器或换网络之后，
     // 下次还能凭新的标识找回同一张票，而不是又插一张
-    await run('UPDATE game_ratings SET score = ?, vote = ?, weight = ?, anon_id = ?, anon_ip = ?, country = ? WHERE id = ?', [
+    await run('UPDATE game_ratings SET score = ?, vote = ?, weight = ?, anon_id = ?, anon_ip = ?, country = ?, review_comment_id = ? WHERE id = ?', [
       score,
       vote,
       weight,
       userId ? null : anonId,
       userId ? null : anonIp,
       country,
+      reviewCommentId,
       existing.id,
     ])
   } else {
     await run(
-      'INSERT INTO game_ratings (game_id, user_id, anon_id, anon_ip, score, vote, weight, country) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-      [gameId, userId, userId ? null : anonId, userId ? null : anonIp, score, vote, weight, country],
+      'INSERT INTO game_ratings (game_id, user_id, anon_id, anon_ip, score, vote, weight, country, review_comment_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      [gameId, userId, userId ? null : anonId, userId ? null : anonIp, score, vote, weight, country, reviewCommentId],
     )
   }
   return { created: !existing }
@@ -246,6 +241,10 @@ export async function removeRating({ gameId, userId = null, anonId = null, anonI
     void anonIp
     const existing = await findRating(run, gameId, { userId, anonId }, true)
     if (!existing) return false
+    // 评分与评论成对存在；撤分时也软删除关联评论，不能留下没有评分的「评价」正文。
+    if (existing.review_comment_id) {
+      await run('UPDATE game_comments SET deleted_at = CURRENT_TIMESTAMP(3) WHERE id = ? AND deleted_at IS NULL', [existing.review_comment_id])
+    }
     await run('DELETE FROM game_ratings WHERE id = ?', [existing.id])
     await run(recomputeSql(1), [gameId])
     return true

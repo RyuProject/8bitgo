@@ -3,11 +3,11 @@
  * 百分比与排序都按好评票数 / 总票数计算；保留在数据库里的旧身份权重不参与展示，
  * 避免用户看到的比例和实际人数对不上。
  */
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { RatingSummary, RatingVote } from '@/types'
 import { fmt, useT } from '@/services/i18n'
 import { getLang } from '@/services/lang'
-import { clearRating, fetchRating, ratingsAvailable, submitRating, subscribeRating } from '@/services/ratings'
+import { fetchRating, ratingsAvailable, subscribeRating } from '@/services/ratings'
 import { cx } from '@/lib/format'
 import { SkeletonBlock } from '@/components/ui/PageSkeleton'
 
@@ -137,84 +137,53 @@ export function GameRating({ gameSlug }: { gameSlug: string; variant?: 'default'
   )
 }
 
-/** 投票按钮放在游戏评论输入框下，与发表评论动作同一行。 */
-export function GameRatingActions({ gameSlug }: { gameSlug: string }) {
+/** 评分按钮只负责选择；评分与正文由评论表单一次提交，避免出现没有评论的独立评分。 */
+export function GameRatingActions({
+  gameSlug,
+  selectedVote,
+  onSelect,
+}: {
+  gameSlug: string
+  selectedVote: RatingVote | null
+  onSelect: (vote: RatingVote) => void
+}) {
   const t = useT()
   const r = t.ratings
-  const { data, setData } = useRating(gameSlug)
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
-  const slugRef = useRef(gameSlug)
-  slugRef.current = gameSlug
+  const { data } = useRating(gameSlug)
 
   useEffect(() => {
-    setBusy(false)
-    setError('')
-  }, [gameSlug])
-
-  const pick = async (vote: RatingVote) => {
-    if (busy || !data) return
-    const before = data
-    const slug = gameSlug
-    const mine = data.mine?.vote ?? null
-    const nextVote = mine === vote ? null : vote
-    const positiveCount = data.positiveCount - (mine === 'good' ? 1 : 0) + (nextVote === 'good' ? 1 : 0)
-    const negativeCount = data.negativeCount - (mine === 'bad' ? 1 : 0) + (nextVote === 'bad' ? 1 : 0)
-    const count = positiveCount + negativeCount
-    setData({
-      ...data,
-      count,
-      positiveCount,
-      negativeCount,
-      positivePercent: count ? Math.round((positiveCount / count) * 100) : null,
-      distribution: { 1: negativeCount, 2: 0, 3: 0, 4: 0, 5: positiveCount },
-      mine: nextVote ? { vote: nextVote, score: nextVote === 'good' ? 5 : 1, weight: data.mine?.weight ?? 1, anonymous: data.mine?.anonymous ?? false } : null,
-    })
-    setBusy(true)
-    setError('')
-    try {
-      const next = nextVote ? await submitRating(slug, nextVote) : await clearRating(slug)
-      if (slugRef.current === slug) setData(next)
-    } catch (e) {
-      if (slugRef.current === slug) {
-        setData(before)
-        setError(e instanceof Error ? e.message : r.failed)
-      }
-    } finally {
-      if (slugRef.current === slug) setBusy(false)
-    }
-  }
+    if (!selectedVote && data?.mine?.vote) onSelect(data.mine.vote)
+  }, [data?.mine?.vote, onSelect, selectedVote])
 
   if (!ratingsAvailable() || !data) return null
-  const mine = data.mine?.vote
-  const buttonClass = 'inline-flex h-9 min-w-10 items-center justify-center gap-1.5 rounded-lg px-2 text-sm transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40 disabled:cursor-wait disabled:opacity-50'
+  const buttonClass = 'inline-flex h-9 min-w-10 items-center justify-center gap-1.5 rounded-lg px-2 text-sm transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40'
   return (
-    <div className="flex min-w-0 flex-col items-start" title={busy ? r.saving : undefined}>
+    <div className="flex min-w-0 flex-col items-start">
       <div className="flex items-center gap-1">
         <button
           type="button"
-          disabled={busy}
           aria-label={r.good}
-          aria-pressed={mine === 'good'}
-          onClick={() => void pick('good')}
-          className={cx(buttonClass, mine === 'good' ? 'bg-[#eaf6ed] text-[#25864a]' : 'text-[#858891] hover:bg-[#f2f4f8] hover:text-[#25864a]')}
+          aria-pressed={selectedVote === 'good'}
+          onClick={() => onSelect('good')}
+          className={cx(buttonClass, selectedVote === 'good' ? 'bg-[#eaf6ed] text-[#25864a]' : 'text-[#858891] hover:bg-[#f2f4f8] hover:text-[#25864a]')}
         >
           <ThumbIcon />
           <span className="tabular-nums">{data.positiveCount}</span>
         </button>
         <button
           type="button"
-          disabled={busy}
           aria-label={r.bad}
-          aria-pressed={mine === 'bad'}
-          onClick={() => void pick('bad')}
-          className={cx(buttonClass, mine === 'bad' ? 'bg-[#fff0ed] text-[#d64b37]' : 'text-[#858891] hover:bg-[#f2f4f8] hover:text-[#d64b37]')}
+          aria-pressed={selectedVote === 'bad'}
+          onClick={() => onSelect('bad')}
+          className={cx(buttonClass, selectedVote === 'bad' ? 'bg-[#fff0ed] text-[#d64b37]' : 'text-[#858891] hover:bg-[#f2f4f8] hover:text-[#d64b37]')}
         >
           <ThumbIcon down />
           <span className="tabular-nums">{data.negativeCount}</span>
         </button>
       </div>
-      {error && <span className="mt-1 max-w-[160px] text-[11px] leading-4 text-live" role="alert">{error}</span>}
+      <span className="mt-1 max-w-[220px] text-[11px] leading-4 text-dim">
+        {data.mine?.pendingReview ? t.comments.pendingNotice : r.rate}
+      </span>
     </div>
   )
 }

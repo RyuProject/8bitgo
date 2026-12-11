@@ -554,7 +554,7 @@ export const zhHans = {
     beFirst: '来打第一个分吧',
     yours: '我的评分',
     yourScore: '你打了 {n} 分',
-    rate: '选择好评或差评',
+    rate: '先选好评或差评，再填写评论',
     clear: '再次点击可取消投票',
     saving: '提交中…',
     failed: '评分提交失败',

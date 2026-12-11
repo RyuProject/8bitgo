@@ -493,7 +493,7 @@ const it: Translation = {
     beFirst: 'Sii il primo a votare',
     yours: 'Il tuo voto',
     yourScore: 'Hai dato {n}',
-    rate: 'Scegli bello o brutto',
+    rate: 'Scegli positivo o negativo e scrivi un commento',
     clear: 'Tocca di nuovo per annullare il voto',
     saving: 'Salvataggio…',
     failed: 'Impossibile salvare il voto',

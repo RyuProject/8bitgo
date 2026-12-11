@@ -2,7 +2,7 @@
  * 公开热路径上互不依赖的查询必须并行（2026-11-15 系统优化 #11）。跑：cd server && npm run test:parallel-reads
  *
  * 覆盖：游戏详情 getGameBySlug（关联数据 ‖ 最新评论时间）、GET /api/comments（总数 ‖ 本页）、
- * GET/POST /api/ratings（汇总 ‖ 我的分）、GET /api/collections 与 listPublicCollections（总数 ‖ 本页）。
+ * GET /api/ratings（汇总 ‖ 我的分）、GET /api/collections 与 listPublicCollections（总数 ‖ 本页）。
  *
  * 判据是「两条 SQL 的执行区间有没有重叠」：假库给每条查询 30ms 延迟并记下起止时间。
  * 有人把 Promise.all 改回逐条 await，区间就首尾相接、不再重叠，这里立刻失败。
@@ -91,7 +91,7 @@ try {
   r = await fetch(`${base}/api/ratings?game=tetris&anonId=${anonId}`)
   const body = await r.text()
   if (r.status === 200) {
-    assert.ok(overlaps(/GROUP BY vote/, /FROM game_ratings WHERE game_id = \? AND/), '投票汇总与我的票应并行')
+    assert.ok(overlaps(/GROUP BY r\.vote/, /FROM game_ratings r LEFT JOIN game_comments/), '投票汇总与我的票应并行')
   } else {
     throw new Error(`GET /api/ratings ${r.status}: ${body}`)
   }

@@ -492,7 +492,7 @@ const de: Translation = {
     beFirst: 'Sei der Erste, der bewertet',
     yours: 'Deine Bewertung',
     yourScore: 'Du hast {n} vergeben',
-    rate: 'Gut oder schlecht wählen',
+    rate: 'Gut oder schlecht wählen und einen Kommentar schreiben',
     clear: 'Erneut tippen, um die Stimme zu entfernen',
     saving: 'Wird gespeichert…',
     failed: 'Bewertung konnte nicht gespeichert werden',

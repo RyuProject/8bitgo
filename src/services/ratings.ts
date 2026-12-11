@@ -1,5 +1,5 @@
 /**
- * 游戏好评 / 差评投票的前端数据层。
+ * 游戏评分摘要的前端只读数据层。评分写入由游戏评论表单统一提交，避免无正文评分。
  *
  * 和评论一样不做全局 store：评价只在详情页和评论框这两处用，而且是随时在变的数据，
  * 缓存的收益远小于「刚打完分刷新看不到」的代价。
@@ -16,7 +16,7 @@
  * localStorage 不可用时（隐私模式、浏览器禁用站点数据）退化成一个**内存里的**随机串：
  * 这一次会话内还能正常改票，刷新之后就换新的了 —— 比整个功能报错要好。
  */
-import type { RatingSummary, RatingVote } from '@/types'
+import type { RatingSummary } from '@/types'
 import { api, apiEnabled } from './api'
 import { FEATURES } from '@/config/features'
 
@@ -132,17 +132,6 @@ export async function fetchRating(gameSlug: string): Promise<RatingSummary> {
   } finally {
     if (pendingReads.get(gameSlug) === request) pendingReads.delete(gameSlug)
   }
-}
-
-/** 投票 / 改票。登录与否由 api 层的 Bearer 决定，这里两种情况都把 anonId 带上 */
-export async function submitRating(gameSlug: string, vote: RatingVote): Promise<RatingSummary> {
-  return publishRating(gameSlug, normalize(await api.post<RatingSummary>('/api/ratings', { gameSlug, vote, anonId: anonId() })))
-}
-
-/** 撤销自己那一票（再次点击当前选择） */
-export async function clearRating(gameSlug: string): Promise<RatingSummary> {
-  const qs = `game=${encodeURIComponent(gameSlug)}&anonId=${anonId()}`
-  return publishRating(gameSlug, normalize(await api.del<RatingSummary>(`/api/ratings?${qs}`)))
 }
 
 /** 评论新增、隐藏或删除标签后刷新摘要，让计数与当前可见评论保持一致。 */

@@ -88,6 +88,20 @@ check('游客发言可入库但始终待审核，登录用户发表后立即可�
   assert.match(panel, /if \(!ownsDraft \|\| !content \|\| sending \|\| sendingRef\.current \|\| !authReady\) return/)
 })
 
+check('顶层游戏评论必须带评分；游客评分与评论共用审核状态', () => {
+  const post = route.slice(route.indexOf("commentsRouter.post('/', optionalUser"), route.indexOf("commentsRouter.patch('/:id'"))
+  const ratings = read('server/src/ratings-repo.js')
+  const ratingRoute = read('server/src/routes/ratings.js')
+  assert.match(post, /isGameReview && vote === null/)
+  assert.match(post, /await applyRating\(run,[\s\S]*reviewCommentId: inserted\.insertId/)
+  assert.match(post, /await withTransaction\(async \(run\)/)
+  assert.match(ratings, /JOIN game_comments c ON c\.id = r\.review_comment_id[\s\S]*c\.pending_review = 0 AND c\.hidden = 0 AND c\.deleted_at IS NULL/)
+  assert.match(route, /recomputeSql\(1\)/)
+  assert.match(ratingRoute, /评分必须和游戏评论一起提交/)
+  assert.match(panel, /kind === 'game' && !draftReplyTo && !selectedVote/)
+  assert.match(panel, /GameRatingActions gameSlug=\{slug\} selectedVote=\{selectedVote\}/)
+})
+
 check('游客可回复公开评论，但不能回复尚未审核的内容', () => {
   assert.match(route, /pending_review = 0 AND hidden = 0 AND deleted_at IS NULL/)
   assert.match(panel, /onReply=\{startReply\}/)

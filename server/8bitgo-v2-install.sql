@@ -460,6 +460,8 @@ CREATE TABLE IF NOT EXISTS game_ratings (
   weight     DECIMAL(2,1)    NOT NULL,
   -- 发表时的国家快照，和评论同源（CF-IPCountry）。用于事后分析刷分，不对外展示
   country    CHAR(2)         NOT NULL DEFAULT 'XX',
+  -- 评分正文必须是游戏评论；游客评论审核通过后，该评分才进入公开统计
+  review_comment_id BIGINT UNSIGNED NULL,
   created_at TIMESTAMP(3)    NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   updated_at TIMESTAMP(3)    NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
   -- 一个登录用户对一款游戏只有一票（改票是 UPDATE 这一行）
@@ -470,6 +472,7 @@ CREATE TABLE IF NOT EXISTS game_ratings (
   UNIQUE KEY uniq_rating_ip (game_id, anon_ip),
   KEY idx_rating_game_time (game_id, created_at DESC),
   KEY idx_rating_user_time (user_id, created_at DESC),
+  KEY idx_rating_review_comment (review_comment_id),
   CONSTRAINT fk_rating_game FOREIGN KEY (game_id) REFERENCES games(id) ON DELETE CASCADE,
   CONSTRAINT fk_rating_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
   CONSTRAINT chk_rating_score CHECK (score BETWEEN 1 AND 5),

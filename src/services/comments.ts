@@ -12,8 +12,9 @@
  * 没配后端（VITE_API_URL 为空）时全部退化成空列表和「不可用」——
  * 评论必须有服务端，不像稍后玩那样能在浏览器里凑一份。
  */
-import type { CommentPage, GameComment } from '@/types'
+import type { CommentPage, GameComment, RatingVote } from '@/types'
 import { api, apiEnabled } from './api'
+import { anonId } from './ratings'
 import { getLang } from './lang'
 import { getT, fmt } from './i18n'
 
@@ -76,6 +77,7 @@ export async function postComment(
   parentId?: string,
   clientRequestId?: string,
   tag?: string,
+  vote?: RatingVote,
 ): Promise<GameComment> {
   return api.post<GameComment>('/api/comments', {
     [target.kind === 'game' ? 'gameSlug' : 'postSlug']: target.slug,
@@ -83,6 +85,8 @@ export async function postComment(
     parentId,
     clientRequestId,
     tag: target.kind === 'game' ? tag : undefined,
+    vote: target.kind === 'game' && !parentId ? vote : undefined,
+    anonId: target.kind === 'game' && !parentId && vote ? anonId() : undefined,
   })
 }
 

@@ -493,7 +493,7 @@ const fr: Translation = {
     beFirst: 'Soyez le premier à noter',
     yours: 'Votre note',
     yourScore: 'Vous avez mis {n}',
-    rate: 'Choisissez bien ou mauvais',
+    rate: 'Choisissez bon ou mauvais et écrivez un commentaire',
     clear: 'Touchez à nouveau pour retirer votre vote',
     saving: 'Enregistrement…',
     failed: 'Impossible d’enregistrer votre note',

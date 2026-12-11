@@ -472,7 +472,7 @@ const zhHant: Translation = {
     beFirst: '來打第一個分吧',
     yours: '我的評分',
     yourScore: '你打了 {n} 分',
-    rate: '選擇好評或差評',
+    rate: '先選好評或差評，再填寫評論',
     clear: '再次點擊可取消投票',
     saving: '提交中…',
     failed: '評分提交失敗',

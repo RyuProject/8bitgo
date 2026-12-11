@@ -65,6 +65,7 @@ export const EXPECTED_COLUMNS = [
   { table: 'game_comments', column: 'pending_review', why: '游客评论审核状态；缺列时评论读取和发表会 500' },
   { table: 'game_comments', column: 'client_request_id', why: '弱网重复提交保护；缺列时评论发表会 500' },
   { table: 'game_comments', column: 'game_tag', why: '玩家评论标签；缺列时评论发表与好评卡片的标签汇总会 500' },
+  { table: 'game_ratings', column: 'review_comment_id', why: '评分必须绑定游戏评论；游客评论通过审核前不能进入公开评分' },
   { table: 'users', column: 'token_version', why: '退出所有设备 / 改完密码作废旧令牌' },
   { table: 'users', column: 'email_verified_at', why: '邮箱验证时刻；缺列时登录注册照常（只打一行警告），但 2026-11-17 前抢注老号的密码清不掉' },
   { table: 'users', column: 'birth_date', why: '成人内容年龄验证：出生日期记在账号上，缺了 PUT /api/me/birth-date 会 500，成人游戏谁也进不去' },

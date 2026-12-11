@@ -3,9 +3,9 @@
  *
  *   node scripts/test-ratings.mjs
  *
- * 测的是 ratings-repo.js 里的**真代码**（applyRating / findRating / recomputeSql /
- * ratingStats 的算法），跑在一个内存 SQLite 上：建一张和 schema-v2.sql 等价的
- * game_ratings（三条唯一约束一条不少），然后把 run 换成 SQLite 的执行器。
+ * 测的是 ratings-repo.js 里的**真代码**（applyRating / findRating / recomputeSql），
+ * 跑在一个内存 SQLite 上：建出评论与评分的关联及 game_ratings（三条唯一约束一条不少），
+ * 然后把 run 换成 SQLite 的执行器。
  *
  * 为什么不在测试里另抄一份同形的 SQL：抄的那份和真身迟早会分叉，而分叉之后测试
  * 全绿、线上照错。这里唯一被改写的是两处 SQLite 语法不认的写法（见 toSqlite）。
@@ -41,6 +41,13 @@ db.exec(`
     rating_weight REAL NOT NULL DEFAULT 0,
     rating_count INTEGER NOT NULL DEFAULT 0
   );
+  CREATE TABLE game_comments (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    game_id INTEGER NOT NULL,
+    pending_review INTEGER NOT NULL DEFAULT 0,
+    hidden INTEGER NOT NULL DEFAULT 0,
+    deleted_at TEXT NULL
+  );
   CREATE TABLE game_ratings (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     game_id INTEGER NOT NULL,
@@ -50,7 +57,8 @@ db.exec(`
     score INTEGER NOT NULL CHECK (score BETWEEN 1 AND 5),
     vote INTEGER NOT NULL DEFAULT 0 CHECK (vote IN (0, 1)),
     weight REAL NOT NULL,
-    country TEXT NOT NULL DEFAULT 'XX'
+    country TEXT NOT NULL DEFAULT 'XX',
+    review_comment_id INTEGER NULL
   );
   -- 和 schema-v2.sql 一致：三条都允许多个 NULL，登录行的 anon_* 与匿名行的 user_id 因此互不打架
   CREATE UNIQUE INDEX uniq_rating_user ON game_ratings (game_id, user_id);
@@ -80,9 +88,11 @@ const check = async (name, fn) => {
   }
 }
 
-/** 投一票 + 重算聚合，就是 submitRating() 在事务里做的两件事 */
+/** 写入一条评分评论 + 重算聚合；MySQL 运行时也把这两步放在同一事务里。 */
 const vote = async (opts) => {
-  const r = await applyRating(run, opts)
+  // 每次提交都先写评论，评分只关联这条评论；游客审核前不能进 games 聚合。
+  const review = db.prepare('INSERT INTO game_comments (game_id, pending_review) VALUES (?, ?)').run(opts.gameId, opts.pendingReview ? 1 : 0)
+  const r = await applyRating(run, { ...opts, reviewCommentId: review.lastInsertRowid })
   await run(recomputeSql(1), [opts.gameId])
   return r
 }
@@ -90,7 +100,7 @@ const agg = (gameId = 1) => one('SELECT rating_sum, rating_weight, rating_count 
 const count = (gameId = 1) => one('SELECT COUNT(*) AS n FROM game_ratings WHERE game_id = ?', gameId).n
 
 const reset = () => {
-  db.exec('DELETE FROM game_ratings; UPDATE games SET rating_sum = 0, rating_weight = 0, rating_count = 0;')
+  db.exec('DELETE FROM game_ratings; DELETE FROM game_comments; UPDATE games SET rating_sum = 0, rating_weight = 0, rating_count = 0;')
 }
 
 console.log('一、按人数聚合与来源权重诊断')
@@ -140,6 +150,19 @@ await check('两款游戏各算各的', async () => {
   await vote({ gameId: 2, userId: 'u1', vote: 0 })
   assert.equal(Number(agg(1).rating_sum), 1)
   assert.equal(Number(agg(2).rating_sum), 0)
+})
+
+await check('游客评分等评论审核通过后才进入公开聚合', async () => {
+  reset()
+  await vote({ gameId: 1, anonId: 'p'.repeat(32), anonIp: '3.3.3.3', vote: 1, pendingReview: true })
+  assert.equal(Number(agg().rating_count), 0)
+  db.exec('UPDATE game_comments SET pending_review = 0 WHERE game_id = 1')
+  await run(recomputeSql(1), [1])
+  assert.equal(Number(agg().rating_count), 1)
+  assert.equal(Number(agg().rating_sum), 1)
+  db.exec('UPDATE game_comments SET hidden = 1 WHERE game_id = 1')
+  await run(recomputeSql(1), [1])
+  assert.equal(Number(agg().rating_count), 0)
 })
 
 console.log('二、匿名去重')
