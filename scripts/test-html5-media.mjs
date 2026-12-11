@@ -23,6 +23,7 @@ const {
   html5CanvasHasFrame,
   html5RuntimeSignal,
 } = await import(fileURLToPath(new URL('../src/emulator/html5Lifecycle.ts', import.meta.url)))
+const { html5PopupMayEscapeSandbox } = await import(fileURLToPath(new URL('../src/emulator/html5PopupPolicy.ts', import.meta.url)))
 
 let passed = 0
 const ok = (condition, message) => {
@@ -66,6 +67,15 @@ console.log('\n── 能力门控 ──')
   ok(!html5CanvasCapabilities(canvas(15, 360), true).screenshot, '短边小于 16 的废画布不会冒充游戏画面')
   ok(!html5CanvasCapabilities(canvas(640, 360, false), true).record, '没有 captureStream 不显示必失败的录像按钮')
   ok(!html5CanvasCapabilities(usable, false).record, '浏览器没有 MediaRecorder 时不显示录像按钮')
+}
+
+console.log('\n── HTML5 登录弹窗沙箱 ──')
+{
+  ok(html5PopupMayEscapeSandbox('stone-age-online', 'https://stoneage.8bitgo.com/?server=wss://stoneage-api.8bitgo.com'), '石器时代正式入口允许 OAuth 弹窗脱离 iframe 沙箱')
+  ok(!html5PopupMayEscapeSandbox('stone-age-online', 'https://stoneage.example.com/'), '相似域名不能获得沙箱外弹窗权限')
+  ok(!html5PopupMayEscapeSandbox('other-game', 'https://stoneage.8bitgo.com/'), '其他游戏不能借用石器时代的登录弹窗权限')
+  ok(!html5PopupMayEscapeSandbox('stone-age-online', 'http://stoneage.8bitgo.com/'), '非 HTTPS 石器时代入口不能获得沙箱外弹窗权限')
+  ok(!html5PopupMayEscapeSandbox('stone-age-online', 'https://stoneage.8bitgo.com/login'), '非根路径不能获得沙箱外弹窗权限')
 }
 
 console.log('\n── 页面桥协议 ──')
@@ -301,6 +311,10 @@ console.log('\n── 发布文件与 WebGL 截图策略 ──')
   const expectedMinifiedSdk = `${transformSync(gameSdkSource, { minify: true, target: 'es2017', legalComments: 'none' }).code.trim()}\n`
   const adapterSource = readFileSync(`${root}/src/emulator/adapters/html5.ts`, 'utf8')
   const recorderSource = readFileSync(`${root}/src/emulator/recorder.ts`, 'utf8')
+  ok(adapterSource.includes('html5PopupMayEscapeSandbox(options.gameSlug, frameEntry)') &&
+    adapterSource.includes("'allow-popups-to-escape-sandbox'"), '播放器只在登录白名单命中时追加弹窗沙箱例外')
+  const playerSource = readFileSync(new URL('../src/emulator/EmulatorPlayer.tsx', import.meta.url), 'utf8')
+  ok(playerSource.includes('gameSlug: saveSlugOf(session)'), 'HTML5 白名单能拿到当前游戏 slug，不依赖显示标题匹配')
   ok(bridgeSource.includes("var TAP_KEY = '__8bitgoAudioTap'"), '页面桥复用公共音频探针键，避免重复旁路造成叠音')
   ok(adapterSource.includes('startMediaMonitoring()'), 'HTML5 页面每次导航后都会重新发现媒体能力')
   const loadHandler = adapterSource.split("iframe.addEventListener('load'")[1].split("iframe.addEventListener('error'")[0]
@@ -314,7 +328,6 @@ console.log('\n── 发布文件与 WebGL 截图策略 ──')
     adapterSource.includes("iframe.addEventListener('pointerdown', onFramePointerInput)") &&
     adapterSource.includes('firstInteraction: reportFirstInteraction,'),
   '可信 iframe 指针输入与游戏桥共用一次性首次操作上报；单纯获得焦点不算玩家操作')
-  const playerSource = readFileSync(new URL('../src/emulator/EmulatorPlayer.tsx', import.meta.url), 'utf8')
   ok(playerSource.includes("session.runtime.id === 'html5' ? 'unknown' : 'observable'"), 'HTML5 等待 iframe 首次导航时不误记慢启动')
   ok(playerSource.includes("readinessState === 'unobservable'"), '跨源页面超时会记录为无法观测，而非游戏失败')
   ok(playerSource.includes('armSlowStartupTimer()'), '同源页面可观测性恢复后仍开始慢启动观察')
