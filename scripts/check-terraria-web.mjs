@@ -86,7 +86,8 @@ if (!bundle.includes('.TerrariaUiAliasesV3') || !bundle.includes('Projectile_398
     !bundle.includes('MiniMinotaur.xnb') || !bundle.includes('Thunder_5.xnb') || !bundle.includes('Thunder_6.xnb')) {
   fail('旧素材版本缺少宠物纹理或雷声索引时没有迁移兼容路径')
 }
-if (!bundle.includes('location.origin') || !bundle.includes('this.extracting=!0,this.percent=0;try{let extracted=0,lastProgress=15,s=new URL') ||
+if (!bundle.includes('location.origin') || !bundle.includes('setTimeout(()=>controller.abort(),6000)') ||
+    !bundle.includes('this.extracting=!0,this.percent=0;try{let extracted=0,lastProgress=15,s=new URL') ||
     !bundle.includes('s=new URL("/game-data/')) {
   fail('素材安装必须优先走优选线路、保留同源回退，并在收到响应前显示进度')
 }

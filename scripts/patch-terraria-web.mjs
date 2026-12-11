@@ -196,10 +196,10 @@ const JS_PATCHES = [
     marker: contentArchive.optimizedUrl,
   },
   {
-    what: '优选线路不可用时回退同源下载',
+    what: '优选请求 6 秒无响应时回退同源下载',
     find: `this.mount=async()=>{try{let s=new URL("${contentArchive.optimizedUrl}",location.origin).href,g=await realFetch(s);`,
-    replace: `this.mount=async()=>{try{let s=new URL("${contentArchive.optimizedUrl}",location.origin).href,g;try{g=await realFetch(s)}catch{}if(!g||g.status!=200||Number(g.headers.get("Content-Length"))>0&&Number(g.headers.get("Content-Length"))!=${contentArchive.sizeBytes}){if(g?.body)await g.body.cancel().catch(()=>{});s=new URL("${contentArchive.path}",location.origin).href;g=await realFetch(s)}`,
-    marker: 'g=await realFetch(s)}catch{}if(!g||g.status!=200',
+    replace: `this.mount=async()=>{try{let s=new URL("${contentArchive.optimizedUrl}",location.origin).href,g,controller,timer;try{controller=new AbortController;timer=setTimeout(()=>controller.abort(),6000);g=await realFetch(s,{signal:controller.signal})}catch{}finally{clearTimeout(timer)}if(!g||g.status!=200||Number(g.headers.get("Content-Length"))>0&&Number(g.headers.get("Content-Length"))!=${contentArchive.sizeBytes}){if(g?.body)await g.body.cancel().catch(()=>{});s=new URL("${contentArchive.path}",location.origin).href;g=await realFetch(s)}`,
+    marker: 'setTimeout(()=>controller.abort(),6000)',
   },
   {
     what: '首次访问直接开始本站素材安装',
@@ -221,8 +221,8 @@ const JS_PATCHES = [
   },
   {
     what: '收到响应前也显示安装进度条',
-    find: `this.mount=async()=>{try{let s=new URL("${contentArchive.optimizedUrl}",location.origin).href,g;try{`,
-    replace: `this.mount=async()=>{this.extracting=!0,this.percent=0;try{let extracted=0,lastProgress=15,s=new URL("${contentArchive.optimizedUrl}",location.origin).href,g;try{`,
+    find: `this.mount=async()=>{try{let s=new URL("${contentArchive.optimizedUrl}",location.origin).href,g,controller,timer;try{`,
+    replace: `this.mount=async()=>{this.extracting=!0,this.percent=0;try{let extracted=0,lastProgress=15,s=new URL("${contentArchive.optimizedUrl}",location.origin).href,g,controller,timer;try{`,
     marker: 'this.extracting=!0,this.percent=0;try{let s=new URL',
   },
   {

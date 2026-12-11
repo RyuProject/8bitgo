@@ -19,10 +19,10 @@
 
 2026-12-11，运营方提供了可分发的 Terraria 安装包。只取其中的 `Terraria/Content/`：
 16,007 个原始 XNB / 音频素材，并补 206 个旧版运行时需要的兼容路径，共 16,213 个文件，解压 233.4 MiB；Windows `.exe`、DLL、快捷方式及安装器文件都不发布。兼容项包括把 UI 纹理放回旧运行时请求的根路径、将 `Projectile_398.xnb` 映射到旧名 `MiniMinotaur.xnb`，以及用 `Thunder_5.xnb` 兼容旧运行时请求的 `Thunder_6.xnb`。
-打成 187.2 MiB 的 `tar.gz` 后放进 R2，不进入 Git 或 Pages 包；打包时移除 macOS 隔离扩展属性，避免解包生成无用 sidecar。
+打成 187.6 MiB 的 `tar.gz` 后放进 R2，不进入 Git 或 Pages 包；打包时移除 macOS 隔离扩展属性，避免解包生成无用 sidecar。
 
 首次打开时自动开始安装。页面只显示进度条，不显示说明文字；浏览器优先从启用 CNAME 优选的
-`download.8bitgo.com` 流式读取 R2，若优选线路失败则回退到 Pages Worker 同源地址
+`download.8bitgo.com` 流式读取 R2；优选请求 6 秒内没有响应头会中止并回退到 Pages Worker 同源地址
 `/game-data/terraria-content-527eb940f2dcef1d.tar.gz`。页面边收边解压到当前浏览器的 OPFS；
 整个过程不上传用户文件或存档。素材只在该浏览器安装一次，之后本机启动不需要再次下载。
 玩家仍可从电脑导入自己的 `Content/` 或上传已有归档。
