@@ -423,6 +423,8 @@ interface Props {
   /** 联机玩家右栏的挂载点；观众仍只用 livePanelSlot。 */
   matchPanelSlot?: HTMLElement | null
   onMatchPlayerChange?: (active: boolean) => void
+  /** NES 分数识别页读取当前 EmulatorJS 运行时句柄；其他页面不订阅时没有额外工作。 */
+  onRuntimeHandleChange?: (handle: RuntimeHandle | null) => void
   /** 空闲态背景（例如封面） */
   backdrop?: ReactNode
   /**
@@ -696,6 +698,7 @@ export function EmulatorPlayer({
   livePanelSlot = null,
   matchPanelSlot = null,
   onMatchPlayerChange,
+  onRuntimeHandleChange,
   backdrop,
   pagePresentation = false,
   displayTitle,
@@ -979,6 +982,11 @@ export function EmulatorPlayer({
   // debug 是 prop，但 begin 的深层回调闭包可能拿到旧值；用 ref 读最新的，避免切了开关不生效。
   const debugRef = useRef(debug)
   debugRef.current = debug
+  useEffect(() => {
+    const observableHandle = session?.platform === 'nes' && session.runtime.id === 'emulatorjs' ? handle : null
+    onRuntimeHandleChange?.(observableHandle)
+    return () => onRuntimeHandleChange?.(null)
+  }, [handle, onRuntimeHandleChange, session])
   // 调试模式下定期把引擎日志抓出来，让诊断面板能看到核心原文（街机缺件、BIOS 对不上都在这儿）。
   useEffect(() => {
     if (!debug || !handle?.engineLog) return

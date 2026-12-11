@@ -108,6 +108,42 @@ assert.equal(reader.analyzeNesRamTrace(
   [{ score: '1', sampleIndex: 0 }, { score: '2', sampleIndex: 1 }, { score: '3', sampleIndex: 2 }], traceSamples,
 ).status, 'scanned')
 
+const longSamples = []
+const longLabels = []
+for (let index = 0; index < 70; index += 1) {
+  const score = index < 5 ? String((index + 1) * 10) : '50'
+  const bytes = new Uint8Array(0x40)
+  bytes[0x10] = Number(score)
+  bytes[0x20] = index
+  longSamples.push({ ramHex: [...bytes].map((byte) => byte.toString(16).padStart(2, '0')).join('') })
+  longLabels.push({ score, sampleIndex: index })
+}
+const selectedLongLabels = reader.selectNesRamTraceLabels(longLabels)
+assert.equal(selectedLongLabels.length, 64, '长时间采样的分析快照数量应有上限')
+assert.equal(new Set(selectedLongLabels.map(({ score }) => score)).size, 5, '晚期重复分数不能挤掉早期不同分数')
+const longAnalysis = reader.analyzeNesRamTrace(longLabels, longSamples)
+assert.equal(longAnalysis.status, 'scanned', '超过 64 条后仍应能分析整段记录里的代表性样本')
+assert(longAnalysis.candidates.some((candidate) => candidate.byteOffsets.length === 1 && candidate.byteOffsets[0] === 0x10 &&
+  candidate.encoding.kind === 'binary' && candidate.encoding.byteOrder === 'little' && candidate.matchedLabels === 64),
+'全程覆盖的分数 RAM 地址应在代表性抽样后保持完整命中')
+
+const multiplierSamples = []
+const multiplierLabels = []
+for (let index = 1; index <= 5; index += 1) {
+  const bytes = new Uint8Array(0x40)
+  bytes[0x10] = index * 10
+  multiplierSamples.push({ ramHex: [...bytes].map((byte) => byte.toString(16).padStart(2, '0')).join('') })
+  multiplierLabels.push({ score: String(index * 100), sampleIndex: index - 1 })
+}
+const multiplierAnalysis = reader.analyzeNesRamTrace(multiplierLabels, multiplierSamples)
+const multiplierCandidate = multiplierAnalysis.candidates.find((candidate) => candidate.byteOffsets.length === 1 &&
+  candidate.byteOffsets[0] === 0x10 && candidate.encoding.kind === 'binary' && candidate.encoding.byteOrder === 'little' && candidate.scoreMultiplier === 10)
+assert.deepEqual(multiplierCandidate?.decodedScores, ['100', '200', '300', '400', '500'], '固定末尾零应支持 ×10 还原画面分数')
+const multiplierProfile = JSON.parse(buildNesScoreProfileSnippet({
+  gameSlug: 'sample-game', romSha256: hash, version: 'scaled score', candidate: multiplierCandidate,
+}))
+assert.equal(multiplierProfile.scoreMultiplier, 10, '选中的倍率必须写进配置片段')
+
 const popeyeRam = (bytes) => {
   const snapshot = new Uint8Array(0x800)
   snapshot.set(bytes, 0x340)
@@ -160,6 +196,9 @@ const detailPage = readFileSync(new URL('../src/pages/GameDetailPage.tsx', impor
 const entryRules = readFileSync(new URL('../src/admin/nesScoreTraceEntry.ts', import.meta.url), 'utf8')
 const emulatorAdapter = readFileSync(new URL('../src/emulator/adapters/emulatorjs.ts', import.meta.url), 'utf8')
 const emulatorTools = readFileSync(new URL('../src/emulator/EmulatorTools.tsx', import.meta.url), 'utf8')
+const standalonePage = readFileSync(new URL('../src/admin/AdminNesScore.tsx', import.meta.url), 'utf8')
+const appRoutes = readFileSync(new URL('../src/AppRoutes.tsx', import.meta.url), 'utf8')
+const adminLayout = readFileSync(new URL('../src/admin/AdminLayout.tsx', import.meta.url), 'utf8')
 assert.match(adminEditor, /NesScoreProfileAssistant/, 'NES 编辑器应挂载分数识别助手')
 assert.match(scoreAssistant, /NES 分数识别助手/, '识别助手应提供清楚的入口标题')
 assert.match(adminEditor, /nesRamTrace=1/, '编辑器入口应直接打开分数采样模式')
@@ -190,6 +229,13 @@ assert.doesNotMatch(ndsRomSelection, /gameManager\.fileName/, 'NDS 文件名不�
 assert.match(emulatorAdapter, /readNesRomSha256\(retry\?: boolean\)[\s\S]{0,180}readRomSha256\(retry\)/, '适配器必须把显式重试传给失败可恢复的哈希读取器')
 assert.doesNotMatch(emulatorAdapter, /manager\.fileName, frameWindow\?\.crypto\?\.subtle/, '不能把 iframe 的 SubtleCrypto 传给宿主页 ArrayBuffer')
 assert.match(emulatorTools, /readNesRomSha256\?\.\(true\)/, '采样按钮应明确重试此前失败的 ROM 指纹')
+assert.match(standalonePage, /读取当前 RAM 并记录/, '独立工作台应由用户主动记录 RAM 快照')
+assert.match(standalonePage, /MAX_SCORE_SAMPLES = 512/, '独立工作台应支持长时间手动采样')
+assert.doesNotMatch(standalonePage, /120_000|120000|2 分钟|2分钟/, '独立工作台不能有两分钟自动停止限制')
+assert.match(standalonePage, /selectNesRamTraceLabels/, '独立工作台应覆盖不同分数并分布抽取历史样本')
+assert.match(appRoutes, /path="nes-score"[\s\S]*AdminNesScore/, 'NES 分数识别页应注册为后台独立路由')
+assert.match(adminLayout, /\/admin\/nes-score.*NES 分数识别/, '后台导航应提供 NES 分数识别入口')
+assert.match(readFileSync(new URL('../src/emulator/EmulatorPlayer.tsx', import.meta.url), 'utf8'), /onRuntimeHandleChange\?\.\(observableHandle\)/, '页面应能拿到运行中的 NES RAM 读取句柄')
 const editableNes = { slug: 'sample-game', platform: 'nes', hidden: false, roms: { en: 'sample.nes' } }
 assert.equal(nesScoreTraceUnavailableReason({
   savedGame: editableNes, currentGame: editableNes, currentSlug: 'sample-game', personalLibrary: false,

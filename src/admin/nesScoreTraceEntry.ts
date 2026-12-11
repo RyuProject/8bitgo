@@ -30,6 +30,7 @@ export interface NesRamTraceFile {
 export interface NesRamTraceCandidate {
   byteOffsets: number[]
   encoding: NesScoreEncoding
+  scoreMultiplier?: number
   matchedLabels: number
   totalLabels: number
   matchMode: 'display-exact' | 'numeric-equivalent' | 'partial'
@@ -152,6 +153,7 @@ export function buildNesScoreProfileSnippet({
     version,
     byteOffsets: candidate.byteOffsets,
     encoding: candidate.encoding,
+    ...(candidate.scoreMultiplier && candidate.scoreMultiplier > 1 ? { scoreMultiplier: candidate.scoreMultiplier } : {}),
   }, null, 2)
 }
 

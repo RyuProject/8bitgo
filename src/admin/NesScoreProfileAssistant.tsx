@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ChangeEvent, DragEvent } from 'react'
+import { selectNesRamTraceLabels } from '@/emulator/nesRamTraceAnalysis'
 import {
   analyzeNesRamTraceFile,
   buildNesScoreProfileSnippet,
@@ -18,7 +19,7 @@ interface Props {
 }
 
 function candidateKey(candidate: NesRamTraceCandidate): string {
-  return JSON.stringify([candidate.byteOffsets, candidate.encoding])
+  return JSON.stringify([candidate.byteOffsets, candidate.encoding, candidate.scoreMultiplier ?? 1])
 }
 
 function scoreValue(value: string): string {
@@ -27,16 +28,22 @@ function scoreValue(value: string): string {
 
 function encodingLabel(candidate: NesRamTraceCandidate): string {
   const { encoding } = candidate
+  let label: string
   switch (encoding.kind) {
     case 'binary':
-      return `二进制数（${encoding.byteOrder === 'little' ? '低位在前' : '高位在前'}）`
+      label = `二进制数（${encoding.byteOrder === 'little' ? '低位在前' : '高位在前'}）`
+      break
     case 'packed-bcd':
-      return `BCD（${encoding.byteOrder === 'little' ? '低位在前' : '高位在前'}，${encoding.nibbleOrder === 'high-first' ? '高位数字在前' : '低位数字在前'}）`
+      label = `BCD（${encoding.byteOrder === 'little' ? '低位在前' : '高位在前'}，${encoding.nibbleOrder === 'high-first' ? '高位数字在前' : '低位数字在前'}）`
+      break
     case 'decimal-digits':
-      return encoding.byteOrder === 'big' ? '每个 RAM 字节对应一位数字' : '每个 RAM 字节对应一位数字（倒序）'
+      label = encoding.byteOrder === 'big' ? '每个 RAM 字节对应一位数字' : '每个 RAM 字节对应一位数字（倒序）'
+      break
     case 'ascii-decimal':
-      return 'ASCII 数字字符'
+      label = 'ASCII 数字字符'
+      break
   }
+  return candidate.scoreMultiplier && candidate.scoreMultiplier > 1 ? `${label} ×${candidate.scoreMultiplier}` : label
 }
 
 function conciseScore(value: string): string {
@@ -62,10 +69,12 @@ export function NesScoreProfileAssistant({ gameSlug, samplingHref, samplingReaso
     setConfirmedGameSlug('')
   }, [gameSlug])
 
-  const analysis = useMemo(() => trace ? analyzeNesRamTraceFile(trace) : null, [trace])
+  const analysisLabels = useMemo(() => trace?.labels ?? [], [trace])
+  const selectedAnalysisLabels = useMemo(() => selectNesRamTraceLabels(analysisLabels), [analysisLabels])
+  const analysis = useMemo(() => trace ? analyzeNesRamTraceFile(trace, selectedAnalysisLabels) : null, [trace, selectedAnalysisLabels])
   const completeCandidates = analysis?.candidates.filter((candidate) => candidate.matchedLabels === candidate.totalLabels) ?? []
   const selectedCandidate = completeCandidates.find((candidate) => candidateKey(candidate) === selectedKey) ?? completeCandidates[0]
-  const distinctScores = new Set(trace?.labels.map((label) => scoreValue(label.score)).filter(Boolean) ?? []).size
+  const distinctScores = new Set(selectedAnalysisLabels.map((label) => scoreValue(label.score)).filter(Boolean)).size
   const slugMatches = Boolean(trace && (!trace.catalogSlug || trace.catalogSlug === gameSlug.trim()))
   const manualConfirmationMissing = Boolean(trace && !trace.catalogSlug && confirmedGameSlug !== gameSlug.trim())
   const readyToGenerate = Boolean(
@@ -149,7 +158,7 @@ export function NesScoreProfileAssistant({ gameSlug, samplingHref, samplingReaso
     }
   }
 
-  const labels = trace?.labels ?? []
+  const labels = selectedAnalysisLabels
   const candidateList = completeCandidates.length ? completeCandidates : analysis?.candidates ?? []
   const candidateLimit = 8
   const shownCandidates = showAllCandidates ? candidateList : candidateList.slice(0, candidateLimit)
@@ -179,7 +188,7 @@ export function NesScoreProfileAssistant({ gameSlug, samplingHref, samplingReaso
           <div className="rounded-lg border border-line bg-surface p-3">
             <p className="text-xs font-semibold text-fg">2. 导入采样文件</p>
             <p className="mt-1 text-xs leading-5 text-muted">
-              在游戏里记录至少三个不同分数，下载 JSON，再拖到这里或选择文件。文件只在本机分析，不会上传。
+              在游戏里记录至少三个不同分数，建议记录五个以上。下载 JSON 后再拖到这里或选择文件；文件只在本机分析，不会上传。
             </p>
             <div
               onDragOver={(event) => { event.preventDefault(); setDragging(true) }}

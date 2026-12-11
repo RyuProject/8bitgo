@@ -12,6 +12,7 @@ export interface NesRamTraceAnalysisSample {
 export interface NesRamTraceCandidate {
   byteOffsets: number[]
   encoding: NesScoreEncoding
+  scoreMultiplier?: number
   matchedLabels: number
   totalLabels: number
   matchMode: 'display-exact' | 'numeric-equivalent' | 'partial'
@@ -30,7 +31,8 @@ export interface NesRamTraceAnalysis {
 
 const TRACE_SHA256 = '0'.repeat(64)
 const MAX_REPORTED_CANDIDATES = 24
-const MAX_TRACE_LABELS = 16
+// 手动采样没有时长限制；每次只分析最多 64 个代表性快照，避免样本累积后拖慢低性能设备。
+const MAX_TRACE_LABELS = 64
 const MAX_ANALYZED_RAM_BYTES = 8 * 1024
 
 function parseRamHex(value: string): Uint8Array | null {
@@ -50,6 +52,37 @@ function numericScore(value: string): string | null {
   }
 }
 
+/** 优先保留不同分数的最近一次，再从整段记录均匀补样，避免后期重复分数挤掉早期变化。 */
+export function selectNesRamTraceLabels<T extends NesRamTraceAnalysisLabel>(
+  labels: readonly T[],
+  limit = MAX_TRACE_LABELS,
+): T[] {
+  if (!Number.isSafeInteger(limit) || limit < 1) return []
+  if (labels.length <= limit) return [...labels]
+
+  const latestByScore = new Map<string, { index: number; label: T }>()
+  labels.forEach((label, index) => {
+    const score = numericScore(label.score)
+    if (score !== null) latestByScore.set(score, { index, label })
+  })
+
+  const selected = new Map<number, T>()
+  const distinct = [...latestByScore.values()].sort((a, b) => a.index - b.index)
+  for (const item of distinct.slice(-limit)) selected.set(item.index, item.label)
+
+  // 抽样点覆盖完整时间轴；上面的分数覆盖优先级更高，重复分数仍能提供状态变化信息。
+  for (let slot = 0; slot < limit && selected.size < limit; slot += 1) {
+    const index = Math.round(slot * (labels.length - 1) / Math.max(1, limit - 1))
+    selected.set(index, labels[index])
+  }
+  if (selected.size < limit) {
+    for (let index = labels.length - 1; index >= 0 && selected.size < limit; index -= 1) {
+      selected.set(index, labels[index])
+    }
+  }
+  return [...selected.entries()].sort(([a], [b]) => a - b).map(([, label]) => label)
+}
+
 function rawBytesFor(ram: Uint8Array, offsets: readonly number[]): string {
   return offsets.map((offset) => ram[offset].toString(16).padStart(2, '0')).join(' ')
 }
@@ -66,13 +99,14 @@ function makeProfile(byteOffsets: number[], encoding: NesScoreEncoding): NesScor
 
 /**
  * 只用玩家明确标记的分数做候选预筛；原始 RAM 时间序列仍须由分析者检查，不能把命中当成证明。
- * 搜索连续字节窗口，覆盖本站支持的解码方式，并按完整命中优先输出最多 24 项。
+ * 搜索连续字节窗口，覆盖本站支持的解码方式和十进制倍率，并按完整命中优先输出最多 24 项。
  */
 export function analyzeNesRamTrace(
   labels: readonly NesRamTraceAnalysisLabel[],
   samples: readonly NesRamTraceAnalysisSample[],
 ): NesRamTraceAnalysis {
-  const validLabels = labels.flatMap((label) => {
+  const selectedLabels = selectNesRamTraceLabels(labels)
+  const validLabels = selectedLabels.flatMap((label) => {
     if (!Number.isInteger(label.sampleIndex) || label.sampleIndex < 0 || label.sampleIndex >= samples.length) return []
     const score = numericScore(label.score)
     const ram = parseRamHex(samples[label.sampleIndex].ramHex)
@@ -80,7 +114,7 @@ export function analyzeNesRamTrace(
     return [{ score, ram }]
   })
   const distinctScores = new Set(validLabels.map((label) => label.score)).size
-  if (labels.length > MAX_TRACE_LABELS || validLabels.length !== labels.length || validLabels.length < 3) {
+  if (validLabels.length !== selectedLabels.length || validLabels.length < 3) {
     return { status: 'invalid-labels', distinctScores, labelsUsed: validLabels.length, exactCandidateCount: 0, exactCandidatesTruncated: false, candidates: [] }
   }
   if (distinctScores < 3) {
@@ -93,32 +127,41 @@ export function analyzeNesRamTrace(
   }
 
   const scored: NesRamTraceCandidate[] = []
+  const expectedScores = validLabels.map((label) => label.score)
+  const scoreMultipliers = [1, 10, 100, 1000].filter((multiplier) => multiplier === 1 ||
+    expectedScores.every((score) => BigInt(score) % BigInt(multiplier) === 0n))
   const evaluate = (byteOffsets: number[], encoding: NesScoreEncoding) => {
     const profile = makeProfile(byteOffsets, encoding)
-    const decodedScores = validLabels.map(({ ram }) => decodeNesScore(ram, profile))
-    const matchModes = decodedScores.map((decoded, index) => {
-      if (decoded === null) return 'partial'
-      const expected = labels[index].score.trim()
-      if (decoded === expected) return 'display-exact'
-      return numericScore(decoded) === validLabels[index].score ? 'numeric-equivalent' : 'partial'
-    })
-    const matchedLabels = matchModes.filter((mode) => mode !== 'partial').length
-    if (!matchedLabels) return
-    const hasPartial = matchModes.some((mode) => mode === 'partial')
-    const matchMode = hasPartial
-      ? 'partial'
-      : matchModes.every((mode) => mode === 'display-exact')
-        ? 'display-exact'
-        : 'numeric-equivalent'
-    scored.push({
-      byteOffsets,
-      encoding,
-      matchedLabels,
-      totalLabels: validLabels.length,
-      matchMode,
-      decodedScores,
-      rawBytesByLabel: validLabels.map(({ ram }) => rawBytesFor(ram, byteOffsets)),
-    })
+    const rawScores = validLabels.map(({ ram }) => decodeNesScore(ram, profile))
+    for (const scoreMultiplier of scoreMultipliers) {
+      const decodedScores = rawScores.map((decoded) => decoded === null || scoreMultiplier === 1
+        ? decoded
+        : (BigInt(decoded) * BigInt(scoreMultiplier)).toString(10))
+      const matchModes = decodedScores.map((decoded, index) => {
+        if (decoded === null) return 'partial'
+        const expected = selectedLabels[index].score.trim()
+        if (decoded === expected) return 'display-exact'
+        return numericScore(decoded) === validLabels[index].score ? 'numeric-equivalent' : 'partial'
+      })
+      const matchedLabels = matchModes.filter((mode) => mode !== 'partial').length
+      if (!matchedLabels) continue
+      const hasPartial = matchModes.some((mode) => mode === 'partial')
+      const matchMode = hasPartial
+        ? 'partial'
+        : matchModes.every((mode) => mode === 'display-exact')
+          ? 'display-exact'
+          : 'numeric-equivalent'
+      scored.push({
+        byteOffsets,
+        encoding,
+        ...(scoreMultiplier > 1 ? { scoreMultiplier } : {}),
+        matchedLabels,
+        totalLabels: validLabels.length,
+        matchMode,
+        decodedScores,
+        rawBytesByLabel: validLabels.map(({ ram }) => rawBytesFor(ram, byteOffsets)),
+      })
+    }
   }
 
   const maxRamBytes = Math.min(ramLength, 8)
@@ -141,7 +184,8 @@ export function analyzeNesRamTrace(
     const exactB = b.matchedLabels === b.totalLabels ? 1 : 0
     const displayExactA = a.matchMode === 'display-exact' ? 1 : 0
     const displayExactB = b.matchMode === 'display-exact' ? 1 : 0
-    return exactB - exactA || displayExactB - displayExactA || b.matchedLabels - a.matchedLabels || a.byteOffsets.length - b.byteOffsets.length || a.byteOffsets[0] - b.byteOffsets[0]
+    return exactB - exactA || displayExactB - displayExactA || b.matchedLabels - a.matchedLabels ||
+      (a.scoreMultiplier ?? 1) - (b.scoreMultiplier ?? 1) || a.byteOffsets.length - b.byteOffsets.length || a.byteOffsets[0] - b.byteOffsets[0]
   })
   const exactCandidateCount = scored.filter((candidate) => candidate.matchedLabels === candidate.totalLabels).length
   return {
