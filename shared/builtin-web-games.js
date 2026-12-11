@@ -34,6 +34,12 @@ export const BUILTIN_WEB_GAMES = Object.freeze({
     title: 'UNDERTALE · Auto-launch runner',
     isolated: false,
   }),
+  pokemontwilight: Object.freeze({
+    entry: 'https://8bitgo-pokemon-twilight.pages.dev/',
+    title: '宝可梦暮光 · 网页版',
+    // mkxp-z 使用多线程 WASM；详情页必须跳到带 COOP/COEP 的 /play 隔离页再嵌入游戏。
+    isolated: true,
+  }),
   minecraft: Object.freeze({
     entry: 'https://minecraft.8bitgo.com/web/Minecraft/',
     title: 'Minecraft (Eaglercraft 1.8)',
