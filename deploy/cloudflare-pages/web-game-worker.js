@@ -83,6 +83,16 @@ function runtimeAsset(pathname, base) {
   }
 
   if (GAME.runtime === 'celeste' || GAME.runtime === 'terraria') {
+    if (GAME.runtime === 'terraria' && GAME.contentArchive?.path === pathname) {
+      const match = /^\/game-data\/terraria-content-([a-f0-9]{16})\.tar\.gz$/.exec(pathname)
+      const expectedKey = match ? `web/terraria/terraria-content-${match[1]}.tar.gz` : ''
+      if (!match || GAME.contentArchive.objectKey !== expectedKey) return null
+      return {
+        url: `${base}/${expectedKey}`,
+        contentType: 'application/gzip',
+        cacheControl: 'public, max-age=31536000, immutable',
+      }
+    }
     const escaped = GAME.runtime
     const match = new RegExp(`^/web/${escaped}/_framework/([^/]+)$`).exec(pathname)
     if (!match) return undefined

@@ -21,6 +21,7 @@ import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { builtinWebGameFor } from '../shared/builtin-web-games.js'
 import { isolatedEmbedFor } from '../shared/isolated-embeds.js'
+import { WEB_GAME_PAGES } from '../deploy/cloudflare-pages/web-games-config.js'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const publicDir = join(root, 'public/web/terraria')
@@ -56,6 +57,20 @@ for (const relative of referenced) {
 const bundleFile = join(runtimeDir, 'assets/index.js')
 if (!existsSync(bundleFile)) fail('缺少 assets/index.js')
 const bundle = readFileSync(bundleFile, 'utf8')
+const contentArchive = WEB_GAME_PAGES.terraria.contentArchive
+if (!contentArchive?.path || !/^[a-f0-9]{64}$/.test(contentArchive.sha256) || !Number.isSafeInteger(contentArchive.sizeBytes)) {
+  fail('Pages 配置缺少已校验的 Terraria 素材包')
+}
+const contentFile = `terraria-content-${contentArchive.sha256.slice(0, 16)}.tar.gz`
+if (contentArchive.path !== `/game-data/${contentFile}` || contentArchive.objectKey !== `web/terraria/${contentFile}` || contentArchive.sizeBytes <= 0) {
+  fail('Terraria 素材 URL、R2 键和完整 SHA-256 必须指向同一版本')
+}
+if (!bundle.includes(contentArchive.path) || !bundle.includes('从本站安装素材（首次下载')) {
+  fail('引导页没有接上当前版本的本站素材安装入口')
+}
+if (!bundle.includes('location.origin') || !bundle.includes('只保存在当前浏览器')) {
+  fail('素材下载必须走当前域名并说明本机保存')
+}
 
 // 补丁必须在位（与 patch-terraria-web.mjs 的 FORBIDDEN_AFTER_PATCH 同源）
 const forbidden = [

@@ -34,10 +34,16 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from
 import { dirname, join } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
+import { WEB_GAME_PAGES } from '../deploy/cloudflare-pages/web-games-config.js'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const upstreamDir = join(root, 'scripts/terraria-web/upstream')
 const targetDir = join(root, 'public/web/terraria')
+const contentArchive = WEB_GAME_PAGES.terraria.contentArchive
+if (!contentArchive?.path || !Number.isSafeInteger(contentArchive.sizeBytes)) {
+  throw new Error('Pages 配置缺少 Terraria 素材归档地址或体积')
+}
+const contentSizeMiB = Math.round(contentArchive.sizeBytes / 1048576)
 const srcDir = (() => {
   const at = process.argv.indexOf('--src')
   return at >= 0 ? process.argv[at + 1] : ''
@@ -140,10 +146,10 @@ const JS_PATCHES = [
     marker: '的浏览器移植版',
   },
   {
-    what: '引导页：必须拥有本体（这句话是整页最重要的告知，必须让中文用户读得懂）',
+    what: '引导页：说明本站素材与本机保存方式',
     find: `"You will need to own Terraria to play this. Make sure you either own it on Steam, or have it downloaded and installed on your computer."`,
-    replace: `"你必须拥有 Terraria 才能玩：要么在 Steam 上买过，要么本机已经装好。本页只提供引擎与运行时，不含任何游戏素材。"`,
-    marker: '只提供引擎与运行时',
+    replace: `"本站提供可下载的 Terraria 游戏素材，首次下载约 ${contentSizeMiB} MiB（解压后约 233 MiB）。素材只解压并保存在当前浏览器，不会上传你的存档或电脑文件。"`,
+    marker: '不会上传你的存档或电脑文件',
   },
   {
     what: '引导页：署名一行',
@@ -154,14 +160,14 @@ const JS_PATCHES = [
   {
     what: '引导页：不支持文件系统访问接口时的提示',
     find: `"Your browser does not support the"," ",h(Link,{href:"https://developer.mozilla.org/en-US/docs/Web/API/Window/showDirectoryPicker"},"File System Access API"),"."," ","You will be unable to copy your Terraria assets to play or use the upload features in the filesystem viewer. Please switch to a chromium based browser."`,
-    replace: `"你的浏览器不支持"," ",h(Link,{href:"https://developer.mozilla.org/en-US/docs/Web/API/Window/showDirectoryPicker"},"File System Access API"),"（文件系统访问接口）。"," ","因此无法从本机目录拷贝素材，文件管理器里的上传功能也用不了。请换用 Chromium 内核的浏览器（Chrome / Edge）。"`,
-    marker: 'Chromium 内核的浏览器',
+    replace: `"你的浏览器不支持"," ",h(Link,{href:"https://developer.mozilla.org/en-US/docs/Web/API/Window/showDirectoryPicker"},"File System Access API"),"（文件系统访问接口）。"," ","因此不能从电脑导入自己的素材；你仍可以使用下方的本站素材安装。"`,
+    marker: '仍可以使用下方的本站素材安装',
   },
   {
     what: '引导页：导入方式标题',
     find: `"You will need to install Terraria to your browser with one of the following methods:"`,
-    replace: `"请选一种方式把 Terraria 装进这台浏览器："`,
-    marker: '装进这台浏览器',
+    replace: `"请选择素材来源；首次使用本站素材时，点下方按钮即可下载并安装："`,
+    marker: '首次使用本站素材时',
   },
   {
     what: '引导页：两个按钮文案',
@@ -174,6 +180,30 @@ const JS_PATCHES = [
     find: `"Upload Archive"`,
     replace: `"上传归档"`,
     marker: '"上传归档"',
+  },
+  {
+    what: '引导页：加入本站素材的一键安装入口',
+    find: `h(Button,{"on:click":()=>this["on:next"]("extract"),type:"primary",icon:"left",disabled:!1},h(Icon,{icon:data$8}),"上传归档")`,
+    replace: `h(Button,{"on:click":()=>this["on:next"]("extract"),type:"primary",icon:"left",disabled:!1},h(Icon,{icon:data$8}),"上传归档"),h(Button,{"on:click":()=>this["on:next"]("simpledownload"),type:"primary",icon:"left",disabled:!1},h(Icon,{icon:data$7}),"从本站安装素材（首次下载 ${contentSizeMiB} MiB）")`,
+    marker: '从本站安装素材（首次下载',
+  },
+  {
+    what: '本站素材归档走 Pages 同源地址',
+    find: 'new URL(void 0,location.href).href',
+    replace: `new URL("${contentArchive.path}",location.origin).href`,
+    marker: contentArchive.path,
+  },
+  {
+    what: '本站素材下载与本地解压说明',
+    find: `"Downloading ",NAME," from the server"`,
+    replace: `"正在下载并解压本站素材；首次约 ${contentSizeMiB} MiB，完成后只保存在当前浏览器。"`,
+    marker: '只保存在当前浏览器',
+  },
+  {
+    what: '本站素材下载错误使用中文提示',
+    find: 'this.status=`Failed to download file: ${s}`',
+    replace: 'this.status=`素材下载或解压失败：${s}`',
+    marker: '素材下载或解压失败',
   },
   {
     what: '拷贝本机目录页：说明与路径提示',

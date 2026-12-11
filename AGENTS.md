@@ -3242,9 +3242,9 @@ curl -sI https://8bitgo.com/web/diablo/static/media/Diablo.<hash>.wasm | grep -i
 ### 2.28.6 /web/terraria：.NET WASM 的 Terraria 移植，运行时在 R2、前端是打过补丁的构建产物
 
 上游 Terrarium（velzie / MercuryWorkshop 的 celeste-wasm 一脉，Terraria 的 Blazor + FNA 移植），
-2026-09-24 接入，地址 `/web/terraria`。**这是全站唯一一个把商业游戏本体也一起发的页面**：
+2026-09-24 接入，地址 `/web/terraria`。运营方 2026-12-11 提供了获授权、可分发的安装包，本站只发布其中的 `Content/`：
 `_framework/terraria.<hash>.dll`（20MB）就是 Terraria 客户端的 IL（`Terraria.*` 全套命名空间）。
-按运营方的决定按「和站内 ROM 库同样的尺度」处理；页面文案据此写死为「你必须拥有 Terraria」。
+`Terraria.exe`、DLL、快捷方式和安装器不发布；浏览器通过本站同源地址下载素材包，再解压到本机 OPFS。
 
 **文件放哪儿**（细节见 `public/web/terraria/PACKS.md`）：
 
@@ -3252,6 +3252,7 @@ curl -sI https://8bitgo.com/web/diablo/static/media/Diablo.<hash>.wasm | grep -i
 |---|---|
 | `public/web/terraria/`（入口 + assets + 图标，约 800KB） | git |
 | `_framework/`（134.9MiB，单个 wasm 100,104,513 字节） | R2 `web/terraria/_framework/`，不进 git、也不进 `dist`（已加进 `vite.config.ts` 的 `HUGE_STATIC`） |
+| 获授权发行包里的 `Content/`（16,007 个文件，展开 232.6MiB；tar.gz 188.2MiB） | R2 `web/terraria/terraria-content-8830e64fee30edbe.tar.gz`，不进 git 或 Pages |
 | 上游的 `sw.js` / `MILESTONE` | **不发**（前者作用域是站点根，后者只有它用） |
 
 线上取用是**同源**的：`/web/terraria/_framework/<文件>` → `server/src/terraria.js` 优先流式转发
@@ -3303,8 +3304,7 @@ npm run terraria:upload -- --bucket <R2桶名> --zip <构建zip>   # q11 预压 
 - `performance.getEntriesByType('resource')` 里**没有任何跨源请求**（出现 velzie.rip / jsdelivr 就是补丁掉了）；
 - 引导页出来、`_framework` 请求约 117 条 / 约 134MB、控制台 0 错误。
 
-⚠️ 页面本身能打开 ≠ 能玩：**上游不提供任何游戏素材**，玩家必须自己给 `Content/`（约 500MB）。
-没有素材时停在引导页是正常现象，不要把它当成「没跑起来」。
+首次打开显示素材安装引导是正常现象。玩家点击「从本站安装素材」后，游戏只下载一次约 188.2MiB 的压缩素材包，边收边解压进当前浏览器；素材与存档不会上传。也保留从本机 Content 目录拷贝和上传归档的入口。
 
 想上架成游戏：平台选 `html5`、slug 必须是 `terraria`；`shared/builtin-web-games.js` 会自动识别
 `/web/terraria`，并把详情页入口切到带 COOP/COEP 的 `/play/terraria` 隔离薄壳，不再要求手绑 ROM。

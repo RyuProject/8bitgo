@@ -179,6 +179,26 @@ for (const name of selected) {
       assert.equal(response.status, 200)
       assert.match(fetched.at(-1).url, new RegExp(`web/${config.runtime}/_framework/dotnet\\.js$`))
     }
+    if (name === 'terraria') {
+      const archive = config.contentArchive
+      assert.ok(archive?.path && archive.objectKey && Number.isSafeInteger(archive.sizeBytes), 'Terraria Pages 必须固定一份素材归档')
+      const archiveResponse = await worker.fetch(new Request(`https://${config.domain}${archive.path}`, {
+        headers: { Range: 'bytes=0-15' },
+      }), { ASSETS: assets })
+      assert.equal(archiveResponse.status, 200)
+      assert.equal(archiveResponse.headers.get('content-type'), 'application/gzip')
+      assert.match(archiveResponse.headers.get('cache-control'), /immutable/)
+      assert.equal(archiveResponse.headers.get('cross-origin-resource-policy'), 'same-origin')
+      assert.equal(archiveResponse.headers.get('cross-origin-embedder-policy'), 'require-corp')
+      assert.equal(fetched.at(-1).url, `https://assets.8bitgo.com/${archive.objectKey}`)
+      assert.equal(fetched.at(-1).headers.get('range'), 'bytes=0-15')
+      assert.equal(fetched.at(-1).headers.get('accept-encoding'), 'identity')
+
+      const countBeforeUnlistedAsset = fetched.length
+      const unlisted = await worker.fetch(new Request(`https://${config.domain}/game-data/other.tar.gz`), { ASSETS: assets })
+      assert.equal(unlisted.status, 200, '未列出的路径应交给静态站点，而不是 R2 代理')
+      assert.equal(fetched.length, countBeforeUnlistedAsset, 'Worker 不得把任意游戏数据键代理到 R2')
+    }
     if (name === 'pvz') {
       const response = await worker.fetch(new Request(`https://${config.domain}/pvz-data/packs/reanim-test.pvzpack.gz`, {
         headers: { Range: 'bytes=0-2097151' },

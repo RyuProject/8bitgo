@@ -74,6 +74,12 @@ export const WEB_GAME_PAGES = Object.freeze({
     title: 'Terraria',
     runtime: 'terraria',
     isolated: true,
+    contentArchive: Object.freeze({
+      path: '/game-data/terraria-content-8830e64fee30edbe.tar.gz',
+      objectKey: 'web/terraria/terraria-content-8830e64fee30edbe.tar.gz',
+      sizeBytes: 197381053,
+      sha256: '8830e64fee30edbe66d1a2789177f7a384d1a9db4ef759a5896b53f6ba916b83',
+    }),
     html: [['index.html', '#app > *']],
   }),
   cs16: Object.freeze({

@@ -221,6 +221,7 @@ for (const name of selected) {
     isolated: config.isolated,
     apiOrigin: config.apiOrigin || '',
     r2ArchiveKey: config.r2ArchiveKey || '',
+    contentArchive: config.contentArchive || null,
   })
   writeFileSync(resolve(output, '_worker.js'), workerTemplate.replace('/*__GAME_CONFIG__*/ null', workerConfig))
   writeFileSync(resolve(output, 'index.html'), rootPage(config))

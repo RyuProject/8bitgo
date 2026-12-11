@@ -1,4 +1,4 @@
-# /web/terraria 的运行数据（`_framework/`）怎么放
+# /web/terraria 的运行数据怎么放
 
 页面本身（入口 + `assets/` + 图标字体，约 800KB）随 git 发布，`_framework/` **不进 git**。
 
@@ -12,7 +12,38 @@
 |---|---|
 | `index.html`、`assets/index.js`（打过补丁）、`assets/index.css`、`app.ico`、`backdrop.png`、`logo.png`、`AndyBold.ttf` | git（`public/web/terraria/`） |
 | `_framework/**` | R2：`web/terraria/_framework/` |
+| 获授权发行包中的 `Content/` | R2：`web/terraria/terraria-content-8830e64fee30edbe.tar.gz` |
 | 上游的 `sw.js`、`MILESTONE` | **都不发**（前者作用域是站点根，后者只有它用） |
+
+## 获授权的游戏素材包
+
+2026-12-11，运营方提供了可分发的 Terraria 安装包。只取其中的 `Terraria/Content/`：
+16,007 个 XNB / 音频素材，解压 232.6 MiB；Windows `.exe`、DLL、快捷方式及安装器文件都不发布。
+打成 188.2 MiB 的 `tar.gz` 后放进 R2，不进入 Git 或 Pages 包。
+
+首次打开时，玩家主动点击「从本站安装素材」才开始下载。Pages Worker 通过同源地址
+`/game-data/terraria-content-8830e64fee30edbe.tar.gz` 流式读取 R2，页面边收边解压到当前浏览器的
+OPFS；整个过程不上传用户文件或存档。素材只在该浏览器安装一次，之后本机启动不需要再次下载。
+玩家仍可从电脑导入自己的 `Content/` 或上传已有归档。
+
+重新打包时先用能处理该 RAR 压缩方式的工具解出 `Terraria/Content/`，再运行：
+
+```bash
+node scripts/package-terraria-content.mjs --content-dir <解压目录>/Terraria/Content
+```
+
+脚本会确认只包含 `Content/`、校验目录和体积，并按 SHA-256 命名。当前版本上传示例：
+
+```bash
+./node_modules/.bin/wrangler r2 object put 8bitgo/web/terraria/terraria-content-8830e64fee30edbe.tar.gz \
+  --file .terraria-content/terraria-content-8830e64fee30edbe.tar.gz \
+  --content-type application/gzip \
+  --cache-control 'public, max-age=31536000, immutable' \
+  --remote
+```
+
+以后重新打包时，把命令中的哈希替换为脚本输出值，并同步更新
+`deploy/cloudflare-pages/web-games-config.js` 的素材路径、SHA-256 与字节数，再部署 Pages。
 
 线上取用路径是**同源**的：`https://8bitgo.com/web/terraria/_framework/<文件>`
 → `server/src/terraria.js` 优先流式转发 R2 的 `<文件>.br`，旧桶没有预压缩对象时再退回原文件。
