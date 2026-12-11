@@ -5,7 +5,7 @@ import { openAuthModal } from '@/services/authModal'
 import { PixelButton } from '@/components/ui/PixelButton'
 import { GameCover } from '@/components/game/GameCover'
 import { useGamesBySlugs } from '@/services/gameCache'
-import { coverSrcSet, gameMediaUrl } from '@/services/gameMedia'
+import { coverSrcSet, gameMediaUrl, gameVideoFallbackUrl } from '@/services/gameMedia'
 import { cx } from '@/lib/format'
 import { useCurrentUser } from '@/services/authSession'
 import { FEATURES } from '@/config/features'
@@ -20,11 +20,11 @@ import { gameListed, useNoWasmMode } from '@/services/noWasm'
 import runMyRomIcon from '@/assets/ui/run-my-rom.svg'
 
 /**
- * 首页热门还没到货时先顶上的几款。取不到的（不存在 / 已下架）自动跳过，
+ * 首页随机样本还没到货时先顶上的几款。取不到的（不存在 / 已下架）自动跳过，
  * 所以这串写多了也不会在页面上留空位。
  */
 const HERO_FALLBACK = ['the-king-of-fighters-97', 'super-mario-world', 'pokemon-emerald']
-/** 热门到货后就不用再为兜底那几款发请求了。模块级常量，免得每次渲染都换个新数组 */
+/** 随机样本到货后就不用再为兜底那几款发请求了。模块级常量，免得每次渲染都换个新数组 */
 const NO_SLUGS: string[] = []
 
 /**
@@ -36,7 +36,7 @@ const NO_SLUGS: string[] = []
 const ROTATE_MS = 3000
 /** 卡堆最多同时摞几张 */
 const STACK_MAX = 3
-/** 轮换名单最多取几款。热门一栏有几十上百款，全放进来转一圈要好几分钟，等于没人看得到第二款 */
+/** 卡堆轮换池上限。首页只需少量随机候选，避免把整份游戏目录塞进首屏数据 */
 const POOL_MAX = 8
 
 /**
@@ -134,10 +134,9 @@ function Banner({ className, games }: { className?: string; games?: Game[] }) {
   /**
    * 轮换名单。
    *
-   * 热门那一栏就是「库里已经有的游戏」，所以优先用它 —— 上了新游戏、后台调了精选位，
-   * 横幅跟着变，不用改代码。但 HomeBanner 是贴着页面顶渲染的，比首页那次取数早，
-   * 所以数据到货前先用写死的 slug 顶着（走 gameCache 按需取），首屏不会空着一块。
-   * 热门一到就把参数换成空数组，兜底那几款不再花请求。
+   * games 是服务端从全部公开游戏中随机抽出的样本，和「站长精选」名单分开。
+   * HomeBanner 比首页数据更早渲染，所以数据到货前先用写死的 slug 顶着（走 gameCache 按需取），
+   * 首屏不会空着一块；样本一到就停止为兜底游戏发请求。
    */
   // 小屏完全隐藏卡堆，缺少首页数据时也不要为不可见内容额外请求兜底游戏。
   const fallback = useGamesBySlugs(games?.length || !heroStackVisible ? NO_SLUGS : HERO_FALLBACK)
@@ -258,9 +257,16 @@ function Banner({ className, games }: { className?: string; games?: Game[] }) {
         setFocusWithin(false)
       }}
     >
-      <div className="pixel-grid absolute inset-0 opacity-40 [mask-image:linear-gradient(to_right,black,transparent)]" aria-hidden />
+      {current?.video && !reduced && <HeroBackgroundVideo key={`${current.slug}:${current.video}`} game={current} />}
+      {current?.video && !reduced && (
+        <div
+          className="pointer-events-none absolute inset-0 z-[1] bg-gradient-to-r from-surface/70 via-surface/50 to-surface/35"
+          aria-hidden
+        />
+      )}
+      <div className="pixel-grid absolute inset-0 z-[2] opacity-40 [mask-image:linear-gradient(to_right,black,transparent)]" aria-hidden />
 
-      <div className="relative flex min-h-[220px] items-center justify-between gap-6 p-6 sm:p-8">
+      <div className="relative z-10 flex min-h-[220px] items-center justify-between gap-6 p-6 sm:p-8">
         <div className="max-w-lg">
           <span className="inline-flex items-center gap-2 rounded-full border border-brand/40 bg-brand-soft px-3 py-1 text-[11px] font-semibold text-brand-hover">
             <span aria-hidden>🕹️</span> {t.home.pill}
@@ -332,6 +338,37 @@ function Banner({ className, games }: { className?: string; games?: Game[] }) {
         </div>
       </div>
     </div>
+  )
+}
+
+/**
+ * 只为当前轮换游戏挂一条静音视频，避免卡堆里的其它视频同时下载和解码。
+ * object-cover 保持视频比例并铺满横幅，比例不同时裁掉多余画面，不把视频拉伸变形。
+ */
+function HeroBackgroundVideo({ game }: { game: Game }) {
+  const primarySrc = gameMediaUrl(game, 'video')
+  const fallbackSrc = gameVideoFallbackUrl(game, primarySrc)
+  const [useFallback, setUseFallback] = useState(false)
+  const src = useFallback && fallbackSrc ? fallbackSrc : primarySrc
+
+  if (!primarySrc) return null
+
+  return (
+    <video
+      src={src}
+      poster={game.cover ? gameMediaUrl(game, 'cover') : undefined}
+      autoPlay
+      muted
+      loop
+      playsInline
+      preload="auto"
+      onError={() => {
+        if (!useFallback && fallbackSrc) setUseFallback(true)
+      }}
+      className="pointer-events-none absolute inset-0 z-0 h-full w-full object-cover opacity-60"
+      aria-hidden
+      tabIndex={-1}
+    />
   )
 }
 

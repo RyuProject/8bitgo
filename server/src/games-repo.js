@@ -152,6 +152,24 @@ export async function getGameCardsByIds(ids) {
   return rows.map((row, index) => ({ id: row.id, game: games[index] }))
 }
 
+/**
+ * 从当前公开目录随机抽一小批首页横幅卡片。
+ * 只让数据库随机排序主键，再按主键读取轻量卡片字段，避免把游戏简介、ROM 配置等详情字段拖进排序缓冲。
+ */
+export async function randomGameCards({ limit = 8, platforms, gameSlugs } = {}) {
+  const filters = gameFilterParts({ platforms, gameSlugs })
+  if (filters.emptySearch) return []
+  const size = Math.max(1, Math.min(24, Math.trunc(Number(limit) || 8)))
+  const rows = await query(
+    `SELECT g.id FROM games g ${filters.join} ${filters.whereSql} ORDER BY RAND() LIMIT ${size}`,
+    filters.allParams,
+  )
+  if (!rows.length) return []
+  const cards = await getGameCardsByIds(rows.map((row) => row.id))
+  const byId = new Map(cards.map(({ id, game }) => [String(id), game]))
+  return rows.map(({ id }) => byId.get(String(id))).filter(Boolean)
+}
+
 /** 把 ?sort= 翻成 ORDER BY。带 g. 前缀是因为按类型筛选时要 join。 */
 function orderBy(sort) {
   switch (sort) {

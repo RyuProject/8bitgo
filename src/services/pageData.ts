@@ -69,6 +69,8 @@ export interface HomeData {
   route: 'home'
   /** 首页第一栏。后台钦点过就是那几款，没钦点过就是按游玩次数排的 */
   popular: Game[]
+  /** 顶部横幅从全部公开游戏中随机抽取的卡片，与站长精选列表独立 */
+  heroGames?: Game[]
   /** 上面那一栏是不是后台手挑的。是的话前台要换标题、去掉排名角标 */
   popularCurated?: boolean
   /**

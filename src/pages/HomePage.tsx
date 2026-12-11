@@ -33,8 +33,8 @@ export function HomePage() {
         「站点在波动」和「抱歉，是我搞坏的」，玩家得在开始挑游戏**之前**看到。
       */}
       <NoticeBar notice={data?.notice} />
-      {/* 标题里轮换的游戏名和右边那摞封面都来自热门这一栏 —— 数据没到时横幅自己有兜底 */}
-      <HomeBanner games={data?.popular} />
+      {/* 顶部轮换从全站随机游戏抽样，不受站长精选名单影响；数据没到时横幅自己有兜底 */}
+      <HomeBanner games={data?.heroGames} />
 
       <div className="pt-4">
         <HomeIntro facets={data?.facets} loading={loading} />

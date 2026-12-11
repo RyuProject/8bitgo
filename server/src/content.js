@@ -10,7 +10,7 @@
  * 仍然保留一层短缓存（SSR_CACHE_MS，默认 60 秒），但缓存的是「每个路由的结果」
  * 而不是整个库，且带容量上限，不会被爬虫翻页翻到内存爆掉。
  */
-import { listGames, listHomePicks, getGameBySlug, platformCounts, genreCounts, developerCounts, verifiedFlashGameCount, filteredGameFacetCounts, romLanguageCounts } from './games-repo.js'
+import { listGames, listHomePicks, randomGameCards, getGameBySlug, platformCounts, genreCounts, developerCounts, verifiedFlashGameCount, filteredGameFacetCounts, romLanguageCounts } from './games-repo.js'
 import { getPublicCollectionDetail, homeCollections, listPublicCollections } from './routes/collections.js'
 import { query } from './db.js'
 import { readI18nMap } from './mappers.js'
@@ -116,10 +116,12 @@ const HOT_SIZE = 12
 const GENRE_COLUMNS = ['action', 'adventure', 'rpg', 'puzzle']
 
 async function loadHome(platforms, gameSlugs) {
-  const [picks, popular, newest, multiplayer, facets, collectionData, friendLinks, notice, ...samples] = await Promise.all([
+  const [picks, popular, heroGames, newest, multiplayer, facets, collectionData, friendLinks, notice, ...samples] = await Promise.all([
     // 首页第一栏：后台钦点的优先
     listHomePicks(HOME_SIZE, platforms, gameSlugs),
     listGames({ sort: 'popular', pageSize: HOME_SIZE, card: true, platforms, gameSlugs }),
+    // 顶部横幅必须从全站公开目录随机抽样；不能复用 popular，因为有精选时它会变成站长手选名单。
+    randomGameCards({ limit: 8, platforms, gameSlugs }),
     listGames({ sort: 'newest', pageSize: HOME_SIZE, card: true, platforms, gameSlugs }),
     listGames({ multiplayer: true, sort: 'popular', pageSize: HOME_SIZE, card: true, platforms, gameSlugs }),
     loadFacets({ platforms, gameSlugs }),
@@ -155,6 +157,7 @@ async function loadHome(platforms, gameSlugs) {
   return {
     popular: curated ? picks : popular.items,
     popularCurated: curated,
+    heroGames,
     /**
      * 首页「最多人玩的模拟器游戏」那一栏（前台 MostPlayedSection）。
      * **始终**是按游玩次数排出来的那份真榜，不受精选影响。
