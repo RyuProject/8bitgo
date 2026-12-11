@@ -82,9 +82,9 @@ if (!bundle.includes(contentArchive.optimizedUrl) || !bundle.includes(contentArc
 if (!bundle.includes(`.ContentExists-${contentArchive.sha256.slice(0, 16)}`)) {
   fail('素材标记没有绑定当前内容版本，已安装的旧包不会自动补装')
 }
-if (!bundle.includes('.TerrariaUiAliasesV2') || !bundle.includes('Projectile_398.xnb') ||
-    !bundle.includes('MiniMinotaur.xnb')) {
-  fail('旧素材版本缺少宠物纹理时没有迁移兼容路径')
+if (!bundle.includes('.TerrariaUiAliasesV3') || !bundle.includes('Projectile_398.xnb') ||
+    !bundle.includes('MiniMinotaur.xnb') || !bundle.includes('Thunder_5.xnb') || !bundle.includes('Thunder_6.xnb')) {
+  fail('旧素材版本缺少宠物纹理或雷声索引时没有迁移兼容路径')
 }
 if (!bundle.includes('location.origin') || !bundle.includes('this.extracting=!0,this.percent=0;try{let extracted=0,lastProgress=15,s=new URL') ||
     !bundle.includes('s=new URL("/game-data/')) {

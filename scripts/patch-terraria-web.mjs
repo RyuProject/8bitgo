@@ -386,8 +386,8 @@ if (compatibleHasContentScoped.split(aliasMarkerWrite).length !== 2) {
   process.exit(1)
 }
 const compatibleHasContentV2 = compatibleHasContentScoped
-  .replace(aliasMarkerWrite, 'try{await images.getFileHandle("MiniMinotaur.xnb",{create:!1})}catch(error){if(error.name!=="NotFoundError")throw error;try{const source=await images.getFileHandle("Projectile_398.xnb",{create:!1}),file=await source.getFile(),target=await images.getFileHandle("MiniMinotaur.xnb",{create:!0});await file.stream().pipeTo(await target.createWritable())}catch(error){if(error.name!=="NotFoundError")throw error}}await rootFolder.getFileHandle(".TerrariaUiAliasesV2",{create:!0})')
-  .replaceAll(aliasMarkerRead, '.TerrariaUiAliasesV2')
+  .replace(aliasMarkerWrite, 'try{await images.getFileHandle("MiniMinotaur.xnb",{create:!1})}catch(error){if(error.name!=="NotFoundError")throw error;try{const source=await images.getFileHandle("Projectile_398.xnb",{create:!1}),file=await source.getFile(),target=await images.getFileHandle("MiniMinotaur.xnb",{create:!0});await file.stream().pipeTo(await target.createWritable())}catch(error){if(error.name!=="NotFoundError")throw error}}try{const sounds=await content.getDirectoryHandle("Sounds",{create:!1});try{await sounds.getFileHandle("Thunder_6.xnb",{create:!1})}catch(error){if(error.name!=="NotFoundError")throw error;const file=await(await sounds.getFileHandle("Thunder_5.xnb",{create:!1})).getFile(),target=await sounds.getFileHandle("Thunder_6.xnb",{create:!0});await file.stream().pipeTo(await target.createWritable())}}catch(error){if(error.name!=="NotFoundError")throw error}await rootFolder.getFileHandle(".TerrariaUiAliasesV3",{create:!0})')
+  .replaceAll(aliasMarkerRead, '.TerrariaUiAliasesV3')
 source = source.slice(0, hasContentStartAt) + compatibleHasContentV2 + source.slice(hasContentEndAt)
 
 // tar-stream 默认等每个 OPFS 文件完整写完才读下一个；设备有余量时用小型有界队列并行写，

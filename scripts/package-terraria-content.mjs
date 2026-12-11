@@ -129,6 +129,14 @@ try {
     compatibilityAliases++
     compatibilityAliasBytes += statSync(legacyMinotaur).size
   }
+  // 旧运行时请求 Thunder_6，但获授权发行包的雷声样本止于 Thunder_5；用最后一个样本兜底该旧索引。
+  const legacyThunder = join(stagedContent, 'Sounds', 'Thunder_6.xnb')
+  const numberedThunder = join(stagedContent, 'Sounds', 'Thunder_5.xnb')
+  if (!existsSync(legacyThunder) && existsSync(numberedThunder)) {
+    copyFileSync(numberedThunder, legacyThunder)
+    compatibilityAliases++
+    compatibilityAliasBytes += statSync(legacyThunder).size
+  }
 
   const output = outputArg ? resolve(outputArg) : join(outputDir, 'terraria-content.tar.gz')
   const finalDirectory = dirname(output)
@@ -152,7 +160,8 @@ try {
   const regularFiles = verbose.filter((line) => line.startsWith('-')).length
   const hardLinks = verbose.filter((line) => line.startsWith('h')).length
   if (regularFiles !== files + compatibilityAliases || hardLinks > 0 ||
-      !listed.includes('Content/Images/ChestStack_0.xnb') || !listed.includes('Content/Images/MiniMinotaur.xnb')) {
+      !listed.includes('Content/Images/ChestStack_0.xnb') || !listed.includes('Content/Images/MiniMinotaur.xnb') ||
+      !listed.includes('Content/Sounds/Thunder_6.xnb')) {
     throw new Error(`归档没有完整写入普通文件或旧版 UI 兼容资源（普通文件 ${regularFiles}/${files + compatibilityAliases}，硬链接 ${hardLinks}）`)
   }
   const packedBytes = statSync(staging).size
