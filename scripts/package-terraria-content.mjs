@@ -5,7 +5,7 @@
  * Windows 启动程序、DLL 与其它安装文件不会进入素材包。
  */
 import { createHash } from 'node:crypto'
-import { createReadStream, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs'
+import { copyFileSync, createReadStream, existsSync, lstatSync, linkSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -31,8 +31,31 @@ if ((!archiveArg || !existsSync(archive)) && (!contentArg || !existsSync(content
 
 const scratch = archiveArg ? mkdtempSync(join(tmpdir(), '8bitgo-terraria-content-')) : ''
 const extracted = contentArg ? contentSource : join(scratch, 'Terraria', 'Content')
+let packagingScratch = ''
 if (basename(extracted) !== 'Content') throw new Error('素材目录必须以 Content 命名')
-if (scratch) process.once('exit', () => rmSync(scratch, { recursive: true, force: true }))
+process.once('exit', () => {
+  if (packagingScratch) rmSync(packagingScratch, { recursive: true, force: true })
+  if (scratch) rmSync(scratch, { recursive: true, force: true })
+})
+
+function linkOrCopy(source, destination) {
+  try {
+    linkSync(source, destination)
+  } catch (error) {
+    if (!['EXDEV', 'EPERM', 'EACCES'].includes(error.code)) throw error
+    copyFileSync(source, destination)
+  }
+}
+
+function stageTree(source, destination) {
+  mkdirSync(destination, { recursive: true })
+  for (const entry of readdirSync(source, { withFileTypes: true })) {
+    const from = join(source, entry.name)
+    const to = join(destination, entry.name)
+    if (entry.isDirectory()) stageTree(from, to)
+    else linkOrCopy(from, to)
+  }
+}
 
 try {
   if (archiveArg) {
@@ -78,14 +101,35 @@ try {
   }
   if (maxPathLength > 240) throw new Error(`素材路径过长，无法可靠导入浏览器：${maxPathLength} 字节`)
 
+  // 网页移植版仍按旧版路径请求 Images/<文件名>；发行包把这批 UI 资源放到了 Images/UI/。
+  // 在归档副本里补旧路径硬链接，兼容旧运行时，不改原素材目录，也不重复占用打包机磁盘。
+  packagingScratch = mkdtempSync(join(tmpdir(), '8bitgo-terraria-pack-'))
+  const stagedContent = join(packagingScratch, 'Content')
+  stageTree(extracted, stagedContent)
+  let compatibilityAliases = 0
+  let compatibilityAliasBytes = 0
+  const uiDirectory = join(stagedContent, 'Images', 'UI')
+  if (existsSync(uiDirectory)) {
+    for (const entry of readdirSync(uiDirectory, { withFileTypes: true })) {
+      if (!entry.isFile() || !entry.name.toLowerCase().endsWith('.xnb')) continue
+      const source = join(uiDirectory, entry.name)
+      const destination = join(stagedContent, 'Images', entry.name)
+      if (existsSync(destination)) continue
+      // 不能硬链接：tar 会把重复 inode 写成 hardlink entry，而浏览器解包器只落普通文件。
+      copyFileSync(source, destination)
+      compatibilityAliases++
+      compatibilityAliasBytes += statSync(destination).size
+    }
+  }
+
   const output = outputArg ? resolve(outputArg) : join(outputDir, 'terraria-content.tar.gz')
   const finalDirectory = dirname(output)
   const staging = join(finalDirectory, `.${basename(output)}.partial.${process.pid}`)
   rmSync(staging, { force: true })
   mkdirSync(finalDirectory, { recursive: true })
-  console.log(`· 打包 Content/：${files.toLocaleString()} 个文件，${(unpackedBytes / 1048576).toFixed(1)} MiB`)
+  console.log(`· 打包 Content/：${(files + compatibilityAliases).toLocaleString()} 个文件（含 ${compatibilityAliases} 个旧版 UI 路径兼容项），${((unpackedBytes + compatibilityAliasBytes) / 1048576).toFixed(1)} MiB`)
   // macOS 解压器会给素材打 quarantine 扩展属性；BSD tar 默认把它们写进 PAX，浏览器解包器会多写无用的 ._ 文件。
-  execFileSync('tar', ['--no-xattrs', '--no-acls', '--no-fflags', '--no-mac-metadata', '-czf', staging, '-C', dirname(extracted), 'Content'], {
+  execFileSync('tar', ['--no-xattrs', '--no-acls', '--no-fflags', '--no-mac-metadata', '-czf', staging, '-C', packagingScratch, 'Content'], {
     stdio: 'inherit',
     env: { ...process.env, COPYFILE_DISABLE: '1' },
   })
@@ -94,6 +138,13 @@ try {
     .split('\n').filter(Boolean)
   if (!listed.length || listed.some((path) => path !== 'Content' && !path.startsWith('Content/'))) {
     throw new Error('生成的归档包含 Content/ 以外的路径')
+  }
+  const verbose = execFileSync('tar', ['-tvzf', staging], { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 })
+    .split('\n').filter(Boolean)
+  const regularFiles = verbose.filter((line) => line.startsWith('-')).length
+  const hardLinks = verbose.filter((line) => line.startsWith('h')).length
+  if (regularFiles !== files + compatibilityAliases || hardLinks > 0 || !listed.includes('Content/Images/ChestStack_0.xnb')) {
+    throw new Error(`归档没有完整写入普通文件或旧版 UI 兼容资源（普通文件 ${regularFiles}/${files + compatibilityAliases}，硬链接 ${hardLinks}）`)
   }
   const packedBytes = statSync(staging).size
   const hash = await new Promise((resolveHash, rejectHash) => {
@@ -104,8 +155,10 @@ try {
   const finalOutput = outputArg ? output : join(finalDirectory, `terraria-content-${hash.slice(0, 16)}.tar.gz`)
   renameSync(staging, finalOutput)
   console.log(`✔ ${finalOutput}`)
-  console.log(`✔ ${files.toLocaleString()} 个素材文件，展开 ${(unpackedBytes / 1048576).toFixed(1)} MiB，下载 ${(packedBytes / 1048576).toFixed(1)} MiB`)
+  console.log(`✔ ${(files + compatibilityAliases).toLocaleString()} 个素材文件，展开 ${((unpackedBytes + compatibilityAliasBytes) / 1048576).toFixed(1)} MiB，下载 ${(packedBytes / 1048576).toFixed(1)} MiB`)
   console.log(`SHA-256 ${hash}`)
+  rmSync(packagingScratch, { recursive: true, force: true })
+  packagingScratch = ''
 } catch (error) {
   console.error(`✖ Terraria 素材包生成失败：${error.message}`)
   process.exitCode = 1

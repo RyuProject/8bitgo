@@ -3252,7 +3252,7 @@ curl -sI https://8bitgo.com/web/diablo/static/media/Diablo.<hash>.wasm | grep -i
 |---|---|
 | `public/web/terraria/`（入口 + assets + 图标，约 800KB） | git |
 | `_framework/`（134.9MiB，单个 wasm 100,104,513 字节） | R2 `web/terraria/_framework/`，不进 git、也不进 `dist`（已加进 `vite.config.ts` 的 `HUGE_STATIC`） |
-| 获授权发行包里的 `Content/`（16,007 个文件，展开 232.6MiB；tar.gz 186.9MiB） | R2 `web/terraria/terraria-content-e6d9b8bb64fafd8e.tar.gz`，不进 git 或 Pages |
+| 获授权发行包里的 `Content/`（16,007 个原始文件 + 204 个旧路径兼容项，展开 232.9MiB；tar.gz 187.2MiB） | R2 `web/terraria/terraria-content-d60b5ae0bb4fd0a9.tar.gz`，不进 git 或 Pages |
 | 上游的 `sw.js` / `MILESTONE` | **不发**（前者作用域是站点根，后者只有它用） |
 
 线上取用是**同源**的：`/web/terraria/_framework/<文件>` → `server/src/terraria.js` 优先流式转发
@@ -3304,7 +3304,7 @@ npm run terraria:upload -- --bucket <R2桶名> --zip <构建zip>   # q11 预压 
 - `performance.getEntriesByType('resource')` 里**没有任何跨源请求**（出现 velzie.rip / jsdelivr 就是补丁掉了）；
 - 引导页出来、`_framework` 请求约 117 条 / 约 134MB、控制台 0 错误。
 
-首次打开会自动安装本站素材，页面只显示进度条、不显示说明文字。浏览器优先从 `download.8bitgo.com` CNAME 优选域名下载约 186.9MiB 的压缩素材包，线路失败则回退 Pages Worker 同源地址；边收边解压进当前浏览器，素材与存档不会上传。
+首次打开会自动安装本站素材，页面只显示进度条、不显示说明文字。浏览器优先从 `download.8bitgo.com` CNAME 优选域名下载约 187.2MiB 的压缩素材包，线路失败则回退 Pages Worker 同源地址；下载进度占前 15%，随后按 OPFS 文件写入进度更新。解包器缓存目录句柄、按设备内存使用 1–4 路有界并发，并去掉逐文件控制台日志；素材与存档不会上传。版本标记变化时自动补装当前素材包。
 
 想上架成游戏：平台选 `html5`、slug 必须是 `terraria`；`shared/builtin-web-games.js` 会自动识别
 `/web/terraria`，并把详情页入口切到带 COOP/COEP 的 `/play/terraria` 隔离薄壳，不再要求手绑 ROM。

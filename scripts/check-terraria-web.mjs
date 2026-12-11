@@ -58,8 +58,9 @@ const bundleFile = join(runtimeDir, 'assets/index.js')
 if (!existsSync(bundleFile)) fail('缺少 assets/index.js')
 const bundle = readFileSync(bundleFile, 'utf8')
 const contentArchive = WEB_GAME_PAGES.terraria.contentArchive
-if (!contentArchive?.path || !/^[a-f0-9]{64}$/.test(contentArchive.sha256) || !Number.isSafeInteger(contentArchive.sizeBytes)) {
-  fail('Pages 配置缺少已校验的 Terraria 素材包')
+if (!contentArchive?.path || !/^[a-f0-9]{64}$/.test(contentArchive.sha256) ||
+    !Number.isSafeInteger(contentArchive.sizeBytes) || !Number.isSafeInteger(contentArchive.fileCount)) {
+  fail('Pages 配置缺少已校验的 Terraria 素材包信息')
 }
 const contentFile = `terraria-content-${contentArchive.sha256.slice(0, 16)}.tar.gz`
 if (contentArchive.path !== `/game-data/${contentFile}` || contentArchive.objectKey !== `web/terraria/${contentFile}` || contentArchive.sizeBytes <= 0) {
@@ -73,13 +74,21 @@ if (optimizedUrl.hostname !== 'download.8bitgo.com' || optimizedUrl.pathname !==
 if (!bundle.includes(contentArchive.optimizedUrl) || !bundle.includes(contentArchive.path) || !bundle.includes(`this.next="simpledownload"`)) {
   fail('首次打开 Terraria 时必须自动安装当前版本的本站素材')
 }
-if (!bundle.includes('location.origin') || !bundle.includes('this.extracting=!0,this.percent=0;try{let s=new URL') ||
+if (!bundle.includes(`.ContentExists-${contentArchive.sha256.slice(0, 16)}`)) {
+  fail('素材标记没有绑定当前内容版本，已安装的旧包不会自动补装')
+}
+if (!bundle.includes('location.origin') || !bundle.includes('this.extracting=!0,this.percent=0;try{let extracted=0,lastProgress=15,s=new URL') ||
     !bundle.includes('s=new URL("/game-data/')) {
   fail('素材安装必须优先走优选线路、保留同源回退，并在收到响应前显示进度')
 }
 if (!bundle.includes('h("div",{class:"step",style:"width:100%;margin:auto"},h(Progress,{percent:use(this.percent)}))') ||
     bundle.includes('正在下载并解压本站素材') || bundle.includes('h("img",{src:"logo.png"}),')) {
   fail('首次安装画面只能显示进度条')
+}
+if (!bundle.includes('navigator.deviceMemory') || !bundle.includes('new Blob(chunks)') ||
+    !bundle.includes('m/w*15') || !bundle.includes(`extracted/${contentArchive.fileCount}*84`) ||
+    bundle.includes('console.log(`extracted ${T} ${D}`)')) {
+  fail('素材解包必须使用内存受限的并发写入、双阶段进度，且不能逐文件刷日志')
 }
 
 // 补丁必须在位（与 patch-terraria-web.mjs 的 FORBIDDEN_AFTER_PATCH 同源）

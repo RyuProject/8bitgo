@@ -40,10 +40,11 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const upstreamDir = join(root, 'scripts/terraria-web/upstream')
 const targetDir = join(root, 'public/web/terraria')
 const contentArchive = WEB_GAME_PAGES.terraria.contentArchive
-if (!contentArchive?.path || !Number.isSafeInteger(contentArchive.sizeBytes)) {
-  throw new Error('Pages 配置缺少 Terraria 素材归档地址或体积')
+if (!contentArchive?.path || !Number.isSafeInteger(contentArchive.sizeBytes) || !Number.isSafeInteger(contentArchive.fileCount)) {
+  throw new Error('Pages 配置缺少 Terraria 素材归档地址、体积或文件数')
 }
 const contentSizeMiB = Math.round(contentArchive.sizeBytes / 1048576)
+const contentVersion = contentArchive.sha256.slice(0, 16)
 const srcDir = (() => {
   const at = process.argv.indexOf('--src')
   return at >= 0 ? process.argv[at + 1] : ''
@@ -220,7 +221,7 @@ const JS_PATCHES = [
   {
     what: '收到响应前也显示安装进度条',
     find: `this.mount=async()=>{try{let s=new URL("${contentArchive.optimizedUrl}",location.origin).href,g;try{`,
-    replace: `this.mount=async()=>{this.extracting=!0,this.percent=0;try{let s=new URL("${contentArchive.optimizedUrl}",location.origin).href,g;try{`,
+    replace: `this.mount=async()=>{this.extracting=!0,this.percent=0;try{let extracted=0,lastProgress=15,s=new URL("${contentArchive.optimizedUrl}",location.origin).href,g;try{`,
     marker: 'this.extracting=!0,this.percent=0;try{let s=new URL',
   },
   {
@@ -228,6 +229,42 @@ const JS_PATCHES = [
     find: 's.endsWith(".gz")',
     replace: 'new URL(s).pathname.endsWith(".gz")',
     marker: 'new URL(s).pathname.endsWith(".gz")',
+  },
+  {
+    what: '素材安装完成后写入版本标记',
+    find: 'await extractTar(S,rootFolder,(T,D)=>{console.log(`extracted ${T} ${D}`)}),this.extracting=!1,await rootFolder.getFileHandle(".ContentExists",{create:!0}),this["on:done"]()',
+    replace: 'await extractTar(S,rootFolder,(T,D)=>{console.log(`extracted ${T} ${D}`)}),this.extracting=!1,await rootFolder.getFileHandle(".ContentExists-' + contentVersion + '",{create:!0}),this["on:done"]()',
+    marker: `getFileHandle(".ContentExists-${contentVersion}",{create:!0}),this["on:done"]()`,
+  },
+  {
+    what: '缺少响应长度时用已校验包大小计算下载进度',
+    find: 'const w=parseInt(g.headers.get("Content-Length")),p=g.body.getReader(),y=this;',
+    replace: `const w=Number(g.headers.get("Content-Length"))||${contentArchive.sizeBytes},p=g.body.getReader(),y=this;`,
+    marker: `||${contentArchive.sizeBytes},p=g.body.getReader(),y=this;`,
+  },
+  {
+    what: '网络下载阶段只占进度条前 15%',
+    find: 'm+=D.byteLength,y.percent=m/w*100',
+    replace: 'm+=D.byteLength,y.percent=Math.min(15,m/w*15)',
+    marker: 'y.percent=Math.min(15,m/w*15)',
+  },
+  {
+    what: '用户上传素材归档不逐文件写控制台日志',
+    find: 'await extractTar(D,rootFolder,(te,re)=>console.log(`untarred ${te} ${re}`))',
+    replace: 'await extractTar(D,rootFolder)',
+    marker: 'await extractTar(D,rootFolder)',
+  },
+  {
+    what: '文件管理器导入归档不逐文件写控制台日志',
+    find: 'await extractTar(T,this.path,(D,te)=>console.log(`untarring ${D} ${te}`))',
+    replace: 'await extractTar(T,this.path)',
+    marker: 'await extractTar(T,this.path)',
+  },
+  {
+    what: '本站安装进度按文件写入更新，不向页面倾倒逐文件日志',
+    find: 'await extractTar(S,rootFolder,(T,D)=>{console.log(`extracted ${T} ${D}`)}),this.extracting=!1,await rootFolder.getFileHandle',
+    replace: `await extractTar(S,rootFolder,T=>{if(T==="file"){extracted++;const next=Math.min(99,15+extracted/${contentArchive.fileCount}*84);if(Math.floor(next)>Math.floor(lastProgress)){y.percent=next;lastProgress=next}}}),y.percent=100,this.extracting=!1,await rootFolder.getFileHandle`,
+    marker: `let extracted=0,lastProgress=15;await extractTar(S,rootFolder,T=>{if(T==="file")`,
   },
   {
     what: '本站素材下载与本地解压说明',
@@ -317,6 +354,42 @@ for (const patch of JS_PATCHES) {
   source = source.replace(patch.find, patch.replace)
   console.log(`✔ ${patch.what}`)
 }
+
+// 历史页面用同一个空标记保存「本站下载」和「玩家导入」，不能因为升级素材包就覆盖玩家的本机素材。
+// 旧运行时缺少 Images/UI 的根路径时，只给缺的资源补硬盘副本，原文件和游戏存档都不动。
+const hasContentStart = 'async function hasContent(){'
+const hasContentEnd = 'async function createEntry('
+const hasContentStartAt = source.indexOf(hasContentStart)
+const hasContentEndAt = source.indexOf(hasContentEnd, hasContentStartAt)
+if (hasContentStartAt < 0 || hasContentEndAt < 0 || source.indexOf(hasContentStart, hasContentStartAt + 1) >= 0) {
+  console.error('✖ 找不到唯一的已安装素材检查函数边界')
+  process.exit(1)
+}
+const oldHasContent = source.slice(hasContentStartAt, hasContentEndAt)
+if (!oldHasContent.includes('".ContentExists"') || !oldHasContent.includes('"Fonts","Images","Sounds"')) {
+  console.error('✖ 已安装素材检查函数与预期结构不一致；拒绝覆盖玩家素材')
+  process.exit(1)
+}
+const compatibleHasContent = `async function hasContent(){try{const content=await rootFolder.getDirectoryHandle("Content",{create:!1});for(const name of["Fonts","Images","Sounds"])await content.getDirectoryHandle(name,{create:!1});let installed=!1;for(const marker of[".ContentExists-${contentVersion}",".ContentExists"])try{await rootFolder.getFileHandle(marker,{create:!1});installed=!0;break}catch{}if(!installed)return!1;let migrated=!1;try{await rootFolder.getFileHandle(".TerrariaUiAliasesV1",{create:!1});migrated=!0}catch{}if(!migrated){try{const images=await content.getDirectoryHandle("Images",{create:!1}),ui=await images.getDirectoryHandle("UI",{create:!1}),missing=[];for await(const[name,entry]of ui)if(entry.kind==="file"&&name.toLowerCase().endsWith(".xnb"))try{await images.getFileHandle(name,{create:!1})}catch{missing.push([name,entry])}for(let i=0;i<missing.length;i+=4)await Promise.all(missing.slice(i,i+4).map(async([name,entry])=>{const file=await entry.getFile(),target=await images.getFileHandle(name,{create:!0});await file.stream().pipeTo(await target.createWritable())}))}catch(error){if(error.name!=="NotFoundError")throw error}await rootFolder.getFileHandle(".TerrariaUiAliasesV1",{create:!0})}return!0}catch{return!1}}`
+source = source.slice(0, hasContentStartAt) + compatibleHasContent + source.slice(hasContentEndAt)
+
+// tar-stream 默认等每个 OPFS 文件完整写完才读下一个；设备有余量时用小型有界队列并行写，
+// 同时把目录句柄缓存起来。每个文件只在内存里缓冲自身，队列按设备内存限制在 1–4 个，避免整包入内存。
+const extractStart = 'async function extractTar(s,g,m){'
+const extractEnd = 'async function recursiveGetDirectory('
+const extractStartAt = source.indexOf(extractStart)
+const extractEndAt = source.indexOf(extractEnd, extractStartAt)
+if (extractStartAt < 0 || extractEndAt < 0 || source.indexOf(extractStart, extractStartAt + 1) >= 0) {
+  console.error('✖ 找不到唯一的 tar 解包函数边界；上游结构变了，先核对解包器再继续')
+  process.exit(1)
+}
+const oldExtractTar = source.slice(extractStartAt, extractEndAt)
+if (!oldExtractTar.includes('await D.pipeTo(ee)') || !oldExtractTar.includes('b.on("entry"')) {
+  console.error('✖ tar 解包函数与预期结构不一致；拒绝套用并发写入补丁')
+  process.exit(1)
+}
+const parallelExtractTar = `async function extractTar(s,g,m){const w=fromWeb(s),b=tar.extract(),pending=new Set,directories=new Map,maxWrites=Math.max(1,Math.min(4,Math.floor((navigator.deviceMemory||4)/2)));let failure=null;async function directoryFor(parts){let parent=g,path="";for(const part of parts){path=path?path+"/"+part:part;let handle=directories.get(path);if(!handle){handle=parent.getDirectoryHandle(part,{create:!0});directories.set(path,handle)}parent=await handle}return parent}async function drain(stream){const reader=stream.getReader();for(;;){const{done,value}=await reader.read();if(done||!value)break}}b.on("entry",async(header,entry,next)=>{try{const stream=toWeb(entry),parts=header.name.split("/");if(parts[parts.length-1]===""&&parts.pop(),g.name&&parts[0]===g.name&&parts.shift(),parts.length===0){await drain(stream);next();return}const name=parts.pop();if(header.type==="directory"){await directoryFor([...parts,name]);await drain(stream);m&&m("directory",name);next();return}if(header.type!=="file"){await drain(stream);next();return}const parent=await directoryFor(parts),chunks=[],reader=stream.getReader();for(;;){const{done,value}=await reader.read();if(done||!value)break;chunks.push(value)}const body=new Blob(chunks);while(pending.size>=maxWrites)await Promise.race(pending);if(failure)throw failure;const job=(async()=>{const file=await parent.getFileHandle(name,{create:!0}),writable=await file.createWritable();await writable.write(body);await writable.close();m&&m("file",name)})();let tracked;tracked=job.then(()=>{},error=>{failure||(failure=error);b.destroy(error)}).finally(()=>pending.delete(tracked));pending.add(tracked);next()}catch(error){failure||(failure=error);b.destroy(error);next(error)}});const finished=new Promise(resolve=>{b.on("finish",resolve);b.on("error",error=>{failure||(failure=error);resolve()})});w.pipe(b);await finished;await Promise.all(pending);if(failure)throw failure}`
+source = source.slice(0, extractStartAt) + parallelExtractTar + source.slice(extractEndAt)
 
 for (const [pattern, label] of FORBIDDEN_AFTER_PATCH) {
   const hit = pattern instanceof RegExp ? pattern.test(source) : source.includes(pattern)
