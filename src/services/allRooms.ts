@@ -4,7 +4,7 @@
  *   云端  —— 游戏在 cloud-game 服务器上跑，来自 /api/rooms 心跳，付费通道
  *   直播  —— 一人玩多人看，来自 /api/live/rooms（services/live.ts + emulator/broadcast.ts）
  *
- * 侧边栏「联机玩」和 /rooms 页都用这里，页面不用关心房间是哪种。
+ * /rooms 大厅用这里构造完整房卡，页面不用关心房间是哪种；侧栏数字走轻量的 roomCount.ts。
  *
  * 主播点了「联机」的那一局会同时出现在 P2P 和直播两个列表里（直播不停，观众才不会掉），
  * 这里按 netplayRoomId 把它们合成一张卡。

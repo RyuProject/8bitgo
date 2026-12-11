@@ -25,10 +25,13 @@ export function useIdleImport<M>(
     fallbackMs = 400,
     delayMs = 0,
     enabled = true,
-  }: { timeout?: number; fallbackMs?: number; delayMs?: number; enabled?: boolean } = {},
+    onError,
+  }: { timeout?: number; fallbackMs?: number; delayMs?: number; enabled?: boolean; onError?: (error: unknown) => void } = {},
 ): M | null {
   const loadRef = useRef(load)
   loadRef.current = load
+  const onErrorRef = useRef(onError)
+  onErrorRef.current = onError
   const [mod, setMod] = useState<M | null>(null)
 
   useEffect(() => {
@@ -43,7 +46,10 @@ export function useIdleImport<M>(
             .then((m) => {
               if (alive) setMod(m)
             })
-            .catch(() => {})
+            .catch((error: unknown) => {
+              if (!alive) return
+              try { onErrorRef.current?.(error) } catch { /* 错误提示不能再制造未处理异常 */ }
+            })
         },
         { timeout, fallbackMs },
       )

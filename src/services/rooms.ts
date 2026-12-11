@@ -177,6 +177,7 @@ const cache = (() => {
   const listeners = new Set<() => void>()
   let timer = 0
   let refreshing = false
+  let hasInitialSnapshot = false
   let refreshGeneration = 0
   let activeRequest: AbortController | null = null
   let onVisibility: (() => void) | null = null
@@ -192,6 +193,7 @@ const cache = (() => {
       const next = await fetchRooms(controller.signal)
       if (mine === refreshGeneration) {
         rooms = next.length ? next : NO_ROOMS
+        hasInitialSnapshot = true
         emit()
       }
     } catch {
@@ -206,6 +208,8 @@ const cache = (() => {
   }
   return {
     get: () => rooms,
+    getLoading: () => roomsEnabled() && !hasInitialSnapshot,
+    getAvailable: () => hasInitialSnapshot || rooms.length > 0,
     set(room: Room) {
       const i = rooms.findIndex((r) => r.roomId === room.roomId)
       rooms = i >= 0 ? rooms.map((r) => (r.roomId === room.roomId ? room : r)) : [room, ...rooms]
@@ -222,6 +226,8 @@ const cache = (() => {
     subscribe(l: () => void) {
       listeners.add(l)
       if (listeners.size === 1 && roomsEnabled()) {
+        hasInitialSnapshot = false
+        emit()
         void refresh()
         timer = window.setInterval(() => {
           if (document.visibilityState !== 'hidden') void refresh()
@@ -263,6 +269,16 @@ const NO_ROOMS: Room[] = []
 /** 在线房间列表（自动轮询，多个组件共享一个定时器） */
 export function useRooms(): Room[] {
   return useSyncExternalStore(cache.subscribe, cache.get, () => NO_ROOMS)
+}
+
+/** 计数小部件直接订阅轻量列表状态，避免为了一个数字构造完整房卡。 */
+export function subscribeRoomList(listener: () => void): () => void {
+  return cache.subscribe(listener)
+}
+
+export function getRoomListState(): { rooms: Room[]; loading: boolean; available: boolean } {
+  const rooms = cache.get()
+  return { rooms, loading: cache.getLoading(), available: cache.getAvailable() }
 }
 
 /**

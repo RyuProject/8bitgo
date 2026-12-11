@@ -445,6 +445,7 @@ async function loadLiveRooms(signal?: AbortSignal): Promise<LiveRoomInfo[]> {
 
 const liveStore = (() => {
   let rooms: LiveRoomInfo[] = NO_LIVE_ROOMS
+  let hasInitialSnapshot = false
   const listeners = new Set<() => void>()
   let es: EventSource | null = null
   let stopFallback: (() => void) | null = null
@@ -489,6 +490,7 @@ const liveStore = (() => {
         const next = await loadLiveRooms(controller.signal)
         if (mine !== generation || token !== getToken() || revision !== listRevision) return true
         roomsToken = token
+        hasInitialSnapshot = true
         apply(next)
         listRevision++
         return true
@@ -541,10 +543,12 @@ const liveStore = (() => {
 
   const connect = () => {
     connectedToken = getToken()
+    hasInitialSnapshot = false
     if (roomsToken !== connectedToken) {
       // 房间快照可能包含按年龄权限过滤后的直播；切换账号时必须先抹掉旧权限的数据。
       roomsToken = connectedToken
       rooms = NO_LIVE_ROOMS
+      hasInitialSnapshot = false
       listRevision++
       emit()
     }
@@ -574,6 +578,7 @@ const liveStore = (() => {
         const list = JSON.parse((e as MessageEvent<string>).data) as LiveRoomInfo[]
         if (Array.isArray(list)) {
           roomsToken = ''
+          hasInitialSnapshot = true
           listRevision++
           apply(list)
         }
@@ -624,6 +629,8 @@ const liveStore = (() => {
 
   return {
     get: () => rooms,
+    getLoading: () => liveEnabled() && !hasInitialSnapshot,
+    getAvailable: () => hasInitialSnapshot || rooms.length > 0,
     subscribe(l: () => void) {
       listeners.add(l)
       if (listeners.size === 1 && liveEnabled()) {
@@ -651,6 +658,16 @@ export function useLiveRooms(enabled = true): LiveRoomInfo[] {
     仍会更新大厅列表，但不该因此让整棵模拟器界面反复渲染。
   */
   return useSyncExternalStore(enabled ? liveStore.subscribe : NO_LIVE_SUBSCRIBE, enabled ? liveStore.get : EMPTY_LIVE_ROOMS, EMPTY_LIVE_ROOMS)
+}
+
+/** 计数徽标直接读直播房间快照，避免为计数多挂一层 React 订阅。 */
+export function subscribeLiveRoomList(listener: () => void): () => void {
+  return liveStore.subscribe(listener)
+}
+
+export function getLiveRoomListState(): { rooms: LiveRoomInfo[]; loading: boolean; available: boolean } {
+  const rooms = liveStore.get()
+  return { rooms, loading: liveStore.getLoading(), available: liveStore.getAvailable() }
 }
 
 /** 手动刷新（开播 / 下播之后立刻让列表跟上，不用等下一轮） */

@@ -1,16 +1,18 @@
-import { anyRoomsEnabled, useAllRooms } from '@/services/allRooms'
+import { anyRoomsEnabled } from '@/services/roomFlags'
+import { useRoomCountSnapshot } from '@/services/roomCount'
 import { useGamesTotal } from '@/services/gamesTotal'
+import { useT } from '@/services/i18n'
 
 /**
  * 侧边栏两个计数徽标的实现。
  *
  * ## 为什么单独一个文件（2026-09-18）
  *
- * 这两个数字看着人畜无害，代价却不小：房间数要把**整条联机链路**拉进来
- * （allRooms → netplay / rooms / live / roomMerge / RoomCard），游戏总数在
- * 「本地存储模式」下要读 `src/data/games.ts` 那份内置种子目录（47 KB）。
+ * 这两个数字看着人畜无害，代价却不小：房间数要把联机 / 直播连接和游戏目录拉进来，
+ * 游戏总数在「本地存储模式」下也要读 `src/data/games.ts` 那份内置种子目录（47 KB）。
  * 它们以前由 Sidebar 静态 import，于是**每个页面**（包括根本不联机的首页、博客、
  * 法务页）都得先把这些下载、解析、执行一遍，而输出来不过是导航栏右边一个数字。
+ * 房间数现在走 `roomCount.ts`，只读原始列表算数量，不构造大厅房卡或加载 `RoomCard` UI。
  *
  * 现在改由 Sidebar 里的 DeferredCount 在空闲时动态 import 本文件 ——
  * 数据晚几百毫秒到，首屏少几十 KB。加新徽标时注意：**别在 Sidebar 里静态 import
@@ -28,15 +30,32 @@ const COUNT_BADGE = 'inline-flex items-center rounded bg-black/5 px-1.5 py-0.5 t
  * 三条通道全都没开（无后端 / 无信令）时才真的不渲染 —— 那种情况下 0 是假的。
  */
 export function RoomCount() {
-  const rooms = useAllRooms()
+  const { count, hasSnapshot, loading } = useRoomCountSnapshot()
+  const t = useT()
   if (!anyRoomsEnabled()) return null
+  if (!hasSnapshot) {
+    return (
+      <span
+        role="status"
+        aria-label={t.common.loadingMore}
+        className="inline-flex h-5 min-w-7 items-center justify-center rounded bg-black/5 text-muted"
+      >
+        <span aria-hidden className="h-3 w-3 animate-spin rounded-full border-2 border-current border-r-transparent motion-reduce:animate-none" />
+      </span>
+    )
+  }
+  const syncing = loading ? (
+    <span role="status" aria-label={t.common.loadingMore} className="ml-1 inline-flex h-3 w-3 align-middle">
+      <span aria-hidden className="h-3 w-3 animate-spin rounded-full border-2 border-current border-r-transparent motion-reduce:animate-none" />
+    </span>
+  ) : null
   // translate="no"：数字不用翻译；页面翻译把文本节点包进 <font> 后，React 在两种形态间切换会
   // removeChild 失败（2026-11-15 大陆 Edge 现场）。两种形态用不同 key，切换时整块替换而不是逐个删子节点。
-  if (rooms.length === 0) return <span key="empty" translate="no" className={COUNT_BADGE}>0</span>
+  if (count === 0) return <span key="empty" translate="no" className={COUNT_BADGE}>0{syncing}</span>
   return (
     <span key="live" translate="no" className="inline-flex items-center gap-1 rounded bg-online/15 px-1.5 py-0.5 text-[10px] font-bold tabular-nums text-online">
       <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-online" />
-      {rooms.length}
+      {count}{syncing}
     </span>
   )
 }

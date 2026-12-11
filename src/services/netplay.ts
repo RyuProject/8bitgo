@@ -510,6 +510,7 @@ export function mergeNetplayRoomLists(publicRooms: NetplayRoom[], adultRooms: Ne
 
 const store = (() => {
   let rooms: NetplayRoom[] = NO_ROOMS
+  let hasInitialSnapshot = false
   /** 匿名部分（SSE / 不带令牌的 HTTP）与按年龄门放出的成人房分开存，各自按自己的修订号防倒退 */
   let publicRooms: NetplayRoom[] = NO_ROOMS
   let adultRooms: NetplayRoom[] = NO_ROOMS
@@ -631,6 +632,7 @@ const store = (() => {
         if (!Array.isArray(next)) return false
         if (mine !== generation || revision !== listRevision) return true
         publicRooms = next.length ? (next as NetplayRoom[]) : NO_ROOMS
+        hasInitialSnapshot = true
         listRevision++
         publish()
         return true
@@ -687,6 +689,7 @@ const store = (() => {
 
   const connect = () => {
     const mine = ++generation
+    hasInitialSnapshot = false
     // 重订阅时废弃上一代的手动刷新，避免它白跑完再与新 SSE 快照竞争。
     activeRequest?.abort()
     activeRequest = null
@@ -721,6 +724,7 @@ const store = (() => {
         const next: unknown = JSON.parse((e as MessageEvent<string>).data)
         if (!Array.isArray(next)) return
         publicRooms = next.length ? (next as NetplayRoom[]) : NO_ROOMS
+        hasInitialSnapshot = true
         listRevision++
         publish()
         // 服务端任何房间变化（包括成人房）都会推一条；够格的用户顺势重取成人房
@@ -775,6 +779,8 @@ const store = (() => {
 
   return {
     get: () => rooms,
+    getLoading: () => netplayEnabled() && !hasInitialSnapshot,
+    getAvailable: () => hasInitialSnapshot || rooms.length > 0,
     subscribe(l: () => void) {
       listeners.add(l)
       if (listeners.size === 1 && netplayEnabled()) {
@@ -802,6 +808,16 @@ export function useNetplayRooms(enabled = true): NetplayRoom[] {
     正在联机或直播观众准备加入联机时接收快照。
   */
   return useSyncExternalStore(enabled ? store.subscribe : NO_SUBSCRIBE, enabled ? store.get : EMPTY_ROOMS, EMPTY_ROOMS)
+}
+
+/** 计数徽标只需要房间列表与首包状态，不应订阅播放器级联机数据。 */
+export function subscribeNetplayRoomList(listener: () => void): () => void {
+  return store.subscribe(listener)
+}
+
+export function getNetplayRoomListState(): { rooms: NetplayRoom[]; loading: boolean; available: boolean } {
+  const rooms = store.get()
+  return { rooms, loading: store.getLoading(), available: store.getAvailable() }
 }
 
 /** 手动刷新（开完房间后立刻让列表出现自己） */

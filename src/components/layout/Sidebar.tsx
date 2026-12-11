@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { cx } from '@/lib/format'
 import { useCurrentUser } from '@/services/authSession'
@@ -12,6 +12,7 @@ import { useLang } from '@/services/lang'
 import { SocialIcon } from './SocialIcon'
 import { FEATURES } from '@/config/features'
 import { useIdleImport } from '@/components/ui/useIdleImport'
+import { importWithRetry, lazyChunkFile } from '@/services/moduleLinkRecovery'
 import { api, apiEnabled } from '@/services/api'
 import { useCurrentUser as useUser } from '@/services/authSession'
 import { useGamesBySlugs } from '@/services/gameCache'
@@ -232,15 +233,52 @@ export function Sidebar() {
  * 空档期徽标位置是空的（不是显示 0）：服务端和客户端首帧都渲染 null，水合不会错位，
  * 等 chunk 到货数字才出现。
  */
-const loadCounts = () => import('./SidebarCounts')
+const importCounts = () => import('./SidebarCounts')
+const loadCounts = () => importWithRetry(importCounts, lazyChunkFile(importCounts), import.meta.url)
+
+function RoomCountLoading() {
+  const t = useT()
+  return (
+    <span
+      role="status"
+      aria-label={t.common.loadingMore}
+      className="inline-flex h-5 min-w-7 items-center justify-center rounded bg-black/5 text-muted"
+    >
+      <span aria-hidden className="h-3 w-3 animate-spin rounded-full border-2 border-current border-r-transparent motion-reduce:animate-none" />
+    </span>
+  )
+}
+
+function RoomCountLoadFailure() {
+  return (
+    <span
+      aria-hidden
+      className="inline-flex h-5 min-w-7 items-center justify-center rounded bg-black/5 px-1 text-[10px] font-bold text-muted"
+    >
+      ?
+    </span>
+  )
+}
 
 function RoomCount() {
   const { desktop, mobileOpen } = useShell()
   const route = stripLang(useLocation().pathname)
   const countsEnabled = !isGameplayRoute(route) && (desktop || mobileOpen)
+  const [hydrated, setHydrated] = useState(false)
+  const [loadFailed, setLoadFailed] = useState(false)
+  useEffect(() => setHydrated(true), [])
+  useEffect(() => {
+    if (countsEnabled) setLoadFailed(false)
+  }, [countsEnabled])
+  const onLoadError = useCallback(() => setLoadFailed(true), [])
   // 这只是导航徽标；房间列表和两条轮询接口等首屏后再加载，移动端抽屉关闭或正在玩游戏时不加载。
-  const mod = useIdleImport(loadCounts, { delayMs: 3000, enabled: countsEnabled })
-  return mod ? <mod.RoomCount /> : null
+  const mod = useIdleImport(loadCounts, { delayMs: 3000, enabled: countsEnabled, onError: onLoadError })
+  // SSR 与客户端首帧一致；水合后显示加载态，chunk 失败时留下可见占位而非空白。
+  return mod
+    ? <mod.RoomCount />
+    : countsEnabled && hydrated
+      ? loadFailed ? <RoomCountLoadFailure /> : <RoomCountLoading />
+      : null
 }
 
 function GamesCount() {
