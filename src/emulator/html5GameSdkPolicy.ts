@@ -15,3 +15,13 @@ export function isManagedRa2VmEntry(
     return false
   }
 }
+
+/** 红警 2 的静态 iframe 壳先于游戏可玩；自动直播必须等适配器收到明确的 playable 信号。 */
+export function shouldWaitForRa2PlayableSignal(
+  entry: string | undefined,
+  gameSlug: string | undefined,
+  playable: boolean,
+  baseUrl = 'https://8bitgo.com/',
+): boolean {
+  return isManagedRa2VmEntry(entry, gameSlug, baseUrl) && !playable
+}

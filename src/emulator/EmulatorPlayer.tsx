@@ -38,7 +38,7 @@ import { biosSetUrlSync, platformBiosUrlSync } from '@/services/platformBios'
 import { downloadBlob } from './recorder'
 import { PadDiagram } from './PadDiagram'
 import { isMahjongPanelGame } from './mahjongPanel'
-import { isManagedRa2VmEntry } from './html5GameSdkPolicy'
+import { isManagedRa2VmEntry, shouldWaitForRa2PlayableSignal } from './html5GameSdkPolicy'
 import { LiveControls, type LiveControlsHandle } from './LiveControls'
 import { createPortal } from 'react-dom'
 import { connectLive, liveEnabled, useLiveRooms, type LiveChatMessage, type LiveSocket, type LiveViewerEntry } from '@/services/live'
@@ -788,6 +788,7 @@ export function EmulatorPlayer({
     setDropSaveRequest((current) => current?.id === id ? null : current)
   }, [])
   const [session, setSession] = useState<ActiveSession | null>(null)
+  const [explicitPlayableSignal, setExplicitPlayableSignal] = useState(false)
   /** 首次联机失败后让这局仍按本地游戏显示；换会话时由 begin() 清掉。 */
   const [p2pConnectionFailed, setP2pConnectionFailed] = useState(false)
   const [pspLoadMode, setPspLoadMode] = useState<'stream' | 'download'>('stream')
@@ -2225,6 +2226,7 @@ export function EmulatorPlayer({
     sessionCounter.current += 1
     const sessionId = sessionCounter.current
     resolvedCoreRef.current = null
+    setExplicitPlayableSignal(false)
     setSession({ id: sessionId, game, platform: targetPlatform, runtime, saveSlug,
       pspLoadMode: runtime.id === 'ppsspp' ? pspLoadModeRef.current : undefined,
       ...extra, fallbacks, coreOverride, coreOverridePinned, startupAttemptId, startedAt })
@@ -2828,6 +2830,7 @@ export function EmulatorPlayer({
       onReady: () => {
         if (!isCurrent() || ready) return
         ready = true
+        setExplicitPlayableSignal(true)
         if (
           session.platform === 'nds' && session.runtime.id === 'emulatorjs' &&
           session.coreOverride === NDS_ADAPTIVE_PERFORMANCE_CORE &&
@@ -4553,7 +4556,9 @@ export function EmulatorPlayer({
    * 普通 HTML5 网页游戏不预告：跨源 iframe 要到开局后才能判断是否交出画面；红警 2 与其它受信任 SDK 游戏例外。
    * 开局前提示只对白名单入口显示，避免把手动分享误说成自动直播。
    */
-  const pageStandby = pageChatBar && status !== 'running'
+  const ra2WaitingForPlayable = pageRuntime?.id === 'html5' &&
+    shouldWaitForRa2PlayableSignal(romUrl, gameSlug, explicitPlayableSignal)
+  const pageStandby = pageChatBar && (status !== 'running' || ra2WaitingForPlayable)
   const standbyLive = pageStandby && liveEnabled() && Boolean(gameSlug) && !joining && !liveInvite && !watch && !online && supported &&
     (pageRuntime?.id !== 'html5' || isManagedRa2VmEntry(romUrl, gameSlug))
     ? {
@@ -6411,7 +6416,7 @@ export function EmulatorPlayer({
           本机这一局不受影响。想安静玩的人在按钮上点一下「不公开」，只影响当前这局。
           联机房里的房主不重复推：房间本身就带观众席，再推一路是白占上行。
         */}
-        {status === 'running' && !session?.live && (
+        {status === 'running' && !ra2WaitingForPlayable && !session?.live && (
           <LiveControls
             key={gameSlug}
             handle={handle}
