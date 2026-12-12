@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 640" role="img" aria-labelledby="title description">
+  <title id="title">ride tales</title>
+  <desc id="description">Original illustrated game cover artwork.</desc>
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#243649"/><stop offset="1" stop-color="#ffc982" stop-opacity=".48"/></linearGradient>
+    <radialGradient id="glow"><stop stop-color="#ffc982" stop-opacity=".44"/><stop offset="1" stop-color="#ffc982" stop-opacity="0"/></radialGradient>
+    <linearGradient id="shade" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#080d18" stop-opacity=".08"/><stop offset="1" stop-color="#080d18" stop-opacity=".56"/></linearGradient>
+  </defs>
+  <rect width="640" height="640" fill="url(#sky)"/>
+  <circle cx="320" cy="285" r="330" fill="url(#glow)"/>
+  <path d="M0 146Q155 74 310 132t330-2V0H0Z" fill="#fff" opacity=".035"/>
+  <circle cx="457" cy="128" r="54" fill="#ffd98f"/><path d="M0 371l129-169 85 104 109-184 116 194 79-94 122 149v269H0z" fill="#577e77"/><path d="M0 454l143-109 82 82 126-113 111 126 74-61 104 59v202H0z" fill="#345f62"/><path d="M133 493q97-50 182-21t185-23" fill="none" stroke="#e8cf9b" stroke-width="18"/><circle cx="272" cy="414" r="28" fill="none" stroke="#192832" stroke-width="10"/><circle cx="389" cy="414" r="28" fill="none" stroke="#192832" stroke-width="10"/><path d="M272 414l58-66 59 66-69 1-48-69m56 2h54" fill="none" stroke="#e8bd79" stroke-width="9" stroke-linecap="round"/><circle cx="328" cy="315" r="23" fill="#d8b281"/><path d="M320 337l38 33-24 45-48-26 9-42z" fill="#d66a53"/>
+  <g opacity=".17" fill="#fff"><circle cx="77" cy="90" r="3"/><circle cx="562" cy="257" r="2"/><circle cx="92" cy="538" r="2"/><circle cx="521" cy="535" r="3"/><circle cx="185" cy="116" r="2"/><circle cx="464" cy="77" r="2"/></g>
+  <rect width="640" height="640" fill="url(#shade)"/>
+  <rect x="13" y="13" width="614" height="614" rx="33" fill="none" stroke="#fff" stroke-opacity=".21" stroke-width="3"/>
+  <path d="M49 49h75M49 49v75m542-75h-75m75 0v75M49 591h75m-75 0v-75m542 75h-75m75 0v-75" fill="none" stroke="#ffc982" stroke-opacity=".8" stroke-width="5" stroke-linecap="round"/>
+</svg>

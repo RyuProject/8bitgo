@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 640" role="img" aria-labelledby="title description">
+  <title id="title">animal crossing wild world</title>
+  <desc id="description">Original illustrated game cover artwork.</desc>
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#153d53"/><stop offset="1" stop-color="#8ce2bd" stop-opacity=".48"/></linearGradient>
+    <radialGradient id="glow"><stop stop-color="#8ce2bd" stop-opacity=".44"/><stop offset="1" stop-color="#8ce2bd" stop-opacity="0"/></radialGradient>
+    <linearGradient id="shade" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#080d18" stop-opacity=".08"/><stop offset="1" stop-color="#080d18" stop-opacity=".56"/></linearGradient>
+  </defs>
+  <rect width="640" height="640" fill="url(#sky)"/>
+  <circle cx="320" cy="285" r="330" fill="url(#glow)"/>
+  <path d="M0 146Q155 74 310 132t330-2V0H0Z" fill="#fff" opacity=".035"/>
+  <circle cx="370" cy="105" r="55" fill="#ffe7a4"/><path d="M0 330Q95 255 195 316T390 305T640 280V640H0Z" fill="#39a78b"/><path d="M0 420Q120 350 255 424T510 395T640 405V640H0Z" fill="#197b83"/><path d="M0 485Q145 435 270 495T510 468T640 492V640H0Z" fill="#11596c"/><path d="M254 334l66-84 66 84z" fill="#f5bd83"/><path d="M276 335v78h88v-78" fill="#fff0cb"/><path d="M265 340l55-62 55 62" fill="none" stroke="#874c57" stroke-width="13" stroke-linecap="round"/><path d="M74 302q22-90 6-151m4 55q-49-46-74-35m72 22q34-50 67-47" fill="none" stroke="#75513f" stroke-width="12" stroke-linecap="round"/><path d="M81 192q-42-39-78-24m82 9q32-43 67-42" fill="none" stroke="#67c78f" stroke-width="18" stroke-linecap="round"/>
+  <g opacity=".17" fill="#fff"><circle cx="77" cy="90" r="3"/><circle cx="562" cy="257" r="2"/><circle cx="92" cy="538" r="2"/><circle cx="521" cy="535" r="3"/><circle cx="185" cy="116" r="2"/><circle cx="464" cy="77" r="2"/></g>
+  <rect width="640" height="640" fill="url(#shade)"/>
+  <rect x="13" y="13" width="614" height="614" rx="33" fill="none" stroke="#fff" stroke-opacity=".21" stroke-width="3"/>
+  <path d="M49 49h75M49 49v75m542-75h-75m75 0v75M49 591h75m-75 0v-75m542 75h-75m75 0v-75" fill="none" stroke="#8ce2bd" stroke-opacity=".8" stroke-width="5" stroke-linecap="round"/>
+</svg>
