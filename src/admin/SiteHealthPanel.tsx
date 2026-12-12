@@ -63,7 +63,7 @@ export function SiteHealthPanel({ dataState }: { dataState: DataState }) {
           <HealthMetric label="后台数据连接" value={dataState === 'db' ? '已连接' : dataState === 'loading' ? '连接中' : dataState === 'local' ? '未配置' : '不可用'} tone={dataState === 'db' ? 'good' : 'warn'} />
           <HealthMetric label="后台转换中" value={jobsReady ? active.toLocaleString('zh-CN') : '—'} detail={!jobsReady ? '状态暂不可用' : queued ? `${queued} 个排队` : '任务在后台继续'} />
           <HealthMetric label="转换卡住" value={jobsReady ? stalled.toLocaleString('zh-CN') : '—'} tone={stalled ? 'bad' : jobsReady ? 'good' : 'neutral'} detail={!jobsReady ? '状态暂不可用' : stalled ? '超过 30 分钟无进度' : '没有停滞任务'} />
-          <HealthMetric label="待处理内容" value={content ? (content.pendingComments + content.visibleWithoutRom + content.draftPosts).toLocaleString('zh-CN') : '—'} detail={content ? `${content.pendingComments} 条评论 · ${content.visibleWithoutRom} 款缺 ROM · ${content.draftPosts} 篇草稿` : '等待统计'} />
+          <HealthMetric label="待处理内容" value={content ? (content.pendingComments + content.visibleWithoutRomBinding + content.draftPosts).toLocaleString('zh-CN') : '—'} detail={content ? `${content.pendingComments} 条评论 · ${content.visibleWithoutRomBinding} 款缺启动入口 · ${content.draftPosts} 篇草稿` : '等待统计'} />
         </div>
 
         {unavailableLabels.length > 0 && (

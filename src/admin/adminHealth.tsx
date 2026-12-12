@@ -27,7 +27,7 @@ export interface HealthSnapshot {
   startup: { starts: number; playable: number; failures: number; slow: number; interrupted: number } | HealthError
   diagnostics: { groups: Array<{ signature: string; text: string; visits: number; count: number }> } | HealthError
   jobs: { queues: JobQueue[]; recentFailures: Array<{ id: string; kind: string; slug: string; lang: string; error: string; updatedAt: string | null }>; partialError: string | null } | HealthError
-  content: { pendingComments: number; visibleWithoutRom: number; hiddenGames: number; draftPosts: number } | HealthError
+  content: { pendingComments: number; visibleWithoutRomBinding: number; hiddenGames: number; draftPosts: number } | HealthError
   schema: { ok: boolean; missingTables?: unknown[]; missingColumns?: unknown[]; invalidDos?: unknown[]; nonStreamingWindows?: number; error?: string | null } | null
   edgePurge: { enabled: boolean; pending: boolean; last: { at: string; ok: boolean; error?: string } | null }
   alerts: HealthAlert[]

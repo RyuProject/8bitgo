@@ -249,7 +249,7 @@ export function recordPlay(slug: string): void {
 
 /** 后台概览的全库聚合（在数据库里算，不把全库拉下来 reduce） */
 export interface AdminStats {
-  games: { total: number; visible: number; hidden: number; withRom: number; visibleWithRom: number }
+  games: { total: number; visible: number; hidden: number; visibleWithoutRomBinding: number; withRom: number; visibleWithRom: number }
   plays: number
   posts: { total: number; published: number; draft: number }
   users: { total: number; banned: number }

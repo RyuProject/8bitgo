@@ -492,14 +492,13 @@ export function AdminOverview() {
   const fallbackFailures = startup?.summary.fallbackFailures ?? 0
   const fallbackUnresolved = Math.max(0, fallbackAttempts - fallbackSuccesses - fallbackFailures)
 
-  // 「已上架但没绑 ROM」的条目点进去是玩不了的，比进度百分比更需要先看到，
-  // 所以有这种条目时优先显示它
-  const missingRom = stats ? Math.max(0, stats.games.visible - stats.games.visibleWithRom) : 0
+  // HTML5 内置游戏依靠网页入口启动，本来就没有 game_roms 记录；只突出真正缺少启动来源的条目。
+  const missingRomBinding = stats ? Math.max(0, stats.games.visibleWithoutRomBinding) : 0
   const romSub = !stats
     ? ''
-    : missingRom > 0
-      ? `${missingRom} 款已上架但缺 ROM`
-      : `占全部的 ${stats.games.total ? Math.round((stats.games.withRom / stats.games.total) * 100) : 0}%`
+    : missingRomBinding > 0
+      ? `${missingRomBinding} 款上架游戏尚未登记 ROM 或 HTML5 网页入口`
+      : '需 ROM 的游戏已绑定；HTML5 游戏使用网页入口启动'
 
   const top = (data?.top ?? []).map((g) => ({
     label: g.titleZh ?? g.title,

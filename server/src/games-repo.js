@@ -14,6 +14,7 @@ import { gameRowToApi, gameApiToRow, dateTimeIso, readI18nMap, romRelationRows, 
 import { boundedSearchLimit, buildGameTokens, queryTerms, tokenMatchSql, normalize, tokenize, escapeLike } from './search.js'
 import { BAYES_SCORE_SQL } from './ratings-repo.js'
 import { SITE_LANGUAGES } from '../../shared/site-languages.js'
+import { BUILTIN_WEB_GAME_SLUGS, excludeBuiltinHtml5Sql } from './builtin-web-playability.js'
 
 /** 列表页每页最多给多少条，挡住 ?pageSize=100000 这种请求 */
 const MAX_PAGE_SIZE = 100
@@ -796,7 +797,15 @@ export async function deleteDeveloperProfile(name) {
  */
 export async function adminStats() {
   const [games, plays, rom, posts, users] = await Promise.all([
-    queryOne('SELECT COUNT(*) AS total, SUM(hidden = 0) AS visible, SUM(hidden = 1) AS hidden FROM games'),
+    queryOne(
+      `SELECT COUNT(*) AS total,
+              SUM(g.hidden = 0) AS visible,
+              SUM(g.hidden = 1) AS hidden,
+              SUM(g.hidden = 0 AND ${excludeBuiltinHtml5Sql('g')}
+                  AND NOT EXISTS (SELECT 1 FROM game_roms gr WHERE gr.game_id = g.id)) AS visibleWithoutRomBinding
+         FROM games g`,
+      BUILTIN_WEB_GAME_SLUGS,
+    ),
     // 全库之和：下架只是不对外展示，之前攒下的游玩次数还在，
     // 累计值不该因为下架一款热门游戏就往回跳
     queryOne('SELECT COALESCE(SUM(plays), 0) AS n FROM games'),
@@ -816,6 +825,7 @@ export async function adminStats() {
       total: Number(games?.total ?? 0),
       visible: Number(games?.visible ?? 0),
       hidden: Number(games?.hidden ?? 0),
+      visibleWithoutRomBinding: Number(games?.visibleWithoutRomBinding ?? 0),
       withRom: Number(rom?.total ?? 0),
       visibleWithRom: Number(rom?.visible ?? 0),
     },

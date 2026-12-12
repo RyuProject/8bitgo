@@ -13,6 +13,7 @@
 import { query as defaultQuery } from './db.js'
 import { schemaReport } from './schema-check.js'
 import { edgePurgeStatus } from './edge-purge.js'
+import { BUILTIN_WEB_GAME_SLUGS, excludeBuiltinHtml5Sql } from './builtin-web-playability.js'
 
 /** 转换任务里还在跑的状态（两套任务表各自的 ACTIVE 集合并起来） */
 const ACTIVE_JOB = new Set(['queued', 'downloading', 'converting', 'verifying', 'uploading'])
@@ -179,9 +180,11 @@ async function contentSection(query) {
   const [[comments], [games], [posts], recent] = await Promise.all([
     query('SELECT COUNT(*) AS n FROM game_comments WHERE pending_review = 1 AND deleted_at IS NULL'),
     query(
-      `SELECT SUM(g.hidden = 0 AND NOT EXISTS (SELECT 1 FROM game_roms gr WHERE gr.game_id = g.id)) AS visibleNoRom,
+      `SELECT SUM(g.hidden = 0 AND ${excludeBuiltinHtml5Sql('g')}
+                   AND NOT EXISTS (SELECT 1 FROM game_roms gr WHERE gr.game_id = g.id)) AS visibleWithoutRomBinding,
               SUM(g.hidden = 1) AS hidden
          FROM games g`,
+      BUILTIN_WEB_GAME_SLUGS,
     ),
     query('SELECT SUM(published = 0) AS drafts FROM posts'),
     query(
@@ -191,7 +194,7 @@ async function contentSection(query) {
   ])
   return {
     pendingComments: num(comments?.n),
-    visibleWithoutRom: num(games?.visibleNoRom),
+    visibleWithoutRomBinding: num(games?.visibleWithoutRomBinding),
     hiddenGames: num(games?.hidden),
     draftPosts: num(posts?.drafts),
     recentGames: recent.map((r) => ({
@@ -297,7 +300,7 @@ export function summarizeHealthAlerts(s) {
   if (failed(content)) {
     add('warn', 'content-error', `内容统计读取失败：${content.error}`)
   } else if (content) {
-    if (content.visibleWithoutRom) add('warn', 'games-no-rom', `${content.visibleWithoutRom} 款已上架游戏没有绑定 ROM，玩家点进去玩不了`, '/admin/games')
+    if (content.visibleWithoutRomBinding) add('warn', 'games-no-rom', `${content.visibleWithoutRomBinding} 款已上架游戏尚未登记 ROM 或 HTML5 网页入口`, '/admin/games')
     if (content.pendingComments) add('info', 'comments-pending', `${content.pendingComments} 条游客评论待审核`, '/admin/comments?status=pending')
   }
 

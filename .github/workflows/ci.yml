@@ -53,6 +53,7 @@ jobs:
           node server/scripts/test-playcount.mjs
           npm --prefix server run test:openapi
           npm --prefix server run test:ratings
+          npm --prefix server run test:admin-health
           npm --prefix server run test:save-quota
           npm --prefix server run test:diag-alert
           npm --prefix server run test:config
