@@ -8,6 +8,7 @@ import { invalidateContent } from '../content.js'
 import { queueGameSearchPush, queuePostSearchPush } from '../search-push.js'
 import { startupStats } from '../startup-metrics.js'
 import { diagnosticById, diagnosticGroups, diagnosticSamples } from '../startup-diagnostics.js'
+import { StartupDiagnosticsApiError, startupDiagnosticsApiData } from '../startup-diagnostics-api.js'
 import { validateAdminImportPayload } from '../admin-import.js'
 import { getVolcTranslationUsage } from '../translation-usage.js'
 import { isTranslateConfigured } from '../translate.js'
@@ -201,6 +202,32 @@ adminRouter.get('/startup-diagnostics', requireAbility('content:edit'), async (r
   } catch (e) {
     if (e?.code === 'ER_NO_SUCH_TABLE') return res.status(503).json({ error: '缺少 game_startup_diagnostics 表：cd server && npm run migrate' })
     next(e)
+  }
+})
+
+/**
+ * 面向脚本与 AI 的只读诊断接口。权限与后台错误诊断页相同；响应只含服务端脱敏后的白名单现场。
+ * 两类列表各自带 nextCursor，分页时原样重复筛选参数即可固定在同一快照中读取。
+ */
+adminRouter.get('/startup-diagnostics/export', requireAbility('content:edit'), async (req, res, next) => {
+  res.setHeader('Cache-Control', 'private, no-store')
+  res.setHeader('X-Content-Type-Options', 'nosniff')
+  try {
+    res.json(await startupDiagnosticsApiData(req.query))
+  } catch (error) {
+    if (error instanceof StartupDiagnosticsApiError) {
+      return res.status(400).json({
+        apiVersion: 1,
+        error: { code: error.code, message: error.message, ...(error.field ? { field: error.field } : {}) },
+      })
+    }
+    if (error?.code === 'ER_NO_SUCH_TABLE') {
+      return res.status(503).json({
+        apiVersion: 1,
+        error: { code: 'schema_missing', message: '启动诊断表缺失，请运行 cd server && npm run migrate' },
+      })
+    }
+    next(error)
   }
 })
 
