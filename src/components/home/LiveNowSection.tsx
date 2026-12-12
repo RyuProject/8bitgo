@@ -11,7 +11,8 @@ export function LiveNowSection() {
   const enabled = liveEnabled()
   const rooms = useLiveRooms(enabled).filter((room) => room.roomId && room.gameSlug)
 
-  if (!enabled || rooms.length === 0) return null
+  // 房间少于四个时不占首页位置，避免直播栏目显得空荡。
+  if (!enabled || rooms.length < 4) return null
 
   return (
     <section className="container-x">
