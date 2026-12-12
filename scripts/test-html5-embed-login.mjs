@@ -7,6 +7,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { BUILTIN_WEB_GAMES, builtinWebGameFor } from '../shared/builtin-web-games.js'
+import { games } from '../src/data/games.ts'
 
 const { html5EmbedLoginFor } = await import('../src/emulator/html5EmbedLogin.ts')
 
@@ -32,6 +33,11 @@ ok('Pokecatch 已登记为从顶层新标签页打开的 HTML5 游戏')
 const undertale = builtinWebGameFor('undertale')
 assert.deepEqual(Object.keys(undertale?.romLanguages ?? {}), ['zh-Hans', 'en', 'es'])
 assert.equal(undertale?.romLanguages?.es, 'https://undertale.8bitgo.com/web/undertale/?lang=es')
+
+const animalCrossing = games.find((game) => game.slug === 'animal-crossing-wild-world')
+assert.equal(animalCrossing?.platform, 'html5', 'Animal Crossing 的 Truffled 网页版必须使用 HTML5 详情页')
+assert.equal(builtinWebGameFor('animal-crossing-wild-world')?.externalLaunchUrl, 'https://truffled.lol/iframe.html?g=QGfAADLtREFQRXRgADKMwCUUxW')
+ok('动物之森记录存在且明确作为 Truffled 外链 HTML5 游戏发布')
 
 const externalLaunchSlugs = new Set([
   'pokecatch',
@@ -92,6 +98,8 @@ ok('Undertale 详情页自动显示配置中的西班牙语选项')
 assert.match(page, /import \{ html5EmbedLoginFor \} from '@\/emulator\/html5EmbedLogin'/)
 assert.match(page, /platform\.id !== 'html5'\s*\?\s*null/, '只给 HTML5 平台算这条提示')
 assert.match(page, /const externalLaunchUrl = game\?\.platform === 'html5'\s*\? builtinWebGameFor\(game\.slug\)\?\.externalLaunchUrl\s*: undefined/, '外开只由 HTML5 游戏登记表中的单款游戏控制')
+assert.match(page, /const faqItems = game && faqNs && !externalLaunchUrl/, '外链游戏不显示会误称本站负责运行与存档的通用 FAQ')
+ok('外链游戏详情页隐藏与第三方运行方式冲突的通用 FAQ')
 assert.match(page, /Object\.values\(game\.roms \?\? \{\}\)/, 'SSR / 水合首帧要从 game.roms 读入口，提示随首屏出来')
 const blockStart = page.indexOf('{embedLogin && !externalLaunchUrl && (')
 const block = page.slice(blockStart, page.indexOf("{slug === 'pokecatch' && (", blockStart))

@@ -378,7 +378,8 @@ export function GameDetailPage() {
   // Google 目前不向普通游戏站展示 FAQ 富结果，但可见问答仍能补足玩家信息。缺少译文时跳过。
   const faqNs = t.game.faq
   const faqVars = { title: seoTitle, platform: seoPlatformName, year: game?.year ? String(game.year) : '' }
-  const faqItems = game && faqNs
+  // 外链游戏的开始按钮已说明会跳到游戏方页面；通用 FAQ 会错误地承诺本站直接运行与存档能力。
+  const faqItems = game && faqNs && !externalLaunchUrl
     ? [
         { q: fmt(faqNs.playQ, faqVars), a: fmt(faqNs.playA, faqVars) },
         { q: fmt(faqNs.platformQ, faqVars), a: fmt(faqNs.platformA, faqVars) },
