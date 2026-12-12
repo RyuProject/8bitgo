@@ -98,15 +98,18 @@ const traceSamples = [
   new Uint8Array([0x02, 0x00]),
   new Uint8Array([0x03, 0x00]),
 ].map((bytes) => ({ ramHex: [...bytes].map((byte) => byte.toString(16).padStart(2, '0')).join('') }))
-assert.equal(reader.analyzeNesRamTrace(
+const oneTraceLabel = reader.analyzeNesRamTrace(
   [{ score: '1', sampleIndex: 0 }], traceSamples,
-).status, 'insufficient-labels', '单个分数只能记样本，不能开始筛选')
+)
+assert.equal(oneTraceLabel.status, 'scanned', '一个分数锚点可进入自动趋势预筛')
+assert.equal(oneTraceLabel.provisional, true)
+assert.equal(oneTraceLabel.candidates.length, 0, '短而单调的序列不能假装成高置信分数字段')
 assert.equal(reader.analyzeNesRamTrace(
   [{ score: '1', sampleIndex: 0 }, { score: '2', sampleIndex: 1 }], traceSamples,
 ).status, 'scanned', '两个不同分数即可开始筛选候选')
 assert.equal(reader.analyzeNesRamTrace(
   [{ score: '1', sampleIndex: 0 }, { score: '1', sampleIndex: 1 }, { score: '1', sampleIndex: 2 }], traceSamples,
-).status, 'insufficient-labels', '至少要有两个不同的显示分数')
+).provisional, true, '重复分数不算额外校验，只取一个锚点')
 assert.equal(reader.analyzeNesRamTrace(
   [{ score: '1', sampleIndex: 0 }, { score: '2', sampleIndex: 1 }, { score: '3', sampleIndex: 2 }], traceSamples,
 ).status, 'scanned')
@@ -268,20 +271,24 @@ assert.match(scoreAssistant, /previousFocus\?\.isConnected[\s\S]*previousFocus\.
 assert.match(scoreAssistant, /onMouseDown=\{\(event\) => \{ if \(event\.target === event\.currentTarget\)/, '点击遮罩可关闭弹窗，点击内容不应误关')
 assert.match(scoreAssistant, /加入 shared\/nes-score-profiles\.json 并部署后/, '弹窗应说明复制配置不等于提交上线')
 const assistantSteps = [
-  '1. 采集游戏分数与 RAM',
-  '2. 导入采样文件',
-  '3. 补记暂停画面分数',
-  '4. 核对 RAM 地址候选',
-  '5. 生成配置代码',
+  '1. 采样游戏 RAM',
+  '2. 导入样本并补记分数',
+  '3. 查看自动分析结果',
+  '4. 生成配置代码',
 ].map((step) => scoreAssistant.indexOf(step))
-assert(assistantSteps.every((position) => position >= 0), '识别流程应包含采样、导入、补记、核对、生成五步')
+assert(assistantSteps.every((position) => position >= 0), '识别流程应包含采样、导入、分析、生成四步')
 assert.deepEqual(assistantSteps, [...assistantSteps].sort((a, b) => a - b), '分数助手弹窗应按实际操作顺序组织步骤')
+assert.match(scoreAssistant, /verifiedByDistinctScores = distinctScores >= 2 && !analysis\?\.provisional/, '一个锚点只能给趋势建议，至少两个不同分数才能生成配置')
+assert.match(scoreAssistant, /临时建议，不能据此生成正式配置/, '助手必须把单锚点候选明确标为临时建议')
+assert.match(scoreAssistant, /至少需要两个不同分数/, '助手流程提示应与正式配置门槛一致')
 assert.match(adminEditor, /nesRamTrace=1/, '编辑器入口应直接打开分数采样模式')
 assert.match(adminEditor, /nesScoreTraceUnavailableReason/, '编辑器必须使用采样入口安全门禁')
 assert.match(entryRules, /ROM 有未保存的改动/, '未保存 ROM 时应阻止采样正式页面的旧 ROM')
 assert.match(entryRules, /selectedCandidateKey/, '采样文件结构应保存所选 RAM 候选')
 assert.match(scoreAssistant, /setSelectedKey\(parsed\.selectedCandidateKey \?\? ''\)/, '编辑助手应还原采样页选中的候选')
 assert.match(emulatorTools, /refreshNesRamTraceAnalysis\(capture\)/, '每记录一次分数都应即时重新筛选 RAM 候选')
+assert.match(emulatorTools, /current\.samples\.length % NES_RAM_TRACE_ANALYSIS_INTERVAL === 0/, '单分数锚点应随着自动采样定期重排候选')
+assert.match(emulatorTools, /if \(capture\.labels\.length\) refreshNesRamTraceAnalysis\(capture\)/, '停止采样时应以完整的最终时间序列刷新候选')
 assert.match(emulatorTools, /nesRamTraceCandidateHeading/, '采样面板应显示实时 RAM 候选列表')
 assert.match(emulatorTools, /selectedCandidateKey/, '下载样本应携带用户选中的 RAM 候选')
 assert.match(emulatorPlayer, /nesRamTraceSplitLayout|nes-ram-trace-player/, '采样工具应预留模拟器与 RAM 工作区')

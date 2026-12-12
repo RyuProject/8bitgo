@@ -120,11 +120,13 @@ export function NesScoreProfileAssistant({ gameSlug, samplingHref, samplingReaso
   const completeCandidates = analysis?.candidates.filter((candidate) => candidate.matchedLabels === candidate.totalLabels) ?? []
   const selectedCandidate = completeCandidates.find((candidate) => nesRamTraceCandidateKey(candidate) === selectedKey) ?? completeCandidates[0]
   const distinctScores = new Set(selectedAnalysisLabels.map((label) => scoreValue(label.score)).filter(Boolean)).size
+  const verifiedByDistinctScores = distinctScores >= 2 && !analysis?.provisional
   const slugMatches = Boolean(trace && (!trace.catalogSlug || trace.catalogSlug === gameSlug.trim()))
   const manualConfirmationMissing = Boolean(trace && !trace.catalogSlug && confirmedGameSlug !== gameSlug.trim())
   const readyToGenerate = Boolean(
     trace &&
     selectedCandidate &&
+    verifiedByDistinctScores &&
     trace.romSha256 &&
     gameSlug.trim() &&
     slugMatches &&
@@ -232,7 +234,7 @@ export function NesScoreProfileAssistant({ gameSlug, samplingHref, samplingReaso
       <div className="p-4">
         <p className="text-xs font-semibold text-fg">识别流程</p>
         <p className="mt-1 text-xs leading-5 text-muted">
-          打开游戏采样 → 导入 JSON → 标记至少 3 个不同分数 → 核对 RAM 候选 → 复制配置代码。
+          采样并导出 → 导入一次 → 自动筛选候选 → 核对后生成。一个分数可先看趋势建议；生成正式配置前至少需要两个不同分数。
         </p>
         {samplingReason && <p className="mt-2 rounded-lg bg-amber-500/10 px-3 py-2 text-xs leading-5 text-amber-200">{samplingReason}</p>}
       </div>
@@ -274,7 +276,7 @@ export function NesScoreProfileAssistant({ gameSlug, samplingHref, samplingReaso
             <div className="min-h-0 flex-1 overflow-y-auto p-3 sm:p-5">
               <div className="mb-3 rounded-lg border border-line bg-surface-2 p-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <p className="text-xs font-semibold text-fg">1. 采集游戏分数与 RAM</p>
+                  <p className="text-xs font-semibold text-fg">1. 采样游戏 RAM</p>
                   {samplingHref && !samplingReason && (
                     <a href={samplingHref} target="_blank" rel="noreferrer" className="inline-flex h-8 items-center rounded-lg border border-line bg-surface px-3 text-xs font-medium text-fg transition hover:border-brand/60">
                       打开游戏采样
@@ -282,7 +284,7 @@ export function NesScoreProfileAssistant({ gameSlug, samplingHref, samplingReaso
                   )}
                 </div>
                 <p className="mt-1 text-xs leading-5 text-muted">
-                  在游戏页记录至少 3 个不同分数，停止采样并下载 JSON。若入口不可用，请先保存并公开当前 NES 游戏。
+                  打开游戏后开始采样。一个已知分数即可先看自动趋势建议；若想生成配置，至少在分数变化后再标记一个不同分数。停止采样并下载 JSON。若入口不可用，请先保存并公开当前 NES 游戏。
                 </p>
                 {samplingReason && <p className="mt-2 text-xs leading-5 text-amber-200">{samplingReason}</p>}
               </div>
@@ -290,9 +292,9 @@ export function NesScoreProfileAssistant({ gameSlug, samplingHref, samplingReaso
               <div className="space-y-3">
                 <div className="space-y-3">
                   <div className="rounded-lg border border-line bg-surface p-3">
-                    <p className="text-xs font-semibold text-fg">2. 导入采样文件</p>
+                    <p className="text-xs font-semibold text-fg">2. 导入样本并补记分数</p>
                     <p className="mt-1 text-xs leading-5 text-muted">
-                      在游戏里记录至少三个不同分数，建议记录五个以上。下载 JSON 后再拖到这里或选择文件；文件只在本机分析，不会上传。
+                      将下载的 JSON 拖到这里或选择文件。样本只在本机分析，不会上传。若游戏停在已知分数，可把最后一帧补记为该分数。
                     </p>
                     <div
                       onDragOver={(event) => { event.preventDefault(); setDragging(true) }}
@@ -349,7 +351,7 @@ export function NesScoreProfileAssistant({ gameSlug, samplingHref, samplingReaso
 
                   {trace && (
                     <div className="rounded-lg border border-line bg-surface p-3">
-                      <p className="text-xs font-semibold text-fg">3. 补记暂停画面分数</p>
+                      <p className="text-xs font-semibold text-fg">补记最后一帧的已知分数（可选）</p>
                       <p className="mt-1 text-xs leading-5 text-muted">
                         仅当这份 JSON 的最后一帧对应游戏暂停时的画面，才把分数标到最后一帧。输入画面上完整显示的数字（包括开头的 0）即可。
                       </p>
@@ -383,13 +385,13 @@ export function NesScoreProfileAssistant({ gameSlug, samplingHref, samplingReaso
 
                 <div className="space-y-3">
                   <div className="rounded-lg border border-line bg-surface p-3">
-                    <p className="text-xs font-semibold text-fg">4. 核对 RAM 地址候选</p>
+                    <p className="text-xs font-semibold text-fg">3. 查看自动分析结果</p>
                     {!trace ? (
                       <p className="mt-2 rounded-md bg-surface-2 px-3 py-3 text-xs leading-5 text-muted">导入样本后，这里会显示匹配的 RAM 地址；你不需要手动读 JSON。</p>
                     ) : analysis?.status !== 'scanned' ? (
                       <div className="mt-2 rounded-md bg-amber-500/10 px-3 py-3 text-xs leading-5 text-amber-200">
-                        {distinctScores < 3
-                          ? `现在有 ${distinctScores} 个不同分数，至少需要 3 个。请在左侧补记不同的画面分数，或重新采样时记录分数变化。`
+                        {distinctScores < 2
+                          ? '还没有可分析的有效分数标记。请在采样页记录当前分数，或补记最后一帧的已知分数。'
                           : '有效的分数标记不足，请重新导入原始采样 JSON。'}
                       </div>
                     ) : completeCandidates.length === 0 ? (
@@ -398,9 +400,15 @@ export function NesScoreProfileAssistant({ gameSlug, samplingHref, samplingReaso
                       </div>
                     ) : (
                       <>
-                        <p className="mt-1 text-xs leading-5 text-muted">
-                          找到 {analysis.exactCandidateCount} 个能匹配所有标记分数的候选。多条候选都符合当前样本是正常的；多记录一个不同分数通常更容易排除计时器和临时变量。
-                        </p>
+                        {analysis.provisional ? (
+                          <p className="mt-1 rounded-md bg-amber-500/10 p-2 text-xs leading-5 text-amber-200">
+                            目前只有一个不同分数。以下是依据 RAM 时间趋势筛出的临时建议，不能据此生成正式配置；再标记一个不同分数即可交叉核对。趋势分只用于排序，不代表概率。
+                          </p>
+                        ) : (
+                          <p className="mt-1 text-xs leading-5 text-muted">
+                            找到 {analysis.exactCandidateCount} 个能匹配全部标记分数的候选。系统按 RAM 时间变化趋势优先排序；再增加一个不同分数通常能进一步排除计时器和临时变量。
+                          </p>
+                        )}
                         <div className="mt-3 grid gap-2">
                           {shownCandidates.map((candidate) => {
                             const key = nesRamTraceCandidateKey(candidate)
@@ -423,6 +431,15 @@ export function NesScoreProfileAssistant({ gameSlug, samplingHref, samplingReaso
                                     {candidate.matchMode === 'numeric-equivalent' && (
                                       <span className="mt-1 block text-[11px] text-amber-200">数值匹配，但分数输入的前导零格式与 RAM 显示不同。</span>
                                     )}
+                                    {candidate.trend && (
+                                      <span className="mt-1 block text-[11px] text-muted">
+                                        RAM 趋势排序 {candidate.trend.score}/100（{candidate.trend.increases} 次递增、{Math.round(candidate.trend.stableRatio * 100)}% 稳定；不是置信概率）
+                                        {candidate.equivalentLayouts && candidate.equivalentLayouts > 1 ? ` · 合并 ${candidate.equivalentLayouts} 种等价布局` : ''}
+                                      </span>
+                                    )}
+                                    {candidate.multiplierAmbiguous && (
+                                      <span className="mt-1 block text-[11px] text-amber-200">锚点为 0，无法从它推断分数倍率；需补充非零分数后再确认。</span>
+                                    )}
                                   </span>
                                 </span>
                               </label>
@@ -443,7 +460,7 @@ export function NesScoreProfileAssistant({ gameSlug, samplingHref, samplingReaso
                     <div className="rounded-lg border border-line bg-surface p-3">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div>
-                          <p className="text-xs font-semibold text-fg">5. 生成配置代码</p>
+                          <p className="text-xs font-semibold text-fg">4. 生成配置代码</p>
                           <p className="mt-1 text-[11px] leading-5 text-muted">地址与编码已自动填写。版本名只用于日后维护，可按地区或修订版修改。</p>
                         </div>
                         <span className="rounded-full bg-emerald-500/10 px-2 py-1 text-[11px] text-emerald-300">已匹配 {selectedCandidate.matchedLabels}/{selectedCandidate.totalLabels} 个分数</span>
@@ -457,6 +474,7 @@ export function NesScoreProfileAssistant({ gameSlug, samplingHref, samplingReaso
                           className="h-8 rounded-md border border-line bg-surface-2 px-2 text-xs text-fg placeholder:text-dim"
                         />
                       </label>
+                      {!verifiedByDistinctScores && <p className="mt-2 text-xs leading-5 text-amber-200">当前只有一个不同分数，只能查看趋势建议。再标记一个不同分数，系统交叉验证后才会开放配置生成。</p>}
                       {!trace?.romSha256 && <p className="mt-2 text-xs leading-5 text-amber-200">缺少 ROM 指纹，无法安全生成绑定到确切 ROM 版本的配置。请重新采样并确认工具栏显示 ROM 指纹后再下载。</p>}
                       {trace?.catalogSlug && trace.catalogSlug !== gameSlug.trim() && <p className="mt-2 text-xs leading-5 text-red-300">游戏 slug 不匹配，不能生成配置。</p>}
                       {manualConfirmationMissing && <p className="mt-2 text-xs leading-5 text-amber-200">先确认该样本确实来自当前游戏。</p>}

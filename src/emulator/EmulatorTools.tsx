@@ -112,6 +112,8 @@ const BTN = 'inline-flex h-11 min-w-11 items-center justify-center gap-1 rounded
 const BTN_ON = 'border-brand bg-brand-soft text-brand-hover'
 const NES_RAM_TRACE_DURATION_MS = 120_000
 const NES_RAM_TRACE_INTERVAL_MS = 250
+// 单锚点自动预筛较重，每 16 秒更新一次；手动标记分数仍会立即刷新。
+const NES_RAM_TRACE_ANALYSIS_INTERVAL = 64
 const NES_RAM_TRACE_MAX_BYTES = 8 * 1024
 const NES_RAM_TRACE_MAX_LABELS = 64
 const NES_RAM_TRACE_MAX_CAPTURE_BYTES = 7 * 1024 * 1024
@@ -521,6 +523,7 @@ function ReadyEmulatorTools({ handle, caps, droppedSaveRequest, onDroppedSaveFil
     if (capture) {
       capture.durationMs = Math.min(NES_RAM_TRACE_DURATION_MS, Math.max(0, Math.round(performance.now() - capture.startedAt)))
       setNesRamTraceCounts({ samples: capture.samples.length, labels: capture.labels.length })
+      if (capture.labels.length) refreshNesRamTraceAnalysis(capture)
     }
     if (automatic) say(tt.nesRamTraceDone)
   }
@@ -563,8 +566,16 @@ function ReadyEmulatorTools({ handle, caps, droppedSaveRequest, onDroppedSaveFil
         if (elapsed >= NES_RAM_TRACE_DURATION_MS || capturedBytes >= NES_RAM_TRACE_MAX_CAPTURE_BYTES) {
           return finishNesRamTrace(true)
         }
-        if (captureNesRamSnapshot() !== null && current.samples.length % 4 === 0) {
-          setNesRamTraceCounts({ samples: current.samples.length, labels: current.labels.length })
+        if (captureNesRamSnapshot() !== null) {
+          if (current.samples.length % 4 === 0) {
+            setNesRamTraceCounts({ samples: current.samples.length, labels: current.labels.length })
+          }
+          const scoreAnchors = new Set(current.labels.map((label) =>
+            label.score.trim().replace(/[\s,._]/g, '').replace(/^0+(?=\d)/, ''),
+          ))
+          if (scoreAnchors.size === 1 && current.samples.length % NES_RAM_TRACE_ANALYSIS_INTERVAL === 0) {
+            refreshNesRamTraceAnalysis(current)
+          }
         }
       }, NES_RAM_TRACE_INTERVAL_MS)
     } catch {
@@ -1842,11 +1853,16 @@ function ReadyEmulatorTools({ handle, caps, droppedSaveRequest, onDroppedSaveFil
               <div>
                 <p className="font-semibold text-fg">{tt.nesRamTraceCandidateHeading}</p>
                 <p className="mt-1 text-xs leading-5 text-muted">
-                  {fmt(tt.nesRamTraceCandidateSummary, {
-                    candidates: String(nesRamTraceAnalysis?.exactCandidateCount ?? 0),
-                    labels: String(nesRamTraceCounts.labels),
-                    scores: String(nesRamTraceAnalysis?.distinctScores ?? 0),
-                  })}
+                  {nesRamTraceAnalysis?.provisional
+                    ? fmt(tt.nesRamTraceCandidateAutoSummary, {
+                        candidates: String(nesRamTraceAnalysis.exactCandidateCount),
+                        frames: String(nesRamTraceAnalysis.observationFrames ?? 0),
+                      })
+                    : fmt(tt.nesRamTraceCandidateSummary, {
+                        candidates: String(nesRamTraceAnalysis?.exactCandidateCount ?? 0),
+                        labels: String(nesRamTraceCounts.labels),
+                        scores: String(nesRamTraceAnalysis?.distinctScores ?? 0),
+                      })}
                 </p>
               </div>
               {selectedNesRamTraceCandidate && (
@@ -1867,11 +1883,18 @@ function ReadyEmulatorTools({ handle, caps, droppedSaveRequest, onDroppedSaveFil
               <p className="mt-3 rounded-md bg-amber-500/10 p-2 text-xs leading-5 text-amber-200">{tt.nesRamTraceCandidateNone}</p>
             ) : (
               <>
-                <p className="mt-2 text-xs leading-5 text-muted">
-                  {nesRamTraceAnalysis.exactCandidateCount === 1
-                    ? tt.nesRamTraceCandidateUniqueHint
-                    : tt.nesRamTraceCandidateManyHint}
-                </p>
+                {nesRamTraceAnalysis.provisional ? (
+                  <p className="mt-2 rounded-md bg-amber-500/10 p-2 text-xs leading-5 text-amber-200">
+                    {tt.nesRamTraceCandidateAutoHint}
+                    {nesRamTraceExactCandidates.some((candidate) => candidate.multiplierAmbiguous) && ` ${tt.nesRamTraceCandidateAutoZero}`}
+                  </p>
+                ) : (
+                  <p className="mt-2 text-xs leading-5 text-muted">
+                    {nesRamTraceAnalysis.exactCandidateCount === 1
+                      ? tt.nesRamTraceCandidateUniqueHint
+                      : tt.nesRamTraceCandidateManyHint}
+                  </p>
+                )}
                 <div className="mt-2 grid gap-2">
                   {nesRamTraceExactCandidates.map((candidate) => {
                     const key = nesRamTraceCandidateKey(candidate)
@@ -1899,6 +1922,14 @@ function ReadyEmulatorTools({ handle, caps, droppedSaveRequest, onDroppedSaveFil
                                 `${nesRamTraceRef.current?.labels[index]?.score ?? '?'} → [${bytes}] → ${candidate.decodedScores[index] ?? '?'}`
                               )).join(' · ')}
                             </span>
+                            {candidate.trend && (
+                              <span className="mt-1 block text-[10px] leading-4 text-muted">
+                                {tt.nesRamTraceCandidateTrend.replace('{score}', String(candidate.trend.score)).replace('{increases}', String(candidate.trend.increases)).replace('{stable}', String(Math.round(candidate.trend.stableRatio * 100)))}
+                                {candidate.equivalentLayouts && candidate.equivalentLayouts > 1
+                                  ? ` · ${tt.nesRamTraceCandidateEquivalent.replace('{count}', String(candidate.equivalentLayouts))}`
+                                  : ''}
+                              </span>
+                            )}
                           </span>
                         </span>
                       </label>

@@ -1,6 +1,5 @@
 import type { Game } from '@/types'
-import { analyzeNesRamTrace, type NesRamTraceAnalysis } from '@/emulator/nesRamTraceAnalysis'
-import type { NesScoreEncoding } from '@/emulator/nesScore'
+import { analyzeNesRamTrace, type NesRamTraceAnalysis, type NesRamTraceCandidate } from '@/emulator/nesRamTraceAnalysis'
 
 export interface NesRamTraceSample {
   atMs: number
@@ -28,16 +27,7 @@ export interface NesRamTraceFile {
   selectedCandidateKey?: string | null
 }
 
-export interface NesRamTraceCandidate {
-  byteOffsets: number[]
-  encoding: NesScoreEncoding
-  scoreMultiplier?: number
-  matchedLabels: number
-  totalLabels: number
-  matchMode: 'display-exact' | 'numeric-equivalent' | 'partial'
-  decodedScores: Array<string | null>
-  rawBytesByLabel: string[]
-}
+export type { NesRamTraceCandidate }
 
 export const NES_RAM_TRACE_FILE_MAX_BYTES = 24 * 1024 * 1024
 
