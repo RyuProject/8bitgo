@@ -1782,6 +1782,27 @@ export const games: Game[] = [
     tags: ['RPG', '怀旧'],
     addedAt: '2026-08-26',
   },
+  {
+    slug: 'the-legend-of-zelda-breath-of-the-wild-html5-2017',
+    title: 'The Legend of Zelda: Breath of the Wild',
+    titleZh: '塞尔达传说：旷野之息',
+    platform: 'html5',
+    genres: ['action', 'adventure'],
+    year: 2017,
+    developer: 'Nintendo',
+    rating: 0,
+    ratingCount: 0,
+    plays: 0,
+    players: 1,
+    multiplayer: false,
+    coinReward: 0,
+    icon: '🗡️',
+    description: '通过浏览器打开《塞尔达传说：旷野之息》网页移植版。游戏由 PlayObsidian 提供运行页面；请按页面提示使用自己的游戏文件。',
+    descriptionEn: 'Open the browser port of The Legend of Zelda: Breath of the Wild. PlayObsidian hosts the game page; follow its instructions to use your own game files.',
+    tags: ['HTML5', '开放世界', '浏览器移植'],
+    rom: 'https://playobsidian.com/cdn/assets/html/ef03b68c-b26e-4a2d-a340-d37b25f80c42/2/index.html',
+    addedAt: '2026-12-12',
+  },
 ]
 
 export const gameMap: Record<string, Game> = Object.fromEntries(games.map((g) => [g.slug, g]))

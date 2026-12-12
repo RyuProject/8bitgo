@@ -34,7 +34,7 @@ assert.deepEqual(Object.keys(undertale?.romLanguages ?? {}), ['zh-Hans', 'en', '
 assert.equal(undertale?.romLanguages?.es, 'https://undertale.8bitgo.com/web/undertale/?lang=es')
 
 for (const [slug, game] of Object.entries(BUILTIN_WEB_GAMES)) {
-  if (slug === 'pokecatch') continue
+  if (slug === 'pokecatch' || slug === 'the-legend-of-zelda-breath-of-the-wild-html5-2017') continue
   assert.equal(game.externalLaunchUrl, undefined, `${slug} 不应被改成外开游戏`)
 }
 ok('其余内置网页游戏仍保留原来的站内入口和启动方式')
