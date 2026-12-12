@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 640" role="img" aria-labelledby="title description">
+  <title id="title">chaotic spin</title>
+  <desc id="description">Original illustrated game cover artwork.</desc>
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#171f49"/><stop offset="1" stop-color="#f98acf" stop-opacity=".48"/></linearGradient>
+    <radialGradient id="glow"><stop stop-color="#f98acf" stop-opacity=".44"/><stop offset="1" stop-color="#f98acf" stop-opacity="0"/></radialGradient>
+    <linearGradient id="shade" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#080d18" stop-opacity=".08"/><stop offset="1" stop-color="#080d18" stop-opacity=".56"/></linearGradient>
+  </defs>
+  <rect width="640" height="640" fill="url(#sky)"/>
+  <circle cx="320" cy="285" r="330" fill="url(#glow)"/>
+  <path d="M0 146Q155 74 310 132t330-2V0H0Z" fill="#fff" opacity=".035"/>
+  <circle cx="320" cy="320" r="220" fill="none" stroke="#725ee7" stroke-width="3"/><circle cx="320" cy="320" r="180" fill="none" stroke="#45ddcd" stroke-width="2"/><path d="M320 126a194 194 0 1 1-137 57" fill="none" stroke="#f77ec9" stroke-width="28" stroke-linecap="round"/><path d="M320 194a126 126 0 1 1-89 37" fill="none" stroke="#52e8cf" stroke-width="21" stroke-linecap="round"/><path d="M320 257a63 63 0 1 1-45 19" fill="none" stroke="#ffcf68" stroke-width="16" stroke-linecap="round"/><path d="M485 102l40 23-40 23z" fill="#fff0a9"/><circle cx="125" cy="480" r="8" fill="#fff"/><circle cx="507" cy="426" r="7" fill="#fff"/>
+  <g opacity=".17" fill="#fff"><circle cx="77" cy="90" r="3"/><circle cx="562" cy="257" r="2"/><circle cx="92" cy="538" r="2"/><circle cx="521" cy="535" r="3"/><circle cx="185" cy="116" r="2"/><circle cx="464" cy="77" r="2"/></g>
+  <rect width="640" height="640" fill="url(#shade)"/>
+  <rect x="13" y="13" width="614" height="614" rx="33" fill="none" stroke="#fff" stroke-opacity=".21" stroke-width="3"/>
+  <path d="M49 49h75M49 49v75m542-75h-75m75 0v75M49 591h75m-75 0v-75m542 75h-75m75 0v-75" fill="none" stroke="#f98acf" stroke-opacity=".8" stroke-width="5" stroke-linecap="round"/>
+</svg>

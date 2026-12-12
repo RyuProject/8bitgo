@@ -11,6 +11,7 @@
  */
 import type { Game } from '@/types'
 import { api, apiEnabled } from './api'
+import { saveGameWithVideoReadback } from './gameVideoPersistence'
 import type { Paged } from './pageData'
 import { normalizeDosStartupCommands } from '../../shared/dos-startup-commands.js'
 
@@ -66,7 +67,9 @@ export async function fetchAdminGame(slug: string): Promise<Game> {
 export async function upsertGame(game: Game, options: { createOnly?: boolean } = {}): Promise<Game> {
   // 新增必须让服务端做 INSERT-only；浏览器里的「先查重再保存」存在竞态，会覆盖同名游戏。
   const suffix = options.createOnly ? '?create=1' : ''
-  const saved = await api.put<Game>(`/api/games/${encodeURIComponent(game.slug)}${suffix}`, game, true)
+  const saved = await saveGameWithVideoReadback(game.video, () =>
+    api.put<Game>(`/api/games/${encodeURIComponent(game.slug)}${suffix}`, game, true),
+  )
   /*
     DOSBox-X 本身不一定会带 Windows 镜像或流式盘。过去只核对后两项，纯 DOSBox-X
     游戏遇到旧服务端 / 少列部署时会收到 200 并关闭编辑器，管理员重开才发现勾选消失。

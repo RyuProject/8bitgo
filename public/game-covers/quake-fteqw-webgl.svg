@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 640" role="img" aria-labelledby="title description">
+  <title id="title">quake fteqw webgl</title>
+  <desc id="description">Original illustrated game cover artwork.</desc>
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#1a1b25"/><stop offset="1" stop-color="#d07859" stop-opacity=".48"/></linearGradient>
+    <radialGradient id="glow"><stop stop-color="#d07859" stop-opacity=".44"/><stop offset="1" stop-color="#d07859" stop-opacity="0"/></radialGradient>
+    <linearGradient id="shade" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#080d18" stop-opacity=".08"/><stop offset="1" stop-color="#080d18" stop-opacity=".56"/></linearGradient>
+  </defs>
+  <rect width="640" height="640" fill="url(#sky)"/>
+  <circle cx="320" cy="285" r="330" fill="url(#glow)"/>
+  <path d="M0 146Q155 74 310 132t330-2V0H0Z" fill="#fff" opacity=".035"/>
+  <path d="M0 420l64-139 72 66 61-188 69 160 86-223 76 225 73-154 64 137v336H0z" fill="#36333b"/><path d="M65 460l89-84 78 51 93-96 90 114 75-73 86 88v180H65z" fill="#252833"/><path d="M320 206l76 54v91l-76 60-76-60v-91z" fill="#702e37" stroke="#e48a66" stroke-width="9"/><path d="M320 238l46 32v61l-46 37-46-37v-61z" fill="#f4a456" opacity=".9"/><path d="M99 104h35m-18-18v36m348 68h30m-15-15v30" stroke="#dcd1bd" stroke-width="6" opacity=".7"/>
+  <g opacity=".17" fill="#fff"><circle cx="77" cy="90" r="3"/><circle cx="562" cy="257" r="2"/><circle cx="92" cy="538" r="2"/><circle cx="521" cy="535" r="3"/><circle cx="185" cy="116" r="2"/><circle cx="464" cy="77" r="2"/></g>
+  <rect width="640" height="640" fill="url(#shade)"/>
+  <rect x="13" y="13" width="614" height="614" rx="33" fill="none" stroke="#fff" stroke-opacity=".21" stroke-width="3"/>
+  <path d="M49 49h75M49 49v75m542-75h-75m75 0v75M49 591h75m-75 0v-75m542 75h-75m75 0v-75" fill="none" stroke="#d07859" stroke-opacity=".8" stroke-width="5" stroke-linecap="round"/>
+</svg>

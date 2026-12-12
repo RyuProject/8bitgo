@@ -36,34 +36,13 @@ assert.equal(undertale?.romLanguages?.es, 'https://undertale.8bitgo.com/web/unde
 
 const animalCrossing = games.find((game) => game.slug === 'animal-crossing-wild-world')
 assert.equal(animalCrossing?.platform, 'html5', 'Animal Crossing 的 Truffled 网页版必须使用 HTML5 详情页')
-assert.equal(builtinWebGameFor('animal-crossing-wild-world')?.externalLaunchUrl, 'https://truffled.lol/iframe.html?g=QGfAADLtREFQRXRgADKMwCUUxW')
-ok('动物之森记录存在且明确作为 Truffled 外链 HTML5 游戏发布')
+assert.equal(builtinWebGameFor('animal-crossing-wild-world')?.externalLaunchUrl, undefined)
+ok('动物之森记录存在并使用详情页内嵌 Truffled 游戏')
 
 const externalLaunchSlugs = new Set([
   'pokecatch',
-  'the-legend-of-zelda-breath-of-the-wild-html5-2017',
-  'animal-crossing-wild-world',
-  'brotato-wasm-rip',
-  'keep-talking-nobody-explodes-wasm-rip',
-  'hill-climb-racing-truffled',
-  'chaotic-spin',
-  'color-turntable',
-  'tamaweb',
-  'diablo-1-d07riv-web',
-  'super-mario-galaxy-smgwebport',
+  // LF2 的线上响应明确拒绝 iframe。
   'little-fighter-2-online',
-  'max-payne-browser-port',
-  'murdoku',
-  'starcraft-openbw',
-  'undertale-turbowarp-project',
-  'quake-fteqw-webgl',
-  'tsukihime-tsukiweb',
-  'red-alert-2-ra2web',
-  'ride-tales',
-  'roadster-rush',
-  'beyond-the-mountain-gate',
-  'doodle-shooter',
-  'tesana-browser-games',
 ])
 for (const [slug, game] of Object.entries(BUILTIN_WEB_GAMES)) {
   assert.equal(Boolean(game.externalLaunchUrl), externalLaunchSlugs.has(slug), `${slug} 的外开登记不符合白名单`)

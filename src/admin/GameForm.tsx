@@ -75,6 +75,7 @@ import { biosNameOfUrl } from '@/emulator/biosPlan'
 import { uploadSwfBundle, type BundleUploadProgress } from './swfUpload'
 import { compressCoverToWebp } from '@/lib/imageResize'
 import { optimizeCardVideo } from '@/lib/videoTranscode'
+import { versionedCardVideoKey } from './cardVideoKey'
 import { canReuseRomObjectKey, confirmUpload, confirmConvertedUpload, confirmDiscImage, cleanupSuperseded, deleteRomObjects, human, isDeletableKey } from './uploadGuards'
 import { psxIsoValidationProblem } from './psxIso'
 import { pspIsoValidationProblem } from './pspIso'
@@ -2193,7 +2194,7 @@ export function GameForm({
             onChange={(e) => set('homeRank', e.target.value === '' ? undefined : Number(e.target.value))}
           />
           <p className="mt-1 text-[11px] text-dim">
-            填数字就会进首页最上面的「站长精选」那一栏，小的排前面，留空 = 不上首页。
+            填数字就会进首页最上面的「大家都在玩」精选栏，小的排前面，留空 = 不上首页。
             精选是<strong className="text-muted">单独的一栏</strong>，不挂 #1 #2 的排名角标 —— 手挑的顺序不该被当成热度榜。
             它<strong className="text-muted">不会顶掉任何东西</strong>：按游玩次数排的那份真榜一直在下面的「最多人玩的模拟器游戏」那一栏。
             全部留空时，精选那一栏整个不出现，首页第一栏就是真榜。
@@ -2622,8 +2623,13 @@ export function GameForm({
             后台上传并保存
           </button>
         )}
-        <button type="submit" className={btnClass.primary}>
-          {submitting ? '保存中…' : isEdit ? '保存修改' : '新增游戏'}
+        <button
+          type="submit"
+          className={btnClass.primary}
+          disabled={submitting || romDeleteBusy || uploadActivity.active.length > 0}
+          title={uploadActivity.active.length > 0 ? '上传、转码或本地校验结束后才能保存' : undefined}
+        >
+          {submitting ? '保存中…' : uploadActivity.active.length > 0 ? '文件处理中…' : isEdit ? '保存修改' : '新增游戏'}
         </button>
       </div>
       </fieldset>
@@ -5916,10 +5922,6 @@ function MediaField({
     return key.replace(/\.(png|jpe?g|gif|webp|bmp|avif)$/i, '') + ext
   }
 
-  function withVideoExt(key: string, ext: string): string {
-    return key.replace(/\.(mp4|m4v|mov|webm|mkv|avi|ogv|ogg)$/i, '') + ext
-  }
-
   const onFile = async (file: File | undefined) => {
     if (!file) return
     setMsg(null)
@@ -5951,7 +5953,7 @@ function MediaField({
       const key = compressed
         ? withImageExt(baseKey, compressed.ext)
         : optimizedVideo
-          ? withVideoExt(baseKey, optimizedVideo.extension)
+          ? versionedCardVideoKey(baseKey, optimizedVideo.extension)
           : baseKey
       if (!(await confirmUpload(key, targetFile))) return
       setPhase('upload')
@@ -5976,7 +5978,7 @@ function MediaField({
             : ''
         setMsg({
           ok: true,
-          text: `已上传：${result.key}（${human(result.size)}）${note}${optimizedVideo && !optimizedVideo.cacheable ? '；文件超过 32 MiB，不进入视频边缘缓存，弱网下建议缩短预览' : ''}${removed ? `；旧文件 ${removed} 已删除` : ''}`,
+          text: `已上传：${result.key}（${human(result.size)}）${note}${optimizedVideo ? '；视频已存入对象存储，点击“保存修改”后才会绑定到游戏资料' : ''}${optimizedVideo && !optimizedVideo.cacheable ? '；文件超过 32 MiB，不进入视频边缘缓存，弱网下建议缩短预览' : ''}${removed ? `；旧文件 ${removed} 已删除` : ''}`,
         })
       })
     } catch (err) {

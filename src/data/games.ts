@@ -909,6 +909,7 @@ export const games: Game[] = [
   },
   {
     slug: 'animal-crossing-wild-world',
+    cover: '/game-covers/animal-crossing-wild-world.svg',
     title: 'Animal Crossing: Wild World',
     titleZh: '动物之森：Wild World',
     platform: 'html5',
@@ -1785,6 +1786,7 @@ export const games: Game[] = [
   },
   {
     slug: 'the-legend-of-zelda-breath-of-the-wild-html5-2017',
+    cover: '/game-covers/the-legend-of-zelda-breath-of-the-wild-html5-2017.svg',
     title: 'The Legend of Zelda: Breath of the Wild',
     titleZh: '塞尔达传说：旷野之息',
     platform: 'html5',
@@ -1807,6 +1809,7 @@ export const games: Game[] = [
   // ---------------- 第三方浏览器游戏 ----------------
   {
     slug: 'brotato-wasm-rip',
+    cover: '/game-covers/brotato-wasm-rip.svg',
     title: 'Brotato',
     titleZh: '土豆兄弟',
     platform: 'html5',
@@ -1827,6 +1830,7 @@ export const games: Game[] = [
   },
   {
     slug: 'keep-talking-nobody-explodes-wasm-rip',
+    cover: '/game-covers/keep-talking-nobody-explodes-wasm-rip.svg',
     title: 'Keep Talking and Nobody Explodes',
     titleZh: '保持通话：炸弹不炸',
     platform: 'html5',
@@ -1847,6 +1851,7 @@ export const games: Game[] = [
   },
   {
     slug: 'hill-climb-racing-truffled',
+    cover: '/game-covers/hill-climb-racing-truffled.svg',
     title: 'Hill Climb Racing',
     titleZh: '登山赛车',
     platform: 'html5',
@@ -1867,6 +1872,7 @@ export const games: Game[] = [
   },
   {
     slug: 'chaotic-spin',
+    cover: '/game-covers/chaotic-spin.svg',
     title: 'Chaotic Spin',
     titleZh: '混沌旋转',
     platform: 'html5',
@@ -1887,6 +1893,7 @@ export const games: Game[] = [
   },
   {
     slug: 'color-turntable',
+    cover: '/game-covers/color-turntable.svg',
     title: 'ColorTurntable',
     titleZh: '色彩转盘',
     platform: 'html5',
@@ -1907,6 +1914,7 @@ export const games: Game[] = [
   },
   {
     slug: 'tamaweb',
+    cover: '/game-covers/tamaweb.svg',
     title: 'Tamaweb',
     titleZh: '电子宠物网页版',
     platform: 'html5',
@@ -1927,6 +1935,7 @@ export const games: Game[] = [
   },
   {
     slug: 'diablo-1-d07riv-web',
+    cover: '/game-covers/diablo-1-d07riv-web.svg',
     title: 'Diablo',
     titleZh: '暗黑破坏神',
     platform: 'html5',
@@ -1947,6 +1956,7 @@ export const games: Game[] = [
   },
   {
     slug: 'super-mario-galaxy-smgwebport',
+    cover: '/game-covers/super-mario-galaxy-smgwebport.svg',
     title: 'Super Mario Galaxy',
     titleZh: '超级马力欧银河',
     platform: 'html5',
@@ -1967,6 +1977,7 @@ export const games: Game[] = [
   },
   {
     slug: 'little-fighter-2-online',
+    cover: '/game-covers/little-fighter-2-online.svg',
     title: 'Little Fighter 2 Online',
     titleZh: '小朋友齐打交 2 Online',
     platform: 'html5',
@@ -1987,6 +1998,7 @@ export const games: Game[] = [
   },
   {
     slug: 'max-payne-browser-port',
+    cover: '/game-covers/max-payne-browser-port.svg',
     title: 'Max Payne',
     titleZh: '马克思·佩恩',
     platform: 'html5',
@@ -2007,6 +2019,7 @@ export const games: Game[] = [
   },
   {
     slug: 'murdoku',
+    cover: '/game-covers/murdoku.svg',
     title: 'Murdoku',
     titleZh: '谋杀数独',
     platform: 'html5',
@@ -2027,6 +2040,7 @@ export const games: Game[] = [
   },
   {
     slug: 'starcraft-openbw',
+    cover: '/game-covers/starcraft-openbw.svg',
     title: 'StarCraft · OpenBW Web',
     titleZh: '星际争霸：OpenBW 网页版',
     platform: 'html5',
@@ -2047,6 +2061,7 @@ export const games: Game[] = [
   },
   {
     slug: 'undertale-turbowarp-project',
+    cover: '/game-covers/undertale-turbowarp-project.svg',
     title: 'UNDERTALE · TurboWarp Fan Project',
     titleZh: '传说之下：TurboWarp 同人项目',
     platform: 'html5',
@@ -2067,6 +2082,7 @@ export const games: Game[] = [
   },
   {
     slug: 'quake-fteqw-webgl',
+    cover: '/game-covers/quake-fteqw-webgl.svg',
     title: 'Quake · FTEQW WebGL Demo',
     titleZh: '雷神之锤：FTEQW 网页版',
     platform: 'html5',
@@ -2087,6 +2103,7 @@ export const games: Game[] = [
   },
   {
     slug: 'tsukihime-tsukiweb',
+    cover: '/game-covers/tsukihime-tsukiweb.svg',
     title: 'Tsukihime · TsukiWeb',
     titleZh: '月姬：TsukiWeb',
     platform: 'html5',
@@ -2107,6 +2124,7 @@ export const games: Game[] = [
   },
   {
     slug: 'red-alert-2-ra2web',
+    cover: '/game-covers/red-alert-2-ra2web.svg',
     title: 'Command & Conquer: Red Alert 2 · RA2Web',
     titleZh: '命令与征服：红色警戒 2 网页版',
     platform: 'html5',
@@ -2127,6 +2145,7 @@ export const games: Game[] = [
   },
   {
     slug: 'ride-tales',
+    cover: '/game-covers/ride-tales.svg',
     title: 'Ride Tales',
     titleZh: '骑行物语',
     platform: 'html5',
@@ -2147,6 +2166,7 @@ export const games: Game[] = [
   },
   {
     slug: 'roadster-rush',
+    cover: '/game-covers/roadster-rush.svg',
     title: 'Roadster Rush',
     titleZh: '跑车冲刺',
     platform: 'html5',
@@ -2167,6 +2187,7 @@ export const games: Game[] = [
   },
   {
     slug: 'beyond-the-mountain-gate',
+    cover: '/game-covers/beyond-the-mountain-gate.svg',
     title: 'Beyond the Mountain Gate',
     titleZh: '山门之外',
     platform: 'html5',
@@ -2187,6 +2208,7 @@ export const games: Game[] = [
   },
   {
     slug: 'doodle-shooter',
+    cover: '/game-covers/doodle-shooter.svg',
     title: 'Doodle Shooter',
     titleZh: '涂鸦射手',
     platform: 'html5',
@@ -2207,6 +2229,7 @@ export const games: Game[] = [
   },
   {
     slug: 'tesana-browser-games',
+    cover: '/game-covers/tesana-browser-games.svg',
     title: 'Tesana · Browser Games',
     titleZh: 'Tesana 网页游戏库',
     platform: 'html5',
