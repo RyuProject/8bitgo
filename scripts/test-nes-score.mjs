@@ -204,6 +204,23 @@ assert.match(adminEditor, /NesScoreProfileAssistant/, 'NES 编辑器应挂载分
 assert.match(adminEditor, /\['game-nes-score', 'NES 分数识别'\]/, 'NES 分数助手应有独立导航入口')
 assert.match(scoreAssistant, /NES 分数识别助手/, '识别助手应提供清楚的入口标题')
 assert.match(scoreAssistant, /id="game-nes-score"/, '识别助手应有独立分区锚点')
+assert.match(scoreAssistant, /role="dialog"[\s\S]*aria-modal="true"/, '编辑页助手应以模态对话框呈现')
+assert.match(scoreAssistant, /aria-labelledby="nes-score-assistant-title"/, '分数助手弹窗应有可访问名称')
+assert.match(scoreAssistant, /lockBodyScroll\(\)/, '弹窗打开时应锁定背景滚动')
+assert.match(scoreAssistant, /event\.key === 'Escape'/, '弹窗应支持 Escape 关闭')
+assert.match(scoreAssistant, /document\.activeElement === last/, '键盘焦点应被限制在弹窗内')
+assert.match(scoreAssistant, /previousFocus\?\.isConnected[\s\S]*previousFocus\.focus\(\)/, '关闭弹窗后应还原触发按钮焦点')
+assert.match(scoreAssistant, /onMouseDown=\{\(event\) => \{ if \(event\.target === event\.currentTarget\)/, '点击遮罩可关闭弹窗，点击内容不应误关')
+assert.match(scoreAssistant, /加入 shared\/nes-score-profiles\.json 并部署后/, '弹窗应说明复制配置不等于提交上线')
+const assistantSteps = [
+  '1. 采集游戏分数与 RAM',
+  '2. 导入采样文件',
+  '3. 补记暂停画面分数',
+  '4. 核对 RAM 地址候选',
+  '5. 生成配置代码',
+].map((step) => scoreAssistant.indexOf(step))
+assert(assistantSteps.every((position) => position >= 0), '识别流程应包含采样、导入、补记、核对、生成五步')
+assert.deepEqual(assistantSteps, [...assistantSteps].sort((a, b) => a - b), '分数助手弹窗应按实际操作顺序组织步骤')
 assert.match(adminEditor, /nesRamTrace=1/, '编辑器入口应直接打开分数采样模式')
 assert.match(adminEditor, /nesScoreTraceUnavailableReason/, '编辑器必须使用采样入口安全门禁')
 assert.match(entryRules, /ROM 有未保存的改动/, '未保存 ROM 时应阻止采样正式页面的旧 ROM')
