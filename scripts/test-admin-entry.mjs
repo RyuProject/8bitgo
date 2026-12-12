@@ -3,18 +3,13 @@
  *
  * ## 背景
  *
- * 服务端一直认两种凭据（`server/src/auth.js` 的 roleOfRequest）：
- *   1. 后台口令 `ADMIN_TOKEN` —— 不对应任何账号
- *   2. 登录用户自己的 `users.role`（admin / volunteer）
- *
- * 但前端第 2 条一直是断的：AdminLayout 一上来就要求 sessionStorage 里已经有口令，
- * 否则连问都不问就弹密钥框。**2026-09-12 关掉 ADMIN_AUTH_DISABLED 那个后门之后**
- * （在那之前所有人都是 admin，没人注意到），管理员账号就被自己的界面挡在了外面。
+ * 后台只应通过登录账号进入。未登录时，入口发邮箱验证码并创建普通登录态，
+ * 随后由服务端 `/api/admin/verify` 判断该账号是否是 admin / volunteer。
  *
  * ## 这套测试守什么
  *
  *   1. **前端一行授权都不做**。入口按钮按 isStaff 显示只是「别画一个点进去会 403 的按钮」，
- *      真正放行的只有 `/api/admin/verify`。gate 的初始值永远不能是 'unlocked'。
+ *      真正放行的只有 `/api/admin/verify`。邮箱验证码不是后台权限，gate 初始值也永远不能是 'unlocked'。
  *   2. **服务端那道闸不许松**：verify 仍然是 isStaff(roleOfRequest(req))。
  *   3. **ADMIN_AUTH_DISABLED 的「拒绝启动」闸必须还在**。进后台不方便的时候，
  *      最省事的坏主意就是把它关掉 —— 那正是让站点后台对全网敞开四天的那件事。
@@ -76,6 +71,22 @@ check("⚠️ gate 的初始值永远不能是 'unlocked'（那等于前端自�
   assert.ok(i > 0, '找不到 gate 的初始化')
   const init = layout.slice(i, layout.indexOf('})', i))
   assert.doesNotMatch(init, /'unlocked'/, "初始化里出现了 'unlocked'")
+})
+
+check('未登录入口使用邮箱验证码登录，不再提供管理员密钥输入', () => {
+  assert.match(layout, /requestEmailCode\(normalizedEmail\)/, '没有请求邮箱验证码')
+  assert.match(layout, /loginWithEmailCode\(normalizedEmail, normalizedCode\)/, '没有通过邮箱验证码建立登录态')
+  assert.match(layout, /发送验证码/, '页面没有发送验证码按钮')
+  assert.match(layout, /输入 6 位验证码/, '页面没有验证码输入框')
+  assert.doesNotMatch(layout, /管理员密钥|getAdminApiToken\(\)|setAdminApiToken\(key\)/, '旧密钥仍可从入口放行')
+})
+
+check('验证码登录后清除遗留口令，再由服务端校验账号后台权限', () => {
+  const login = layout.indexOf('loginWithEmailCode(normalizedEmail, normalizedCode)')
+  const clear = layout.indexOf('setAdminApiToken(null)', login)
+  const verify = layout.indexOf("api.get<VerifyResult>('/api/admin/verify', true)", login)
+  const unlock = layout.indexOf('onUnlock(res, user.id)', verify)
+  assert.ok(login >= 0 && clear > login && verify > clear && unlock > verify, '登录、清除旧口令、服务端验权、放行顺序不正确')
 })
 
 check('验不过就退回锁定（403 / 401 都算）', () => {

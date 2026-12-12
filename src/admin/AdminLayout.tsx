@@ -2,14 +2,12 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { Link, Navigate, NavLink, Outlet, useLocation, useNavigate, useOutletContext } from 'react-router-dom'
 import { cx } from '@/lib/format'
 import { useDocumentTitle } from '@/lib/useDocumentTitle'
-import { ApiError, api, apiEnabled, getAdminApiToken, getToken, setAdminApiToken } from '@/services/api'
-import { useAuthReady, useCurrentUser } from '@/services/auth'
+import { ApiError, api, apiEnabled, getToken, setAdminApiToken } from '@/services/api'
+import { loginWithEmailCode, requestEmailCode, useAuthReady, useCurrentUser } from '@/services/auth'
 import { fetchAdminGames } from '@/services/store'
 import { ensureRomCredential } from '@/services/romUploadCredential'
 import { ABILITIES, ROLE_LABELS, type Ability, type UserRole } from '../../shared/roles.js'
 import { AdminHealthProvider, hasHealthError, useAdminHealth } from './adminHealth'
-
-const SESSION_KEY = '8bitgo.admin.unlocked'
 
 /**
  * 每一页配一个权限点，志愿者进来时导航按它收窄。
@@ -69,17 +67,8 @@ interface VerifyResult {
 }
 
 /**
- * 后台入口只信服务端的校验结果（`/api/admin/verify`），任何密钥都不会被 Vite 打进前端文件。
- *
- * 进得来的有**两条路**，服务端的 roleOfRequest 本来就认这两条（见 server/src/auth.js）：
- *   1. 后台口令 ADMIN_TOKEN —— 不对应任何账号，给没有账号的人留的
- *   2. **登录用户自己的账号**（users.role 是 admin / volunteer）
- *
- * ⚠️ 第 2 条以前在前端是断的：这里一上来就要求 sessionStorage 里已经有口令，
- * 否则连问都不问直接弹密钥框 —— 管理员账号明明有权限，却被自己的界面挡在外面
- * （2026-09-12 关掉 ADMIN_AUTH_DISABLED 那个后门之后就暴露了）。
- * 现在只要手里有登录令牌就先去问一次服务端，**判断权限的仍然只有服务端**：
- * 前端不读 role、不做任何本地授权，403 就退回密钥框。
+ * 后台入口只信服务端的校验结果（`/api/admin/verify`）。登录用户先用邮箱验证码取得普通 JWT，
+ * 再由服务端按账号角色判断权限；前端不读 role，也不会用旧的管理员口令放行。
  */
 export function AdminLayout() {
   useDocumentTitle('后台管理')
@@ -87,13 +76,7 @@ export function AdminLayout() {
   const authReady = useAuthReady()
   const currentUserId = currentUser?.id ?? null
   const [gate, setGate] = useState<GateState>(() => {
-    try {
-      // 这个标签页里已经用口令进过后台
-      if (getAdminApiToken() && sessionStorage.getItem(SESSION_KEY) === '1') return 'checking'
-    } catch {
-      /* sessionStorage 可能被隐私模式禁掉，当作没有 */
-    }
-    // 没口令也可能进得来：登录令牌本身就是凭据，让服务端去认
+    // 旧版可能在当前标签页留有口令；初始化状态只看普通登录令牌。
     return getToken() ? 'checking' : 'locked'
   })
 
@@ -103,13 +86,13 @@ export function AdminLayout() {
   const [verifyRevision, setVerifyRevision] = useState(0)
   const previousUserId = useRef(currentUserId)
 
+  // 避免旧版本遗留的后台口令优先于用户 JWT，导致账号权限判断被绕过。
+  useEffect(() => {
+    setAdminApiToken(null)
+  }, [])
+
   const lock = useCallback(() => {
     setAdminApiToken(null)
-    try {
-      sessionStorage.removeItem(SESSION_KEY)
-    } catch {
-      /* ignore */
-    }
     setGate('locked')
   }, [])
 
@@ -149,9 +132,9 @@ export function AdminLayout() {
     return (
       <Gate
         checking={gate === 'checking' || (authReady && verifiedUserId !== currentUserId)}
-        onUnlock={(res) => {
+        onUnlock={(res, userId) => {
           setMe(res)
-          setVerifiedUserId(currentUserId)
+          setVerifiedUserId(userId ?? currentUserId)
           setGate('unlocked')
         }}
       />
@@ -435,29 +418,70 @@ function DataBadge({ state, error, onRetry }: { state: DataState; error: string;
   )
 }
 
-function Gate({ checking, onUnlock }: { checking: boolean; onUnlock: (res: VerifyResult) => void }) {
-  const [value, setValue] = useState('')
-  const [error, setError] = useState(false)
+function Gate({ checking, onUnlock }: { checking: boolean; onUnlock: (res: VerifyResult, userId?: string) => void }) {
+  const [email, setEmail] = useState('')
+  const [code, setCode] = useState('')
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+  const [cooldown, setCooldown] = useState(0)
+  const [sending, setSending] = useState(false)
   const [submitting, setSubmitting] = useState(false)
+
+  useEffect(() => {
+    if (cooldown <= 0) return
+    const timer = window.setTimeout(() => setCooldown((seconds) => Math.max(0, seconds - 1)), 1000)
+    return () => window.clearTimeout(timer)
+  }, [cooldown])
+
+  const sendCode = async () => {
+    const normalizedEmail = email.trim().toLowerCase()
+    if (!normalizedEmail || sending || submitting || checking || cooldown > 0) return
+    if (!apiEnabled()) {
+      setError('当前未连接后台服务，无法验证账号权限。')
+      return
+    }
+    setError('')
+    setNotice('')
+    setSending(true)
+    try {
+      const result = await requestEmailCode(normalizedEmail)
+      setCooldown(result.cooldown)
+      setNotice(`验证码已发送到 ${normalizedEmail}。`)
+    } catch (err) {
+      const retry = err instanceof ApiError ? Number((err.data as { retryAfter?: number } | null)?.retryAfter) : NaN
+      if (Number.isFinite(retry) && retry > 0) setCooldown(retry)
+      setError(err instanceof Error ? err.message : '发送验证码失败，请稍后重试。')
+    } finally {
+      setSending(false)
+    }
+  }
 
   const submit = async (e: FormEvent) => {
     e.preventDefault()
-    const key = value.trim()
-    if (!key || submitting || checking) return
+    const normalizedEmail = email.trim().toLowerCase()
+    const normalizedCode = code.trim()
+    if (!normalizedEmail || !/^\d{6}$/.test(normalizedCode) || submitting || sending || checking) return
+    if (!apiEnabled()) {
+      setError('当前未连接后台服务，无法验证账号权限。')
+      return
+    }
     setSubmitting(true)
-    setError(false)
-    setAdminApiToken(key)
+    setError('')
+    setNotice('')
+    setAdminApiToken(null)
     try {
-      const res = await api.get<VerifyResult>('/api/admin/verify', true)
-      try {
-        sessionStorage.setItem(SESSION_KEY, '1')
-      } catch {
-        /* ignore */
-      }
-      onUnlock(res)
-    } catch {
+      const user = await loginWithEmailCode(normalizedEmail, normalizedCode)
+      // /api/admin/verify 必须只带刚登录的用户 JWT，不能被旧版口令覆盖。
       setAdminApiToken(null)
-      setError(true)
+      const res = await api.get<VerifyResult>('/api/admin/verify', true)
+      onUnlock(res, user.id)
+    } catch (err) {
+      setAdminApiToken(null)
+      if (err instanceof ApiError && err.status === 403 && /需要后台权限/.test(err.message)) {
+        setError('此账号没有后台权限，请使用已获授权的管理员或志愿者账号。')
+      } else {
+        setError(err instanceof Error ? err.message : '登录失败，请检查邮箱和验证码。')
+      }
     } finally {
       setSubmitting(false)
     }
@@ -466,30 +490,58 @@ function Gate({ checking, onUnlock }: { checking: boolean; onUnlock: (res: Verif
   return (
     <div className="grid min-h-dvh place-items-center bg-bg px-4 text-fg">
       <form onSubmit={submit} aria-label="后台登录" className="w-full max-w-sm space-y-3">
+        <div className="flex gap-2">
+          <input
+            type="email"
+            autoFocus
+            autoComplete="email"
+            inputMode="email"
+            required
+            disabled={checking || submitting || sending}
+            value={email}
+            onChange={(e) => {
+              setEmail(e.target.value)
+              setError('')
+              setNotice('')
+            }}
+            aria-label="邮箱"
+            placeholder="邮箱"
+            className="h-11 min-w-0 flex-1 rounded-lg border border-line bg-surface px-3 text-sm shadow-sm focus:border-brand focus:outline-none disabled:cursor-wait disabled:opacity-60"
+          />
+          <button
+            type="button"
+            onClick={sendCode}
+            disabled={checking || submitting || sending || cooldown > 0 || !email.trim()}
+            className="h-11 shrink-0 rounded-lg border border-line bg-surface px-3 text-sm font-semibold hover:bg-surface-2 disabled:cursor-wait disabled:opacity-60"
+          >
+            {sending ? '发送中…' : cooldown > 0 ? `${cooldown} 秒后重发` : '发送验证码'}
+          </button>
+        </div>
         <input
-          type="password"
-          autoFocus
+          type="text"
           required
+          inputMode="numeric"
+          autoComplete="one-time-code"
+          pattern="[0-9]{6}"
+          maxLength={6}
           disabled={checking || submitting}
-          value={value}
+          value={code}
           onChange={(e) => {
-            setValue(e.target.value)
-            setError(false)
+            setCode(e.target.value.replace(/\D/g, '').slice(0, 6))
+            setError('')
           }}
-          aria-invalid={error}
-          aria-label="管理员密钥"
-          placeholder={error ? '密钥不正确' : '管理员密钥'}
-          className={cx(
-            'h-11 w-full rounded-lg border bg-surface px-3 text-sm shadow-sm focus:outline-none disabled:cursor-wait disabled:opacity-60',
-            error ? 'border-live focus:border-live' : 'border-line focus:border-brand',
-          )}
+          aria-label="邮箱验证码"
+          placeholder="输入 6 位验证码"
+          className="h-11 w-full rounded-lg border border-line bg-surface px-3 text-sm tracking-[0.25em] shadow-sm focus:border-brand focus:outline-none disabled:cursor-wait disabled:opacity-60"
         />
+        {error && <p role="alert" className="text-sm text-live">{error}</p>}
+        {notice && <p role="status" className="text-sm text-muted">{notice}</p>}
         <button
           type="submit"
-          disabled={checking || submitting}
+          disabled={checking || submitting || sending || !email.trim() || code.trim().length !== 6}
           className="green-action h-11 w-full text-sm disabled:cursor-wait disabled:opacity-60"
         >
-          {checking || submitting ? '确认中…' : '确认'}
+          {checking || submitting ? '验证中…' : '登录并验证权限'}
         </button>
       </form>
     </div>
