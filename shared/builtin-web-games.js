@@ -84,6 +84,13 @@ export const BUILTIN_WEB_GAMES = Object.freeze({
     isolated: false,
     externalLaunchUrl: 'https://pokecatch-online.netlify.app/#',
   }),
+  'the-legend-of-zelda-breath-of-the-wild-html5-2017': Object.freeze({
+    // 直接打开 PlayObsidian 的游戏运行页，跳过只负责展示游戏介绍的 launch 外壳。
+    entry: 'https://playobsidian.com/cdn/assets/html/ef03b68c-b26e-4a2d-a340-d37b25f80c42/2/index.html',
+    title: 'The Legend of Zelda: Breath of the Wild',
+    isolated: false,
+    externalLaunchUrl: 'https://playobsidian.com/cdn/assets/html/ef03b68c-b26e-4a2d-a340-d37b25f80c42/2/index.html',
+  }),
 })
 
 export function builtinWebGameFor(slug) {
