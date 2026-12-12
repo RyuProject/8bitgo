@@ -99,14 +99,68 @@ const traceSamples = [
   new Uint8Array([0x03, 0x00]),
 ].map((bytes) => ({ ramHex: [...bytes].map((byte) => byte.toString(16).padStart(2, '0')).join('') }))
 assert.equal(reader.analyzeNesRamTrace(
+  [{ score: '1', sampleIndex: 0 }], traceSamples,
+).status, 'insufficient-labels', '单个分数只能记样本，不能开始筛选')
+assert.equal(reader.analyzeNesRamTrace(
   [{ score: '1', sampleIndex: 0 }, { score: '2', sampleIndex: 1 }], traceSamples,
-).status, 'invalid-labels', '少于三个画面分数的样本不能生成地址候选')
+).status, 'scanned', '两个不同分数即可开始筛选候选')
 assert.equal(reader.analyzeNesRamTrace(
   [{ score: '1', sampleIndex: 0 }, { score: '1', sampleIndex: 1 }, { score: '1', sampleIndex: 2 }], traceSamples,
-).status, 'insufficient-labels', '三个样本仍需覆盖三个不同的显示分数')
+).status, 'insufficient-labels', '至少要有两个不同的显示分数')
 assert.equal(reader.analyzeNesRamTrace(
   [{ score: '1', sampleIndex: 0 }, { score: '2', sampleIndex: 1 }, { score: '3', sampleIndex: 2 }], traceSamples,
 ).status, 'scanned')
+
+const labelledScores = ['314159', '271828', '161803']
+const labelledSamples = labelledScores.map((score, sampleIndex) => {
+  const bytes = new Uint8Array(0x800)
+  for (const [index, digit] of [...score].entries()) bytes[0x100 + index] = Number(digit)
+  return { atMs: sampleIndex * 1000, ramHex: Buffer.from(bytes).toString('hex') }
+})
+const labelsFor = (scores) => scores.map((score, sampleIndex) => ({ score, sampleIndex }))
+const twoScoreScan = reader.analyzeNesRamTrace(labelsFor(labelledScores.slice(0, 2)), labelledSamples.slice(0, 2))
+const threeScoreScan = reader.analyzeNesRamTrace(labelsFor(labelledScores), labelledSamples)
+const realScoreRam = threeScoreScan.candidates.find((candidate) => (
+  candidate.byteOffsets.join(',') === '256,257,258,259,260,261' &&
+  candidate.encoding.kind === 'decimal-digits' && candidate.encoding.byteOrder === 'big'
+))
+assert.ok(realScoreRam, '多次已知分数应保留真正存分数的 RAM 区域')
+assert.ok(threeScoreScan.exactCandidateCount <= twoScoreScan.exactCandidateCount,
+  '新增不同分数后，完整匹配的候选数只能减少或持平')
+const selectedCandidateKey = reader.nesRamTraceCandidateKey(realScoreRam)
+const importedTrace = parseNesRamTraceFile(JSON.stringify({
+  schema: '8bitgo.nes-ram-trace.v1',
+  gameName: 'Sample NES',
+  catalogSlug: 'sample-game',
+  runtime: 'emulatorjs',
+  platform: 'nes',
+  core: 'fceumm',
+  romSha256: hash,
+  createdAt: new Date(0).toISOString(),
+  ramBytes: 0x800,
+  labels: labelsFor(labelledScores).map((label) => ({ ...label, atMs: labelledSamples[label.sampleIndex].atMs })),
+  samples: labelledSamples,
+  selectedCandidateKey,
+}))
+assert.equal(importedTrace.selectedCandidateKey, selectedCandidateKey,
+  '样本 JSON 往返后应保留采样页选中的候选')
+
+const scaledScores = ['123450', '678900']
+const scaledSamples = scaledScores.map((score, sampleIndex) => {
+  const bytes = new Uint8Array(0x800)
+  for (const [index, digit] of [...score.slice(0, -1)].entries()) bytes[0x300 + index] = Number(digit)
+  return { ramHex: Buffer.from(bytes).toString('hex') }
+})
+const scaledScan = reader.analyzeNesRamTrace(labelsFor(scaledScores), scaledSamples)
+const scaledScoreRam = scaledScan.candidates.find((candidate) => (
+  candidate.byteOffsets.join(',') === '768,769,770,771,772' &&
+  candidate.encoding.kind === 'decimal-digits' && candidate.encoding.byteOrder === 'big' &&
+  candidate.scoreMultiplier === 10
+))
+assert.ok(scaledScoreRam, '可自动识别 RAM 不存固定末尾零的 ×10 分数')
+assert.match(buildNesScoreProfileSnippet({
+  gameSlug: 'sample-game', romSha256: hash, version: 'test', candidate: scaledScoreRam,
+}), /"scoreMultiplier": 10/, '生成的分数配置应保留自动推断的倍率')
 
 const longSamples = []
 const longLabels = []
@@ -196,6 +250,7 @@ const detailPage = readFileSync(new URL('../src/pages/GameDetailPage.tsx', impor
 const entryRules = readFileSync(new URL('../src/admin/nesScoreTraceEntry.ts', import.meta.url), 'utf8')
 const emulatorAdapter = readFileSync(new URL('../src/emulator/adapters/emulatorjs.ts', import.meta.url), 'utf8')
 const emulatorTools = readFileSync(new URL('../src/emulator/EmulatorTools.tsx', import.meta.url), 'utf8')
+const emulatorPlayer = readFileSync(new URL('../src/emulator/EmulatorPlayer.tsx', import.meta.url), 'utf8')
 const standalonePage = readFileSync(new URL('../src/admin/AdminNesScore.tsx', import.meta.url), 'utf8')
 const appRoutes = readFileSync(new URL('../src/AppRoutes.tsx', import.meta.url), 'utf8')
 const adminLayout = readFileSync(new URL('../src/admin/AdminLayout.tsx', import.meta.url), 'utf8')
@@ -224,6 +279,12 @@ assert.deepEqual(assistantSteps, [...assistantSteps].sort((a, b) => a - b), '分
 assert.match(adminEditor, /nesRamTrace=1/, '编辑器入口应直接打开分数采样模式')
 assert.match(adminEditor, /nesScoreTraceUnavailableReason/, '编辑器必须使用采样入口安全门禁')
 assert.match(entryRules, /ROM 有未保存的改动/, '未保存 ROM 时应阻止采样正式页面的旧 ROM')
+assert.match(entryRules, /selectedCandidateKey/, '采样文件结构应保存所选 RAM 候选')
+assert.match(scoreAssistant, /setSelectedKey\(parsed\.selectedCandidateKey \?\? ''\)/, '编辑助手应还原采样页选中的候选')
+assert.match(emulatorTools, /refreshNesRamTraceAnalysis\(capture\)/, '每记录一次分数都应即时重新筛选 RAM 候选')
+assert.match(emulatorTools, /nesRamTraceCandidateHeading/, '采样面板应显示实时 RAM 候选列表')
+assert.match(emulatorTools, /selectedCandidateKey/, '下载样本应携带用户选中的 RAM 候选')
+assert.match(emulatorPlayer, /nesRamTraceSplitLayout|nes-ram-trace-player/, '采样工具应预留模拟器与 RAM 工作区')
 assert.match(detailPage, /runtimeOverride: nesRamTraceMode \? 'emulatorjs'/, '采样模式应临时固定 EmulatorJS')
 assert.match(detailPage, /core=\{nesRamTraceMode \? 'fceumm'/, '采样模式应固定可读 NES RAM 的 FCEUmm')
 const nesReaderAdapter = emulatorAdapter.slice(

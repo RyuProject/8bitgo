@@ -34,7 +34,7 @@ import { cx } from '@/lib/format'
 import { DOS_MOUSE_SENSITIVITY_DEFAULT, dosMouseSpeedMultiplier } from './dosMouse'
 import { decodeSaveArchiveBlob, encodeSaveArchive, encodeSaveArchiveBlob } from './saveEnvelope'
 import { saveStateArrayBuffer } from './saveBuffer'
-import { analyzeNesRamTrace } from './nesRamTraceAnalysis'
+import { analyzeNesRamTrace, nesRamTraceCandidateKey, type NesRamTraceAnalysis, type NesRamTraceCandidate } from './nesRamTraceAnalysis'
 import { fetchNesLeaderboard, nesLeaderboardAvailable as nesLeaderboardApiAvailable, submitNesScore, type NesLeaderboardResult } from '@/services/nesLeaderboard'
 import { ApiError, getToken } from '@/services/api'
 import { openAuthModal } from '@/services/authModal'
@@ -113,7 +113,7 @@ const BTN_ON = 'border-brand bg-brand-soft text-brand-hover'
 const NES_RAM_TRACE_DURATION_MS = 120_000
 const NES_RAM_TRACE_INTERVAL_MS = 250
 const NES_RAM_TRACE_MAX_BYTES = 8 * 1024
-const NES_RAM_TRACE_MAX_LABELS = 16
+const NES_RAM_TRACE_MAX_LABELS = 64
 const NES_RAM_TRACE_MAX_CAPTURE_BYTES = 7 * 1024 * 1024
 const EKA2L1_SAVE_MAX_BYTES = 64 * 1024 * 1024
 const SAVE_HEADER_MAX_BYTES = 64 * 1024 + 12
@@ -127,6 +127,25 @@ interface NesRamTraceLabel {
   atMs: number
   score: string
   sampleIndex: number
+}
+
+function nesRamCandidateAddress(offsets: readonly number[]): string {
+  const hex = (offset: number) => `$${offset.toString(16).toUpperCase().padStart(4, '0')}`
+  const contiguous = offsets.every((offset, index) => offset === offsets[0] + index)
+  return contiguous && offsets.length > 1
+    ? `${hex(offsets[0])}–${hex(offsets[offsets.length - 1])}`
+    : offsets.map(hex).join(', ')
+}
+
+function nesRamEncodingLabel(candidate: NesRamTraceCandidate): string {
+  const { encoding } = candidate
+  const multiplier = (candidate.scoreMultiplier ?? 1) > 1 ? ` · ×${candidate.scoreMultiplier}` : ''
+  if (encoding.kind === 'binary') return `二进制 · ${encoding.byteOrder === 'little' ? '低位在前' : '高位在前'}${multiplier}`
+  if (encoding.kind === 'packed-bcd') {
+    return `BCD · ${encoding.byteOrder === 'little' ? '低位在前' : '高位在前'} · ${encoding.nibbleOrder === 'high-first' ? '高位数字在前' : '低位数字在前'}${multiplier}`
+  }
+  if (encoding.kind === 'decimal-digits') return `数字字节 · ${encoding.byteOrder === 'big' ? '正序' : '倒序'}${multiplier}`
+  return `ASCII 数字${multiplier}`
 }
 
 interface NesRamTraceCapture {
@@ -419,6 +438,8 @@ function ReadyEmulatorTools({ handle, caps, droppedSaveRequest, onDroppedSaveFil
   const [nesRamTraceSlug, setNesRamTraceSlug] = useState(catalogSlug ?? '')
   const [nesRamTraceCounts, setNesRamTraceCounts] = useState({ samples: 0, labels: 0 })
   const [nesRamTraceDownloaded, setNesRamTraceDownloaded] = useState(false)
+  const [nesRamTraceAnalysis, setNesRamTraceAnalysis] = useState<NesRamTraceAnalysis | null>(null)
+  const [nesRamTraceSelectedCandidateKey, setNesRamTraceSelectedCandidateKey] = useState('')
   const nesRamTraceRef = useRef<NesRamTraceCapture | null>(null)
   const nesRamTraceTimerRef = useRef<number | null>(null)
   const nesRamTraceAvailable = Boolean(nesRamTrace && runtimeId === 'emulatorjs' && handle.readSystemRam)
@@ -482,6 +503,17 @@ function ReadyEmulatorTools({ handle, caps, droppedSaveRequest, onDroppedSaveFil
     return capture.samples.length - 1
   }
 
+  const refreshNesRamTraceAnalysis = (capture: NesRamTraceCapture) => {
+    const result = analyzeNesRamTrace(capture.labels, capture.samples)
+    const exactCandidates = result.candidates.filter((candidate) => candidate.matchedLabels === candidate.totalLabels)
+    setNesRamTraceAnalysis(result)
+    setNesRamTraceSelectedCandidateKey((current) => (
+      exactCandidates.some((candidate) => nesRamTraceCandidateKey(candidate) === current)
+        ? current
+        : exactCandidates[0] ? nesRamTraceCandidateKey(exactCandidates[0]) : ''
+    ))
+  }
+
   const finishNesRamTrace = (automatic = false) => {
     clearNesRamTraceTimer()
     setNesRamTraceActive(false)
@@ -510,6 +542,8 @@ function ReadyEmulatorTools({ handle, caps, droppedSaveRequest, onDroppedSaveFil
       }
       nesRamTraceRef.current = capture
       setNesRamTraceDownloaded(false)
+      setNesRamTraceAnalysis(null)
+      setNesRamTraceSelectedCandidateKey('')
       if (captureNesRamSnapshot() === null) {
         nesRamTraceRef.current = null
         say(tt.nesRamTraceReadFail)
@@ -517,6 +551,7 @@ function ReadyEmulatorTools({ handle, caps, droppedSaveRequest, onDroppedSaveFil
       }
       const initialScore = nesRamTraceScore.trim()
       if (initialScore) capture.labels.push({ atMs: capture.samples[0].atMs, score: initialScore, sampleIndex: 0 })
+      refreshNesRamTraceAnalysis(capture)
       setNesRamTraceCounts({ samples: 1, labels: capture.labels.length })
       setNesRamTraceActive(true)
       nesRamTraceTimerRef.current = window.setInterval(() => {
@@ -555,6 +590,7 @@ function ReadyEmulatorTools({ handle, caps, droppedSaveRequest, onDroppedSaveFil
     capture.labels.push({ atMs: capture.samples[sampleIndex].atMs, score, sampleIndex })
     capture.durationMs = Math.max(capture.durationMs, capture.samples[sampleIndex].atMs)
     setNesRamTraceDownloaded(false)
+    refreshNesRamTraceAnalysis(capture)
     setNesRamTraceCounts({ samples: capture.samples.length, labels: capture.labels.length })
     setNesRamTraceScore('')
   }
@@ -562,6 +598,9 @@ function ReadyEmulatorTools({ handle, caps, droppedSaveRequest, onDroppedSaveFil
   const downloadNesRamTrace = () => {
     const capture = nesRamTraceRef.current
     if (!capture || !capture.samples.length) return
+    const selectedCandidate = nesRamTraceAnalysis?.candidates.find((candidate) => (
+      candidate.matchedLabels === candidate.totalLabels && nesRamTraceCandidateKey(candidate) === nesRamTraceSelectedCandidateKey
+    ))
     const payload = {
       schema: '8bitgo.nes-ram-trace.v1',
       createdAt: new Date().toISOString(),
@@ -576,7 +615,8 @@ function ReadyEmulatorTools({ handle, caps, droppedSaveRequest, onDroppedSaveFil
       durationMs: capture.durationMs,
       labels: capture.labels,
       samples: capture.samples,
-      candidateScan: analyzeNesRamTrace(capture.labels, capture.samples),
+      candidateScan: nesRamTraceAnalysis ?? analyzeNesRamTrace(capture.labels, capture.samples),
+      selectedCandidateKey: selectedCandidate ? nesRamTraceCandidateKey(selectedCandidate) : null,
     }
     downloadBlob(new Blob([JSON.stringify(payload)], { type: 'application/json' }), mediaFileName(gameName, 'nes-ram-trace.json'))
     setNesRamTraceDownloaded(true)
@@ -671,6 +711,8 @@ function ReadyEmulatorTools({ handle, caps, droppedSaveRequest, onDroppedSaveFil
     setNesRamTraceActive(false)
     setNesRamTraceStarting(false)
     setNesRamTraceDownloaded(false)
+    setNesRamTraceAnalysis(null)
+    setNesRamTraceSelectedCandidateKey('')
     setNesRamTraceCounts({ samples: 0, labels: 0 })
     return () => {
       clearNesRamTraceTimer()
@@ -699,8 +741,15 @@ function ReadyEmulatorTools({ handle, caps, droppedSaveRequest, onDroppedSaveFil
     setNesRamTraceActive(false)
     setNesRamTraceStarting(false)
     setNesRamTraceDownloaded(false)
+    setNesRamTraceAnalysis(null)
+    setNesRamTraceSelectedCandidateKey('')
     setNesRamTraceCounts({ samples: 0, labels: 0 })
   }, [nesRamTraceAvailable])
+
+  useEffect(() => {
+    // 采样页主工作区在右侧；开局后自动展开，免得还要从工具栏找入口。
+    if (nesRamTraceAvailable) setPanel('nesRamTrace')
+  }, [nesRamTraceAvailable, handle])
 
   // 进游戏时问一次「这个游戏有没有存档」，读档按钮上要显示
   useEffect(() => {
@@ -1405,6 +1454,12 @@ function ReadyEmulatorTools({ handle, caps, droppedSaveRequest, onDroppedSaveFil
   }
 
   const seconds = Math.min(60, Math.floor(elapsed / 1000))
+  const nesRamTraceExactCandidates = nesRamTraceAnalysis?.candidates.filter((candidate) => (
+    candidate.matchedLabels === candidate.totalLabels
+  )) ?? []
+  const selectedNesRamTraceCandidate = nesRamTraceExactCandidates.find((candidate) => (
+    nesRamTraceCandidateKey(candidate) === nesRamTraceSelectedCandidateKey
+  ))
 
   /**
    * 这一局到底有没有「次要按钮」。
@@ -1610,12 +1665,12 @@ function ReadyEmulatorTools({ handle, caps, droppedSaveRequest, onDroppedSaveFil
             type="button"
             className={cx(BTN, panel === 'nesRamTrace' && BTN_ON, nesRamTraceActive && 'border-live text-live')}
             onClick={() => {
-              setPanel(panel === 'nesRamTrace' ? null : 'nesRamTrace')
+              setPanel('nesRamTrace')
               setMore(false)
             }}
             title={tt.nesRamTrace}
             aria-label={tt.nesRamTrace}
-            aria-expanded={panel === 'nesRamTrace'}
+            aria-expanded="true"
           >
             <span aria-hidden="true">RAM</span>
           </button>
@@ -1691,7 +1746,12 @@ function ReadyEmulatorTools({ handle, caps, droppedSaveRequest, onDroppedSaveFil
       )}
 
       {panel === 'nesRamTrace' && nesRamTraceAvailable && (
-        <div className="absolute bottom-full left-0 z-20 mb-2 grid w-80 max-w-[calc(100vw-2rem)] gap-2 rounded-lg border border-line bg-surface p-3 text-sm shadow-lg">
+        <div className={cx(
+          'grid content-start gap-3 rounded-lg border border-line bg-surface p-3 text-sm shadow-lg',
+          nesRamTrace
+            ? 'max-lg:static max-lg:order-last max-lg:mt-2 max-lg:basis-full max-lg:w-full max-lg:max-w-none max-lg:max-h-[70dvh] max-lg:overflow-y-auto lg:fixed lg:top-20 lg:bottom-4 lg:right-4 lg:z-[70] lg:w-[min(26rem,32vw)] lg:overflow-y-auto'
+            : 'absolute bottom-full left-0 z-20 mb-2 w-80 max-w-[calc(100vw-2rem)]',
+        )}>
           <div>
             <p className="font-semibold text-fg">{tt.nesRamTraceTitle}</p>
             <p className="mt-1 text-muted">{tt.nesRamTraceHint}</p>
@@ -1723,15 +1783,15 @@ function ReadyEmulatorTools({ handle, caps, droppedSaveRequest, onDroppedSaveFil
               spellCheck={false}
             />
           </label>
-          <div className="flex flex-wrap gap-1.5">
+          <div className="grid grid-cols-2 gap-2">
             {nesRamTraceActive ? (
-              <button type="button" className={cx(BTN, 'text-live')} onClick={() => finishNesRamTrace()}>
+              <button type="button" className={cx(BTN, 'w-full justify-center text-live')} onClick={() => finishNesRamTrace()}>
                 {tt.nesRamTraceStop}
               </button>
             ) : (
               <button
                 type="button"
-                className={BTN}
+                className={cx(BTN, 'w-full justify-center')}
                 disabled={nesRamTraceStarting || Boolean(nesRamTraceRef.current?.samples.length && !nesRamTraceDownloaded)}
                 onClick={() => void startNesRamTrace()}
               >
@@ -1744,7 +1804,7 @@ function ReadyEmulatorTools({ handle, caps, droppedSaveRequest, onDroppedSaveFil
             )}
             <button
               type="button"
-              className={BTN}
+              className={cx(BTN, 'w-full justify-center')}
               disabled={!nesRamTraceRef.current || !nesRamTraceScore.trim()}
               onClick={markNesRamTraceScore}
             >
@@ -1759,8 +1819,12 @@ function ReadyEmulatorTools({ handle, caps, droppedSaveRequest, onDroppedSaveFil
               {tt.nesRamTraceDownload}
             </button>
           </div>
-          <p className="break-all text-xs text-muted">
-            {fmt(tt.nesRamTraceProgress, {
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-xs text-muted">
+              {nesRamTraceActive ? tt.nesRamTraceActive : tt.nesRamTraceStopped}
+            </span>
+            <p className="break-all text-xs text-muted">
+              {fmt(tt.nesRamTraceProgress, {
               samples: String(nesRamTraceCounts.samples),
               labels: String(nesRamTraceCounts.labels),
             })}
@@ -1770,8 +1834,83 @@ function ReadyEmulatorTools({ handle, caps, droppedSaveRequest, onDroppedSaveFil
                     {' · '}{tt.nesRamTraceRom}: {nesRamTraceRef.current.romSha256.slice(0, 12)}…
                   </span>
                 : <span className="text-brand-hover">{' · '}{tt.nesRamTraceHashMissing}</span>
+              )}
+            </p>
+          </div>
+          <section className="min-h-32 rounded-lg border border-line bg-surface-2 p-3" aria-live="polite">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <p className="font-semibold text-fg">{tt.nesRamTraceCandidateHeading}</p>
+                <p className="mt-1 text-xs leading-5 text-muted">
+                  {fmt(tt.nesRamTraceCandidateSummary, {
+                    candidates: String(nesRamTraceAnalysis?.exactCandidateCount ?? 0),
+                    labels: String(nesRamTraceCounts.labels),
+                    scores: String(nesRamTraceAnalysis?.distinctScores ?? 0),
+                  })}
+                </p>
+              </div>
+              {selectedNesRamTraceCandidate && (
+                <span className="shrink-0 rounded-full bg-brand/10 px-2 py-1 font-mono text-[11px] text-brand-hover">
+                  {nesRamCandidateAddress(selectedNesRamTraceCandidate.byteOffsets)}
+                </span>
+              )}
+            </div>
+            {!nesRamTraceRef.current?.labels.length ? (
+              <p className="mt-3 text-xs leading-5 text-muted">{tt.nesRamTraceCandidateStart}</p>
+            ) : nesRamTraceAnalysis?.status === 'insufficient-labels' ? (
+              <p className="mt-3 rounded-md bg-amber-500/10 p-2 text-xs leading-5 text-amber-200">
+                {fmt(tt.nesRamTraceCandidateNeedMore, { scores: String(nesRamTraceAnalysis.distinctScores) })}
+              </p>
+            ) : nesRamTraceAnalysis?.status !== 'scanned' ? (
+              <p className="mt-3 rounded-md bg-amber-500/10 p-2 text-xs leading-5 text-amber-200">{tt.nesRamTraceCandidateNone}</p>
+            ) : nesRamTraceExactCandidates.length === 0 ? (
+              <p className="mt-3 rounded-md bg-amber-500/10 p-2 text-xs leading-5 text-amber-200">{tt.nesRamTraceCandidateNone}</p>
+            ) : (
+              <>
+                <p className="mt-2 text-xs leading-5 text-muted">
+                  {nesRamTraceAnalysis.exactCandidateCount === 1
+                    ? tt.nesRamTraceCandidateUniqueHint
+                    : tt.nesRamTraceCandidateManyHint}
+                </p>
+                <div className="mt-2 grid gap-2">
+                  {nesRamTraceExactCandidates.map((candidate) => {
+                    const key = nesRamTraceCandidateKey(candidate)
+                    const selected = key === nesRamTraceSelectedCandidateKey
+                    return (
+                      <label key={key} className={cx(
+                        'cursor-pointer rounded-lg border p-2.5 transition',
+                        selected ? 'border-brand bg-brand/10' : 'border-line bg-surface hover:border-line-strong',
+                      )}>
+                        <span className="flex items-start gap-2">
+                          <input
+                            type="radio"
+                            name="nes-ram-trace-candidate"
+                            checked={selected}
+                            onChange={() => setNesRamTraceSelectedCandidateKey(key)}
+                            className="mt-1 accent-brand"
+                          />
+                          <span className="min-w-0 flex-1">
+                            <span className="flex flex-wrap items-center justify-between gap-1">
+                              <span className="font-mono font-semibold text-fg">{nesRamCandidateAddress(candidate.byteOffsets)}</span>
+                              <span className="text-[10px] text-muted">{nesRamEncodingLabel(candidate)}</span>
+                            </span>
+                            <span className="mt-1 block break-words font-mono text-[10px] leading-4 text-dim">
+                              {candidate.rawBytesByLabel.map((bytes, index) => (
+                                `${nesRamTraceRef.current?.labels[index]?.score ?? '?'} → [${bytes}] → ${candidate.decodedScores[index] ?? '?'}`
+                              )).join(' · ')}
+                            </span>
+                          </span>
+                        </span>
+                      </label>
+                    )
+                  })}
+                </div>
+                {nesRamTraceAnalysis.exactCandidatesTruncated && (
+                  <p className="mt-2 text-[11px] leading-4 text-dim">{tt.nesRamTraceCandidateTruncated}</p>
+                )}
+              </>
             )}
-          </p>
+          </section>
         </div>
       )}
 

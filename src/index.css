@@ -973,3 +973,13 @@ body {
     font-size: 16px;
   }
 }
+
+/* NES 分数采样时把模拟器放左侧，右侧留给分数输入与 RAM 候选。 */
+@media (min-width: 1024px) {
+  .nes-ram-trace-player {
+    width: calc(100% - 28rem) !important;
+    max-width: none !important;
+    margin-left: 0 !important;
+    margin-right: auto !important;
+  }
+}

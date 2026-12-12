@@ -838,6 +838,14 @@ export function EmulatorPlayer({
   const t = useT()
   const awayflChoice = useAwayflChoice(platform.id, gameSlug)
   const { immersive, setImmersive, toggleImmersive, available: shellAvailable } = useShell()
+  const nesRamTraceMode = typeof window !== 'undefined' &&
+    new URLSearchParams(window.location.search).get('nesRamTrace') === '1' &&
+    platform.id === 'nes'
+
+  useEffect(() => {
+    // 采样要同时看见模拟器和候选列表；退出上次记住的沉浸布局。
+    if (nesRamTraceMode && immersive) setImmersive(false)
+  }, [nesRamTraceMode, immersive, setImmersive])
 
   /** 明文只在浏览器生成，继续让云端 ROM 对象保持 8BG 加密，不新增公开明文接口。 */
   const downloadCurrentRom = useCallback(async () => {
@@ -5249,6 +5257,17 @@ export function EmulatorPlayer({
   // 动态运行时模块加载失败必须交给外层 AppErrorBoundary：它会核对依赖图并执行有上限的缓存修复 / 刷新。
   if (runtimeModuleError) throw runtimeModuleError
 
+  const nesRamTraceSplitLayout = Boolean(
+    nesRamTraceMode &&
+    status === 'running' &&
+    session?.platform === 'nes' &&
+    session.runtime.id === 'emulatorjs' &&
+    handle?.readSystemRam &&
+    !fullscreen &&
+    !playMode &&
+    !embedFill,
+  )
+
   return (
     <>
     <div
@@ -5257,8 +5276,10 @@ export function EmulatorPlayer({
         'overflow-hidden rounded-2xl border border-line bg-black',
         // 详情页：下面紧贴着弹幕栏，两块拼成一张卡 —— 画面只留上圆角（设计稿 rounded-t-16）
         pagePresentation && chatBarVisible && 'rounded-b-none',
+        nesRamTraceSplitLayout && 'nes-ram-trace-player',
         className,
       )}
+      data-nes-ram-trace-layout={nesRamTraceSplitLayout ? 'true' : undefined}
     >
       {/*
         桌面端：播放器整体固定 16:9，工具栏是框里的最后一行 —— 它在普通模式和全屏模式里
@@ -6375,12 +6396,7 @@ export function EmulatorPlayer({
               catalogSlug={session?.platform === 'nes' && typeof session.game === 'string' ? gameSlugRef.current : undefined}
               runtimeId={session?.runtime.id ?? activeRuntime?.id}
               platform={session?.platform}
-              nesRamTrace={Boolean(
-                typeof window !== 'undefined' &&
-                new URLSearchParams(window.location.search).get('nesRamTrace') === '1' &&
-                session?.platform === 'nes' &&
-                session.runtime.id === 'emulatorjs'
-              )}
+              nesRamTrace={Boolean(nesRamTraceMode && session?.platform === 'nes' && session.runtime.id === 'emulatorjs')}
               dosSaveHint={dosSaveHint}
               screenLayout={screenLayout}
               saveRequest={saveRequest}
@@ -6581,7 +6597,7 @@ export function EmulatorPlayer({
           {engineReady && supported && (
             <>
               {/* 嵌入页没有 ShellProvider，toggleImmersive 是空函数 —— 别画一颗点了没反应的按钮 */}
-              {shellAvailable && (
+              {!nesRamTraceMode && shellAvailable && (
               <Button
                 variant={immersive ? 'primary' : 'secondary'}
                 size="sm"
@@ -6599,7 +6615,7 @@ export function EmulatorPlayer({
               </Button>
               )}
               {/* 没有 Fullscreen API 的浏览器（iPhone Safari）不画：点了什么都不发生的按钮比没有更糟 */}
-              {fullscreenApi && (
+              {!nesRamTraceMode && fullscreenApi && (
                 <Button
                   variant="secondary"
                   size="sm"

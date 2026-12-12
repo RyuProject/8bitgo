@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ChangeEvent, DragEvent } from 'react'
-import { selectNesRamTraceLabels } from '@/emulator/nesRamTraceAnalysis'
+import { nesRamTraceCandidateKey, selectNesRamTraceLabels } from '@/emulator/nesRamTraceAnalysis'
 import { lockBodyScroll } from '@/lib/scrollLock'
 import {
   analyzeNesRamTraceFile,
@@ -17,10 +17,6 @@ interface Props {
   gameSlug: string
   samplingHref?: string
   samplingReason: string | null
-}
-
-function candidateKey(candidate: NesRamTraceCandidate): string {
-  return JSON.stringify([candidate.byteOffsets, candidate.encoding, candidate.scoreMultiplier ?? 1])
 }
 
 function scoreValue(value: string): string {
@@ -122,7 +118,7 @@ export function NesScoreProfileAssistant({ gameSlug, samplingHref, samplingReaso
   const selectedAnalysisLabels = useMemo(() => selectNesRamTraceLabels(analysisLabels), [analysisLabels])
   const analysis = useMemo(() => trace ? analyzeNesRamTraceFile(trace, selectedAnalysisLabels) : null, [trace, selectedAnalysisLabels])
   const completeCandidates = analysis?.candidates.filter((candidate) => candidate.matchedLabels === candidate.totalLabels) ?? []
-  const selectedCandidate = completeCandidates.find((candidate) => candidateKey(candidate) === selectedKey) ?? completeCandidates[0]
+  const selectedCandidate = completeCandidates.find((candidate) => nesRamTraceCandidateKey(candidate) === selectedKey) ?? completeCandidates[0]
   const distinctScores = new Set(selectedAnalysisLabels.map((label) => scoreValue(label.score)).filter(Boolean)).size
   const slugMatches = Boolean(trace && (!trace.catalogSlug || trace.catalogSlug === gameSlug.trim()))
   const manualConfirmationMissing = Boolean(trace && !trace.catalogSlug && confirmedGameSlug !== gameSlug.trim())
@@ -162,6 +158,7 @@ export function NesScoreProfileAssistant({ gameSlug, samplingHref, samplingReaso
       const parsed = parseNesRamTraceFile(await file.text())
       setTrace(parsed)
       setFileName(file.name)
+      setSelectedKey(parsed.selectedCandidateKey ?? '')
       setVersion(parsed.romSha256 ? `ROM ${parsed.romSha256.slice(0, 12)}` : '')
     } catch (error) {
       setFileError(error instanceof Error ? error.message : '无法读取这个样本文件。')
@@ -406,7 +403,7 @@ export function NesScoreProfileAssistant({ gameSlug, samplingHref, samplingReaso
                         </p>
                         <div className="mt-3 grid gap-2">
                           {shownCandidates.map((candidate) => {
-                            const key = candidateKey(candidate)
+                            const key = nesRamTraceCandidateKey(candidate)
                             const selected = (selectedKey ? selectedKey === key : candidate === completeCandidates[0])
                             return (
                               <label key={key} className={`cursor-pointer rounded-lg border p-3 transition ${selected ? 'border-brand bg-brand/10' : 'border-line bg-surface-2 hover:border-line-strong'}`}>

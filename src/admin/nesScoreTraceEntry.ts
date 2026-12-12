@@ -25,6 +25,7 @@ export interface NesRamTraceFile {
   ramBytes: number
   labels: NesRamTraceLabel[]
   samples: NesRamTraceSample[]
+  selectedCandidateKey?: string | null
 }
 
 export interface NesRamTraceCandidate {
@@ -106,6 +107,9 @@ export function parseNesRamTraceFile(text: string): NesRamTraceFile {
     ramBytes,
     labels,
     samples,
+    selectedCandidateKey: typeof row.selectedCandidateKey === 'string' && row.selectedCandidateKey.length <= 256
+      ? row.selectedCandidateKey
+      : null,
   }
 }
 

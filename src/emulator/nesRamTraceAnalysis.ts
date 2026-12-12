@@ -29,6 +29,11 @@ export interface NesRamTraceAnalysis {
   candidates: NesRamTraceCandidate[]
 }
 
+/** 采样页与编辑助手共用候选键，所选地址和倍率才能随样本文件往返。 */
+export function nesRamTraceCandidateKey(candidate: NesRamTraceCandidate): string {
+  return JSON.stringify([candidate.byteOffsets, candidate.encoding, candidate.scoreMultiplier ?? 1])
+}
+
 const TRACE_SHA256 = '0'.repeat(64)
 const MAX_REPORTED_CANDIDATES = 24
 // 手动采样没有时长限制；每次只分析最多 64 个代表性快照，避免样本累积后拖慢低性能设备。
@@ -114,10 +119,10 @@ export function analyzeNesRamTrace(
     return [{ score, ram }]
   })
   const distinctScores = new Set(validLabels.map((label) => label.score)).size
-  if (validLabels.length !== selectedLabels.length || validLabels.length < 3) {
+  if (validLabels.length !== selectedLabels.length) {
     return { status: 'invalid-labels', distinctScores, labelsUsed: validLabels.length, exactCandidateCount: 0, exactCandidatesTruncated: false, candidates: [] }
   }
-  if (distinctScores < 3) {
+  if (validLabels.length < 2 || distinctScores < 2) {
     return { status: 'insufficient-labels', distinctScores, labelsUsed: validLabels.length, exactCandidateCount: 0, exactCandidatesTruncated: false, candidates: [] }
   }
 
@@ -133,7 +138,19 @@ export function analyzeNesRamTrace(
   const evaluate = (byteOffsets: number[], encoding: NesScoreEncoding) => {
     const profile = makeProfile(byteOffsets, encoding)
     const rawScores = validLabels.map(({ ram }) => decodeNesScore(ram, profile))
-    for (const scoreMultiplier of scoreMultipliers) {
+    const candidateMultipliers = new Set(scoreMultipliers)
+    // 一个非零观测用于推断整数倍率；之后仍要求全部标记吻合，防止把偶然比例当成分数。
+    for (let index = 0; index < rawScores.length; index += 1) {
+      const stored = numericScore(rawScores[index] ?? '')
+      if (!stored || stored === '0') continue
+      const displayed = BigInt(validLabels[index].score)
+      const storedValue = BigInt(stored)
+      if (displayed % storedValue !== 0n) continue
+      const ratio = displayed / storedValue
+      if (ratio >= 1n && ratio <= 1_000_000_000n) candidateMultipliers.add(Number(ratio))
+      break
+    }
+    for (const scoreMultiplier of [...candidateMultipliers].sort((a, b) => a - b)) {
       const decodedScores = rawScores.map((decoded) => decoded === null || scoreMultiplier === 1
         ? decoded
         : (BigInt(decoded) * BigInt(scoreMultiplier)).toString(10))
