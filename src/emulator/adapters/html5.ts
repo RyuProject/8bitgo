@@ -16,6 +16,7 @@ import { cloudSaveAccountTag, recordAutoSaveConflict } from '@/services/saves'
 import { coverCdnHint, onCnSite } from '@/services/cnHost'
 import { hotfixFlags } from '@/services/hotfixFlags'
 import { cnEdgeOrigin } from '../../../shared/cover-cdn-hint.js'
+import { isManagedRa2VmEntry } from '../html5GameSdkPolicy'
 
 const SAVE_BRIDGE_SOURCE = '8bitgo-save-bridge'
 const SAVE_BRIDGE_VERSION = 1
@@ -743,9 +744,11 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
 
   const isManagedSubwayEntry = () => isManagedSubwayLiveEntry(frameEntry ?? '')
 
+  const isManagedRa2VmEntryPoint = () => isManagedRa2VmEntry(frameEntry ?? '', options.gameSlug)
+
   const isManagedGameSdkEntry = () =>
     isManagedPvzEntry() || isManagedMinecraftEntry() || isManagedCs16Entry() || isManagedGamblersTableEntry() || isManagedSubwayEntry() ||
-    isManagedBrotatoGameEntry()
+    isManagedBrotatoGameEntry() || isManagedRa2VmEntryPoint()
 
   const clearRemoteLiveCanvas = () => {
     remoteLiveSession = ''

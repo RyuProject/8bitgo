@@ -38,6 +38,7 @@ import { biosSetUrlSync, platformBiosUrlSync } from '@/services/platformBios'
 import { downloadBlob } from './recorder'
 import { PadDiagram } from './PadDiagram'
 import { isMahjongPanelGame } from './mahjongPanel'
+import { isManagedRa2VmEntry } from './html5GameSdkPolicy'
 import { LiveControls, type LiveControlsHandle } from './LiveControls'
 import { createPortal } from 'react-dom'
 import { connectLive, liveEnabled, useLiveRooms, type LiveChatMessage, type LiveSocket, type LiveViewerEntry } from '@/services/live'
@@ -4549,12 +4550,12 @@ export function EmulatorPlayer({
    *
    * 联机：沿用详情页原来的开房请求（requestMatch / requestIpxHost），播放器会先开局再开房。
    *
-   * HTML5 网页游戏不预告：它们多半是跨源 iframe，画面抓不到，要开局后玩家手动「分享标签页」
-   * （LiveControls 的 manual 阶段）。开局前写「开局自动直播」就是许诺做不到的事；开局后按钮照常出现、说实话。
+   * 普通 HTML5 网页游戏不预告：跨源 iframe 要到开局后才能判断是否交出画面；红警 2 与其它受信任 SDK 游戏例外。
+   * 开局前提示只对白名单入口显示，避免把手动分享误说成自动直播。
    */
   const pageStandby = pageChatBar && status !== 'running'
   const standbyLive = pageStandby && liveEnabled() && Boolean(gameSlug) && !joining && !liveInvite && !watch && !online && supported &&
-    pageRuntime?.id !== 'html5'
+    (pageRuntime?.id !== 'html5' || isManagedRa2VmEntry(romUrl, gameSlug))
     ? {
         on: !liveOptOut,
         label: liveOptOut ? t.player.tools.liveHidden : t.player.tools.autoLivePending,
