@@ -147,12 +147,28 @@ console.log('\n── 路由层：这几道闸必须真的挂上去（源码守�
       && /requirePushToken\(req, res, env, 'game-description-push'\)/.test(descriptionPush), '⭐⭐ 两个接口都验证独立 Bearer 密钥')
   }
 
+  // 新评分和评论由同一条 POST /api/comments 事务写入；单独 POST /api/ratings 已关闭。
+  // 限流守卫跟着实际写路径检查，避免旧测试继续要求已移除的两套评分桶。
+  const comments = read('../src/routes/comments.js')
+  {
+    const at = comments.indexOf("commentsRouter.post('/', optionalUser")
+    ok(at > 0, '找得到评论与评分共用的写入路由')
+    const body = comments.slice(at, at + 3800)
+    const guestGateAt = body.indexOf("takeAnonymous(req, 'comment:guest'")
+    const targetAt = body.indexOf('const target = await resolveTarget(')
+    ok(body.includes('comment:user:') && body.includes('comment:ip:'), '登录用户评论按账号与真实 IP 限流')
+    ok(guestGateAt > 0, '游客评论与评分按真实 IP 和全站总量限流')
+    ok(guestGateAt < targetAt, '⭐⭐ 游客限流先于查库解析宿主，避免匿名刷库')
+  }
+
   const ratings = read('../src/routes/ratings.js')
   {
-    const at = ratings.indexOf('rating:anon:')
-    const ipAt = ratings.indexOf('rating:ip:')
-    ok(at > 0 && ipAt > 0, '两道闸都在')
-    ok(ipAt < at, '⭐⭐ 按 IP 那道必须排在按 anonId 之前（anonId 是客户端自报的，先建桶等于白送一条记录）')
+    const at = ratings.indexOf("ratingsRouter.delete('/', optionalUser")
+    const body = ratings.slice(at, at + 1800)
+    const gateAt = body.indexOf('rating:delete:${identity.userId || identity.anonIp || identity.anonId}')
+    const deleteAt = body.indexOf('await removeRating(')
+    ok(gateAt > 0 && deleteAt > 0, '撤销评分有独立限流闸')
+    ok(gateAt < deleteAt, '撤销评分限流先于事务与聚合重算')
   }
 
   const open = read('../src/routes/open.js')
