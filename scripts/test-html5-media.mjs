@@ -25,6 +25,7 @@ const {
   html5RuntimeSignal,
 } = await import(fileURLToPath(new URL('../src/emulator/html5Lifecycle.ts', import.meta.url)))
 const { html5PopupMayEscapeSandbox } = await import(fileURLToPath(new URL('../src/emulator/html5PopupPolicy.ts', import.meta.url)))
+const { isManagedRa2VmEntry } = await import(fileURLToPath(new URL('../src/emulator/html5GameSdkPolicy.ts', import.meta.url)))
 
 let passed = 0
 const ok = (condition, message) => {
@@ -302,6 +303,11 @@ console.log('\n── 启动就绪协议 ──')
   ok(html5RuntimeSignal({ source: 'other', version: 1, type: 'game-playable' }) === null, '其它 postMessage 不能冒充游戏就绪')
   ok(html5CanvasHasFrame({ width: 640, height: 360 }), '同源游戏的有效画布可作首帧兜底')
   ok(!html5CanvasHasFrame({ width: 1, height: 1 }), '占位画布不会被算成首帧')
+  ok(isManagedRa2VmEntry('https://8bitgo-ra2vm.pages.dev/', 'ommand-conquer-red-alert-2'), '红警 2 只信任登记的 Pages 游戏入口')
+  ok(!isManagedRa2VmEntry('https://example.org/', 'ommand-conquer-red-alert-2'), '其它域名不能获得红警 2 显式就绪特权')
+  const adapterSource = readFileSync(`${root}/src/emulator/adapters/html5.ts`, 'utf8')
+  ok(adapterSource.includes('isManagedRa2VmEntryPoint() && !explicitRuntimeSignal') &&
+    adapterSource.includes('playable: () => markPlayable(true)'), '红警 2 的首帧和自动开播必须等应用明确报告游戏已启动')
 }
 
 console.log('\n── 发布文件与 WebGL 截图策略 ──')

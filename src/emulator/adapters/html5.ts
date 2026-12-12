@@ -605,15 +605,18 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
 
   const currentCanvas = (): HTMLCanvasElement | null => findHtml5Canvas(frameDocument())
 
-  const markFirstFrame = () => {
+  const markFirstFrame = (explicitRuntimeSignal = false) => {
+    // 红警 2 在资源选择页之前就创建 800×600 画布；只有游戏应用的生命周期信号才代表真实首帧。
+    if (isManagedRa2VmEntryPoint() && !explicitRuntimeSignal) return
     if (destroyed || firstFrame) return
     firstFrame = true
     options.onStart?.()
   }
 
-  const markPlayable = () => {
-    if (destroyed) return
-    markFirstFrame()
+  const markPlayable = (explicitRuntimeSignal = false) => {
+    // 这个入口的空白待机画布尺寸有效，不能用通用画布探针或点击来提前开放自动直播。
+    if (destroyed || (isManagedRa2VmEntryPoint() && !explicitRuntimeSignal)) return
+    markFirstFrame(explicitRuntimeSignal)
     if (playable) return
     playable = true
     options.onReady?.()
@@ -681,8 +684,8 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
       progress: (ratio) => {
         if (!playable) options.onProgress?.({ phase: 'starting', ...(ratio === undefined ? {} : { ratio }) })
       },
-      firstFrame: markFirstFrame,
-      playable: markPlayable,
+      firstFrame: () => markFirstFrame(true),
+      playable: () => markPlayable(true),
       firstInteraction: reportFirstInteraction,
       failed: (detail) => options.onError?.(detail, 'runtime'),
     })
