@@ -159,10 +159,16 @@ function scoreTraceTrend(
   multiplier: number,
 ): NonNullable<NesRamTraceCandidate['trend']> | null {
   const values: bigint[] = []
+  const series: Array<string | null> = []
   for (const ram of rams) {
-    if (!ram) continue
-    const decoded = decodeTraceWindow(ram, start, width, encoding)
-    if (decoded !== null) values.push(BigInt(decoded) * BigInt(multiplier))
+    const decoded = ram ? decodeTraceWindow(ram, start, width, encoding) : null
+    if (decoded === null) {
+      series.push(null)
+      continue
+    }
+    const value = BigInt(decoded) * BigInt(multiplier)
+    values.push(value)
+    series.push(value.toString(10))
   }
   if (values.length < 4 || values.length / Math.max(1, rams.length) < 0.8) return null
 
@@ -183,9 +189,15 @@ function scoreTraceTrend(
   const score = Math.round((monotonicRatio * 0.5 + stableRatio * 0.35 + eventEvidence * 0.15) * resetPenalty * 100)
   if (score < 70) return null
   let fingerprint = 2166136261
-  for (const value of values) {
+  for (const value of series) {
+    if (value === null) {
+      // 缺帧位置属于时间序列的一部分；不能把不同位置的缺失折叠成同一条压缩序列。
+      fingerprint = Math.imul(fingerprint ^ 0, 16777619)
+      fingerprint = Math.imul(fingerprint ^ 255, 16777619)
+      continue
+    }
     for (const character of value.toString()) fingerprint = Math.imul(fingerprint ^ character.charCodeAt(0), 16777619)
-    fingerprint = Math.imul(fingerprint ^ 255, 16777619)
+    fingerprint = Math.imul(fingerprint ^ 254, 16777619)
   }
   return {
     score,
@@ -197,7 +209,7 @@ function scoreTraceTrend(
   }
 }
 
-function candidateSeries(candidate: NesRamTraceCandidate, rams: readonly (Uint8Array | null)[]): string[] | null {
+function candidateSeries(candidate: NesRamTraceCandidate, rams: readonly (Uint8Array | null)[]): Array<string | null> | null {
   if (!candidate.trend) return null
   const values = rams.map((ram) => ram ? decodeTraceWindow(
     ram,
@@ -205,16 +217,18 @@ function candidateSeries(candidate: NesRamTraceCandidate, rams: readonly (Uint8A
     candidate.byteOffsets.length,
     candidate.encoding,
   ) : null)
-  const decoded = values.filter((value): value is string => value !== null)
-  if (decoded.length < 4 || decoded.length / Math.max(1, rams.length) < 0.8) return null
-  return decoded.map((value) => (BigInt(value) * BigInt(candidate.scoreMultiplier ?? 1)).toString(10))
+  const validCount = values.filter((value) => value !== null).length
+  if (validCount < 4 || validCount / Math.max(1, rams.length) < 0.8) return null
+  return values.map((value) => value === null
+    ? null
+    : (BigInt(value) * BigInt(candidate.scoreMultiplier ?? 1)).toString(10))
 }
 
 function collapseEquivalentTrendCandidates(
   candidates: readonly NesRamTraceCandidate[],
   rams: readonly (Uint8Array | null)[],
 ): NesRamTraceCandidate[] {
-  const byFingerprint = new Map<string, Array<{ candidate: NesRamTraceCandidate; series: string[]; layouts: number }>>()
+  const byFingerprint = new Map<string, Array<{ candidate: NesRamTraceCandidate; series: Array<string | null>; layouts: number }>>()
   for (const candidate of candidates) {
     const fingerprint = candidate.trend?.seriesHash
     const series = candidateSeries(candidate, rams)

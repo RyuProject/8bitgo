@@ -66,6 +66,15 @@ assert.ok(oneAnchor.candidates.some((candidate) =>
 assert.ok(!oneAnchor.candidates.some((candidate) => candidate.byteOffsets.join(',') === '256,257'), '逐帧递增的计时器不应冒充分数候选')
 assert.ok(!oneAnchor.candidates.some((candidate) => candidate.byteOffsets.join(',') === '272,273'), '递减计数器不应冒充分数候选')
 assert.ok(oneAnchor.candidates.every((candidate) => !('seriesHash' in candidate.trend)), '用于去重的内部指纹不能泄露到候选结果')
+const splitFrameLayouts = Array.from({ length: 6 }, (_, frame) => {
+  const left = [0x10, 0x11, 0xfa, 0x11, 0x11, 0x12][frame]
+  const right = [0x10, 0x11, 0x11, 0xfa, 0x11, 0x12][frame]
+  return { ramHex: hex([left, right]) }
+})
+const splitFrameAnalysis = analyzeNesRamTrace([{ score: '10', sampleIndex: 0 }], splitFrameLayouts)
+assert.ok(splitFrameAnalysis.candidates.some((candidate) => candidate.byteOffsets[0] === 0) &&
+  splitFrameAnalysis.candidates.some((candidate) => candidate.byteOffsets[0] === 1),
+'不同帧缺失的两个字段即使剩余数值相同，也必须保留为不同地址候选')
 const damagedTimeline = timeline.map((sample, index) => index % 3 === 0 && index > 0 ? { ramHex: '00' } : sample)
 assert.equal(analyzeNesRamTrace([{ score: '000100', sampleIndex: 0 }], damagedTimeline).candidates.length, 0,
   '超过 20% 快照无法解码时应拒绝依赖时间趋势的建议')
