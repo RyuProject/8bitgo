@@ -257,7 +257,7 @@ const de: Translation = {
 
   /* ---------------- Startseiten-Bereiche ---------------- */
   sections: {
-    liveTitle: 'Live',
+    liveTitle: 'Jetzt live',
     liveSubtitle: '{n} Streamer spielen gerade Retro-Games',
     liveMore: 'Alle Streams',
     popularTitle: 'Meistgespielte Emulator-Spiele',

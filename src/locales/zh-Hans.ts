@@ -318,7 +318,7 @@ export const zhHans = {
 
   /* ---------------- 首页分区 ---------------- */
   sections: {
-    liveTitle: '直播',
+    liveTitle: '正在玩',
     liveSubtitle: '{n} 位主播正在直播复古游戏',
     liveMore: '全部直播',
     /** 最多人玩（MostPlayedSection）：按游玩次数排的真榜，始终在，不受精选影响 */

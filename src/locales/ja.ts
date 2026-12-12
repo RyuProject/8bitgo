@@ -256,7 +256,7 @@ const ja: Translation = {
 
   /* ---------------- トップページの各セクション ---------------- */
   sections: {
-    liveTitle: '配信',
+    liveTitle: 'プレイ中',
     liveSubtitle: '{n} 人の配信者がレトロゲームを配信中',
     liveMore: 'すべての配信',
     popularTitle: '人気のエミュレーターゲーム',

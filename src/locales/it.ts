@@ -258,7 +258,7 @@ const it: Translation = {
 
   /* ---------------- Sezioni della home ---------------- */
   sections: {
-    liveTitle: 'Live',
+    liveTitle: 'Stanno giocando',
     liveSubtitle: '{n} streamer stanno giocando ai retro game proprio adesso',
     liveMore: 'Tutte le dirette',
     popularTitle: 'I giochi con emulatore più giocati',

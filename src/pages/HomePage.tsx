@@ -1,5 +1,6 @@
 import { HomeHeading, HomeIntro } from '@/components/home/HomeIntro'
 import { HomeBanner } from '@/components/home/HomeBanner'
+import { LiveNowSection } from '@/components/home/LiveNowSection'
 import { NoticeBar } from '@/components/home/NoticeBar'
 import { CollectionsSection, FaqSection, GenreGridSection, LatestSection, MostPlayedSection, PickedSection, PlatformsSection, TogetherSection } from '@/components/home/sections'
 import { useSeo, faqSchema, organizationSchema, websiteSchema } from '@/services/seo'
@@ -63,6 +64,7 @@ export function HomePage() {
         这样从 loading 到 ready 页面不会整段长出来把下面的内容顶走。
       */}
       <div className="space-y-10 pt-10">
+        <LiveNowSection />
         {loading ? (
           <HomeDataSkeleton />
         ) : (

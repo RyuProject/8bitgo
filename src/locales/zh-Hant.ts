@@ -244,7 +244,7 @@ const zhHant: Translation = {
   },
 
   sections: {
-    liveTitle: '直播',
+    liveTitle: '正在玩',
     liveSubtitle: '{n} 位實況主正在直播復古遊戲',
     liveMore: '全部直播',
     popularTitle: '最多人玩的模擬器遊戲',

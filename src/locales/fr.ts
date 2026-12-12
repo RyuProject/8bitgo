@@ -258,7 +258,7 @@ const fr: Translation = {
 
   /* ---------------- Sections de l'accueil ---------------- */
   sections: {
-    liveTitle: 'En direct',
+    liveTitle: 'En train de jouer',
     liveSubtitle: '{n} streameurs jouent à des jeux rétro en ce moment',
     liveMore: 'Tous les directs',
     popularTitle: 'Les jeux sur émulateur les plus joués',
