@@ -62,6 +62,7 @@
     "test:rooms-page": "node scripts/test-rooms-page.mjs",
     "test:responsive-layout": "node scripts/test-responsive-layout.mjs",
     "test:game-media": "node --experimental-strip-types --import ./scripts/helpers/ts-register.mjs scripts/test-game-media-url.mjs && npm --prefix server run test:game-media",
+    "test:card-video-persistence": "node --experimental-strip-types --import ./scripts/helpers/ts-register.mjs scripts/test-card-video-persistence.mjs",
     "test:dos-backend": "node scripts/test-dos-backend.mjs",
     "test:dos-sockdrive-upload": "node scripts/test-sockdrive-upload.mjs && node scripts/test-sockdrive-pipeline.mjs && node scripts/test-sockdrive-prepare.mjs",
     "test:sockdrive-conversion": "npm --prefix server run test:sockdrive-conversion",

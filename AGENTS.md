@@ -1406,6 +1406,7 @@ Content-Range 全部吻合的公开请求才可入边缘缓存；任意短 Range
 卡片预览视频 `videos/*.mp4|webm` 没有版本号、播放器只发 Range（2026-11-16 实测大陆首字节 16 秒、无边缘缓存）：
 Worker 按封面同一条 s-maxage=600 缓存整份 200，Range 命中时在 Worker 里切片，未命中照常回 R2 并后台填一份；
 超过 32MB 或带 `Content-Encoding` / 条件头的不缓存。回归在 `worker/tests/rom.test.mjs` 的 preview video 两节。
+后台重新上传卡片视频不能原地覆盖稳定 key：数据库只保存对象 key，重复上传同一路径时数据库值看起来没变化，Worker 还可能在 10 分钟内返回旧视频。每次上传应生成新的版本 key，旧对象保留到 ROM 存储页统一清理；点击保存后还要核对 PUT 回包里的 `video` 与请求一致，回读不符就保留编辑器并报错。回归：`npm run test:card-video-persistence`。
 切片是**流式**的（`sliceStream`）：不准退回 `hit.arrayBuffer()`，每个 Range 都把 32MB 读进内存，几路并发就撞 128MB 隔离上限。
 取消 tee 出来的缓存正文**不能 await**（另一支没结束时 cancel 永不落定，请求会挂住）。
 浏览器这一侧（`src/components/game/GameCover.tsx` 的 `CoverVideo`，2026-11-20）：桌面端预览视频的自动拉流要等页面 `load`
