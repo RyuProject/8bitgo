@@ -33,11 +33,36 @@ const undertale = builtinWebGameFor('undertale')
 assert.deepEqual(Object.keys(undertale?.romLanguages ?? {}), ['zh-Hans', 'en', 'es'])
 assert.equal(undertale?.romLanguages?.es, 'https://undertale.8bitgo.com/web/undertale/?lang=es')
 
+const externalLaunchSlugs = new Set([
+  'pokecatch',
+  'the-legend-of-zelda-breath-of-the-wild-html5-2017',
+  'animal-crossing-wild-world',
+  'brotato-wasm-rip',
+  'keep-talking-nobody-explodes-wasm-rip',
+  'hill-climb-racing-truffled',
+  'chaotic-spin',
+  'color-turntable',
+  'tamaweb',
+  'diablo-1-d07riv-web',
+  'super-mario-galaxy-smgwebport',
+  'little-fighter-2-online',
+  'max-payne-browser-port',
+  'murdoku',
+  'starcraft-openbw',
+  'undertale-turbowarp-project',
+  'quake-fteqw-webgl',
+  'tsukihime-tsukiweb',
+  'red-alert-2-ra2web',
+  'ride-tales',
+  'roadster-rush',
+  'beyond-the-mountain-gate',
+  'doodle-shooter',
+  'tesana-browser-games',
+])
 for (const [slug, game] of Object.entries(BUILTIN_WEB_GAMES)) {
-  if (slug === 'pokecatch' || slug === 'the-legend-of-zelda-breath-of-the-wild-html5-2017') continue
-  assert.equal(game.externalLaunchUrl, undefined, `${slug} 不应被改成外开游戏`)
+  assert.equal(Boolean(game.externalLaunchUrl), externalLaunchSlugs.has(slug), `${slug} 的外开登记不符合白名单`)
 }
-ok('其余内置网页游戏仍保留原来的站内入口和启动方式')
+ok('外开列表只包含明确登记的第三方 HTML5 游戏')
 
 // ── 不命中 ──
 for (const entry of [
