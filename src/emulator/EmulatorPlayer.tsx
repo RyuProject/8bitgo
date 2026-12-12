@@ -34,7 +34,7 @@ import { observeFrameDocs } from './frameDocs'
 import { installScrollGuard } from './scrollGuard'
 import { shouldCaptureMouse } from './mouseCapture'
 
-import { biosSetUrlSync, platformBiosUrlSync } from '@/services/platformBios'
+import { biosSetUrlSync, platformBiosUrlSync, resolvePlatformBiosForStartup } from '@/services/platformBios'
 import { downloadBlob } from './recorder'
 import { PadDiagram } from './PadDiagram'
 import { isMahjongPanelGame } from './mahjongPanel'
@@ -2505,6 +2505,26 @@ export function EmulatorPlayer({
         if (mountCancelled || !isCurrent()) return
         diagLog('stage', 'info', `${session.runtime.id} 运行时模块加载完成`)
         noteStartupActivity()
+        // 街机的 BIOS 映射由页面异步读取；玩家很快点击开局时，同步查表可能还没拿到
+        // bios:pgm 等系统包地址，FBNeo 随后只会报一个看似 ROM 损坏的 required 文件错误。
+        // 已确认无需 BIOS 的 romset 不等这张表，避免给 CPS 等游戏增加启动延迟。
+        const needsArcadeBiosMap = session.runtime.id === 'emulatorjs' &&
+          session.platform === 'arcade' &&
+          (!arcadeNoBiosRef.current || Boolean(arcadeBiosRef.current))
+        if (needsArcadeBiosMap) {
+          diagLog('stage', 'info', '开局前确认街机 BIOS 绑定表')
+          const biosMap = await resolvePlatformBiosForStartup('arcade')
+          if (mountCancelled || !isCurrent()) return
+          noteStartupActivity()
+          if (!biosMap.mapLoaded) {
+            diagLog('adapter', 'warn', '街机 BIOS 绑定表仍未读取成功；本次开局将保留当前可用的 BIOS 地址')
+          } else {
+            const biosName = arcadeBiosRef.current?.trim().toLowerCase()
+            if (biosName && !biosSetUrlSync(biosName)) {
+              diagLog('adapter', 'warn', `街机需要 bios:${biosName}，但绑定表没有对应地址`)
+            }
+          }
+        }
         handle = mount(host, {
       platform: session.platform,
       game: session.game,

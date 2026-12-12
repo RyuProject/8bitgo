@@ -495,6 +495,8 @@ EmulatorJS 把 ROM 写在文件系统根目录（`callMain(["/" + fileName])`）
 推了只会改动 703 个 Neo Geo romset 的屏幕按键布局）；推出来的名字没有 `bios:<名>` 绑定时播放器只打提示、照常下平台 BIOS。
 后台填的值始终优先。回归：`cd server && npm run test:arcade-bios-infer`。
 
+**开局前必须等 BIOS 绑定表**（2026-12-12，《西游释厄传_Super》现场）：浏览器刚进详情页就点开始时，页面的 BIOS 映射 GET 还可能在途；播放器若只调用 `biosSetUrlSync()`，PGM 地址会被当成未绑定，FBNeo 随即报 `pgm_t01s.rom ... is required`。映射请求曾失败时，常规读取还有 5 秒退避，自动重试也会再次拿到空地址。EmulatorJS 街机开局必须先 `await resolvePlatformBiosForStartup('arcade')`，再同步读取 `biosSetUrlSync()` / `platformBiosUrlSync()`；会话取消后不能继续挂载。已确认 `arcadeNoBios` 且没有显式 BIOS 包的游戏跳过等待，避免给无需 BIOS 的街机增加延迟。回归：`npm run test:platform-bios-startup`；`npm test` 与 `prebuild` 都要跑到它。
+
 ### 2.8.1.1 街机冷启动：三条串行链已拆开（2026-10-25，《恐龙快打》实测）
 
 修之前线上冷启动 14.7 秒，各环节依次是：
