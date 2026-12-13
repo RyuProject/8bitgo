@@ -1,5 +1,8 @@
 const STONE_AGE_LOGIN_SLUG = 'stone-age-online'
-const STONE_AGE_ORIGIN = 'https://stoneage.8bitgo.com'
+const STONE_AGE_LOGIN_ORIGINS = new Set([
+  'https://stoneage.8bitgo.com',
+  'https://8bitgo-stone-age.pages.dev',
+])
 const MIR2_LOGIN_SLUG = 'legend-of-mir-2-html5'
 const MIR2_LOGIN_ORIGINS = new Set(['https://mir2.8bitgo.com', 'https://8bitgo-mir2.pages.dev'])
 
@@ -14,7 +17,7 @@ export function html5PopupMayEscapeSandbox(gameSlug: string | undefined, entry: 
     const url = new URL(entry, 'https://8bitgo.com/')
     if (url.username || url.password) return false
     if (gameSlug === STONE_AGE_LOGIN_SLUG) {
-      return url.origin === STONE_AGE_ORIGIN && url.pathname === '/'
+      return STONE_AGE_LOGIN_ORIGINS.has(url.origin) && url.pathname === '/'
     }
     if (gameSlug === MIR2_LOGIN_SLUG) {
       return MIR2_LOGIN_ORIGINS.has(url.origin) && (url.pathname === '/' || url.pathname === '/index.html')

@@ -73,8 +73,10 @@ console.log('\n── 能力门控 ──')
 
 console.log('\n── HTML5 登录弹窗沙箱 ──')
 {
-  ok(html5PopupMayEscapeSandbox('stone-age-online', 'https://stoneage.8bitgo.com/?server=wss://stoneage-api.8bitgo.com'), '石器时代正式入口允许 OAuth 弹窗脱离 iframe 沙箱')
+  ok(html5PopupMayEscapeSandbox('stone-age-online', 'https://8bitgo-stone-age.pages.dev/?server=wss%3A%2F%2Fapi.8bitgo.com'), '石器时代当前 Pages 正式入口允许 OAuth 弹窗脱离 iframe 沙箱')
+  ok(html5PopupMayEscapeSandbox('stone-age-online', 'https://stoneage.8bitgo.com/?server=wss://api.8bitgo.com'), '石器时代旧的自定义正式入口仍允许 OAuth 弹窗')
   ok(!html5PopupMayEscapeSandbox('stone-age-online', 'https://stoneage.example.com/'), '相似域名不能获得沙箱外弹窗权限')
+  ok(!html5PopupMayEscapeSandbox('stone-age-online', 'https://8bitgo-stone-age.pages.dev.evil.example/'), '相似 Pages 域名不能获得石器时代弹窗权限')
   ok(!html5PopupMayEscapeSandbox('other-game', 'https://stoneage.8bitgo.com/'), '其他游戏不能借用石器时代的登录弹窗权限')
   ok(!html5PopupMayEscapeSandbox('stone-age-online', 'http://stoneage.8bitgo.com/'), '非 HTTPS 石器时代入口不能获得沙箱外弹窗权限')
   ok(!html5PopupMayEscapeSandbox('stone-age-online', 'https://stoneage.8bitgo.com/login'), '非根路径不能获得沙箱外弹窗权限')
