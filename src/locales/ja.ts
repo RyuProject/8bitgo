@@ -1164,6 +1164,7 @@ const ja: Translation = {
       saveCloudOk: 'クラウドに保存しました。別の端末でも続きから遊べます',
       saveLocalOk: 'このブラウザに保存しました。ログインするとクラウドに同期できます',
       saveCloudFailed: 'このブラウザに保存しましたが、クラウドへの同期に失敗しました（{msg}）',
+      saveCloudTooLarge: 'このブラウザに保存しました。このセーブはクラウドの1ファイル上限（{max}）を超えるため、このブラウザにのみ保存されます',
       saveFellBack: '保存できなかったので（{msg}）ファイルとしてダウンロードしました',
       saveWhereHint: '保存先を選ぶ',
       saveWhere: '今回はどこに保存しますか？',

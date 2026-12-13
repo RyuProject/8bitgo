@@ -1179,6 +1179,7 @@ const de: Translation = {
       saveCloudOk: 'In der Cloud gespeichert – dein Spielstand ist auf jedem Gerät da',
       saveLocalOk: 'In diesem Browser gespeichert – melde dich an, um ihn in die Cloud zu synchronisieren',
       saveCloudFailed: 'Im Browser gespeichert, aber die Synchronisierung in die Cloud ist fehlgeschlagen ({msg})',
+      saveCloudTooLarge: 'Im Browser gespeichert. Dieser Spielstand ist größer als das Cloud-Limit von {max} pro Datei und bleibt daher nur in diesem Browser',
       saveFellBack: 'Speichern nicht möglich ({msg}) – stattdessen als Datei heruntergeladen',
       saveWhereHint: 'Speicherort wählen',
       saveWhere: 'Wohin speichern?',

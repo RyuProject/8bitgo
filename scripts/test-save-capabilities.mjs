@@ -135,4 +135,10 @@ ok(/idbGet\(key\)/.test(ekaSave) && /queuedIdbPut\(key, copy\)/.test(ekaSave) &&
 ok(/s\.runtime === 'jsnes' \|\| s\.runtime === 'binjgb' \|\| s\.runtime === 'gbajs2' \|\| s\.runtime === 'jsdos'/.test(cloudSaves), '云存档列表把 gbajs2 与 binjgb 的语言变体链接回正确游戏')
 ok(/s\.runtime === 'emulatorjs' \|\| s\.runtime === 'binjgb' \|\| s\.runtime === 'play'/.test(cloudSaves), '云存档列表把 binjgb slot 9 标为游戏内电池存档')
 
+ok(
+  /blocked === 'too-large'[\s\S]*?saveCloudTooLarge/.test(tools)
+    && /sayStored\(r\.where, r\.cloudFailed \? r\.error : undefined, r\.blocked\)/.test(tools),
+  '超过云端单份上限（NDS 约 19.7MB 快照）时说明已存本机，不把 too-large 代码当成存档失败',
+)
+
 console.log(`\n全部通过 ✅  共 ${passed} 项`)

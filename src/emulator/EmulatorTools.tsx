@@ -17,6 +17,7 @@ import { NesKeyBinder } from './NesKeyBinder'
 import { useLang } from '@/services/lang'
 import {
   asSaveRuntime,
+  cloudSaveLimitLabel,
   cloudSavesEnabled,
   fetchCloudSave,
   pullLocalSave,
@@ -866,8 +867,17 @@ function ReadyEmulatorTools({ handle, caps, droppedSaveRequest, onDroppedSaveFil
    * 这句必须说出来：只回一句「已存在这个浏览器里」的话，一个已登录的玩家
    * 会以为存档跟着账号走了，而撞上配额或者令牌过期之后其实一直没有。
    */
-  const sayStored = (where: SaveWhere, cloudError?: string) => {
+  const sayStored = (where: SaveWhere, cloudError?: string, blocked?: string) => {
     setArchived({ where, updatedAt: Date.now(), pending: Boolean(cloudError) })
+    /*
+      NDS（melonDS）即时状态约 19.7MB，超过云端单份 10MB：进度其实已安全落在本机，
+      以前却把内部代码原样拼成「同步失败（too-large）」，玩家读成「存不了档」
+      （2026-12-09《宝可梦 魂银》西语玩家反馈）。说清楚只是没上云。
+    */
+    if (blocked === 'too-large') {
+      say(fmt(tt.saveCloudTooLarge, { max: cloudSaveLimitLabel() }))
+      return
+    }
     if (cloudError) {
       say(fmt(tt.saveCloudFailed, { msg: cloudError }))
       return
@@ -942,7 +952,7 @@ function ReadyEmulatorTools({ handle, caps, droppedSaveRequest, onDroppedSaveFil
           handle.setCloudAutoSaveMode?.(canContinue, Boolean(r.blocked || !canContinue), canContinue)
         }
         if (r.ok && r.where) {
-          sayStored(r.where, r.cloudFailed ? r.error : undefined)
+          sayStored(r.where, r.cloudFailed ? r.error : undefined, r.blocked)
           return
         }
         // 云端和浏览器都写不进去（超配额、太大、无痕模式）：

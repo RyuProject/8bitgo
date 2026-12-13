@@ -1180,6 +1180,7 @@ const fr: Translation = {
       saveCloudOk: 'Enregistré dans le cloud : votre sauvegarde vous suit sur tous vos appareils',
       saveLocalOk: 'Enregistré dans ce navigateur : connectez-vous pour le synchroniser dans le cloud',
       saveCloudFailed: 'Enregistré dans ce navigateur, mais la synchronisation vers le cloud a échoué ({msg})',
+      saveCloudTooLarge: 'Enregistré dans ce navigateur. Cette sauvegarde dépasse la limite cloud de {max} par fichier et reste donc uniquement dans ce navigateur',
       saveFellBack: 'Impossible d’enregistrer ({msg}) — téléchargé sous forme de fichier',
       saveWhereHint: 'Choisir où enregistrer',
       saveWhere: 'Enregistrer où ?',

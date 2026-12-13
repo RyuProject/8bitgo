@@ -1178,6 +1178,7 @@ const en: Translation = {
       saveCloudOk: 'Saved to the cloud — it follows your account to any device',
       saveLocalOk: 'Saved in this browser — sign in to sync it to the cloud',
       saveCloudFailed: 'Saved in this browser, but syncing to the cloud failed ({msg})',
+      saveCloudTooLarge: 'Saved in this browser. This save is larger than the {max} per-file cloud limit, so it stays in this browser only',
       saveFellBack: 'Could not store it ({msg}) — downloaded as a file instead',
       saveWhereHint: 'Choose where it goes',
       saveWhere: 'Save this where?',
