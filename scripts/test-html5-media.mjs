@@ -78,6 +78,12 @@ console.log('\n── HTML5 登录弹窗沙箱 ──')
   ok(!html5PopupMayEscapeSandbox('other-game', 'https://stoneage.8bitgo.com/'), '其他游戏不能借用石器时代的登录弹窗权限')
   ok(!html5PopupMayEscapeSandbox('stone-age-online', 'http://stoneage.8bitgo.com/'), '非 HTTPS 石器时代入口不能获得沙箱外弹窗权限')
   ok(!html5PopupMayEscapeSandbox('stone-age-online', 'https://stoneage.8bitgo.com/login'), '非根路径不能获得沙箱外弹窗权限')
+  ok(html5PopupMayEscapeSandbox('legend-of-mir-2-html5', 'https://8bitgo-mir2.pages.dev/'), '热血传奇 Pages 正式入口允许 OAuth 弹窗脱离 iframe 沙箱')
+  ok(html5PopupMayEscapeSandbox('legend-of-mir-2-html5', 'https://mir2.8bitgo.com/'), '热血传奇自定义域名允许 OAuth 弹窗脱离 iframe 沙箱')
+  ok(!html5PopupMayEscapeSandbox('another-game', 'https://8bitgo-mir2.pages.dev/'), '其他游戏不能借用热血传奇的登录弹窗权限')
+  ok(!html5PopupMayEscapeSandbox('legend-of-mir-2-html5', 'https://8bitgo-mir2.pages.dev.evil.example/'), '相似 Pages 域名不能获得热血传奇弹窗权限')
+  ok(!html5PopupMayEscapeSandbox('legend-of-mir-2-html5', 'http://mir2.8bitgo.com/'), '非 HTTPS 热血传奇入口不能获得沙箱外弹窗权限')
+  ok(!html5PopupMayEscapeSandbox('legend-of-mir-2-html5', 'https://mir2.8bitgo.com/other-page'), '热血传奇非根入口不能获得沙箱外弹窗权限')
 }
 
 console.log('\n── 页面桥协议 ──')
