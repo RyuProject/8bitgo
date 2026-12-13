@@ -1819,6 +1819,20 @@ function installNetTap(
    */
   const critical = (url: string): boolean =>
     isCriticalEmulatorJsDownload(url, ctx.gameUrl, ctx.biosUrl)
+  const describeFetchFailure = (failure: unknown): string => {
+    const value = failure && typeof failure === 'object'
+      ? failure as { name?: unknown; message?: unknown; status?: unknown }
+      : null
+    const status = Number(value?.status)
+    if (Number.isFinite(status) && status > 0) return `HTTP ${status}`
+    const name = typeof value?.name === 'string' && value.name ? `${value.name}: ` : ''
+    // 浏览器异常可能把签名地址带进 message；诊断保留错误原因但剥掉 URL 和长文本。
+    const message = String(value?.message ?? failure ?? '未知错误')
+      .replace(/https?:\/\/[^\s)'"<>]+/gi, '[URL]')
+      .replace(/\s+/g, ' ')
+      .slice(0, 120)
+    return `${name}${message}`
+  }
 
   /** 按 URL 认这一趟在下什么。认不出来的（socket.io 之类）一律算配套资源 */
   const phaseOf = (url: string): LoadPhase => emulatorJsDownloadPhase(url, ctx.gameUrl)

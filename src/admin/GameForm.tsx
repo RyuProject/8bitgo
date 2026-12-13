@@ -5,6 +5,7 @@ import { LANGUAGES, normalizeRomLanguageCode, romLanguageLabel, ROM_LANGS, type 
 import { platforms, platformMap } from '@/data/platforms'
 import { genres } from '@/data/genres'
 import { cx } from '@/lib/format'
+import { slugify } from './slugify'
 import {
   bundleDirFor,
   defaultKeyFor,
@@ -212,17 +213,6 @@ async function cleanupRejectedDiscSource(
     : deletion === null
       ? { handled: true, warning: `临时 ISO ${request.sourceKey} 的删除结果无法确认，请在 ROM 存储页核对` }
       : { handled: true }
-}
-
-export function slugify(text: string): string {
-  return text
-    .toLowerCase()
-    .normalize('NFKD')
-    .replace(/[^\w\s-]/g, '')
-    .trim()
-    .replace(/[\s_]+/g, '-')
-    .replace(/-+/g, '-')
-    .replace(/^-|-$/g, '')
 }
 
 /**
