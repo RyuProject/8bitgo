@@ -18,7 +18,7 @@ import { modernRuntimeSyntaxSupported, runtimeNeedsModernBrowser, runtimeRunsWit
 import { awayflForcedByUrl, useAwayflChoice } from './awayflPolicy'
 import { romArchiveRef } from '@/lib/romArchiveUrl'
 import { romUrlForKey } from '@/services/romUrl'
-import { MAX_CLOUD_SAVE_BYTES, cloudSavesEnabled, getSaveTarget, prepareCloudSaveAutoSync, pushSave } from '@/services/saves'
+import { MAX_CLOUD_SAVE_BYTES, cloudSaveLimitLabel, cloudSavesEnabled, getSaveTarget, prepareCloudSaveAutoSync, pushSave } from '@/services/saves'
 import { failoverSockdriveUrl, pinnedSockdriveUrl, routeRomAssetUrl } from '@/services/romHosts'
 import { coverCdnHint } from '@/services/cnHost'
 import { isRomPackBytes, unpackRomPackBlob } from '@/services/romPack'
@@ -2723,7 +2723,11 @@ export function EmulatorPlayer({
             return 'conflict'
           }
           if (result.blocked) {
-            if (isCurrent()) setNotice(fmt(t.player.tools.saveCloudFailed, { msg: result.error || result.blocked }))
+            if (isCurrent()) {
+              setNotice(result.blocked === 'too-large'
+                ? fmt(t.player.tools.saveCloudTooLarge, { max: cloudSaveLimitLabel() })
+                : fmt(t.player.tools.saveCloudFailed, { msg: result.error || result.blocked }))
+            }
             return 'blocked'
           }
           if (result.ok && result.where === 'local' && result.cloudFailed) {

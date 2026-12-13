@@ -1178,6 +1178,7 @@ const es: Translation = {
       saveCloudOk: 'Guardado en la nube: te sigue a cualquier dispositivo',
       saveLocalOk: 'Guardado en este navegador: inicia sesión para sincronizarlo en la nube',
       saveCloudFailed: 'Guardado en este navegador, pero la sincronización con la nube falló ({msg})',
+      saveCloudTooLarge: 'Guardado en este navegador. Esta partida supera el límite de {max} por archivo de la nube, así que solo se queda en este navegador',
       saveFellBack: 'No se pudo guardar ({msg}); se ha descargado como archivo',
       saveWhereHint: 'Elige dónde guardarlo',
       saveWhere: '¿Dónde lo guardamos?',

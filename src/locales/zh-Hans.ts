@@ -1227,6 +1227,7 @@ export const zhHans = {
       saveCloudOk: '已存到云端 · 换台设备也能接着玩',
       saveLocalOk: '已存在这个浏览器里 · 登录后可同步到云端',
       saveCloudFailed: '已存在这个浏览器里，但没能同步到云端（{msg}）',
+      saveCloudTooLarge: '已存在这个浏览器里。这份存档超过云端单份 {max} 的上限，只保留在这个浏览器',
       saveFellBack: '存不进去（{msg}），已下载成文件',
       /* 存档落点：三个去处由玩家自己选，不预设默认 */
       saveWhereHint: '点开选存到哪儿',

@@ -1176,6 +1176,7 @@ const zhHant: Translation = {
       saveCloudOk: '已存到雲端 · 換台裝置也能接著玩',
       saveLocalOk: '已存在這個瀏覽器裡 · 登入後可同步到雲端',
       saveCloudFailed: '已存在這個瀏覽器裡，但沒能同步到雲端（{msg}）',
+      saveCloudTooLarge: '已存在這個瀏覽器裡。這份存檔超過雲端單份 {max} 的上限，只保留在這個瀏覽器',
       saveFellBack: '存不進去（{msg}），已下載成檔案',
       saveWhereHint: '點開選存到哪兒',
       saveWhere: '這一次存到哪兒？',

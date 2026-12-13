@@ -85,6 +85,11 @@ export interface SaveMeta {
 /** 云端单份存档上限；本地即时存档和文件存档不使用这条限制。 */
 export const MAX_CLOUD_SAVE_BYTES = 10 * 1024 * 1024
 
+/** 云端单份上限给玩家看的写法（「10 MB」），提示文案共用，改上限时不用逐条改文案。 */
+export function cloudSaveLimitLabel(): string {
+  return `${Math.round(MAX_CLOUD_SAVE_BYTES / (1024 * 1024))} MB`
+}
+
 /** 云端半开连接不能让玩家一直卡在保存 / 读档状态；大存档给弱网留更长传输窗口。 */
 const CLOUD_READ_TIMEOUT_MS = 30_000
 const CLOUD_WRITE_TIMEOUT_MS = 45_000
