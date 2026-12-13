@@ -1,4 +1,4 @@
-/** NES 分数只是游戏 RAM 中的字节；只有精确 ROM 指纹命中配置后才尝试解码。 */
+/** NES 分数存放在游戏 RAM 中，按配置地址读取后解码。 */
 export type NesScoreEncoding =
   | { kind: 'binary'; byteOrder: 'little' | 'big' }
   | { kind: 'packed-bcd'; byteOrder: 'little' | 'big'; nibbleOrder: 'high-first' | 'low-first' }
@@ -8,9 +8,9 @@ export type NesScoreEncoding =
 /** 一份已核实的游戏 / ROM 版本分数布局。byteOffsets 按 RAM 地址顺序填写。 */
 export interface NesScoreProfile {
   gameSlug: string
-  /** 裸 NES ROM 的 SHA-256；不能用文件名、语言槽或标题替代版本指纹。 */
-  romSha256: string
-  /** 便于维护者辨认的 ROM 版本说明，不参与匹配。 */
+  /** 可选 ROM 指纹；为空时直接按游戏 slug 使用手动选择的 RAM 地址。 */
+  romSha256?: string | null
+  /** 便于维护者辨认的配置说明，不参与匹配。 */
   version: string
   /** 分数占用的 system RAM 偏移；允许非连续地址。 */
   byteOffsets: readonly number[]
@@ -44,7 +44,7 @@ export interface NesScoreReader {
   /** 共享成功值与进行中的请求；明确重试可绕过失败后的短退避。 */
   readRomSha256: (retry?: boolean) => Promise<string | null>
   readSystemRam: (offset?: number, length?: number) => Uint8Array | null
-  /** 第一次调用会异步完成 ROM 精确匹配；未知版本会永久安全关闭。 */
+  /** 第一次调用优先使用手动 RAM 配置；没有时再按 ROM 指纹查找。 */
   prepare: () => Promise<NesScoreProfile | null>
   /** 只读取当前 RAM，不在每帧重新哈希 ROM。 */
   read: () => string | null
@@ -56,9 +56,11 @@ export const MAX_NES_SCORE_ROM_BYTES = 16 * 1024 * 1024
 const SHA256_RE = /^[a-f0-9]{64}$/
 
 function validProfile(profile: NesScoreProfile): boolean {
+  const digest = profile?.romSha256
   if (!profile || typeof profile !== 'object' || typeof profile.gameSlug !== 'string' ||
-      typeof profile.romSha256 !== 'string' || typeof profile.version !== 'string' ||
-      !profile.gameSlug.trim() || !SHA256_RE.test(profile.romSha256) || !profile.version.trim() ||
+      typeof profile.version !== 'string' ||
+      !profile.gameSlug.trim() ||
+      (digest != null && digest !== '' && (typeof digest !== 'string' || !SHA256_RE.test(digest))) || !profile.version.trim() ||
       (profile.scoreMultiplier !== undefined && (!Number.isSafeInteger(profile.scoreMultiplier) || profile.scoreMultiplier < 1 || profile.scoreMultiplier > 1_000_000_000)) ||
       !profile.encoding || typeof profile.encoding !== 'object') return false
   const offsets = profile.byteOffsets
@@ -80,18 +82,22 @@ function validProfile(profile: NesScoreProfile): boolean {
   }
 }
 
-/** 只在游戏 slug 和完整 SHA-256 都相同时返回配置；未知版本不继承同名游戏的地址。 */
+/** 优先取精确 ROM 配置；没有时使用按游戏 slug 手动选择的 RAM 配置。 */
 export function findNesScoreProfile(
   profiles: readonly NesScoreProfile[],
   gameSlug: string,
-  romSha256: string,
+  romSha256: string | null = null,
 ): NesScoreProfile | null {
   const slug = gameSlug.trim()
-  const digest = romSha256.trim().toLowerCase()
-  if (!slug || !SHA256_RE.test(digest)) return null
-  const matches = profiles.filter((profile) => validProfile(profile) && profile.gameSlug === slug && profile.romSha256 === digest)
-  // 配置重复时不能随数组顺序挑一个地址；拒绝识别比读错分数安全。
-  return matches.length === 1 ? matches[0] : null
+  const digest = typeof romSha256 === 'string' ? romSha256.trim().toLowerCase() : ''
+  if (!slug) return null
+  const matchingSlug = profiles.filter((profile) => validProfile(profile) && profile.gameSlug === slug)
+  if (SHA256_RE.test(digest)) {
+    const exact = matchingSlug.filter((profile) => profile.romSha256 === digest)
+    if (exact.length === 1) return exact[0]
+    if (exact.length > 1) return null
+  }
+  return matchingSlug.find((profile) => !profile.romSha256) ?? null
 }
 
 /** 游戏启动后读取 MEMFS 中已经交给核心的 ROM；失败只关闭分数识别，不影响开局。 */
@@ -135,9 +141,8 @@ export async function hashNesRomInFs(
 }
 
 /**
- * 分数读取保持为同步、低成本 RAM 快照。成功的 ROM 指纹每局只算一次；失败要可重试，
- * 因为引擎文件系统刚挂载、浏览器加密接口暂不可用时不能把一次空结果永久粘在这局里。
- * 未知版本只返回 null，不回退到同名游戏或相似 ROM 的地址配置。
+ * 手动 RAM 配置直接生效；没有手动配置时才计算 ROM 指纹匹配旧版 ROM 专属配置。
+ * 分数读取本身保持为同步、低成本 RAM 快照；ROM 指纹失败后仍可重试。
  */
 export function createNesScoreReader(options: NesScoreReaderOptions): NesScoreReader {
   let hashPromise: Promise<string | null> | null = null
@@ -162,20 +167,26 @@ export function createNesScoreReader(options: NesScoreReaderOptions): NesScoreRe
   }
   const prepare = () => {
     if (!profilePromise) {
-      profilePromise = readRomSha256().then((hash) => {
-        if (!hash) {
-          // 失败结果只退避几秒，之后可由分数读取或显式采样重新探测。
+      const manualProfile = findNesScoreProfile(options.profiles, options.gameSlug, null)
+      if (manualProfile) {
+        selectedProfile = manualProfile
+        profilePromise = Promise.resolve(manualProfile)
+      } else {
+        profilePromise = readRomSha256().then((hash) => {
+          if (!hash) {
+            // 失败结果只退避几秒，之后可由分数读取或显式采样重新探测。
+            profilePromise = null
+            selectedProfile = null
+            return null
+          }
+          selectedProfile = findNesScoreProfile(options.profiles, options.gameSlug, hash)
+          return selectedProfile
+        }).catch(() => {
           profilePromise = null
           selectedProfile = null
           return null
-        }
-        selectedProfile = findNesScoreProfile(options.profiles, options.gameSlug, hash)
-        return selectedProfile
-      }).catch(() => {
-        profilePromise = null
-        selectedProfile = null
-        return null
-      })
+        })
+      }
     }
     return profilePromise
   }

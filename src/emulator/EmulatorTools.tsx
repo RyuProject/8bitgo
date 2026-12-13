@@ -1850,13 +1850,11 @@ function ReadyEmulatorTools({ handle, caps, droppedSaveRequest, onDroppedSaveFil
               samples: String(nesRamTraceCounts.samples),
               labels: String(nesRamTraceCounts.labels),
             })}
-            {nesRamTraceRef.current && (
-              nesRamTraceRef.current.romSha256
-                ? <span title={nesRamTraceRef.current.romSha256}>
-                    {' · '}{tt.nesRamTraceRom}: {nesRamTraceRef.current.romSha256.slice(0, 12)}…
-                  </span>
-                : <span className="text-brand-hover">{' · '}{tt.nesRamTraceHashMissing}</span>
-              )}
+            {nesRamTraceRef.current?.romSha256 && (
+              <span title={nesRamTraceRef.current.romSha256}>
+                {' · '}{tt.nesRamTraceRom}: {nesRamTraceRef.current.romSha256.slice(0, 12)}…
+              </span>
+            )}
             </p>
           </div>
           <section className="min-h-32 rounded-lg border border-line bg-surface-2 p-3" aria-live="polite">

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/** NES 分数配置：ROM 精确匹配、字节解码和安全失败边界。 */
+/** NES 分数配置：手动 RAM 选择、可选 ROM 指纹和字节解码。 */
 import assert from 'node:assert/strict'
 import { createHash, webcrypto } from 'node:crypto'
 import { readFileSync } from 'node:fs'
@@ -11,7 +11,7 @@ import {
   nesScoreTraceUnavailableReason,
   parseNesRamTraceFile,
 } from '../src/admin/nesScoreTraceEntry.ts'
-import { decodeNesScore, findNesScoreProfile, hashNesRomInFs } from '../src/emulator/nesScore.ts'
+import { createNesScoreReader, decodeNesScore, findNesScoreProfile, hashNesRomInFs } from '../src/emulator/nesScore.ts'
 
 const hash = 'a'.repeat(64)
 const base = { gameSlug: 'sample-game', romSha256: hash, version: 'US Rev 1', byteOffsets: [0x10, 0x11] }
@@ -25,20 +25,20 @@ assert.equal(findNesScoreProfile([
 assert.equal(findNesScoreProfile([profile({ kind: 'binary', byteOrder: 'little' })], 'other-game', hash), null)
 assert.equal(findNesScoreProfile([profile({ kind: 'binary', byteOrder: 'little' })], 'sample-game', 'b'.repeat(64)), null, '同一游戏的其他 ROM 修订版不能复用旧地址')
 assert.equal(findNesScoreProfile([profile({ kind: 'binary', byteOrder: 'little' })], 'sample-game', 'not-a-hash'), null)
+const manualProfile = profile({ kind: 'binary', byteOrder: 'little' }, { romSha256: null, version: '手动 RAM' })
+assert.equal(findNesScoreProfile([manualProfile], 'sample-game', null)?.version, '手动 RAM', '手动 RAM 不要求 ROM 指纹')
+assert.equal(findNesScoreProfile([manualProfile], 'sample-game', 'b'.repeat(64))?.version, '手动 RAM', '手动 RAM 按游戏 slug 直接生效')
 
 const deployedProfiles = JSON.parse(readFileSync(new URL('../shared/nes-score-profiles.json', import.meta.url), 'utf8'))
-const smbEnglish = findNesScoreProfile(
-  deployedProfiles,
-  'super-mario-bros',
-  '0285563ade3d4cab03231497eb05bb966e9f85ac857e1266fcdde51bb2b020d9',
-)
-assert.deepEqual(smbEnglish?.byteOffsets, [0x7dd, 0x7de, 0x7df, 0x7e0, 0x7e1, 0x7e2])
-assert.deepEqual(smbEnglish?.encoding, { kind: 'decimal-digits', byteOrder: 'big' })
-assert.equal(smbEnglish?.scoreMultiplier, 10, 'SMB RAM 不含画面上固定的末尾 0，实际分数需乘以 10')
-assert.equal(findNesScoreProfile(deployedProfiles, 'super-mario-bros', 'e6604042003d8c60ee74d776dec475c8b823898edbd95e42db476bebeda04857'), null,
-  '西语改版没有逐一验证 PRG 时不能误用英文版配置')
-assert.equal(findNesScoreProfile(deployedProfiles, 'super-mario-bros', 'e0d5f4a13fbcf73c71a9d027121a3c3d93016929a10f6b499ffe4f553f44e7dc'), null,
-  '简体中文改版没有逐一验证 PRG 时不能误用英文版配置')
+const smbProfile = findNesScoreProfile(deployedProfiles, 'super-mario-bros', null)
+assert.deepEqual(smbProfile?.byteOffsets, [0x7d8, 0x7d9, 0x7da, 0x7db, 0x7dc, 0x7dd])
+assert.deepEqual(smbProfile?.encoding, { kind: 'decimal-digits', byteOrder: 'big' })
+assert.equal(smbProfile?.romSha256, null, '用户给出的 SMB RAM 配置不要求 ROM 指纹')
+assert.equal(findNesScoreProfile(deployedProfiles, 'super-mario-bros', '0285563ade3d4cab03231497eb05bb966e9f85ac857e1266fcdde51bb2b020d9')?.version, smbProfile?.version)
+assert.equal(findNesScoreProfile(deployedProfiles, 'super-mario-bros', 'e6604042003d8c60ee74d776dec475c8b823898edbd95e42db476bebeda04857')?.version, smbProfile?.version,
+  '手动选择的 SMB 分数 RAM 不要求版本指纹')
+assert.equal(findNesScoreProfile(deployedProfiles, 'super-mario-bros', 'e0d5f4a13fbcf73c71a9d027121a3c3d93016929a10f6b499ffe4f553f44e7dc')?.version, smbProfile?.version,
+  '手动选择的 SMB 分数 RAM 不要求版本指纹')
 
 const ram = new Uint8Array(0x800)
 ram[0x10] = 0x34
@@ -50,20 +50,24 @@ assert.equal(decodeNesScore(ram, profile({ kind: 'packed-bcd', byteOrder: 'littl
 assert.equal(decodeNesScore(ram, profile({ kind: 'decimal-digits', byteOrder: 'big' })), null, '十进制数字字节只接受 0–9')
 assert.equal(decodeNesScore(ram, profile({ kind: 'ascii-decimal' })), null, 'ASCII 编码只接受数字字符')
 
-if (smbEnglish) {
+const smbSampleScores = ['000000', '000100', '000300', '000500', '001500', '001700', '001800', '002000', '002200']
+for (const score of smbSampleScores) {
   const smbRam = new Uint8Array(0x800)
-  // 六位高分刻意设成另一组数字，确保读的是当前分数 $07dd-$07e2。
-  smbRam.set([9, 8, 7, 6, 5, 4], 0x7d7)
-  smbRam.set([0, 1, 2, 3, 4, 5], 0x7dd)
-  assert.equal(decodeNesScore(smbRam, smbEnglish), '123450', '实际分数需要包含画面上固定的末尾 0')
-  smbRam.set([0, 0, 0, 1, 0, 0], 0x7dd)
-  assert.equal(decodeNesScore(smbRam, smbEnglish), '1000', 'RAM 的 000100 应对应画面分数 0001000')
-  smbRam.set([0, 0, 0, 0, 0, 0], 0x7dd)
-  assert.equal(decodeNesScore(smbRam, smbEnglish), '0')
-  smbRam.set([0, 1, 2, 3, 4, 5], 0x7dd)
-  smbRam[0x7df] = 10
-  assert.equal(decodeNesScore(smbRam, smbEnglish), null, '非法分数字节应安全关闭，而不是显示伪分数')
+  smbRam.set([...score].map(Number), 0x7d8)
+  assert.equal(decodeNesScore(smbRam, smbProfile), score, `所选 SMB RAM 应直接还原分数 ${score}`)
 }
+let manualHashCalls = 0
+const smbReaderRam = new Uint8Array(0x800)
+smbReaderRam.set([0, 0, 2, 2, 0, 0], 0x7d8)
+const smbReader = createNesScoreReader({
+  gameSlug: 'super-mario-bros',
+  profiles: deployedProfiles,
+  readRomSha256: async () => { manualHashCalls += 1; return null },
+  readSystemRam: () => smbReaderRam,
+})
+assert.equal(await smbReader.prepare(), smbProfile, '手动选择的 RAM 配置应直接激活')
+assert.equal(smbReader.read(), '002200')
+assert.equal(manualHashCalls, 0, '手动 RAM 配置不用读取 ROM 指纹')
 
 ram[0x10] = 0x30
 ram[0x11] = 0x37
@@ -164,6 +168,11 @@ assert.ok(scaledScoreRam, '可自动识别 RAM 不存固定末尾零的 ×10 分
 assert.match(buildNesScoreProfileSnippet({
   gameSlug: 'sample-game', romSha256: hash, version: 'test', candidate: scaledScoreRam,
 }), /"scoreMultiplier": 10/, '生成的分数配置应保留自动推断的倍率')
+const manualSnippet = JSON.parse(buildNesScoreProfileSnippet({
+  gameSlug: 'sample-game', romSha256: null, version: '手动选择 RAM', candidate: realScoreRam,
+}))
+assert.equal(manualSnippet.romSha256, null, '手动选择 RAM 后生成的配置不需要 ROM 指纹')
+assert.deepEqual(manualSnippet.byteOffsets, realScoreRam.byteOffsets, '生成配置使用管理员选中的地址')
 
 const longSamples = []
 const longLabels = []
@@ -286,6 +295,15 @@ assert.match(scoreAssistant, /disabled=\{number > activeStep\}/, '进度导航�
 assert.match(scoreAssistant, /const selectedCandidate = completeCandidates\.find\([\s\S]*selectedKey/, '配置必须使用管理员明确选择的 RAM 候选')
 assert.doesNotMatch(scoreAssistant, /selectedCandidate = completeCandidates\.find\([^\n]*\?\? completeCandidates\[0\]/, '不得默认把排序第一的候选当作已核对')
 assert.match(scoreAssistant, /const selected = selectedKey === key/, '候选单选项应与已选 RAM 地址保持一致')
+const generationGate = scoreAssistant.slice(
+  scoreAssistant.indexOf('const readyToGenerate'),
+  scoreAssistant.indexOf('const profileSnippet'),
+)
+assert.match(generationGate, /selectedCandidate/, '选中 RAM 候选后即可生成配置')
+assert.doesNotMatch(generationGate, /romSha256|verifiedByDistinctScores|samplingReason|slugMatches|manualConfirmationMissing/,
+  '生成配置不能再被 ROM 指纹、样本数或额外确认阻挡')
+assert.doesNotMatch(scoreAssistant, /ROM 与游戏归属已核验|缺少 ROM 指纹，无法安全生成/,
+  '界面不再把 ROM 指纹当成生成配置的前置要求')
 const assistantSteps = [
   '1. 采样游戏 RAM',
   '2. 导入样本并补记分数',
@@ -294,9 +312,7 @@ const assistantSteps = [
 ].map((step) => scoreAssistant.indexOf(step))
 assert(assistantSteps.every((position) => position >= 0), '识别流程应包含采样、导入、分析、生成四步')
 assert.deepEqual(assistantSteps, [...assistantSteps].sort((a, b) => a - b), '分数助手弹窗应按实际操作顺序组织步骤')
-assert.match(scoreAssistant, /verifiedByDistinctScores = distinctScores >= 2 && !analysis\?\.provisional/, '一个锚点只能给趋势建议，至少两个不同分数才能生成配置')
 assert.match(scoreAssistant, /临时建议，不能据此生成正式配置/, '助手必须把单锚点候选明确标为临时建议')
-assert.match(scoreAssistant, /至少需要两个不同分数/, '助手流程提示应与正式配置门槛一致')
 assert.doesNotMatch(adminEditor, /nesRamTrace=1/, '编辑器应在当前弹窗中采样，不应另开游戏详情页')
 assert.match(adminEditor, /gameName=\{form\.titleZh\?\.trim\(\)/, '采样工作台应使用编辑中的游戏名称')
 assert.match(adminEditor, /romChoices=\{nesScoreRomChoices\}/, '采样工作台应使用编辑中的已绑定 ROM 版本')
@@ -360,4 +376,4 @@ assert.match(nesScoreTraceUnavailableReason({
   currentGame: editableNes, currentSlug: 'sample-game', personalLibrary: false,
 }) ?? '', /先保存并上线/)
 
-console.log('[ok] NES 分数按游戏与 ROM SHA-256 精确匹配，支持二进制 / BCD / 数字字节 / ASCII 解码并安全拒绝坏配置')
+console.log('[ok] NES 分数可按游戏 slug 手动选择 RAM，并支持可选 ROM 指纹配置')

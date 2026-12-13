@@ -1,10 +1,9 @@
 [
   {
     "gameSlug": "super-mario-bros",
-    "romSha256": "0285563ade3d4cab03231497eb05bb966e9f85ac857e1266fcdde51bb2b020d9",
-    "version": "本站英文版（PRG CRC32 5CF548D3）",
-    "byteOffsets": [2013, 2014, 2015, 2016, 2017, 2018],
-    "encoding": { "kind": "decimal-digits", "byteOrder": "big" },
-    "scoreMultiplier": 10
+    "romSha256": null,
+    "version": "根据用户提供的 9 个分数样本手动选择",
+    "byteOffsets": [2008, 2009, 2010, 2011, 2012, 2013],
+    "encoding": { "kind": "decimal-digits", "byteOrder": "big" }
   }
 ]

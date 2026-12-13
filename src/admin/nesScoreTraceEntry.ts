@@ -137,7 +137,7 @@ export function buildNesScoreProfileSnippet({
   candidate,
 }: {
   gameSlug: string
-  romSha256: string
+  romSha256: string | null
   version: string
   candidate: NesRamTraceCandidate
 }): string {

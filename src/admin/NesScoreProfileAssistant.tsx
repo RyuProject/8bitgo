@@ -30,10 +30,6 @@ const NesScoreWorkbenchModal = lazy(() => importWithRetry(loadNesScoreWorkbench,
   })
   .then((module) => ({ default: module.NesScoreWorkbenchModal })))
 
-function scoreValue(value: string): string {
-  return value.trim().replace(/[\s,._]/g, '')
-}
-
 function encodingLabel(candidate: NesRamTraceCandidate): string {
   const { encoding } = candidate
   let label: string
@@ -58,6 +54,10 @@ function conciseScore(value: string): string {
   return value.trim() || '未标记'
 }
 
+function scoreValue(value: string): string {
+  return value.trim().replace(/[\s,._]/g, '')
+}
+
 /** 将原始样本、分数标记和候选配置收在一个本地助手中，避免管理员手算 RAM 地址 / 编码。 */
 export function NesScoreProfileAssistant({ gameName, gameSlug, romChoices, samplingReason }: Props) {
   const triggerRef = useRef<HTMLButtonElement>(null)
@@ -77,7 +77,6 @@ export function NesScoreProfileAssistant({ gameName, gameSlug, romChoices, sampl
   const [lastFrameScore, setLastFrameScore] = useState('')
   const [selectedKey, setSelectedKey] = useState('')
   const [version, setVersion] = useState('')
-  const [confirmedGameSlug, setConfirmedGameSlug] = useState('')
   const [copyMessage, setCopyMessage] = useState('')
   const [dragging, setDragging] = useState(false)
   const [showAllCandidates, setShowAllCandidates] = useState(false)
@@ -91,10 +90,6 @@ export function NesScoreProfileAssistant({ gameName, gameSlug, romChoices, sampl
     workbenchOpenRef.current = false
     setWorkbenchOpen(false)
   }
-
-  useEffect(() => {
-    setConfirmedGameSlug('')
-  }, [gameSlug])
 
   // 弹窗内步骤较长；锁定背景滚动、圈住键盘焦点，并在关闭时还原焦点。
   useEffect(() => {
@@ -146,27 +141,19 @@ export function NesScoreProfileAssistant({ gameName, gameSlug, romChoices, sampl
   const selectedAnalysisLabels = useMemo(() => selectNesRamTraceLabels(analysisLabels), [analysisLabels])
   const analysis = useMemo(() => trace ? analyzeNesRamTraceFile(trace, selectedAnalysisLabels) : null, [trace, selectedAnalysisLabels])
   const completeCandidates = analysis?.candidates.filter((candidate) => candidate.matchedLabels === candidate.totalLabels) ?? []
+  const distinctScores = new Set(selectedAnalysisLabels.map((label) => scoreValue(label.score)).filter(Boolean)).size
   // 只有管理员明确选择过候选，才把它带到配置步骤，避免默认首项被误当成已核对。
   const selectedCandidate = completeCandidates.find((candidate) => nesRamTraceCandidateKey(candidate) === selectedKey)
-  const distinctScores = new Set(selectedAnalysisLabels.map((label) => scoreValue(label.score)).filter(Boolean)).size
-  const verifiedByDistinctScores = distinctScores >= 2 && !analysis?.provisional
-  const slugMatches = Boolean(trace && (!trace.catalogSlug || trace.catalogSlug === gameSlug.trim()))
-  const manualConfirmationMissing = Boolean(trace && !trace.catalogSlug && confirmedGameSlug !== gameSlug.trim())
   const readyToGenerate = Boolean(
     trace &&
     selectedCandidate &&
-    verifiedByDistinctScores &&
-    trace.romSha256 &&
-    gameSlug.trim() &&
-    slugMatches &&
-    !manualConfirmationMissing &&
-    !samplingReason,
+    gameSlug.trim(),
   )
   const profileSnippet = readyToGenerate && trace && selectedCandidate
     ? buildNesScoreProfileSnippet({
         gameSlug: gameSlug.trim(),
-        romSha256: trace.romSha256!,
-        version: version.trim() || `ROM ${trace.romSha256!.slice(0, 12)}`,
+        romSha256: trace.romSha256,
+        version: version.trim() || (trace.romSha256 ? `ROM ${trace.romSha256.slice(0, 12)}` : '人工选择 RAM 地址'),
         candidate: selectedCandidate,
       })
     : ''
@@ -180,7 +167,6 @@ export function NesScoreProfileAssistant({ gameName, gameSlug, romChoices, sampl
     setLastFrameScore('')
     setSelectedKey('')
     setShowAllCandidates(false)
-    setConfirmedGameSlug('')
     if (file.size > NES_RAM_TRACE_FILE_MAX_BYTES) {
       setFileError('文件太大。请使用采样面板直接下载的原始 JSON，不要附加 RAM 快照或压缩包。')
       return
@@ -243,8 +229,8 @@ export function NesScoreProfileAssistant({ gameName, gameSlug, romChoices, sampl
   const activeStep = currentStep
   const stepStatus = [
     Boolean(trace),
-    Boolean(trace && verifiedByDistinctScores),
-    Boolean(trace && verifiedByDistinctScores && selectedCandidate),
+    Boolean(trace),
+    Boolean(trace && selectedCandidate),
     readyToGenerate,
   ]
   const stepLabels = ['采集 RAM', '导入与标记', '核对候选', '生成配置']
@@ -285,7 +271,7 @@ export function NesScoreProfileAssistant({ gameName, gameSlug, romChoices, sampl
       <div className="p-4">
         <p className="text-xs font-semibold text-fg">识别流程</p>
         <p className="mt-1 text-xs leading-5 text-muted">
-          采样并导出 → 导入一次 → 自动筛选候选 → 核对后生成。一个分数可先看趋势建议；生成正式配置前至少需要两个不同分数。
+          导入 RAM 采样，选择记录分数的地址，直接生成配置。
         </p>
         {workbenchUnavailableReason && <p className="mt-2 rounded-lg bg-amber-500/10 px-3 py-2 text-xs leading-5 text-amber-200">{workbenchUnavailableReason}</p>}
       </div>
@@ -309,7 +295,7 @@ export function NesScoreProfileAssistant({ gameName, gameSlug, romChoices, sampl
               <div className="min-w-0">
                 <h2 id="nes-score-assistant-title" className="text-base font-bold text-fg">NES 分数识别助手</h2>
                 <p id="nes-score-assistant-description" className="mt-1 text-xs leading-5 text-muted">
-                  依次采样、导入、核对结果。只有游戏归属和 ROM 指纹匹配时，才允许生成配置。
+                  依次采样、导入、选择 RAM 地址并生成配置。
                 </p>
               </div>
               <button
@@ -355,9 +341,9 @@ export function NesScoreProfileAssistant({ gameName, gameSlug, romChoices, sampl
                 </ol>
                 <p className="mt-2 text-[11px] leading-5 text-muted">
                   {activeStep === 1 && '先在工作台采样并下载 JSON，再进入下一步导入。'}
-                  {activeStep === 2 && '导入后补记画面分数；两个不同分数可交叉验证 RAM 地址。'}
+                  {activeStep === 2 && '导入后补记画面分数；记录更多分数能帮助筛选 RAM 地址。'}
                   {activeStep === 3 && '逐项核对解码结果，选择与游戏画面一致的地址和编码。'}
-                  {activeStep === 4 && (readyToGenerate ? 'ROM 与游戏归属已核验，可以复制配置。' : '配置还未开放；请按下方提示补齐核验信息。')}
+                  {activeStep === 4 && (readyToGenerate ? '已选择 RAM 地址，可以复制配置。' : '先返回上一步选择一个 RAM 候选。')}
                 </p>
               </nav>
               {activeStep === 1 && (
@@ -419,25 +405,7 @@ export function NesScoreProfileAssistant({ gameName, gameSlug, romChoices, sampl
                           {trace.gameName || 'NES 游戏'} · {trace.samples.length} 帧 · {trace.ramBytes.toLocaleString()} 字节 RAM
                           {trace.romSha256 ? ` · ROM ${trace.romSha256.slice(0, 12)}…` : ''}
                         </p>
-                        {trace.catalogSlug && trace.catalogSlug !== gameSlug.trim() && (
-                          <p role="alert" className="rounded-md bg-red-500/10 px-2.5 py-2 leading-5 text-red-300">
-                            样本属于「{trace.catalogSlug}」，当前游戏是「{gameSlug || '未填写'}」。请回到对应游戏编辑页，避免把地址录到错误游戏。
-                          </p>
-                        )}
-                        {!trace.catalogSlug && (
-                          <label className="flex items-start gap-2 rounded-md bg-amber-500/10 p-2.5 leading-5 text-amber-200">
-                            <input
-                              type="checkbox"
-                              checked={confirmedGameSlug === gameSlug.trim() && Boolean(gameSlug.trim())}
-                              onChange={(event) => setConfirmedGameSlug(event.target.checked ? gameSlug.trim() : '')}
-                              className="mt-1 accent-brand"
-                            />
-                            <span>样本里没有游戏 slug；我确认这是当前游戏「{gameSlug || '未填写'}」的采样。</span>
-                          </label>
-                        )}
-                        {!trace.romSha256 && <p className="rounded-md bg-amber-500/10 px-2.5 py-2 leading-5 text-amber-200">这份文件没有 ROM 指纹，地址仍可分析，但不能生成正式配置。请重新打开游戏采样；开始采样后确认工具栏显示 ROM 指纹，再下载 JSON。</p>}
                         {!trace.labels.length && <p className="rounded-md bg-amber-500/10 px-2.5 py-2 leading-5 text-amber-200">文件里还没有分数标记。如果游戏暂停在已知分数，可在下方把它补到最后一帧。</p>}
-                        {samplingReason && <p className="rounded-md bg-amber-500/10 px-2.5 py-2 leading-5 text-amber-200">{samplingReason} 保存当前游戏后再生成配置。</p>}
                       </div>
                     )}
                   </div>
@@ -563,24 +531,19 @@ export function NesScoreProfileAssistant({ gameName, gameSlug, romChoices, sampl
                         <span className="rounded-full bg-emerald-500/10 px-2 py-1 text-[11px] text-emerald-300">已匹配 {selectedCandidate.matchedLabels}/{selectedCandidate.totalLabels} 个分数</span>
                       </div>
                       <label className="mt-3 grid gap-1 text-[11px] text-dim">
-                        <span>ROM 版本备注</span>
+                        <span>配置备注</span>
                         <input
                           value={version}
                           onChange={(event) => setVersion(event.target.value)}
-                          placeholder="例如 USA Rev 1"
+                          placeholder="例如手动选择的 RAM 地址"
                           className="h-8 rounded-md border border-line bg-surface-2 px-2 text-xs text-fg placeholder:text-dim"
                         />
                       </label>
-                      {!verifiedByDistinctScores && <p className="mt-2 text-xs leading-5 text-amber-200">当前只有一个不同分数，只能查看趋势建议。再标记一个不同分数，系统交叉验证后才会开放配置生成。</p>}
-                      {!trace?.romSha256 && <p className="mt-2 text-xs leading-5 text-amber-200">缺少 ROM 指纹，无法安全生成绑定到确切 ROM 版本的配置。请重新采样并确认工具栏显示 ROM 指纹后再下载。</p>}
-                      {trace?.catalogSlug && trace.catalogSlug !== gameSlug.trim() && <p className="mt-2 text-xs leading-5 text-red-300">游戏 slug 不匹配，不能生成配置。</p>}
-                      {manualConfirmationMissing && <p className="mt-2 text-xs leading-5 text-amber-200">先确认该样本确实来自当前游戏。</p>}
-                      {samplingReason && <p className="mt-2 text-xs leading-5 text-amber-200">{samplingReason} 修复后才能生成配置。</p>}
                       <textarea
                         ref={snippetRef}
                         readOnly
                         rows={7}
-                        value={profileSnippet || '补齐 ROM 指纹、游戏归属和分数标记后，这里会自动生成配置 JSON。'}
+                        value={profileSnippet || '选择一个 RAM 候选后，这里会自动生成配置 JSON。'}
                         aria-label="自动生成的 NES 分数配置 JSON"
                         className="mt-3 w-full resize-y rounded-lg border border-line bg-surface-2 p-3 font-mono text-[11px] leading-5 text-fg"
                         onFocus={(event) => event.currentTarget.select()}
@@ -600,7 +563,7 @@ export function NesScoreProfileAssistant({ gameName, gameSlug, romChoices, sampl
                     </div>
                   ) : (
                     <div className="rounded-lg border border-line bg-surface p-3 text-xs leading-5 text-muted">
-                      当前没有已核对的候选。返回第 3 步选择一个能匹配所有分数的 RAM 地址。
+                      当前没有 RAM 候选。导入采样并记录画面分数后即可选择。
                     </div>
                   ))}
                 <div className="mt-4 flex items-center justify-between gap-3 border-t border-line pt-4">
