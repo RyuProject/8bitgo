@@ -97,13 +97,42 @@ const FAILURE_WINDOW_MS = 15_000
 const failedBases = new Set<string>()
 const recentFailures = new Map<string, { url: string; at: number }[]>()
 
+/* ── 变换额度耗尽 ─────────────────────────────────────────
+   2026-12-13：月度免费变换额度用完后，每个 /cdn-cgi/image/ 请求都回 429（Cf-Resized: err=9422），
+   大陆线路上要等 3～5 秒才失败。旧逻辑把这些失败记成「封面域故障」，三张一过就把大陆访客从
+   image-cn（EdgeOne）切到 image（Cloudflare 美西），原图在那条线上又慢又常超时，于是大片卡片停在渐变上。
+   现在变换失败单独计数：本页 TRANSFORM_FAILURE_THRESHOLD 张**不同**的变换图失败，就整页停用变换、
+   改发原图；只有原图失败才算域名故障。只在本页会话生效（首帧仍与 SSR 一致，不会水合不匹配）。 */
+const TRANSFORM_FAILURE_THRESHOLD = 2
+const transformFailures = new Set<string>()
+let transformsDisabledThisPage = false
+
 /** 月度免费额度用完时暂停生成新变换；到期后随访客页加载自动恢复。 */
 export function coverTransformationsAllowed(): boolean {
+  if (transformsDisabledThisPage) return false
   return !Number.isFinite(TRANSFORM_RESUME_AT) || Date.now() >= TRANSFORM_RESUME_AT
+}
+
+export function isCoverTransformUrl(url: string): boolean {
+  return /\/cdn-cgi\/image\//.test(url)
+}
+
+/** 变换图加载失败：不计入封面域故障；同页多张不同的变换图失败就停用变换，通知卡片改用原图。 */
+export function reportCoverTransformFailure(url: string): void {
+  if (!url || transformsDisabledThisPage) return
+  transformFailures.add(url)
+  if (transformFailures.size < TRANSFORM_FAILURE_THRESHOLD) return
+  transformsDisabledThisPage = true
+  transformFailures.clear()
+  notifySubscribers()
 }
 
 export function reportCoverCdnFailure(url: string, candidates: string[]): void {
   if (!url) return
+  if (isCoverTransformUrl(url)) {
+    reportCoverTransformFailure(url)
+    return
+  }
   const base = candidates.find((candidate) => url.startsWith(`${candidate}/`))
   if (!base || failedBases.has(base)) return
   const now = Date.now()

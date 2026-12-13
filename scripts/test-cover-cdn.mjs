@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { coverCdnProbeUrl, reportCoverCdnFailure, selectedCoverCdn, startCoverCdnProbe, subscribeCoverCdn } from '../src/services/coverCdn.ts'
+import { coverCdnProbeUrl, coverTransformationsAllowed, isCoverTransformUrl, reportCoverCdnFailure, selectedCoverCdn, startCoverCdnProbe, subscribeCoverCdn } from '../src/services/coverCdn.ts'
 import { ASSETS_ORIGIN_QUERY, coverCdnHint, retargetStaticToCnEdge, stripCoverCdnQuery, stripQueryParam } from '../shared/cover-cdn-hint.js'
 import { readFileSync } from 'node:fs'
 
@@ -68,6 +68,23 @@ assert.equal(changes, 2, '切换时通知封面重算')
 // 两边都坏：不再来回切
 for (const k of ['a', 'b', 'c']) reportCoverCdnFailure(`${main}/covers/${k}.webp`, candidates)
 assert.equal(selectedCoverCdn(candidates, main), cn, '两边都坏时留在原测速结果')
+
+// 变换额度耗尽（429 err=9422）：变换图失败不算封面域故障，两张不同的变换图失败后整页停用变换。
+{
+  const before = selectedCoverCdn(candidates, main)
+  const changesBefore = changes
+  assert.equal(coverTransformationsAllowed(), true, '未配置暂停日期时默认允许变换')
+  assert.equal(isCoverTransformUrl(`${cn}/cdn-cgi/image/width=240,quality=60,format=webp,fit=scale-down/covers/x.webp`), true)
+  assert.equal(isCoverTransformUrl(`${cn}/covers/x.webp`), false)
+  reportCoverCdnFailure(`${cn}/cdn-cgi/image/width=240,quality=60,format=webp,fit=scale-down/covers/x.webp`, candidates)
+  reportCoverCdnFailure(`${cn}/cdn-cgi/image/width=240,quality=60,format=webp,fit=scale-down/covers/x.webp`, candidates)
+  assert.equal(coverTransformationsAllowed(), true, '同一张变换图反复失败不停用变换')
+  for (const k of ['y', 'z', 'w']) reportCoverCdnFailure(`${cn}/cdn-cgi/image/width=160,quality=60,format=webp,fit=scale-down/covers/${k}.webp`, candidates)
+  assert.equal(coverTransformationsAllowed(), false, '多张不同的变换图失败后本页停用变换')
+  assert.equal(selectedCoverCdn(candidates, main), before, '变换失败不能触发换封面域')
+  await new Promise((resolve) => setTimeout(resolve, 5))
+  assert.equal(changes, changesBefore + 1, '停用变换时通知封面改用原图')
+}
 
 // 边缘提示
 assert.equal(coverCdnHint({ cnSite: true, country: 'US' }), 'cn')
