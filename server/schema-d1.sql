@@ -148,6 +148,44 @@ CREATE TABLE IF NOT EXISTS users (
 
 CREATE UNIQUE INDEX IF NOT EXISTS uniq_email ON users (email);
 
+-- ---------- 玩家游戏攻略；正文为纯文本，由应用层负责长度与清洗 ----------
+CREATE TABLE IF NOT EXISTS game_guides (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  game_id INTEGER NOT NULL,
+  user_id TEXT NOT NULL,
+  title TEXT NOT NULL,
+  content TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','published','rejected','hidden')),
+  review_note TEXT,
+  reviewed_by TEXT,
+  reviewed_at TEXT,
+  client_request_id TEXT,
+  request_hash TEXT,
+  deleted_at TEXT,
+  created_at TEXT NOT NULL DEFAULT (CURRENT_TIMESTAMP),
+  updated_at TEXT NOT NULL DEFAULT (CURRENT_TIMESTAMP),
+  FOREIGN KEY (game_id) REFERENCES games(id) ON DELETE CASCADE,
+  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+  FOREIGN KEY (reviewed_by) REFERENCES users(id) ON DELETE SET NULL,
+  UNIQUE (user_id, client_request_id)
+);
+CREATE INDEX IF NOT EXISTS idx_guide_public ON game_guides (game_id, status, deleted_at, created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_guide_user ON game_guides (user_id, deleted_at, created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_guide_review ON game_guides (status, deleted_at, updated_at DESC, id DESC);
+
+CREATE TABLE IF NOT EXISTS game_guide_reviews (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  guide_id INTEGER NOT NULL,
+  reviewer_id TEXT,
+  action TEXT NOT NULL CHECK (action IN ('publish','reject','hide','restore','author_edit','author_delete')),
+  note TEXT,
+  created_at TEXT NOT NULL DEFAULT (CURRENT_TIMESTAMP),
+  FOREIGN KEY (guide_id) REFERENCES game_guides(id) ON DELETE CASCADE,
+  FOREIGN KEY (reviewer_id) REFERENCES users(id) ON DELETE SET NULL
+);
+CREATE INDEX IF NOT EXISTS idx_guide_review_history ON game_guide_reviews (guide_id, created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_guide_reviewer_time ON game_guide_reviews (reviewer_id, created_at DESC);
+
 -- ---------- 志愿者独立内容库 ----------
 -- payload 是完整后台对象的 JSON 文本；(owner_id, slug) 让各账号天然隔离。
 CREATE TABLE IF NOT EXISTS volunteer_games (

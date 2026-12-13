@@ -28,6 +28,8 @@ import { gamesRouter } from './routes/games.js'
 import { gameDescriptionPushRouter } from './routes/game-description-push.js'
 import { postsRouter } from './routes/posts.js'
 import { commentsRouter } from './routes/comments.js'
+import { gameGuidesRouter } from './routes/game-guides.js'
+import { adminGameGuidesRouter } from './routes/admin-game-guides.js'
 import { ratingsRouter } from './routes/ratings.js'
 import { collectionsRouter } from './routes/collections.js'
 import { meRouter } from './routes/me.js'
@@ -254,6 +256,7 @@ app.use('/api/open-device', openDeviceRouter)
 app.use('/api/oauth', oauthRouter)
 app.use('/api/admin/open-apps', adminOpenAppsRouter)
 app.use('/api/admin/game-submissions', adminGameSubmissionsRouter)
+app.use('/api/admin/game-guides', adminGameGuidesRouter)
 // AI 入库路由带 :id 参数，必须先于通用 adminRouter 挂载。
 app.use('/api/admin/ai-game-import', adminAiGameImportRouter)
 // 同理要排在 /api/admin 之前：adminRouter 里有 /:id 这类通配路由
@@ -275,6 +278,7 @@ app.use('/api/games', gamesRouter)
 app.use('/api/posts', postsRouter)
 // 游戏评论：读公开、发表必须登录、后台可隐藏（见 routes/comments.js）
 app.use('/api/comments', commentsRouter)
+app.use('/api/game-guides', gameGuidesRouter)
 // 游戏好评 / 差评投票与用户标签摘要（见 routes/ratings.js）
 app.use('/api/ratings', ratingsRouter)
 app.use('/api/collections', collectionsRouter)
