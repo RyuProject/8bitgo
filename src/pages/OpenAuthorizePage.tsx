@@ -8,20 +8,39 @@ import { ApiError } from '@/services/api'
 import { authorizeInfo, decideAuthorize, statusLabel, type AuthorizeInfo } from '@/services/openApps'
 
 /** 首次授权展示确认页；已有授权的请求由服务端直接回传 code，这里无感跳回游戏。 */
-function finishAuthorize(r: { redirect_uri: string; state: string | null; code?: string | null; error?: string | null }) {
+function finishAuthorize(r: {
+  redirect_uri: string
+  state: string | null
+  code?: string | null
+  error?: string | null
+  error_description?: string | null
+}) {
   const u = new URL(r.redirect_uri)
   if (r.code) u.searchParams.set('code', r.code)
   if (r.error) u.searchParams.set('error', r.error)
   if (r.state) u.searchParams.set('state', r.state)
+  const payload = {
+    source: '8bitgo-oauth-callback',
+    state: r.state,
+    ...(r.code ? { code: r.code } : {}),
+    ...(r.error ? { error: r.error } : {}),
+    ...(r.error_description ? { error_description: r.error_description } : {}),
+  }
+  // 播放器把本站授权页嵌在自己的同源弹层里，借站内会话完成登录后直接把一次性 code 交回播放器；
+  // 这样第三方游戏 iframe 不必拿到 8BitGo Cookie，也不依赖跨站弹窗的 opener / BroadcastChannel。
+  if (window.parent !== window && r.state) {
+    try {
+      if (window.parent.location.origin === window.location.origin) {
+        window.parent.postMessage(payload, window.location.origin)
+        return
+      }
+    } catch {
+      // 跨源父页不能接收站内授权结果，继续走登记的 HTTPS 回调地址。
+    }
+  }
   // 第三方 iframe 与顶层弹窗可能处于不同 BroadcastChannel 存储分区；
   // 把一次性授权结果发回已打开此页的游戏窗口，目标来源只取服务端校验过的回调地址。
   if (window.opener && r.state) {
-    const payload = {
-      source: '8bitgo-oauth-callback',
-      state: r.state,
-      ...(r.code ? { code: r.code } : {}),
-      ...(r.error ? { error: r.error } : {}),
-    }
     try {
       window.opener.postMessage(payload, u.origin)
     } catch {

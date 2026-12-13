@@ -53,6 +53,15 @@ for (const [file, expectedCache] of [
   assert.equal(headers.get('Cross-Origin-Embedder-Policy'), 'require-corp', `${file} 缺 COEP`)
   assert.equal(headers.get('Cross-Origin-Resource-Policy'), 'same-origin', `${file} 缺 CORP`)
 }
+for (const [url, expectedCache, label] of [
+  ['/html5-api/8bitgo-game-sdk.js', CACHE.engine, '无版本 SDK'],
+  ['/html5-api/8bitgo-game-sdk.js?v=account-login-2', CACHE.engine, '可变文字标签 SDK'],
+  ['/html5-api/8bitgo-game-sdk.min.js?v=0123456789abcdef', CACHE.engineVersioned, '内容哈希 SDK'],
+]) {
+  const headers = new Map()
+  staticCacheHeaders({ setHeader: (name, value) => headers.set(name, value), req: { originalUrl: url } }, `/dist/client${url.split('?')[0]}`)
+  assert.equal(headers.get('Cache-Control'), expectedCache, `${label} 缓存策略错误`)
+}
 {
   const headers = new Map()
   staticCacheHeaders({ setHeader: (name, value) => headers.set(name, value) }, '/dist/client/eka2l1/v0123456789ab/run.html')

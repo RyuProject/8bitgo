@@ -123,6 +123,15 @@ function isVersionedRequest(res) {
   return Boolean(new URLSearchParams(url.slice(q + 1)).get('v'))
 }
 
+/** SDK 只有内容哈希版本才能永久缓存；人为标签不能把可变文件锁进浏览器一年。 */
+function hasContentHashVersion(res) {
+  const url = res?.req?.originalUrl ?? res?.req?.url
+  if (typeof url !== 'string') return false
+  const q = url.indexOf('?')
+  if (q < 0) return false
+  return /^[a-f\d]{12,64}$/i.test(new URLSearchParams(url.slice(q + 1)).get('v') || '')
+}
+
 export function staticCacheHeaders(res, filePath) {
   const p = filePath.replace(/\\/g, '/')
   const set = (v) => res.setHeader('Cache-Control', v)
@@ -228,7 +237,9 @@ export function staticCacheHeaders(res, filePath) {
   if (/\/asset-repair-v\d+\.js$/i.test(p)) return set(CACHE.engineVersioned)
   // Pages 构建器按桥脚本内容生成 ?v= 指纹；版本变化即换 URL，可免去每次启动的回源校验。
   if (p.endsWith('/html5-api/8bitgo-runtime-bridge.js') && isVersionedRequest(res)) return set(CACHE.engineVersioned)
-  if (/\/html5-api\/8bitgo-(?:game-sdk(?:\.min)?|media-bridge)\.js$/i.test(p) && isVersionedRequest(res)) return set(CACHE.engineVersioned)
+  if (/\/html5-api\/8bitgo-(?:game-sdk(?:\.min)?|media-bridge)\.js$/i.test(p)) {
+    return set(hasContentHashVersion(res) ? CACHE.engineVersioned : CACHE.engine)
+  }
   if (/\/(?:ruffle|jsdos|awayfl)\/v[^/]+\//.test(p) || /\/awayfl\/host-v\d+\//.test(p)) return set(CACHE.engineVersioned)
   /*
     EmulatorJS 的文件名不带哈希，但播放器交给引擎的入口、样式、核心与核心报告全部经

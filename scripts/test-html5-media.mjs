@@ -25,6 +25,7 @@ const {
   html5RuntimeSignal,
 } = await import(fileURLToPath(new URL('../src/emulator/html5Lifecycle.ts', import.meta.url)))
 const { html5PopupMayEscapeSandbox } = await import(fileURLToPath(new URL('../src/emulator/html5PopupPolicy.ts', import.meta.url)))
+const { gameOAuthAuthorizeUrl, normalizeGameOAuthStart } = await import(fileURLToPath(new URL('../src/emulator/html5OAuthBridge.ts', import.meta.url)))
 const { isManagedRa2VmEntry, shouldWaitForRa2PlayableSignal } = await import(fileURLToPath(new URL('../src/emulator/html5GameSdkPolicy.ts', import.meta.url)))
 
 let passed = 0
@@ -86,6 +87,29 @@ console.log('\n── HTML5 登录弹窗沙箱 ──')
   ok(!html5PopupMayEscapeSandbox('legend-of-mir-2-html5', 'https://8bitgo-mir2.pages.dev.evil.example/'), '相似 Pages 域名不能获得热血传奇弹窗权限')
   ok(!html5PopupMayEscapeSandbox('legend-of-mir-2-html5', 'http://mir2.8bitgo.com/'), '非 HTTPS 热血传奇入口不能获得沙箱外弹窗权限')
   ok(!html5PopupMayEscapeSandbox('legend-of-mir-2-html5', 'https://mir2.8bitgo.com/other-page'), '热血传奇非根入口不能获得沙箱外弹窗权限')
+}
+
+console.log('\n── HTML5 站内 OAuth 桥 ──')
+{
+  const request = {
+    source: '8bitgo-game-sdk', version: 1, type: 'oauth-login-start', requestId: 1,
+    clientId: 'app_stoneage', redirectUri: 'https://8bitgo-stone-age.pages.dev/8bitgo-oauth-callback.html',
+    state: 'A'.repeat(43), codeChallenge: 'B'.repeat(43),
+  }
+  const normalized = normalizeGameOAuthStart(request, 'https://8bitgo-stone-age.pages.dev')
+  ok(normalized?.clientId === 'app_stoneage', '站内登录桥接受受信任游戏的有效 PKCE 请求')
+  const authorize = new URL(gameOAuthAuthorizeUrl(normalized))
+  ok(authorize.origin === 'https://8bitgo.com' && authorize.pathname === '/open/authorize', 'OAuth 页面固定走 8BitGo 第一方来源')
+  const cnAuthorize = new URL(gameOAuthAuthorizeUrl(normalized, 'https://cn.8bitgo.com'))
+  ok(cnAuthorize.origin === 'https://cn.8bitgo.com', '中文镜像的授权页保持与播放器同源，登录态和回传都可用')
+  ok(authorize.searchParams.get('scope') === 'profile' && authorize.searchParams.get('code_challenge_method') === 'S256', '站内授权桥固定申请最小资料权限并保留 S256 PKCE')
+  assert.throws(() => gameOAuthAuthorizeUrl(normalized, 'https://evil.8bitgo.com'), /不支持 8BitGo OAuth 登录/)
+  passed++
+  console.log('✅ OAuth 桥拒绝把授权页发到未登记站点')
+  ok(normalizeGameOAuthStart(request, 'https://evil.example') === null, '站内授权桥拒绝把回调发往游戏之外的来源')
+  ok(normalizeGameOAuthStart({ ...request, redirectUri: 'https://8bitgo-stone-age.pages.dev/callback?next=https://evil.example' }, 'https://8bitgo-stone-age.pages.dev') === null, '站内授权桥拒绝带查询串的开放重定向回调')
+  ok(normalizeGameOAuthStart({ ...request, codeChallenge: 'not-pkce' }, 'https://8bitgo-stone-age.pages.dev') === null, '站内授权桥拒绝无效的 PKCE 摘要')
+  ok(!new URL(gameOAuthAuthorizeUrl(normalized)).href.includes('access_token'), '站内授权 URL 不含账号令牌')
 }
 
 console.log('\n── 页面桥协议 ──')
@@ -392,10 +416,13 @@ console.log('\n── 发布文件与 WebGL 截图策略 ──')
     const scope = {
       destroyed: false,
       gameSdkOrigin: 'https://pvz.8bitgo.com',
+      gameSdkToken: 'host-token',
       iframe: { contentWindow: gameFrame },
       GAME_SDK_SOURCE: constOf('GAME_SDK_SOURCE'),
       GAME_SDK_VERSION: constOf('GAME_SDK_VERSION'),
+      isManagedPvzEntry: () => false,
       sendGameSdkInit: () => { inits++ },
+      startGameOAuth: () => { scope.oauthStarts = (scope.oauthStarts || 0) + 1 },
       console: { info() {}, warn() {} },
     }
     const onGameSdkMessage = adapterHandler('onGameSdkMessage', scope)
@@ -405,6 +432,14 @@ console.log('\n── 发布文件与 WebGL 截图策略 ──')
     ok(inits === 0, '父页只接受当前游戏 iframe 的精确来源消息（游戏 SDK：别的窗口、相近 origin 都不会触发握手）')
     onGameSdkMessage({ source: gameFrame, origin: scope.gameSdkOrigin, data: hello })
     ok(inits === 1, '当前 iframe + 精确 origin 的 SDK 握手照常初始化')
+    onGameSdkMessage({ source: gameFrame, origin: scope.gameSdkOrigin, data: {
+      source: scope.GAME_SDK_SOURCE, version: scope.GAME_SDK_VERSION, type: 'oauth-login-start', token: 'forged', requestId: 1,
+    } })
+    ok(!scope.oauthStarts, 'OAuth 请求必须通过当前游戏页的握手令牌')
+    onGameSdkMessage({ source: gameFrame, origin: scope.gameSdkOrigin, data: {
+      source: scope.GAME_SDK_SOURCE, version: scope.GAME_SDK_VERSION, type: 'oauth-login-start', token: 'host-token', requestId: 1,
+    } })
+    ok(scope.oauthStarts === 1, '已握手的受信任游戏页可以请求站内 OAuth 桥')
     scope.destroyed = true
     onGameSdkMessage({ source: gameFrame, origin: scope.gameSdkOrigin, data: hello })
     ok(inits === 1, '销毁后不再响应 SDK 消息')
@@ -670,8 +705,63 @@ console.log('\n── 独立游戏 SDK 截图与录制 RPC ──')
   ok(!authorize.href.includes('access_token') && loginMessageListeners.size === loginMessageBaseline, 'OAuth URL 不含令牌且登录完成后清理消息监听')
   ok(loginResult.code === 'test-authorization-code' && loginResult.codeVerifier?.length >= 43, 'SDK 将一次性授权码和 PKCE verifier 交给调用方服务器')
   ok(loginResult.state === authorize.searchParams.get('state') && popup.closed, '回调 state 与授权请求匹配，SDK 随后关闭授权窗口')
+
+  const bridgeMessages = []
+  const bridgeListeners = new Set()
+  const bridgeParent = { postMessage: (...args) => bridgeMessages.push(args) }
+  const bridgeWindow = {
+    parent: bridgeParent, GAME_CONFIG: {}, location: { protocol: 'https:', origin: 'https://8bitgo-stone-age.pages.dev' },
+    crypto: loginWindow.crypto, btoa,
+    open() { throw new Error('站内 OAuth 桥不应打开弹窗') },
+    addEventListener(name, listener) { if (name === 'message') bridgeListeners.add(listener) },
+    removeEventListener(name, listener) { if (name === 'message') bridgeListeners.delete(listener) },
+    setTimeout, clearTimeout, setInterval, clearInterval,
+  }
+  const bridgeDocument = { ...loginDocument, referrer: 'https://8bitgo.com/games/stone-age-online' }
+  runInNewContext(sdkSource, {
+    window: bridgeWindow, document: bridgeDocument, MutationObserver: undefined, Blob, performance, console, URL, URLSearchParams, TextEncoder,
+    fetch: async (url) => { throw new Error(`Login SDK must not send browser requests: ${url}`) },
+    requestAnimationFrame: () => 0, cancelAnimationFrame() {}, createImageBitmap: async () => null,
+  })
+  for (const listener of bridgeListeners) listener({
+    source: bridgeParent, origin: 'https://8bitgo.com',
+    data: { source: '8bitgo-host', version: 1, type: 'init', token: 'host-bridge-token', oauthBridge: true },
+  })
+  const bridgedLogin = bridgeWindow.EightBitGoGameSDK.createLoginClient({
+    clientId: 'app_stoneage', redirectUri: 'https://8bitgo-stone-age.pages.dev/8bitgo-oauth-callback.html',
+  }).login()
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  const oauthStart = bridgeMessages.map(([message]) => message).find((message) => message.type === 'oauth-login-start')
+  ok(oauthStart?.codeChallenge?.length === 43 && oauthStart?.state?.length >= 32, '嵌入式登录把 PKCE 摘要和随机 state 交给 8BitGo 播放器')
+  let bridgedSettled = false
+  void bridgedLogin.then(() => { bridgedSettled = true }, () => { bridgedSettled = true })
+  for (const listener of bridgeListeners) listener({
+    source: {}, origin: 'https://8bitgo.com',
+    data: { source: '8bitgo-host', version: 1, type: 'oauth-login-result', token: 'host-bridge-token', requestId: oauthStart.requestId, state: oauthStart.state, code: 'attacker-code' },
+  })
+  for (const listener of bridgeListeners) listener({
+    source: bridgeParent, origin: 'https://8bitgo.com',
+    data: { source: '8bitgo-host', version: 1, type: 'oauth-login-result', token: 'wrong-token', requestId: oauthStart.requestId, state: oauthStart.state, code: 'attacker-code' },
+  })
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  ok(!bridgedSettled, 'OAuth 回调忽略伪造窗口和错误握手令牌')
+  for (const listener of bridgeListeners) listener({
+    source: bridgeParent, origin: 'https://8bitgo.com',
+    data: { source: '8bitgo-host', version: 1, type: 'oauth-login-result', token: 'host-bridge-token', requestId: oauthStart.requestId, state: 'wrong-state', code: 'attacker-code' },
+  })
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  ok(!bridgedSettled, 'OAuth 回调 state 必须与发起请求完全一致')
+  for (const listener of bridgeListeners) listener({
+    source: bridgeParent, origin: 'https://8bitgo.com',
+    data: { source: '8bitgo-host', version: 1, type: 'oauth-login-result', token: 'host-bridge-token', requestId: oauthStart.requestId, state: oauthStart.state, code: 'bridged-authorization-code' },
+  })
+  const bridgeResult = await bridgedLogin
+  ok(bridgeResult.code === 'bridged-authorization-code' && bridgeResult.state === oauthStart.state && bridgeResult.codeVerifier.length >= 43, '站内授权桥把一次性 code 与本地 PKCE verifier 交还游戏')
+  ok(!bridgeMessages.some(([message]) => message.type === 'oauth-login-start' && 'codeVerifier' in message), 'PKCE verifier 从不离开游戏页')
+
   const authorizePageSource = readFileSync(new URL('../src/pages/OpenAuthorizePage.tsx', import.meta.url), 'utf8')
-  ok(authorizePageSource.includes("window.opener.postMessage(payload, u.origin)") && authorizePageSource.includes('window.opener = null'), '授权页只向登记回调的精确来源回传并立即断开 opener')
+  ok(authorizePageSource.includes("window.opener.postMessage(payload, u.origin)") && authorizePageSource.includes('window.opener = null'), '传统授权弹窗仍只向登记回调的精确来源回传')
+  ok(authorizePageSource.includes("window.parent.postMessage(payload, window.location.origin)") && authorizePageSource.includes('window.parent.location.origin === window.location.origin'), '站内嵌入授权页只向同源播放器回传结果')
 
   const canvaslessMessages = []
   const canvaslessWindow = { parent: { postMessage: (...args) => canvaslessMessages.push(args) }, GAME_CONFIG: {}, addEventListener() {}, removeEventListener() {}, setTimeout, clearTimeout }

@@ -26,6 +26,9 @@
   const listeners = new Map()
   let parentOrigin = ''
   let hostToken = ''
+  let parentOAuthBridgeEnabled = false
+  let oauthRequestId = 0
+  const pendingOAuthLogins = new Map()
   let recording = null
   let lastRecordingBlob = null
   let registeredCanvas = null
@@ -357,7 +360,8 @@
   }
 
   /**
-   * 创建 8BitGo 账号登录客户端。只负责授权码 + PKCE；由调用方的服务器兑换授权码，
+   * 创建 8BitGo 账号登录客户端。嵌入本站播放器时由父页打开第一方授权页；独立运行时用标准弹窗。
+   * 两种路径都只返回授权码 + PKCE，由调用方的服务器兑换授权码，
    * 这样机密客户端的 AppKey 不会进入浏览器，也不读取站内 Cookie 或申请云存档权限。
    */
   const createLoginClient = ({ clientId, redirectUri } = {}) => {
@@ -397,9 +401,33 @@
     return Object.freeze({
       async login() {
         if (window.location.protocol !== 'https:' && !localCallback) throw new Error('8BitGo 账号登录需要 HTTPS 游戏页面')
-        // 先同步打开窗口，PKCE 摘要稍后才计算，避免浏览器拦截弹窗。
         const state = randomBase64Url()
         const verifier = randomBase64Url(48)
+        if (parentOAuthBridgeEnabled && hostToken) {
+          const codeChallenge = await sha256Base64Url(verifier)
+          const requestId = ++oauthRequestId
+          return new Promise((resolve, reject) => {
+            const timer = window.setTimeout(() => {
+              pendingOAuthLogins.delete(requestId)
+              reject(new Error('8BitGo 登录超时，请重试'))
+            }, 15 * 60 * 1000)
+            pendingOAuthLogins.set(requestId, { state, verifier, resolve, reject, timer })
+            if (!sendParent({
+              type: 'oauth-login-start',
+              token: hostToken,
+              requestId,
+              clientId: appId,
+              redirectUri: callback,
+              state,
+              codeChallenge,
+            })) {
+              window.clearTimeout(timer)
+              pendingOAuthLogins.delete(requestId)
+              reject(new Error('无法连接 8BitGo 授权窗口，请刷新游戏后重试'))
+            }
+          })
+        }
+        // 独立打开游戏时保留标准 OAuth 弹窗流程；嵌入 8BitGo 播放器时优先用站内授权桥。
         const popup = window.open('about:blank', `8bitgo-login-${Date.now()}`, 'popup,width=520,height=720,resizable=yes,scrollbars=yes')
         if (!popup) throw new Error('登录窗口被浏览器拦截，请允许此站点打开弹窗后重试')
         // Chromium 会把第三方 iframe 与顶层弹窗分到不同存储分区；保留窗口引用，
@@ -838,6 +866,7 @@
     if (!message || message.source !== '8bitgo-host' || message.version !== VERSION) return
     if (message.type === 'init' && typeof message.token === 'string' && message.token.length > 0 && message.token.length <= 128) {
       hostToken = message.token
+      parentOAuthBridgeEnabled = message.oauthBridge === true
       console.info('[8BitGo SDK] 已收到播放器握手')
       if (state.ready) reportReady()
       return
@@ -855,7 +884,19 @@
     }
     if (!Number.isInteger(message.requestId)) return
     const id = message.requestId
-    if (message.type === 'request-screenshot') {
+    if (message.type === 'oauth-login-result') {
+      const pending = pendingOAuthLogins.get(id)
+      if (!pending || message.state !== pending.state) return
+      pendingOAuthLogins.delete(id)
+      window.clearTimeout(pending.timer)
+      if (message.error) {
+        pending.reject(new Error(String(message.errorDescription || message.error || '8BitGo 登录未完成').slice(0, 240)))
+      } else if (typeof message.code !== 'string' || message.code.length < 16 || message.code.length > 512) {
+        pending.reject(new Error('8BitGo 返回的授权码无效'))
+      } else {
+        pending.resolve({ code: message.code, codeVerifier: pending.verifier, state: pending.state })
+      }
+    } else if (message.type === 'request-screenshot') {
       screenshot(message.options).then((blob) => respond(id, 'screenshot', true, blob), (error) => respond(id, 'screenshot', false, String(error?.message || error)))
     } else if (message.type === 'record-start') {
       startRecording(message.options).then((ok) => respond(id, 'record-start', true, ok), (error) => respond(id, 'record-start', false, String(error?.message || error)))
@@ -876,6 +917,11 @@
   window.__8bitgoGameSdkDestroy = () => {
     void stopRecording()
     stopLiveCapture()
+    for (const pending of pendingOAuthLogins.values()) {
+      window.clearTimeout(pending.timer)
+      pending.reject(new Error('游戏页面已关闭'))
+    }
+    pendingOAuthLogins.clear()
     observer?.disconnect()
     observer = null
     window.removeEventListener('message', onHostMessage)

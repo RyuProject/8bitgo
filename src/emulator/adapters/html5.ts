@@ -12,6 +12,7 @@ import { captureCanvasScreenshot } from '../recorder'
 import { findHtml5Canvas, html5CanvasCapabilities, html5MediaBridge } from '../html5Media'
 import { dispatchHtml5RuntimeSignal, html5CanvasHasFrame, html5RuntimeSignal } from '../html5Lifecycle'
 import { html5PopupMayEscapeSandbox } from '../html5PopupPolicy'
+import { gameOAuthAuthorizeUrl, normalizeGameOAuthStart } from '../html5OAuthBridge'
 import { cloudSaveAccountTag, recordAutoSaveConflict } from '@/services/saves'
 import { coverCdnHint, onCnSite } from '@/services/cnHost'
 import { hotfixFlags } from '@/services/hotfixFlags'
@@ -294,6 +295,14 @@ interface GameSdkMessage {
   type?: string
   token?: string
   requestId?: number
+  clientId?: string
+  redirectUri?: string
+  state?: string
+  codeChallenge?: string
+  code?: string
+  error?: string
+  errorDescription?: string
+  error_description?: string
   operation?: string
   ok?: boolean
   result?: unknown
@@ -421,6 +430,15 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     operation: string
     resolve: (value: unknown) => void
     reject: (error: Error) => void
+    timer: number
+  }>()
+  const pendingGameOAuthRequests = new Map<number, {
+    state: string
+    origin: string
+    authorizeOrigin: string
+    token: string
+    frame: HTMLIFrameElement
+    dialog: HTMLDialogElement
     timer: number
   }>()
   let mediaObserver: MutationObserver | null = null
@@ -830,11 +848,136 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
         version: GAME_SDK_VERSION,
         type: 'init',
         token: gameSdkToken,
+        oauthBridge: isManagedGameSdkEntry(),
       }, gameSdkOrigin)
     } catch {
       // 页面还在跨域导航时先不发；新文档的 hello 会再次触发初始化。
     }
   }
+
+  const completeGameOAuth = (
+    requestId: number,
+    result: { code?: string; error?: string; errorDescription?: string },
+  ): void => {
+    const pending = pendingGameOAuthRequests.get(requestId)
+    if (!pending) return
+    pendingGameOAuthRequests.delete(requestId)
+    window.clearTimeout(pending.timer)
+    try { pending.dialog.close() } catch { /* 对话框可能尚未打开 */ }
+    pending.dialog.remove()
+    try {
+      iframe.contentWindow?.postMessage({
+        source: '8bitgo-host',
+        version: GAME_SDK_VERSION,
+        type: 'oauth-login-result',
+        token: pending.token,
+        requestId,
+        state: pending.state,
+        ...(result.code ? { code: result.code } : {}),
+        ...(result.error ? { error: result.error } : {}),
+        ...(result.errorDescription ? { errorDescription: result.errorDescription.slice(0, 240) } : {}),
+      }, pending.origin)
+    } catch {
+      /* 游戏页离开时授权结果不再有接收方。 */
+    }
+  }
+
+  const startGameOAuth = (message: GameSdkMessage): void => {
+    const requestId = Number(message.requestId)
+    if (!Number.isSafeInteger(requestId) || requestId < 1 || !gameSdkOrigin || !gameSdkToken) return
+    if (!isManagedGameSdkEntry()) {
+      iframe.contentWindow?.postMessage({
+        source: '8bitgo-host', version: GAME_SDK_VERSION, type: 'oauth-login-result',
+        token: gameSdkToken, requestId, state: message.state, error: 'unmanaged_game',
+        errorDescription: '此游戏暂未启用 8BitGo 站内登录',
+      }, gameSdkOrigin)
+      return
+    }
+    const request = normalizeGameOAuthStart(message, gameSdkOrigin)
+    if (!request) {
+      iframe.contentWindow?.postMessage({
+        source: '8bitgo-host', version: GAME_SDK_VERSION, type: 'oauth-login-result',
+        token: gameSdkToken, requestId, state: message.state, error: 'invalid_request',
+        errorDescription: '登录请求无效，请刷新游戏后重试',
+      }, gameSdkOrigin)
+      return
+    }
+    if (pendingGameOAuthRequests.size > 0) {
+      iframe.contentWindow?.postMessage({
+        source: '8bitgo-host', version: GAME_SDK_VERSION, type: 'oauth-login-result',
+        token: gameSdkToken, requestId, state: request.state, error: 'authorization_in_progress',
+        errorDescription: '已有一个 8BitGo 授权窗口正在处理',
+      }, gameSdkOrigin)
+      return
+    }
+
+    const dialog = document.createElement('dialog')
+    dialog.setAttribute('aria-modal', 'true')
+    dialog.setAttribute('aria-label', '连接 8BitGo 账号')
+    dialog.style.cssText = 'width:min(520px,calc(100vw - 24px));height:min(760px,calc(100vh - 24px));max-width:none;max-height:none;padding:0;border:1px solid rgba(255,255,255,.16);border-radius:16px;overflow:hidden;background:#0b1020;color:#f5f7fb;box-shadow:0 24px 80px rgba(0,0,0,.55)'
+    const heading = document.createElement('div')
+    heading.style.cssText = 'height:56px;box-sizing:border-box;display:flex;align-items:center;justify-content:space-between;gap:16px;padding:0 16px;border-bottom:1px solid rgba(255,255,255,.12);font:600 15px system-ui,sans-serif'
+    const title = document.createElement('span')
+    title.textContent = '连接 8BitGo 账号'
+    const close = document.createElement('button')
+    close.type = 'button'
+    close.textContent = '关闭'
+    close.setAttribute('aria-label', '关闭 8BitGo 授权窗口')
+    close.style.cssText = 'border:0;border-radius:8px;padding:7px 11px;background:rgba(255,255,255,.1);color:inherit;font:inherit;cursor:pointer'
+    const authFrame = document.createElement('iframe')
+    authFrame.title = '8BitGo 账号授权'
+    authFrame.referrerPolicy = 'strict-origin'
+    const authorizeOrigin = window.location.origin
+    authFrame.src = gameOAuthAuthorizeUrl(request, authorizeOrigin)
+    authFrame.style.cssText = 'display:block;width:100%;height:calc(100% - 56px);border:0;background:#fff'
+    heading.append(title, close)
+    dialog.append(heading, authFrame)
+    const timer = window.setTimeout(() => completeGameOAuth(requestId, {
+      error: 'login_timeout', errorDescription: '8BitGo 登录超时，请重试',
+    }), 15 * 60 * 1000)
+    pendingGameOAuthRequests.set(requestId, {
+      state: request.state, origin: gameSdkOrigin, authorizeOrigin, token: gameSdkToken,
+      frame: authFrame, dialog, timer,
+    })
+    close.addEventListener('click', () => completeGameOAuth(requestId, {
+      error: 'access_denied', errorDescription: '你关闭了 8BitGo 授权窗口',
+    }))
+    dialog.addEventListener('cancel', (event) => {
+      event.preventDefault()
+      completeGameOAuth(requestId, { error: 'access_denied', errorDescription: '你关闭了 8BitGo 授权窗口' })
+    })
+    dialog.addEventListener('click', (event) => {
+      if (event.target === dialog) completeGameOAuth(requestId, {
+        error: 'access_denied', errorDescription: '你关闭了 8BitGo 授权窗口',
+      })
+    })
+    document.body.append(dialog)
+    try {
+      if (typeof dialog.showModal === 'function') dialog.showModal()
+      else dialog.setAttribute('open', '')
+    } catch {
+      completeGameOAuth(requestId, { error: 'authorization_unavailable', errorDescription: '无法打开 8BitGo 授权窗口' })
+    }
+  }
+
+  const onGameOAuthMessage = (event: MessageEvent) => {
+    if (destroyed) return
+    const message = event.data as GameSdkMessage | null
+    if (!message || message.source !== '8bitgo-oauth-callback' || typeof message.state !== 'string') return
+    for (const [requestId, pending] of pendingGameOAuthRequests) {
+      if (event.source !== pending.frame.contentWindow || event.origin !== pending.authorizeOrigin || message.state !== pending.state) continue
+      if (message.error) {
+        completeGameOAuth(requestId, {
+          error: String(message.error).slice(0, 120),
+          errorDescription: String(message.errorDescription || message.error_description || message.error).slice(0, 240),
+        })
+      } else if (typeof message.code === 'string' && message.code.length >= 16 && message.code.length <= 512) {
+        completeGameOAuth(requestId, { code: message.code })
+      }
+      return
+    }
+  }
+  window.addEventListener('message', onGameOAuthMessage)
 
   const drawRemoteLiveFrame = (message: GameSdkMessage): void => {
     const bitmap = message.bitmap
@@ -915,6 +1058,10 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
           messageTokenReady: typeof message.token === 'string' && Boolean(message.token),
         })
       }
+      return
+    }
+    if (message.type === 'oauth-login-start') {
+      startGameOAuth(message)
       return
     }
     if (message.type === 'unready') {
@@ -1165,6 +1312,9 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     startMediaMonitoring()
     if (loaded) {
       // 游戏页整页跳转时废弃旧文档的能力令牌与未完成请求，迟到消息不能冒充新一局。
+      for (const requestId of pendingGameOAuthRequests.keys()) {
+        completeGameOAuth(requestId, { error: 'game_navigated', errorDescription: '游戏页面已跳转，请重新登录' })
+      }
       gameSdkReady = false
       gameSdkLiveCapable = false
       gameSdkToken = ''
@@ -1401,8 +1551,12 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
       stopMediaMonitoring(false)
       window.removeEventListener('message', onRuntimeBridgeMessage)
       window.removeEventListener('message', onGameSdkMessage)
+      window.removeEventListener('message', onGameOAuthMessage)
       iframe.removeEventListener('pointerdown', onFramePointerInput)
       iframe.removeEventListener('touchstart', onFramePointerInput)
+      for (const requestId of pendingGameOAuthRequests.keys()) {
+        completeGameOAuth(requestId, { error: 'game_closed', errorDescription: '游戏页面已关闭' })
+      }
       for (const pending of pendingGameSdkRequests.values()) {
         window.clearTimeout(pending.timer)
         pending.reject(new Error('网页游戏已关闭'))
