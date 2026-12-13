@@ -260,6 +260,8 @@ export function GameDetailPage() {
   const undertaleRomLangs: RomSlotLang[] = undertaleLanguageUrls
     ? Object.keys(undertaleLanguageUrls)
     : []
+  // 这些独立网页游戏的可选语言由本站入口清单维护，不一定存在数据库 ROM 行；简介和 SEO 要共用玩家实际能选的列表。
+  const detailRomLangs = undertaleRomLangs.length ? undertaleRomLangs : romLangs
   // 中文、西班牙语、法语和德语站点优先对应游戏文本；其它站点默认英文，玩家仍可在语言菜单切换。
   const undertaleRomLang = undertaleLanguageUrls
     ? (romLang && undertaleLanguageUrls[romLang]
@@ -422,7 +424,7 @@ export function GameDetailPage() {
               language: seoLanguages?.canonicalLanguage,
               // URL 的语言由正文 canonical 决定；inLanguage 单独如实声明玩家可直接启动的 ROM 槽。
               // 两者不能混用，否则中文介绍 + 日文 ROM 会被错误地标成日文内容页。
-              inLanguage: romLangs,
+              inLanguage: detailRomLangs,
               multiplayer: effectiveMultiplayer,
             }),
             breadcrumbSchema([
@@ -830,7 +832,7 @@ export function GameDetailPage() {
                 )}
               </div>
               <div className="mt-2">
-                <GameIntroFacts game={game} developerLogos={developerLogos} players={playersText} romLangs={romLangs} />
+                <GameIntroFacts game={game} developerLogos={developerLogos} players={playersText} romLangs={detailRomLangs} />
               </div>
               <GameDescription
                 // 把译文塞进 key —— 一旦翻译结果改变，子组件全部状态重置，展开 / 收起重新计算

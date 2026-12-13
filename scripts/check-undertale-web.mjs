@@ -151,6 +151,12 @@ assert.equal(gameLanguageEntries.de, 'https://8bitgo-undertale.pages.dev/web/und
   '德语 ROM 必须从固定 Pages.dev 项目启动')
 assert.match(detailPage, /lang === 'de' && undertaleLanguageUrls\.de \? 'de'/,
   '德语站点访问 UNDERTALE 时必须默认选择德语游戏资源')
+assert.match(detailPage, /const detailRomLangs = undertaleRomLangs\.length \? undertaleRomLangs : romLangs/,
+  '游戏页支持语言应来自实际可选的内置网页游戏版本')
+assert.match(detailPage, /inLanguage: detailRomLangs/,
+  '结构化数据必须包含实际可启动的德语版本')
+assert.match(detailPage, /GameIntroFacts[^\n]+romLangs=\{detailRomLangs\}/,
+  '详情页支持语言信息必须展示实际可选的德语版本')
 for (const language of ['es', 'fr', 'de', 'zh-Hans']) {
   const variant = distributionV2.variants[language]
   assert.match(variant.sha256, /^[0-9a-f]{64}$/, `${language} data.win 必须有 SHA-256 内容标识`)
