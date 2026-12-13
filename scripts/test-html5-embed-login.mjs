@@ -31,8 +31,9 @@ assert.equal(pokecatch?.externalLaunchUrl, 'https://pokecatch-online.netlify.app
 ok('Pokecatch 已登记为从顶层新标签页打开的 HTML5 游戏')
 
 const undertale = builtinWebGameFor('undertale')
-assert.deepEqual(Object.keys(undertale?.romLanguages ?? {}), ['zh-Hans', 'en', 'es'])
+assert.deepEqual(Object.keys(undertale?.romLanguages ?? {}), ['zh-Hans', 'en', 'es', 'fr'])
 assert.equal(undertale?.romLanguages?.es, 'https://undertale.8bitgo.com/web/undertale/?lang=es')
+assert.equal(undertale?.romLanguages?.fr, 'https://8bitgo-undertale.pages.dev/web/undertale/?lang=fr')
 
 const animalCrossing = games.find((game) => game.slug === 'animal-crossing-wild-world')
 assert.equal(animalCrossing?.platform, 'html5', 'Animal Crossing 的 Truffled 网页版必须使用 HTML5 详情页')
