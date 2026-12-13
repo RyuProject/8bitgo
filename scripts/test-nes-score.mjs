@@ -274,7 +274,11 @@ assert.match(scoreAssistant, /NesScoreWorkbenchModal/, '识别助手应在编辑
 assert.match(scoreAssistant, /const loadNesScoreWorkbench = \(\) => import\('\.\/AdminNesScore'\)/, '采样模拟器应在工作台打开时再加载')
 assert.match(scoreAssistant, /lazy\(\(\) => importWithRetry\(loadNesScoreWorkbench, nesScoreWorkbenchChunk/, '采样模拟器懒加载应使用失败重试')
 assert.match(scoreAssistant, /romChoices\.length/, '无已绑定 ROM 时应禁用工作台入口')
-assert.match(scoreAssistant, /setDialogOpen\(false\)[\s\S]{0,80}setWorkbenchOpen\(true\)/, '从识别助手打开工作台前应先关闭当前弹窗')
+assert.match(scoreAssistant, /const openWorkbench = \(\) => \{\s*workbenchOpenRef\.current = true\s*setWorkbenchOpen\(true\)\s*\}/, '从助手打开采样工作台时应保留当前识别进度')
+assert.match(scoreAssistant, /returnFocusRef=\{dialogOpen \? sampleWorkbenchTriggerRef : workbenchTriggerRef\}/, '关闭采样工作台后应回到识别助手内的采样入口')
+assert.match(scoreAssistant, /if \(workbenchOpenRef\.current\) return/, '采样工作台打开时应由上层工作台独占键盘焦点')
+assert.match(scoreAssistant, /aria-label="分数识别进度"/, '识别助手应明确显示当前进度')
+assert.match(scoreAssistant, /activeStep === 1[\s\S]*activeStep === 2[\s\S]*activeStep === 3[\s\S]*activeStep === 4/, '助手应按采样、标记、候选核对、生成配置顺序给出下一步')
 const assistantSteps = [
   '1. 采样游戏 RAM',
   '2. 导入样本并补记分数',

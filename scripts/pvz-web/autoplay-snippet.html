@@ -10,7 +10,7 @@
   if (LOCALE) console.log('[PvZ] 当前语言：' + LOCALE);
 
   // ===== 配置（可在引用本段前用 window.PVZ_DATA_BASE / PVZ_MANIFEST_URL / PVZ_DATA_VERSION 覆盖）=====
-  // DATA_BASE：页面入口提供资源基址；PvZ 大资源通过 download.8bitgo.com 的公开读取路由获取。
+  // DATA_BASE：页面入口提供资源基址；本站主站副本优先走 html5.8bitgo.com 的网页游戏读取路由。
   // MANIFEST_URL：资源清单（JSON），相对页面目录。每项：
   //   { "r2": "存储端相对路径", "fs": "写入 WASM 虚拟文件系统的目标路径", "size": 字节数(可选) }
   //   也支持纯字符串（此时 r2 === fs）。
@@ -30,7 +30,8 @@
   // 「Preparing WebAssembly runtime…」且毫无提示 —— 给一个超时兜底。
   var WASM_TIMEOUT_MS = 120000;
   // 只限制「迟迟收不到响应头」和流式下载中途长期没有新数据；不会误杀带宽慢但持续有进度的玩家。
-  var FETCH_STALL_TIMEOUT_MS = 30000;
+  // 单个 Range 可跨境传输 2 MB；低速线路可能持续有流量但两块数据间隔较长，30 秒会误杀有效下载。
+  var FETCH_STALL_TIMEOUT_MS = 120000;
   // main.pak / reanim 包按 2MB Range 分块；每块落盘后刷新也能续传，避免 40~50MB 文件断线后归零。
   var RANGE_RESUME_THRESHOLD = 4 * 1048576;
   var RANGE_CHUNK_SIZE = 2 * 1048576;

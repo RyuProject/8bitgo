@@ -65,7 +65,9 @@ export function NesScoreProfileAssistant({ gameName, gameSlug, romChoices, sampl
   const dialogRef = useRef<HTMLDivElement>(null)
   const closeButtonRef = useRef<HTMLButtonElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const sampleWorkbenchTriggerRef = useRef<HTMLButtonElement>(null)
   const snippetRef = useRef<HTMLTextAreaElement>(null)
+  const workbenchOpenRef = useRef(false)
   const [dialogOpen, setDialogOpen] = useState(false)
   const [workbenchOpen, setWorkbenchOpen] = useState(false)
   const [trace, setTrace] = useState<NesRamTraceFile | null>(null)
@@ -81,12 +83,12 @@ export function NesScoreProfileAssistant({ gameName, gameSlug, romChoices, sampl
 
   const workbenchUnavailableReason = samplingReason || (!romChoices.length ? '请先为这款游戏绑定一个 NES ROM。' : null)
   const openWorkbench = () => {
-    setDialogOpen(false)
+    workbenchOpenRef.current = true
     setWorkbenchOpen(true)
   }
   const closeWorkbench = () => {
+    workbenchOpenRef.current = false
     setWorkbenchOpen(false)
-    window.setTimeout(() => workbenchTriggerRef.current?.focus(), 0)
   }
 
   useEffect(() => {
@@ -100,6 +102,8 @@ export function NesScoreProfileAssistant({ gameName, gameSlug, romChoices, sampl
     const unlockBody = lockBodyScroll()
     const focusTimer = window.setTimeout(() => closeButtonRef.current?.focus(), 0)
     const onKeyDown = (event: KeyboardEvent) => {
+      // 采样工作台是更上层的对话框；让它独占 Escape 和 Tab，避免底层助手抢焦点。
+      if (workbenchOpenRef.current) return
       if (event.key === 'Escape') {
         event.preventDefault()
         setDialogOpen(false)
@@ -234,6 +238,14 @@ export function NesScoreProfileAssistant({ gameName, gameSlug, romChoices, sampl
   const candidateList = completeCandidates.length ? completeCandidates : analysis?.candidates ?? []
   const candidateLimit = 8
   const shownCandidates = showAllCandidates ? candidateList : candidateList.slice(0, candidateLimit)
+  const activeStep = !trace ? 1 : distinctScores < 2 ? 2 : !selectedCandidate ? 3 : 4
+  const stepStatus = [
+    Boolean(trace),
+    Boolean(trace && verifiedByDistinctScores),
+    Boolean(trace && verifiedByDistinctScores && selectedCandidate),
+    readyToGenerate,
+  ]
+  const stepLabels = ['采集 RAM', '导入与标记', '核对候选', '生成配置']
 
   return (
     <section id="game-nes-score" className="scroll-mt-14 rounded-xl border border-line bg-surface-2">
@@ -249,7 +261,7 @@ export function NesScoreProfileAssistant({ gameName, gameSlug, romChoices, sampl
             ref={workbenchTriggerRef}
             type="button"
             disabled={Boolean(workbenchUnavailableReason)}
-            onClick={() => setWorkbenchOpen(true)}
+            onClick={openWorkbench}
             title={workbenchUnavailableReason ?? undefined}
             className="inline-flex h-9 items-center rounded-lg border border-line bg-surface px-3 text-xs font-semibold text-fg transition hover:border-brand/60 disabled:cursor-not-allowed disabled:opacity-45"
           >
@@ -283,6 +295,7 @@ export function NesScoreProfileAssistant({ gameName, gameSlug, romChoices, sampl
             ref={dialogRef}
             role="dialog"
             aria-modal="true"
+            aria-hidden={workbenchOpen || undefined}
             aria-labelledby="nes-score-assistant-title"
             aria-describedby="nes-score-assistant-description"
             tabIndex={-1}
@@ -309,10 +322,38 @@ export function NesScoreProfileAssistant({ gameName, gameSlug, romChoices, sampl
             </header>
 
             <div className="min-h-0 flex-1 overflow-y-auto p-3 sm:p-5">
+              <nav aria-label="分数识别进度" className="mb-4 rounded-lg border border-line bg-surface-2 p-3">
+                <ol className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                  {stepLabels.map((label, index) => {
+                    const number = index + 1
+                    const complete = stepStatus[index]
+                    const current = activeStep === number
+                    return (
+                      <li
+                        key={label}
+                        aria-current={current ? 'step' : undefined}
+                        className={`flex min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-[11px] ${current ? 'bg-brand/15 text-fg' : complete ? 'text-emerald-300' : 'text-dim'}`}
+                      >
+                        <span className="grid h-5 w-5 shrink-0 place-items-center rounded-full border border-current font-semibold">
+                          {complete ? '✓' : number}
+                        </span>
+                        <span className="truncate">{label}</span>
+                      </li>
+                    )
+                  })}
+                </ol>
+                <p className="mt-2 text-[11px] leading-5 text-muted">
+                  {activeStep === 1 && '先打开采样工作台，记录游戏画面上的分数并下载样本 JSON。'}
+                  {activeStep === 2 && '导入样本后，至少标记两个不同的分数，才能交叉验证 RAM 地址。'}
+                  {activeStep === 3 && '根据画面分数核对候选地址与编码；没有完整匹配时，请补充不同分数样本。'}
+                  {activeStep === 4 && (readyToGenerate ? '候选已通过交叉验证，可以生成配置片段。' : '候选已找到；请先满足下方提示的 ROM 指纹与游戏归属要求。')}
+                </p>
+              </nav>
               <div className="mb-3 rounded-lg border border-line bg-surface-2 p-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <p className="text-xs font-semibold text-fg">1. 采样游戏 RAM</p>
                   <button
+                    ref={sampleWorkbenchTriggerRef}
                     type="button"
                     disabled={Boolean(workbenchUnavailableReason)}
                     onClick={openWorkbench}
@@ -557,7 +598,7 @@ export function NesScoreProfileAssistant({ gameName, gameSlug, romChoices, sampl
             gameSlug={gameSlug}
             romChoices={romChoices}
             onClose={closeWorkbench}
-            returnFocusRef={workbenchTriggerRef}
+            returnFocusRef={dialogOpen ? sampleWorkbenchTriggerRef : workbenchTriggerRef}
           />
         </Suspense>
       )}

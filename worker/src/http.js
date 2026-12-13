@@ -57,7 +57,7 @@ export function parseRange(value, size) {
   return { offset: a, length: end - a + 1 }
 }
 function isWebGameKey(key) {
-  // PvZ、CS 与宝可梦暮光的大资源从下载域直读网页游戏桶，下载域才能使用优选线路。
+  // PvZ、CS 与宝可梦暮光的大资源从各自的公开读取域直读网页游戏桶。
   return key.startsWith('web/cs15/') || key.startsWith('web/cs16/') ||
     key.startsWith('web/pokemon-twilight/') || key.startsWith('PvZ/properties/')
 }
