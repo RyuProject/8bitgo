@@ -11,10 +11,17 @@
 | 回源（fallback origin） | `origin.8bitgo.top` → A `38.76.186.225`，代理 |
 | custom hostname 的 CNAME 目标 | `cname.8bitgo.top` |
 | DCV 委派 | `_acme-challenge.<主机名>` CNAME `<主机名>.7336034047451951.dcv.cloudflare.com` |
-| 区域设置 | 已与 8bitgo.com 对齐（0-RTT、Always Online、Always HTTPS、Early Hints、Hotlink、TLS 1.3 zrt…），SSL = Full，图片变换已开 |
+| 区域设置 | 已与 8bitgo.com 对齐（0-RTT、Always Online、Always HTTPS、Early Hints、TLS 1.3 zrt…），SSL = Full，图片变换已开；**Hotlink Protection 必须关**（见下） |
 | 规则 | 5 个阶段的自定义规则已原样复制；另加响应头 `X-8bitgo-Via: saas`，用来确认请求真的走了 SaaS 区域 |
 | Worker 路由 | `assets` / `image` / `download` / `rom` / `roms` `.8bitgo.com/*` → `8bitgo-roms`（见 `worker/wrangler.toml`） |
 | 已验证 | 测试主机名 `saas-test.8bitgo.com`：证书签发、回源到应用、Worker 路由读 R2、`/cdn-cgi/image/` 缩放都正常 |
+
+⚠️ **SaaS 区域不能开 Hotlink Protection（2026-12-14 事故）**。它只放行 Referer 属于**本区域域名**的图片请求，
+而 SaaS 区域的域名是 `8bitgo.top`：站内页面（Referer `https://8bitgo.com/...`）引用自己的 png / jpg / gif / ico
+全被当成盗链，回 403「8bitgo.com used Cloudflare to restrict hotlinking」（响应带 `x-8bitgo-via: saas`）。
+curl 不带 Referer 时是 200，所以命令行验收看不出来。首个现场：海外访客打开《Gamblers Table》，
+`/web/gamblers-table/index.png`、`index.icon.png`、`/favicon.ico` 全 403。旧区域 8bitgo.com 开着它没事，
+是因为 Referer 与区域同名。复查：带 `-H 'Referer: https://8bitgo.com/'` 请求任意 png，必须是 200。
 
 ⚠️ 8bitgo.com 还在 Cloudflare 时，custom hostname **激活不了**：Cloudflare 报
 `The hostname is using Cloudflare and cannot be activated with an TXT or HTTP validation token`。
