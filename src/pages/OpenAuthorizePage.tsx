@@ -13,6 +13,26 @@ function finishAuthorize(r: { redirect_uri: string; state: string | null; code?:
   if (r.code) u.searchParams.set('code', r.code)
   if (r.error) u.searchParams.set('error', r.error)
   if (r.state) u.searchParams.set('state', r.state)
+  // 第三方 iframe 与顶层弹窗可能处于不同 BroadcastChannel 存储分区；
+  // 把一次性授权结果发回已打开此页的游戏窗口，目标来源只取服务端校验过的回调地址。
+  if (window.opener && r.state) {
+    const payload = {
+      source: '8bitgo-oauth-callback',
+      state: r.state,
+      ...(r.code ? { code: r.code } : {}),
+      ...(r.error ? { error: r.error } : {}),
+    }
+    try {
+      window.opener.postMessage(payload, u.origin)
+    } catch {
+      // 浏览器禁用 opener 消息时仍走下面已登记的 HTTPS 回调地址。
+    }
+    try {
+      window.opener = null
+    } catch {
+      // 断开 opener 失败不应阻止已登记的回调地址接收授权结果。
+    }
+  }
   window.location.assign(u.href)
 }
 

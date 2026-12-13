@@ -601,6 +601,7 @@ console.log('\n── 独立游戏 SDK 截图与录制 RPC ──')
 
   const channels = new Map()
   const authorizeUrls = []
+  const loginMessageListeners = new Set()
   let randomByte = 0
   class TestBroadcastChannel {
     constructor(name) { this.name = name; this.listeners = new Set(); channels.set(name, this) }
@@ -616,11 +617,18 @@ console.log('\n── 独立游戏 SDK 截图与录制 RPC ──')
       authorizeUrls.push(url)
       const authorize = new URL(url)
       const channel = channels.get(`8bitgo-oauth-${authorize.searchParams.get('state')}`)
-      // 回调窗口先关闭，随后再送达跨进程 BroadcastChannel 消息，覆盖 Chromium 的真实竞态。
+      const state = authorize.searchParams.get('state')
+      // 错误来源、错误 origin、错误 state 均不能完成登录。
       popup.closed = true
       setTimeout(() => {
         channel.send({ source: '8bitgo-oauth-callback', state: 'wrong-state', code: 'attacker-code' })
-        channel.send({ source: '8bitgo-oauth-callback', state: authorize.searchParams.get('state'), code: 'test-authorization-code' })
+        for (const listener of loginMessageListeners) {
+          listener({ source: {}, origin: 'https://8bitgo.com', data: { source: '8bitgo-oauth-callback', state, code: 'attacker-code' } })
+          listener({ source: popup, origin: 'https://attacker.example', data: { source: '8bitgo-oauth-callback', state, code: 'attacker-code' } })
+          listener({ source: popup, origin: 'https://8bitgo.com', data: { source: '8bitgo-oauth-callback', state: 'wrong-state', code: 'attacker-code' } })
+          // 授权页在导航离开前定向回传；BroadcastChannel 在分区场景可能收不到。
+          listener({ source: popup, origin: 'https://8bitgo.com', data: { source: '8bitgo-oauth-callback', state, code: 'test-authorization-code' } })
+        }
       }, 450)
     } },
     close() { this.closed = true },
@@ -636,7 +644,9 @@ console.log('\n── 独立游戏 SDK 截图与录制 RPC ──')
     },
     btoa,
     open() { return popup },
-    addEventListener() {}, removeEventListener() {}, setTimeout, clearTimeout, setInterval, clearInterval,
+    addEventListener(name, listener) { if (name === 'message') loginMessageListeners.add(listener) },
+    removeEventListener(name, listener) { if (name === 'message') loginMessageListeners.delete(listener) },
+    setTimeout, clearTimeout, setInterval, clearInterval,
   }
   const loginDocument = { referrer: '', readyState: 'complete', documentElement: {}, querySelectorAll: () => [], querySelector: () => null }
   runInNewContext(sdkSource, {
@@ -646,6 +656,7 @@ console.log('\n── 独立游戏 SDK 截图与录制 RPC ──')
     requestAnimationFrame: () => 0, cancelAnimationFrame() {}, createImageBitmap: async () => null,
   })
   const loginSdk = loginWindow.EightBitGoGameSDK
+  const loginMessageBaseline = loginMessageListeners.size
   assert.throws(() => loginSdk.createLoginClient({
     clientId: 'app_stoneage', redirectUri: 'https://attacker.example/8bitgo-oauth-callback.html',
   }), /同源/)
@@ -656,9 +667,11 @@ console.log('\n── 独立游戏 SDK 截图与录制 RPC ──')
   }).login()
   const authorize = new URL(authorizeUrls[0])
   ok(authorize.searchParams.get('scope') === 'profile' && authorize.searchParams.get('code_challenge_method') === 'S256', '登录只申请 profile 并使用 S256 PKCE')
-  ok(!authorize.href.includes('access_token') && popup.opener === null, 'OAuth URL 不含令牌且弹窗不保留 opener')
+  ok(!authorize.href.includes('access_token') && loginMessageListeners.size === loginMessageBaseline, 'OAuth URL 不含令牌且登录完成后清理消息监听')
   ok(loginResult.code === 'test-authorization-code' && loginResult.codeVerifier?.length >= 43, 'SDK 将一次性授权码和 PKCE verifier 交给调用方服务器')
   ok(loginResult.state === authorize.searchParams.get('state') && popup.closed, '回调 state 与授权请求匹配，SDK 随后关闭授权窗口')
+  const authorizePageSource = readFileSync(new URL('../src/pages/OpenAuthorizePage.tsx', import.meta.url), 'utf8')
+  ok(authorizePageSource.includes("window.opener.postMessage(payload, u.origin)") && authorizePageSource.includes('window.opener = null'), '授权页只向登记回调的精确来源回传并立即断开 opener')
 
   const canvaslessMessages = []
   const canvaslessWindow = { parent: { postMessage: (...args) => canvaslessMessages.push(args) }, GAME_CONFIG: {}, addEventListener() {}, removeEventListener() {}, setTimeout, clearTimeout }

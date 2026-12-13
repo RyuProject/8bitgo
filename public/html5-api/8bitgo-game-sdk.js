@@ -13,6 +13,7 @@
   const VERSION = 1
   const MAX_RECORD_MS = 60_000
   const OPEN_API_BASE = 'https://8bitgo.com/api/open/v1'
+  const OPEN_SITE_ORIGIN = new URL(OPEN_API_BASE).origin
   const SAVE_RUNTIMES = new Set(['emulatorjs', 'jsdos', 'cloudgame', 'jsnes', 'ruffle', 'webretro', 'j2me', 'html5', 'ppsspp', 'dolphin'])
   const config = window.GAME_CONFIG?.eightBitGo || {}
   const state = {
@@ -396,17 +397,18 @@
     return Object.freeze({
       async login() {
         if (window.location.protocol !== 'https:' && !localCallback) throw new Error('8BitGo 账号登录需要 HTTPS 游戏页面')
-        if (typeof BroadcastChannel !== 'function') throw new Error('当前浏览器不支持安全的登录回调，请升级浏览器')
         // 先同步打开窗口，PKCE 摘要稍后才计算，避免浏览器拦截弹窗。
         const state = randomBase64Url()
         const verifier = randomBase64Url(48)
         const popup = window.open('about:blank', `8bitgo-login-${Date.now()}`, 'popup,width=520,height=720,resizable=yes,scrollbars=yes')
         if (!popup) throw new Error('登录窗口被浏览器拦截，请允许此站点打开弹窗后重试')
-        try { popup.opener = null } catch { /* 浏览器策略已隔离 opener */ }
-        let channel
-        try { channel = new BroadcastChannel(`8bitgo-oauth-${state}`) } catch {
-          try { popup.close() } catch { /* 忽略已关闭窗口 */ }
-          throw new Error('当前浏览器无法建立安全的登录回调通道')
+        // Chromium 会把第三方 iframe 与顶层弹窗分到不同存储分区；保留窗口引用，
+        // 授权页用精确来源 postMessage 回传一次性 code，BroadcastChannel 仅作旧回调兼容。
+        let channel = null
+        try {
+          if (typeof BroadcastChannel === 'function') channel = new BroadcastChannel(`8bitgo-oauth-${state}`)
+        } catch {
+          // BroadcastChannel 只作为兼容旧回调页的备用通道，主通道是 opener 的定向消息。
         }
 
         return new Promise((resolve, reject) => {
@@ -414,19 +416,21 @@
           let poll = 0
           let deadline = 0
           let closeGrace = 0
+          let onWindowMessage = null
           const finish = (error, value) => {
             if (settled) return
             settled = true
             if (poll) window.clearInterval(poll)
             if (deadline) window.clearTimeout(deadline)
             if (closeGrace) window.clearTimeout(closeGrace)
-            channel.removeEventListener('message', onMessage)
-            channel.close()
+            channel?.removeEventListener('message', onMessage)
+            channel?.close()
+            if (onWindowMessage) window.removeEventListener('message', onWindowMessage)
             try { if (!popup.closed) popup.close() } catch { /* 窗口可能已由浏览器关闭 */ }
             if (error) reject(error)
             else resolve(value)
           }
-          const onMessage = async (event) => {
+          const onMessage = (event) => {
             const message = event.data
             if (!message || message.source !== '8bitgo-oauth-callback' || message.state !== state) return
             if (message.error) return finish(new Error(String(message.error_description || message.error || '8BitGo 登录未完成').slice(0, 240)))
@@ -435,8 +439,13 @@
             }
             finish(null, { code: message.code, codeVerifier: verifier, state })
           }
+          onWindowMessage = (event) => {
+            if (event.source !== popup || event.origin !== OPEN_SITE_ORIGIN) return
+            onMessage(event)
+          }
 
-          channel.addEventListener('message', onMessage)
+          channel?.addEventListener('message', onMessage)
+          window.addEventListener('message', onWindowMessage)
           poll = window.setInterval(() => {
             if (!popup.closed || closeGrace) return
             // 回调页会先向 BroadcastChannel 发消息，再关闭弹窗；浏览器可能先让父页观察到关闭状态。
