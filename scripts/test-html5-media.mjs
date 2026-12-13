@@ -363,6 +363,7 @@ console.log('\n── 发布文件与 WebGL 截图策略 ──')
   const loginSource = loginSourceStart >= 0 && loginSourceEnd > loginSourceStart
     ? gameSdkSource.slice(loginSourceStart, loginSourceEnd)
     : ''
+  ok(loginSource.includes('15 * 60 * 1000'), 'OAuth 授权确认窗口保留 15 分钟，避免玩家阅读时登录流程先超时')
   ok(!/document\.cookie|localStorage/.test(loginSource), 'SDK 登录不会读取 8BitGo 站内 Cookie 或持久化账号令牌')
   /*
     父页消息桥的来源校验按行为测，不按写法测：9b842b6 为排查 PvZ 握手把 origin 判断拆成单独一段

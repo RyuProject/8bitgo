@@ -719,6 +719,14 @@ const de: Translation = {
   account: {
     title: 'Konto und Sicherheit',
     subtitle: 'Login-E-Mail, Passwort und Sitzungen auf anderen Geräten',
+    authorizedAppsTitle: 'Autorisierte Apps',
+    authorizedAppsDesc: 'Sieh dir genehmigte Apps an oder widerrufe den Zugriff. Danach sind keine stillen Autorisierungen mehr möglich; bereits ausgestellte Token können bis zu 15 Minuten gültig bleiben.',
+    authorizedAppsEmpty: 'Es wurden keine Apps autorisiert.',
+    authorizedAppsLoading: 'Wird geladen…',
+    authorizedAppsLoadFailed: 'Autorisierte Apps konnten nicht geladen werden. Bitte versuche es erneut.',
+    authorizedAppsRevoke: 'Zugriff widerrufen',
+    authorizedAppsRevokeConfirm: 'Zugriff für „{name}“ widerrufen? Bei der nächsten Nutzung muss die App erneut um Zustimmung bitten.',
+    authorizedAppsRevokeFailed: 'Der Zugriff konnte nicht widerrufen werden. Bitte versuche es erneut.',
 
     emailTitle: 'Login-E-Mail',
     emailChange: 'E-Mail ändern',

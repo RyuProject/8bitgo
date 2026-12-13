@@ -284,10 +284,28 @@ export interface AuthorizeResult {
   error: string | null
 }
 
+export interface UserAuthorization {
+  appId: string
+  name: string
+  logo: string | null
+  homepage: string | null
+  scopes: AuthorizeScope[]
+  createdAt: string | null
+  updatedAt: string | null
+}
+
+export async function myAuthorizations(): Promise<{ items: UserAuthorization[] }> {
+  return api.get<{ items: UserAuthorization[] }>('/api/oauth/authorizations')
+}
+
+export async function revokeMyAuthorization(appId: string): Promise<{ ok: boolean }> {
+  return api.del<{ ok: boolean }>(`/api/oauth/authorizations/${encodeURIComponent(appId)}`)
+}
+
 /** 取这枚授权请求要展示的内容（把地址里的 OAuth 参数原样传回去） */
-export async function authorizeInfo(params: Record<string, string>): Promise<AuthorizeInfo> {
+export async function authorizeInfo(params: Record<string, string>): Promise<AuthorizeInfo | AuthorizeResult> {
   const qs = new URLSearchParams(params).toString()
-  return api.get(`/api/oauth/authorize?${qs}`)
+  return api.get<AuthorizeInfo | AuthorizeResult>(`/api/oauth/authorize?${qs}`)
 }
 
 /** 同意 / 拒绝。decision 之外要把原始 OAuth 参数一起带回去，服务端会再校验一遍 */

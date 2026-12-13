@@ -29,7 +29,6 @@ const serverDir = join(dirname(fileURLToPath(import.meta.url)), '..')
  * 新增迁移时首选登记进 schema-check；只有「查了反而误报 / 缺了也不影响任何接口」才放这里。
  */
 export const TABLE_ALLOWLIST = {
-  oauth_authorizations: '当前代码不查（access token 自包含、长期授权未启用）；登记会对正常库误报缺表（见 schema-check.js 注释）',
   oauth_tokens: '同上：refresh token 尚未启用，代码不读写',
 }
 

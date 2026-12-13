@@ -39,7 +39,7 @@ export const oauthRouter = Router()
 oauthRouter.use((req, res, next) => {
   res.set('Access-Control-Allow-Origin', '*')
   res.set('Access-Control-Allow-Headers', 'Authorization, Content-Type')
-  res.set('Access-Control-Allow-Methods', 'POST, OPTIONS')
+  res.set('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS')
   res.set('Vary', 'Origin')
   if (req.method === 'OPTIONS') return res.sendStatus(204)
   next()
@@ -85,6 +85,35 @@ async function issueAuthCode({ appId, userId, scopes, challenge, redirectUri }) 
     ],
   )
   return code
+}
+
+/** 用户只需对每个应用同意一次；扩大权限时再展示同意页。 */
+async function hasAuthorization(userId, appId, scopes) {
+  const row = await queryOne(
+    'SELECT scopes FROM oauth_authorizations WHERE user_id = ? AND app_id = ?',
+    [String(userId), String(appId)],
+  )
+  return missingScopes(scopes, parseScopes(row?.scopes).scopes).length === 0
+}
+
+/** 并发同意时锁住同一行，新增权限只累加，不会覆盖之前同意过的范围。 */
+async function saveAuthorization(userId, appId, scopes) {
+  await withTransaction(async (run) => {
+    await run(
+      'INSERT IGNORE INTO oauth_authorizations (user_id, app_id, scopes) VALUES (?, ?, ?)',
+      [String(userId), String(appId), ''],
+    )
+    const rows = await run(
+      'SELECT scopes FROM oauth_authorizations WHERE user_id = ? AND app_id = ? FOR UPDATE',
+      [String(userId), String(appId)],
+    )
+    const granted = parseScopes(rows[0]?.scopes).scopes
+    const combined = [...new Set([...granted, ...scopes])]
+    await run(
+      'UPDATE oauth_authorizations SET scopes = ?, updated_at = UTC_TIMESTAMP() WHERE user_id = ? AND app_id = ?',
+      [combined.join(' '), String(userId), String(appId)],
+    )
+  })
 }
 
 /**
@@ -218,10 +247,35 @@ function describeScopes(list) {
  * 自己画界面；直接浏览器打开就给一份最小可用的 HTML（含 Approve / Deny 表单）。
  */
 oauthRouter.get('/authorize', requireUser, async (req, res, next) => {
+  // code 属于一次性凭据；浏览器、边缘缓存都不能保存授权页或静默回跳响应。
+  res.set('Cache-Control', 'no-store')
   try {
     const v = await validateAuthorizeQuery(req)
     if (v.error) return v.error.fail(res)
     const acceptsJson = String(req.headers.accept || '').includes('application/json')
+    /*
+      首次同意必须由用户明确点击；之后仅在应用仍可授权且请求权限未扩大时自动回跳。
+      `prompt=consent` 留作用户主动重审授权的入口，PKCE、回调白名单与一次性 code 仍照常生效。
+    */
+    if (v.allowed && String(req.query.prompt || '') !== 'consent' && await hasAuthorization(req.user.id, v.app.id, v.scopes)) {
+      const code = await issueAuthCode({
+        appId: v.app.id,
+        userId: req.user.id,
+        scopes: v.scopes,
+        challenge: v.challenge,
+        redirectUri: v.redirectUri,
+      })
+      if (acceptsJson) {
+        return res.json({
+          redirect_uri: v.redirectUri,
+          state: v.state || null,
+          code,
+          error: null,
+          already_authorized: true,
+        })
+      }
+      return redirectWithCode(res, v.redirectUri, v.state, code, null)
+    }
     if (acceptsJson) {
       return res.json({
         client_id: v.app.id,
@@ -242,6 +296,48 @@ oauthRouter.get('/authorize', requireUser, async (req, res, next) => {
     res.type('html').send(
       consentPage({ appName: v.app.name, scopes: v.scopes, query: req.query, allowed: v.allowed, reason: v.reason }),
     )
+  } catch (e) {
+    next(e)
+  }
+})
+
+/** 用户可查看并撤销已授予应用的长期权限；令牌仍是短时 JWT，撤销会阻止之后静默授权。 */
+oauthRouter.get('/authorizations', requireUser, async (req, res, next) => {
+  res.set('Cache-Control', 'private, no-store')
+  try {
+    const rows = await query(
+      `SELECT a.app_id, a.scopes, a.created_at, a.updated_at,
+              p.name, p.logo, p.homepage
+         FROM oauth_authorizations a
+         JOIN oauth_apps p ON p.id = a.app_id
+        WHERE a.user_id = ?
+        ORDER BY a.updated_at DESC, a.app_id ASC`,
+      [String(req.user.id)],
+    )
+    return res.json({
+      items: rows.map((row) => ({
+        appId: String(row.app_id),
+        name: row.name,
+        logo: row.logo || null,
+        homepage: row.homepage || null,
+        scopes: describeScopes(parseScopes(row.scopes).scopes),
+        createdAt: row.created_at || null,
+        updatedAt: row.updated_at || null,
+      })),
+    })
+  } catch (e) {
+    next(e)
+  }
+})
+
+oauthRouter.delete('/authorizations/:appId', requireUser, async (req, res, next) => {
+  res.set('Cache-Control', 'private, no-store')
+  try {
+    await query(
+      'DELETE FROM oauth_authorizations WHERE user_id = ? AND app_id = ?',
+      [String(req.user.id), String(req.params.appId || '')],
+    )
+    return res.json({ ok: true })
   } catch (e) {
     next(e)
   }
@@ -293,6 +389,7 @@ oauthRouter.post(
       漏传字段、拼错、或者某个表单把 decision 丢了，都会静默变成授权 —— 授权必须是用户的明确动作。
     */
     if (decision !== 'approve') return fail(res, 400, 'invalid_request', 'decision 必须是 approve 或 deny')
+    await saveAuthorization(req.user.id, v.app.id, v.scopes)
     const code = await issueAuthCode({
       appId: v.app.id,
       userId: req.user.id,

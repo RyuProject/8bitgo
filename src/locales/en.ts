@@ -718,6 +718,14 @@ const en: Translation = {
   account: {
     title: 'Account & Security',
     subtitle: 'Your login email, password, and sessions elsewhere',
+    authorizedAppsTitle: 'Authorized apps',
+    authorizedAppsDesc: 'Review or revoke approved apps. Revocation stops future silent authorization; issued short-lived tokens can remain valid for up to 15 minutes.',
+    authorizedAppsEmpty: 'No apps have been authorized.',
+    authorizedAppsLoading: 'Loading…',
+    authorizedAppsLoadFailed: 'Could not load authorized apps. Please try again.',
+    authorizedAppsRevoke: 'Revoke access',
+    authorizedAppsRevokeConfirm: 'Revoke access for “{name}”? It will need your consent the next time you use it.',
+    authorizedAppsRevokeFailed: 'Could not revoke access. Please try again.',
 
     emailTitle: 'Login email',
     emailChange: 'Change email',

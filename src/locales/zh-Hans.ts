@@ -770,6 +770,14 @@ export const zhHans = {
   account: {
     title: '账号与安全',
     subtitle: '登录邮箱、密码，以及在别处的登录状态',
+    authorizedAppsTitle: '已授权的应用',
+    authorizedAppsDesc: '你同意过的应用可在此查看和解除；解除后不再自动授权，已签发的短时令牌最多还能使用 15 分钟。',
+    authorizedAppsEmpty: '目前没有已授权的应用。',
+    authorizedAppsLoading: '正在加载…',
+    authorizedAppsLoadFailed: '已授权应用加载失败，请重试。',
+    authorizedAppsRevoke: '解除授权',
+    authorizedAppsRevokeConfirm: '解除对“{name}”的授权？下次使用时需要重新同意。',
+    authorizedAppsRevokeFailed: '解除授权失败，请重试。',
 
     emailTitle: '登录邮箱',
     emailChange: '更换邮箱',

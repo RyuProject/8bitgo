@@ -438,7 +438,8 @@
           poll = window.setInterval(() => {
             if (popup.closed) finish(new Error('8BitGo 登录窗口已关闭'))
           }, 300)
-          deadline = window.setTimeout(() => finish(new Error('8BitGo 登录超时，请重试')), 5 * 60 * 1000)
+          // 登录授权需要用户阅读权限说明；弹窗等待窗口拉长，避免确认页尚未操作就让游戏端提前超时。
+          deadline = window.setTimeout(() => finish(new Error('8BitGo 登录超时，请重试')), 15 * 60 * 1000)
           sha256Base64Url(verifier).then((challenge) => {
             const authorize = new URL('https://8bitgo.com/open/authorize')
             authorize.searchParams.set('client_id', appId)

@@ -719,6 +719,14 @@ const fr: Translation = {
   account: {
     title: 'Compte et sécurité',
     subtitle: 'Votre e-mail de connexion, votre mot de passe et vos sessions ailleurs',
+    authorizedAppsTitle: 'Applications autorisées',
+    authorizedAppsDesc: 'Consultez ou révoquez les applications approuvées. La révocation bloque les prochaines autorisations silencieuses ; les jetons déjà émis peuvent rester valides jusqu’à 15 minutes.',
+    authorizedAppsEmpty: 'Aucune application autorisée.',
+    authorizedAppsLoading: 'Chargement…',
+    authorizedAppsLoadFailed: 'Impossible de charger les applications autorisées. Réessayez.',
+    authorizedAppsRevoke: 'Révoquer l’accès',
+    authorizedAppsRevokeConfirm: 'Révoquer l’accès de « {name} » ? Cette application devra vous redemander votre accord.',
+    authorizedAppsRevokeFailed: 'Impossible de révoquer l’accès. Réessayez.',
 
     emailTitle: 'E-mail de connexion',
     emailChange: "Changer d'e-mail",

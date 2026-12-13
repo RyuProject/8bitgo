@@ -7,6 +7,15 @@ import { Button } from '@/components/ui/Button'
 import { ApiError } from '@/services/api'
 import { authorizeInfo, decideAuthorize, statusLabel, type AuthorizeInfo } from '@/services/openApps'
 
+/** 首次授权展示确认页；已有授权的请求由服务端直接回传 code，这里无感跳回游戏。 */
+function finishAuthorize(r: { redirect_uri: string; state: string | null; code?: string | null; error?: string | null }) {
+  const u = new URL(r.redirect_uri)
+  if (r.code) u.searchParams.set('code', r.code)
+  if (r.error) u.searchParams.set('error', r.error)
+  if (r.state) u.searchParams.set('state', r.state)
+  window.location.assign(u.href)
+}
+
 /**
  * `/open/authorize` —— 授权码流程里**用户同意**那一步（给有浏览器的 Web 应用用）。
  *
@@ -50,7 +59,13 @@ export function OpenAuthorizePage() {
     setBusy(true)
     setError('')
     try {
-      setInfo(await authorizeInfo(oauthParams))
+      const result = await authorizeInfo(oauthParams)
+      if ('code' in result) {
+        setDone(result.error ? 'denied' : 'approved')
+        finishAuthorize(result)
+      } else {
+        setInfo(result)
+      }
     } catch (e) {
       setInfo(null)
       setError(e instanceof ApiError ? e.message : '无法加载这个授权请求')
@@ -67,22 +82,13 @@ export function OpenAuthorizePage() {
     if (user) void load()
   }, [user, load])
 
-  /** 把回包里的 code / error / state 拼回第三方的 redirect_uri，整体跳走 */
-  const finish = (r: { redirect_uri: string; state: string | null; code?: string | null; error?: string | null }) => {
-    const u = new URL(r.redirect_uri)
-    if (r.code) u.searchParams.set('code', r.code)
-    if (r.error) u.searchParams.set('error', r.error)
-    if (r.state) u.searchParams.set('state', r.state)
-    window.location.assign(u.href)
-  }
-
   const decide = async (approve: boolean) => {
     setBusy(true)
     setError('')
     try {
       const r = await decideAuthorize(oauthParams, approve)
       setDone(approve ? 'approved' : 'denied')
-      finish(r)
+      finishAuthorize(r)
     } catch (e) {
       setError(e instanceof ApiError ? e.message : '操作失败，再试一次')
     } finally {

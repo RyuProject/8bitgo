@@ -168,21 +168,12 @@ export const EXPECTED_TABLES = [
   */
   { table: 'oauth_apps', why: '开放平台的应用表；缺了 /open 控制台创建应用 500、取令牌永远 invalid_client' },
   { table: 'oauth_app_secrets', why: '应用密钥（只存 bcrypt 哈希）；缺了任何 AppID + key 都认不出来' },
+  { table: 'oauth_authorizations', why: '用户长期授权与撤销记录；缺表会使已登录账号反复看到同意页' },
   { table: 'oauth_codes', why: 'OAuth 授权码（只存哈希）；缺了浏览器授权能到同意页，但换令牌时会 500' },
   { table: 'oauth_app_reviews', why: '应用审核流水；缺了后台的开放平台审核页整块 500' },
   { table: 'oauth_app_testers', why: '沙箱应用的测试账号白名单；缺了沙箱应用授权时 500' },
   { table: 'oauth_save_daily_usage', why: '开放平台云存档按应用每日计数；缺表时云存档写入 500' },
-  /*
-    migrate 里还会建 oauth_authorizations / oauth_tokens，但当前代码一张都不查：
-    access token 是自包含 JWT，不落库；长期授权与 refresh token 尚未启用。
-
-    把那两张也写进来的话，会对一台**完全正常**的库报「缺表」，
-    而运维照着提示跑完 migrate 发现什么都没变 —— 误报比不报更糟，
-    因为它会把下一次真实的告警也一起变成噪音。
-
-    （副作用值得知道：oauth_authorizations 不用 = 用户授权过哪些应用没有落库，
-      同意页每次都要重新问一遍，也没有「解除授权」的地方。要做那个功能时再把表用起来。）
-    */
+  /* oauth_tokens 仍为将来的 refresh-token 支持预建；当前 access token 是短时自包含 JWT。 */
   { table: 'apps', why: '应用中心：官方 SDK / APP 下载 / 社区上架；缺了 /apps 列表空、后台管理读写全 500' },
   { table: 'site_settings', why: '站点级热改配置（首页公告、翻译额度计数）；缺了首页照常、后台保存公告 500，火山翻译停用' },
   { table: 'friend_link_hits', why: '友情链接点击去重；缺了点击统计写入失败（首页照常）' },

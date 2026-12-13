@@ -15,6 +15,7 @@ import { SectionHeader } from '@/components/ui/SectionHeader'
 import { FEATURES } from '@/config/features'
 import { GameGridSkeleton, SkeletonBlock } from '@/components/ui/PageSkeleton'
 import { AccountSection } from '@/components/profile/AccountSection'
+import { AuthorizedApps } from '@/components/profile/AuthorizedApps'
 import { CloudSaves } from '@/components/profile/CloudSaves'
 import { MyCollections } from '@/components/profile/MyCollections'
 import { DangerZone } from '@/components/profile/DangerZone'
@@ -292,6 +293,7 @@ export function ProfilePage() {
       {tab === 'account' && (
         <div className="space-y-4">
           <AccountSection user={user} />
+          <AuthorizedApps />
           {/* 管理员不能自助注销（服务端也会拒），所以对他们直接不显示这块 */}
           {user.role !== 'admin' && <DangerZone email={user.email} />}
         </div>

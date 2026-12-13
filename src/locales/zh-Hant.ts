@@ -729,6 +729,14 @@ const zhHant: Translation = {
   account: {
     title: '帳號與安全',
     subtitle: '登入信箱、密碼，以及在其他裝置的登入狀態',
+    authorizedAppsTitle: '已授權的應用程式',
+    authorizedAppsDesc: '你可以在這裡查看或解除已同意的應用程式；解除後不再自動授權，已簽發的短期權杖最多還能使用 15 分鐘。',
+    authorizedAppsEmpty: '目前沒有已授權的應用程式。',
+    authorizedAppsLoading: '載入中…',
+    authorizedAppsLoadFailed: '載入已授權的應用程式失敗，請重試。',
+    authorizedAppsRevoke: '解除授權',
+    authorizedAppsRevokeConfirm: '要解除「{name}」的授權嗎？下次使用時需要再次同意。',
+    authorizedAppsRevokeFailed: '解除授權失敗，請重試。',
 
     emailTitle: '登入信箱',
     emailChange: '更換信箱',

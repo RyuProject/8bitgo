@@ -187,6 +187,7 @@ const SAVES = [
 /** 开放设备上报游玩的内存去重表；key 与 game_plays 主键同形。 */
 const PLAY_ROWS = new Set()
 const OAUTH_CODES = new Map()
+const OAUTH_AUTHORIZATIONS = new Map()
 
 /** 照着 WHERE 里真的写了什么来筛。多一个字少一个字都会反映到结果上 */
 function listVisible(s, params = []) {
@@ -234,6 +235,38 @@ globalThis.__fakeDb = {
     }
     if (s.startsWith('UPDATE oauth_app_secrets')) return []
     if (s.startsWith('DELETE FROM oauth_codes WHERE expires_at')) return { affectedRows: 0 }
+    if (s.startsWith('SELECT scopes FROM oauth_authorizations WHERE user_id = ? AND app_id = ?')) {
+      const row = OAUTH_AUTHORIZATIONS.get(`${params[0]}:${params[1]}`)
+      return row ? [{ scopes: row.scopes }] : []
+    }
+    if (s.startsWith('INSERT IGNORE INTO oauth_authorizations')) {
+      const [userId, appId, scopes] = params
+      const key = `${userId}:${appId}`
+      if (!OAUTH_AUTHORIZATIONS.has(key)) OAUTH_AUTHORIZATIONS.set(key, { user_id: userId, app_id: appId, scopes, created_at: new Date(), updated_at: new Date() })
+      return { affectedRows: 1 }
+    }
+    if (s.startsWith('UPDATE oauth_authorizations SET scopes = ?')) {
+      const [scopes, userId, appId] = params
+      const row = OAUTH_AUTHORIZATIONS.get(`${userId}:${appId}`)
+      if (row) {
+        row.scopes = scopes
+        row.updated_at = new Date()
+      }
+      return { affectedRows: row ? 1 : 0 }
+    }
+    if (s.startsWith('SELECT a.app_id, a.scopes, a.created_at, a.updated_at')) {
+      return [...OAUTH_AUTHORIZATIONS.values()]
+        .filter((row) => row.user_id === params[0])
+        .map((row) => {
+          const app = [APP, APP2, APP3].find((item) => item.id === row.app_id)
+          return app ? { ...row, name: app.name, logo: app.logo || null, homepage: app.homepage || null } : null
+        })
+        .filter(Boolean)
+    }
+    if (s.startsWith('DELETE FROM oauth_authorizations WHERE user_id = ? AND app_id = ?')) {
+      const removed = OAUTH_AUTHORIZATIONS.delete(`${params[0]}:${params[1]}`)
+      return { affectedRows: removed ? 1 : 0 }
+    }
     if (s.startsWith('INSERT INTO oauth_codes')) {
       const [codeHash, appId, userId, scopes, redirectUri, challenge, expiresAt] = params
       OAUTH_CODES.set(codeHash, {
@@ -1969,6 +2002,7 @@ await check('GET 同意页回应用信息和要申请的权限（JSON 形状）'
     code_challenge: challenge, code_challenge_method: 'S256',
   })
   assert.equal(r.status, 200)
+  assert.equal(r.headers.get('cache-control'), 'no-store', '授权页不能缓存一次性授权码或用户权限信息')
   const j = await r.json()
   assert.equal(j.client_id, APP.id)
   assert.equal(j.app.name, APP.name)
@@ -2030,6 +2064,40 @@ await check('完整的授权码 + PKCE 流程换来用户级令牌，并读得�
 
   const lib = await (await api('/api/open/v1/library', { headers: { Authorization: `Bearer ${tok.access_token}` } })).json()
   assert.equal(lib.favorites[0].slug, 'contra', '用户级令牌读不到 library')
+
+  const sameScopes = { ...q, state: 'auto-state' }
+  const auto = await (await authzGet(sameScopes)).json()
+  assert.equal(auto.already_authorized, true, '已授权的同一权限再次访问仍停在同意页')
+  assert.ok(auto.code, '已有授权没有自动签发一次性 code')
+  assert.equal(auto.state, 'auto-state', '静默授权没有保留 state')
+
+  const forced = await (await authzGet({ ...sameScopes, prompt: 'consent' })).json()
+  assert.equal(forced.already_authorized, undefined, 'prompt=consent 没有重新显示授权页')
+  assert.equal(forced.app.id, APP.id)
+
+  const expandedPkce = makePkce()
+  const expanded = {
+    ...q,
+    scope: 'library.read library.write',
+    state: 'expanded-scope',
+    code_challenge: expandedPkce.challenge,
+  }
+  const expansionPrompt = await (await authzGet(expanded)).json()
+  assert.equal(expansionPrompt.code, undefined, '请求新增权限时不应静默授权')
+  await authzPost({ ...expanded, decision: 'approve' })
+  const storedAuthorization = OAUTH_AUTHORIZATIONS.get(`${USER_ID}:${APP.id}`)
+  assert.deepEqual(storedAuthorization.scopes.split(' ').sort(), ['library.read', 'library.write', 'saves.read'], '新增权限覆盖了之前已同意的权限')
+
+  const authorizations = await (await api('/api/oauth/authorizations', { headers: userBearer() })).json()
+  const appGrant = authorizations.items.find((item) => item.appId === APP.id)
+  assert.ok(appGrant, '个人中心没有列出用户授权')
+  assert.equal(appGrant.name, APP.name)
+  assert.deepEqual(appGrant.scopes.map((scope) => scope.id).sort(), ['library.read', 'library.write', 'saves.read'])
+
+  const revoked = await api(`/api/oauth/authorizations/${APP.id}`, { method: 'DELETE', headers: userBearer() })
+  assert.deepEqual(await revoked.json(), { ok: true })
+  const afterRevoke = await (await authzGet(sameScopes)).json()
+  assert.equal(afterRevoke.already_authorized, undefined, '撤销授权后仍能静默授权')
 })
 
 await check('⚠️ PKCE 对不上（verifier 错）-> invalid_grant', async () => {

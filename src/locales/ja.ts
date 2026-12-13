@@ -713,6 +713,14 @@ const ja: Translation = {
   account: {
     title: 'アカウントとセキュリティ',
     subtitle: 'ログイン用メール、パスワード、他の端末のログイン状態',
+    authorizedAppsTitle: '許可したアプリ',
+    authorizedAppsDesc: '許可済みアプリを確認・取り消せます。取り消し後は自動認可されません。発行済みの短期トークンは最大15分間有効な場合があります。',
+    authorizedAppsEmpty: '許可済みのアプリはありません。',
+    authorizedAppsLoading: '読み込み中…',
+    authorizedAppsLoadFailed: '許可済みアプリを読み込めませんでした。もう一度お試しください。',
+    authorizedAppsRevoke: '許可を取り消す',
+    authorizedAppsRevokeConfirm: '「{name}」の許可を取り消しますか？次回の利用時に再度確認が必要です。',
+    authorizedAppsRevokeFailed: '許可を取り消せませんでした。もう一度お試しください。',
 
     emailTitle: 'ログイン用メール',
     emailChange: 'メールを変更',

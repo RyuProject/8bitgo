@@ -719,6 +719,14 @@ const it: Translation = {
   account: {
     title: 'Account e sicurezza',
     subtitle: "L'e-mail di accesso, la password e le sessioni sugli altri dispositivi",
+    authorizedAppsTitle: 'App autorizzate',
+    authorizedAppsDesc: 'Controlla o revoca le app approvate. La revoca blocca le future autorizzazioni silenziose; i token già emessi possono restare validi fino a 15 minuti.',
+    authorizedAppsEmpty: 'Non ci sono app autorizzate.',
+    authorizedAppsLoading: 'Caricamento…',
+    authorizedAppsLoadFailed: 'Impossibile caricare le app autorizzate. Riprova.',
+    authorizedAppsRevoke: 'Revoca accesso',
+    authorizedAppsRevokeConfirm: 'Revocare l’accesso a “{name}”? La prossima volta dovrà chiederti di nuovo il consenso.',
+    authorizedAppsRevokeFailed: 'Impossibile revocare l’accesso. Riprova.',
 
     emailTitle: 'E-mail di accesso',
     emailChange: 'Cambia e-mail',
