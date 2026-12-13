@@ -271,7 +271,8 @@ assert.match(scoreAssistant, /previousFocus\?\.isConnected[\s\S]*previousFocus\.
 assert.match(scoreAssistant, /onMouseDown=\{\(event\) => \{ if \(event\.target === event\.currentTarget\)/, '点击遮罩可关闭弹窗，点击内容不应误关')
 assert.match(scoreAssistant, /加入 shared\/nes-score-profiles\.json 并部署后/, '弹窗应说明复制配置不等于提交上线')
 assert.match(scoreAssistant, /NesScoreWorkbenchModal/, '识别助手应在编辑弹窗中打开采样工作台')
-assert.match(scoreAssistant, /lazy\(\(\) => import\('\.\/AdminNesScore'\)/, '采样模拟器应在工作台打开时再加载')
+assert.match(scoreAssistant, /const loadNesScoreWorkbench = \(\) => import\('\.\/AdminNesScore'\)/, '采样模拟器应在工作台打开时再加载')
+assert.match(scoreAssistant, /lazy\(\(\) => importWithRetry\(loadNesScoreWorkbench, nesScoreWorkbenchChunk/, '采样模拟器懒加载应使用失败重试')
 assert.match(scoreAssistant, /romChoices\.length/, '无已绑定 ROM 时应禁用工作台入口')
 assert.match(scoreAssistant, /setDialogOpen\(false\)[\s\S]{0,80}setWorkbenchOpen\(true\)/, '从识别助手打开工作台前应先关闭当前弹窗')
 const assistantSteps = [

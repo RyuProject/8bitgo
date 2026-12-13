@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import type { ChangeEvent, DragEvent } from 'react'
 import { nesRamTraceCandidateKey, selectNesRamTraceLabels } from '@/emulator/nesRamTraceAnalysis'
 import { lockBodyScroll } from '@/lib/scrollLock'
+import { failedLegacyChunkFile, importWithRetry, lazyChunkFile, tagLazyFailure } from '@/services/moduleLinkRecovery'
 import {
   analyzeNesRamTraceFile,
   buildNesScoreProfileSnippet,
@@ -20,7 +21,14 @@ interface Props {
   samplingReason: string | null
 }
 
-const NesScoreWorkbenchModal = lazy(() => import('./AdminNesScore').then((module) => ({ default: module.NesScoreWorkbenchModal })))
+const loadNesScoreWorkbench = () => import('./AdminNesScore')
+const nesScoreWorkbenchChunk = lazyChunkFile(loadNesScoreWorkbench)
+const NesScoreWorkbenchModal = lazy(() => importWithRetry(loadNesScoreWorkbench, nesScoreWorkbenchChunk, import.meta.url)
+  .catch((error: unknown) => {
+    tagLazyFailure(error, nesScoreWorkbenchChunk ?? failedLegacyChunkFile(error), 'NesScoreWorkbenchModal')
+    throw error
+  })
+  .then((module) => ({ default: module.NesScoreWorkbenchModal })))
 
 function scoreValue(value: string): string {
   return value.trim().replace(/[\s,._]/g, '')
