@@ -73,7 +73,8 @@ import { biosSetUrlSync, platformBiosUrlSync, fetchPlatformBios, loadedPlatformB
 // 「平台级那份是不是正好要的这个系统」这条规则和播放器共用一份实现，别各写一份
 import { biosNameOfUrl } from '@/emulator/biosPlan'
 import { uploadSwfBundle, type BundleUploadProgress } from './swfUpload'
-import { compressCoverToWebp } from '@/lib/imageResize'
+import { compressCoverToWebp, makeCoverVariants } from '@/lib/imageResize'
+import { COVER_VARIANT_WIDTHS, coverKeyHasVariants, coverVariantKey } from '../../shared/cover-variants.js'
 import { optimizeCardVideo } from '@/lib/videoTranscode'
 import { versionedCardVideoKey } from './cardVideoKey'
 import { canReuseRomObjectKey, confirmUpload, confirmConvertedUpload, confirmDiscImage, cleanupSuperseded, deleteRomObjects, human, isDeletableKey } from './uploadGuards'
@@ -5960,7 +5961,22 @@ function MediaField({
       setProgress(0)
       await trackUploadActivity(`${isCover ? '封面' : '视频'}上传与绑定：${file.name}`, async () => {
         const result = await uploadRom(targetFile, key, setProgress)
-        // R2 只存 300px 主图；96/160/240/480 响应档在公开图片域按需生成，避免额外对象占空间。
+        /*
+         * 预生成 96/160/240 缩略图（shared/cover-variants.js），前台不再依赖 Cloudflare 的按需变换额度。
+         * 失败不影响主图绑定：前台缺变体会退回主图，管理员看到提示后重传或跑补生成脚本即可。
+         */
+        let variantNote = ''
+        if (compressed && coverKeyHasVariants(result.key)) {
+          try {
+            const variants = await makeCoverVariants(compressed.blob, COVER_VARIANT_WIDTHS)
+            for (const variant of variants) await uploadRom(variant.blob, coverVariantKey(result.key, variant.width))
+            variantNote = variants.length
+              ? `；已生成 ${variants.map((variant) => variant.width).join(' / ')} 缩略图`
+              : '；这个浏览器不支持 WebP 编码，没有生成缩略图（前台会用主图）'
+          } catch (error) {
+            variantNote = `；缩略图上传失败（前台会用主图）：${error instanceof Error ? error.message : String(error)}`
+          }
+        }
         onChange(result.key)
         const removed = await cleanupSuperseded(oldKey, result.key, allBoundKeys)
         const note = compressed
@@ -5978,7 +5994,7 @@ function MediaField({
             : ''
         setMsg({
           ok: true,
-          text: `已上传：${result.key}（${human(result.size)}）${note}${optimizedVideo ? '；视频已存入对象存储，点击“保存修改”后才会绑定到游戏资料' : ''}${optimizedVideo && !optimizedVideo.cacheable ? '；文件超过 32 MiB，不进入视频边缘缓存，弱网下建议缩短预览' : ''}${removed ? `；旧文件 ${removed} 已删除` : ''}`,
+          text: `已上传：${result.key}（${human(result.size)}）${note}${variantNote}${optimizedVideo ? '；视频已存入对象存储，点击“保存修改”后才会绑定到游戏资料' : ''}${optimizedVideo && !optimizedVideo.cacheable ? '；文件超过 32 MiB，不进入视频边缘缓存，弱网下建议缩短预览' : ''}${removed ? `；旧文件 ${removed} 已删除` : ''}`,
         })
       })
     } catch (err) {

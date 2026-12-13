@@ -211,3 +211,47 @@ export async function compressCoverToWebp(file: Blob): Promise<CompressedImage> 
     closeDecoded()
   }
 }
+
+export interface CoverVariant {
+  width: number
+  blob: Blob
+}
+
+/**
+ * 从已压好的封面主图生成预生成缩略图（宽度见 shared/cover-variants.js，保持原宽高比）。
+ * 统一编码成 WebP；浏览器不支持 WebP 编码时返回空数组 —— 前台缺变体会自动退回主图，
+ * 不值得为此再造一套 JPEG 变体命名。
+ */
+export async function makeCoverVariants(master: Blob, widths: readonly number[]): Promise<CoverVariant[]> {
+  const decoded = await decodeImage(master)
+  try {
+    const srcW = decoded.width
+    const srcH = decoded.height
+    if (!srcW || !srcH) return []
+    const { canvas: srcCanvas, ctx: sctx } = makeCanvas(srcW, srcH)
+    sctx.drawImage(decoded.source, 0, 0)
+    decoded.close()
+    const pixels = sctx.getImageData(0, 0, srcW, srcH).data
+    srcCanvas.width = 0
+    srcCanvas.height = 0
+    const variants: CoverVariant[] = []
+    for (const width of widths) {
+      // 不放大：比主图还宽的档按主图尺寸存一份，前台规则不用知道主图到底多大。
+      const dstW = Math.min(width, srcW)
+      const dstH = Math.max(1, Math.round((srcH * dstW) / srcW))
+      const rgba = dstW === srcW ? pixels : resampleRGBA(pixels, srcW, srcH, dstW, dstH)
+      const { canvas, ctx } = makeCanvas(dstW, dstH)
+      const img = new ImageData(dstW, dstH)
+      img.data.set(rgba)
+      ctx.putImageData(img, 0, 0)
+      const blob = await toBlobAsync(canvas, 'image/webp', QUALITY)
+      canvas.width = 0
+      canvas.height = 0
+      if (!blob || blob.type !== 'image/webp') return []
+      variants.push({ width, blob })
+    }
+    return variants
+  } finally {
+    decoded.close()
+  }
+}

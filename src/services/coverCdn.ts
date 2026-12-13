@@ -9,6 +9,8 @@
  * 不论哪种方式选出的域名，短时间内连续加载失败都会切到另一个候选（reportCoverCdnFailure），
  * EdgeOne 或 Cloudflare 任一边出故障时封面不会整页挂掉。
  */
+import { isCoverVariantUrl } from '../../shared/cover-variants.js'
+
 export interface CoverCdnProbeConfig {
   candidates: string[]
   preferred: string
@@ -113,8 +115,14 @@ export function coverTransformationsAllowed(): boolean {
   return !Number.isFinite(TRANSFORM_RESUME_AT) || Date.now() >= TRANSFORM_RESUME_AT
 }
 
+/** 变换图或预生成变体：失败都只说明这一档派生图拿不到，不说明封面域坏了。 */
 export function isCoverTransformUrl(url: string): boolean {
-  return /\/cdn-cgi\/image\//.test(url)
+  return /\/cdn-cgi\/image\//.test(url) || isCoverVariantUrl(url)
+}
+
+/** 预生成变体只受本页失败熔断约束，不受变换额度暂停日期影响。 */
+export function coverDerivedImagesAllowedThisPage(): boolean {
+  return !transformsDisabledThisPage
 }
 
 /** 变换图加载失败：不计入封面域故障；同页多张不同的变换图失败就停用变换，通知卡片改用原图。 */

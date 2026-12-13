@@ -4169,6 +4169,13 @@ EdgeOne 只能用境外（香港）节点。主站、ROM、Pages 子域都不受
   - **封面 `?v=` 版本**：R2 封面原地替换同一个 key，无版本 URL 只有 Worker 的 `s-maxage=600`，变换结果继承它，每 10 分钟丢一批；额度一用尽，几乎所有封面退回原图。
     `gameMediaUrl` 给 `covers/` 拼 `?v=<key + updatedAt 指纹>`，Worker 按版本化策略给 30 天边缘缓存，变换跟着长缓存。版本取 `games.updated_at`：
     游玩计数和按需翻译缓存的写入都显式 `updated_at = updated_at`，新增「非内容编辑」的 games 写路径也要这样，否则每次写入都让该游戏全部宽度重计额度。
+  - **改用预生成缩略图（2026-12-13）**：迁 NS 到 SaaS 区域后变换缓存全部重来，12 月中旬额度又耗尽；旧逻辑还把变换图的 429 记成「封面域故障」，
+    三张一过就把大陆访客从 image-cn 切到 image（美西），原图在那条线上常超时，大片卡片停在渐变上。现在：
+    ① 后台上传封面时浏览器从 300px 主图再生成 96 / 160 / 240 WebP，存 `covers/w<宽>/<原 key>.webp`（命名唯一来源 `shared/cover-variants.js`），
+    `VITE_COVER_VARIANTS=1` 时前端 srcset 只用这三档加主图，**不再请求 /cdn-cgi/image/**；存量封面用 `node scripts/generate-cover-variants.mjs`
+    （生产机上运行，sharp 临时装到别处用 `--sharp` 指过去，口令读 `server/.env`）补，可重复运行；
+    ② 变换图 / 变体加载失败**不计入**封面域故障（`isCoverTransformUrl`）；同页两张不同的派生图失败就整页停用派生图改发主图。
+    回归：`npm run test:cover-cdn`。
 - **主站上的大陆访客整页送到 cn.8bitgo.com**（2026-11-20，`public/edge-route-v3.js` → 当前 `edge-route-v6.js`）：以前的 `edge-route-v2.js` 用两个 180ms 测速探针决定去留，
   从大陆直连实测探已连上的 8bitgo.com 要 1.0 秒、第一次连 cn.8bitgo.com（含握手）要 1.4～3.2 秒，两个探针永远超时、按规则留在原地 ——
   上线以来没把一个大陆访客送去 EdgeOne。同一时刻经 Cloudflare 美国节点：首页 HTML 2.4～4.2 秒（偶尔 60 秒无响应）、入口 JS 7.9 秒、

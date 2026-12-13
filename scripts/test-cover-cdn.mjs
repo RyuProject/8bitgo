@@ -184,3 +184,26 @@ assert.match(cnHost, /getAttribute\(CN_SITE_ATTR\) === CN_SUBDOMAIN/, 'onCnSite 
 assert.match(cnHost, /if \(onCnSite\(\) \|\| coverCdnHint\(\) !== 'cn'\) return ''/, '在 EdgeOne 上就不再跨域去 cn/_cn')
 
 console.log('✅ 封面 CDN：边缘决策、测速兜底、故障切换、缓存复用和 URL 体积约束通过')
+
+// 预生成缩略图命名规则（前端、后台上传、补生成脚本共用）
+{
+  const v = await import('../shared/cover-variants.js')
+  assert.deepEqual([...v.COVER_VARIANT_WIDTHS], [96, 160, 240])
+  assert.equal(v.coverVariantKey('covers/contra.jpg', 160), 'covers/w160/contra.jpg.webp', '保留原扩展名，避免 jpg / png 撞名')
+  assert.equal(v.coverVariantKey('covers/w160/contra.jpg.webp', 96), '', '变体本身不再派生')
+  assert.equal(v.coverVariantKey('videos/x.mp4', 96), '')
+  assert.equal(v.coverVariantKey('covers/contra.jpg', 320), '', '只有预定义的宽度')
+  assert.equal(v.coverVariantWidthFor(90), 96)
+  assert.equal(v.coverVariantWidthFor(160), 160)
+  assert.equal(v.coverVariantWidthFor(241), 0, '超过最大档直接用主图')
+  assert.equal(
+    v.coverVariantUrl('https://image-cn.8bitgo.com/covers/the%20game.webp?v=abc', 240),
+    'https://image-cn.8bitgo.com/covers/w240/the%20game.webp.webp?v=abc',
+    '保留域名与 ?v= 版本',
+  )
+  assert.equal(v.coverVariantUrl('/api/games/x/media/cover?v=1', 96), '', '外链代理不派生')
+  assert.equal(v.coverVariantUrl('https://image.8bitgo.com/covers/w96/a.png.webp', 96), '')
+  assert.equal(v.isCoverVariantUrl('https://image.8bitgo.com/covers/w96/a.png.webp?v=1'), true)
+  assert.equal(v.isCoverVariantUrl('https://image.8bitgo.com/covers/a.png'), false)
+  assert.equal(isCoverTransformUrl('https://image.8bitgo.com/covers/w96/a.png.webp'), true, '变体失败与变换失败同样不算封面域故障')
+}

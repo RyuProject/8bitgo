@@ -37,6 +37,8 @@ interface ImportMetaEnv {
   readonly VITE_COVER_TRANSFORM?: string
   /** 免费额度恢复前暂停变换；留空则不暂停。 */
   readonly VITE_COVER_TRANSFORM_RESUME_AT?: string
+  /** 1 = 封面用上传时预生成的缩略图（shared/cover-variants.js），优先于 /cdn-cgi/image/ 变换 */
+  readonly VITE_COVER_VARIANTS?: string
   readonly VITE_ROM_API_URL?: string
   readonly VITE_ROM_PREFIX?: string
 }

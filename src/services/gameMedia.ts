@@ -5,7 +5,9 @@
  * 引入 romUrlForKey，会把线路测速、故障恢复等只在选 ROM 时需要的代码也带进首屏脚本。
  */
 import { coverCdnHint } from './cnHost'
+import { coverVariantUrl, coverVariantWidthFor } from '../../shared/cover-variants.js'
 import {
+  coverDerivedImagesAllowedThisPage,
   coverTransformationsAllowed,
   reportCoverCdnFailure,
   selectedCoverCdn,
@@ -251,6 +253,21 @@ function transformedCoverUrl(
   return `${base}/cdn-cgi/image/width=${boundedWidth},quality=${quality},format=${format},fit=scale-down/${path}`
 }
 
+/**
+ * 预生成缩略图（shared/cover-variants.js）开着时优先用它：不占 Cloudflare 变换额度，
+ * 两条线路都当普通静态文件发。比最大变体还宽的槽位直接用 300px 主图。
+ * 某张封面没有变体（补生成之前的旧图）时浏览器拿到 404，GameCover 退回主图；
+ * 同页两张不同的变体失败就整页停用（coverCdn.ts 的派生图熔断）。
+ */
+export function coverVariantsEnabled(): boolean {
+  return import.meta.env.VITE_COVER_VARIANTS === '1' && coverDerivedImagesAllowedThisPage()
+}
+
+function variantCoverUrl(src: string, width: number): string {
+  const bucket = coverVariantWidthFor(coverWidthBucket(Math.max(1, Math.ceil(width))))
+  return bucket ? coverVariantUrl(src, bucket) : ''
+}
+
 export function coverImageUrl(
   src: string,
   width: CoverImageWidth = coverPosterWidth(),
@@ -258,6 +275,7 @@ export function coverImageUrl(
   format: 'auto' | 'webp' = base && base === getCnCoverBase() ? 'webp' : 'auto',
   quality: CoverImageQuality = 75,
 ): string {
+  if (coverVariantsEnabled()) return variantCoverUrl(src, width) || src
   return transformedCoverUrl(src, width, base, format, quality) || src
 }
 
@@ -268,8 +286,18 @@ export function coverSrcSet(
   sizes = '',
   quality: CoverImageQuality = 75,
 ): string {
-  // 边缘变换结果按 Accept 缓存；大陆 EdgeOne 不区分 Accept，因此其 format 固定为 webp。
   const widths = coverWidthsForSizes(sizes)
+  if (coverVariantsEnabled()) {
+    // 变体档 + 主图兜底：比最大变体宽的槽位都落到主图，只保留一项，描述符取最大宽度。
+    const entries = new Map<string, number>()
+    for (const width of widths) {
+      const url = variantCoverUrl(src, width) || src
+      entries.set(url, Math.max(entries.get(url) || 0, width))
+    }
+    if (![...entries.keys()].some((url) => url !== src)) return ''
+    return [...entries].sort((a, b) => a[1] - b[1]).map(([url, width]) => `${url} ${width}w`).join(', ')
+  }
+  // 边缘变换结果按 Accept 缓存；大陆 EdgeOne 不区分 Accept，因此其 format 固定为 webp。
   const urls = widths.map((width) => transformedCoverUrl(src, width, base, format, quality))
   return urls[0] ? urls.map((url, index) => `${url} ${widths[index]}w`).join(', ') : ''
 }
