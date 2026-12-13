@@ -143,12 +143,12 @@ function allowPvzPagesHost(path) {
 }
 
 /**
- * PvZ 大资源统一从 download.8bitgo.com 获取。Pages 包仍走同源 Worker，以保留 Range / ETag
- * 转发能力；Worker 的上游也指向下载域，源站副本则由页面直接请求下载域。
+ * PvZ 大资源走 html5.8bitgo.com 的网页游戏资源线路。Pages 包仍走同源 Worker，以保留
+ * Range / ETag 转发能力；Worker 与主站副本都使用这条读取线路。
  */
 function usePvzPagesDataProxy(path) {
   let html = readFileSync(path, 'utf8')
-  const before = "window.PVZ_DATA_BASE='https://download.8bitgo.com/PvZ/properties/';"
+  const before = "window.PVZ_DATA_BASE='https://html5.8bitgo.com/PvZ/properties/';"
   // 加载器会把它作为 new URL(relative, base) 的 base，必须给出绝对 URL，不能只写根相对路径。
   const after = "window.PVZ_DATA_BASE=location.origin+'/pvz-data/';"
   const hits = html.split(before).length - 1

@@ -184,7 +184,7 @@ for (const name of selected) {
         headers: { Range: 'bytes=0-2097151' },
       }), { ASSETS: assets })
       assert.equal(response.status, 200)
-      assert.equal(fetched.at(-1).url, 'https://download.8bitgo.com/PvZ/properties/packs/reanim-test.pvzpack.gz')
+      assert.equal(fetched.at(-1).url, 'https://html5.8bitgo.com/PvZ/properties/packs/reanim-test.pvzpack.gz')
       assert.equal(fetched.at(-1).headers.get('range'), 'bytes=0-2097151')
       assert.equal(fetched.at(-1).headers.get('accept-encoding'), 'identity')
       assert.equal(response.headers.get('access-control-allow-origin'), '*')

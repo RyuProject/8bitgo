@@ -19,7 +19,7 @@ const emulatorToolsPath = resolve(repo, 'src/emulator/EmulatorTools.tsx')
 const snippet = readFileSync(resolve(repo, 'scripts/pvz-web/autoplay-snippet.html'), 'utf8')
 const START = '<!-- PvZ_AUTOPLAY_START -->'
 const END = '<!-- PvZ_AUTOPLAY_INJECTED -->'
-const SHELL_VERSION = '20261209-unlimited-local-save-import'
+const SHELL_VERSION = '20261213-html5-data-route-120s-stall'
 const WASM_SHA256 = '851072d991cc7f5770244b9be7204ed03ff5ee769101446987bbd3e1329ec3a6'
 
 const errors = []
@@ -89,6 +89,7 @@ for (const locale of ['cn', 'en', 'de', 'fr', 'es', 'it']) {
   ok(html.includes('id=save-import-input'), `${locale}/index.html 缺少游戏内存档文件选择器`)
   ok(!html.includes('const collectedFiles'), `${locale}/index.html 又出现内联运行脚本，各语言入口会再次分叉`)
   ok(html.includes(config), `${locale}/index.html 语言或清单配置错误`)
+  ok(html.includes("window.PVZ_DATA_BASE='https://html5.8bitgo.com/PvZ/properties/';"), `${locale}/index.html 没有使用网页游戏资源线路`)
   const engineAt = html.indexOf('<script src=pvz-portable.js async onerror=')
   const loaderAt = html.indexOf(`<script src=pvz-wasm-loader.js?v=${SHELL_VERSION}></script>`)
   const runtimeAt = html.indexOf(`<script src=pvz-page.js?v=${SHELL_VERSION}></script>`)
@@ -176,6 +177,7 @@ try {
   errors.push(`autoplay-snippet.html 语法错误：${error.message}`)
 }
 ok(snippet.includes("DATA_VERSION || '4'"), 'PvZ 资源缓存代次不是 4')
+ok(snippet.includes('FETCH_STALL_TIMEOUT_MS = 120000'), 'PvZ 大资源 Range 下载空闲超时未放宽到 120 秒')
 ok(snippet.includes("fs.indexOf('reanim/') === 0"), 'reanim/ 没有按必需资源处理')
 ok(snippet.includes("fs === '@bundle/reanim'"), 'reanim 流式包没有按必需资源处理')
 ok(snippet.includes('allowBuiltInProperties = true'), '自动清单没有启用内置 properties/ 回退')

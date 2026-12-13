@@ -2732,7 +2732,7 @@ npm run audit:rom-langs -- --slug=pokemon-ruby   # 单款（清理时用）
 内容寻址对象的记录在 `public/web/PvZ/pvz-pack.json`。
 
 ⚠️ **路径按 `PVZ_DATA_BASE + r2` 计算。** 当前 DATA_BASE 已经是
-`https://download.8bitgo.com/PvZ/properties/`，所以清单只能写 `main.pak` / `en-main.pak` /
+`https://html5.8bitgo.com/PvZ/properties/`，所以清单只能写 `main.pak` / `en-main.pak` /
 `packs/...`。旧生成脚本又加了一层 `properties/`，请求会变成
 `PvZ/properties/properties/main.pak`；`scripts/pvz-pack-data.sh` 已修正。
 
@@ -2757,7 +2757,7 @@ npm run pvz:check-assets              # 线上 HEAD + CORS 验收
    毒化 IndexedDB。中英文主包分开缓存，reanim 和配置共用，避免双份占空间。
 3. IndexedDB 在 Safari 私密模式或配额不足时，下载结果直接从内存启动本局；旧实现缓存写失败后
    又只从缓存回读，明明资源已下完仍会报「缺 main.pak」。
-4. 下载有 30 秒无响应超时、两次网络重试和必需资源失败后的整池取消；写 WASM FS 每 4 MB
+4. Range 下载有 120 秒无响应超时、两次网络重试和必需资源失败后的整池取消；写 WASM FS 每 4 MB
    让出主线程，并在写完一项后释放 JS 数据，降低移动端 OOM 风险。
 5. ZIP / 文件夹导入限制文件数、单文件和解包后总大小，并拒绝 `..` / 绝对路径；旧版存档 ZIP
    能写出 `/saves/userdata`，压缩炸弹也能直接吃光浏览器内存。
@@ -2787,9 +2787,9 @@ PvZ 自动加载片段的 `setProgress()` 按下载字节调用它。没接进�
 同步 bump `SHELL_VERSION`、`src/emulator/adapters/html5.ts` 的 `PVZ_SHELL_VERSION`，再运行
 `npm run pvz:sync-snippet`，否则 Pages / iframe 可能继续命中旧 CSS。
 
-PvZ 中英文入口从 `https://download.8bitgo.com/PvZ/properties/` 获取游戏资源；下载域 Worker
-会将 `PvZ/properties/` 路径映射到网页游戏资源桶。Pages 构建仍把 `PVZ_DATA_BASE` 改成同源
-`/pvz-data/`，再由 `deploy/cloudflare-pages/web-game-worker.js` 从下载域流式转发并保留 Range / ETag。
+PvZ 各语言入口从 `https://html5.8bitgo.com/PvZ/properties/` 获取游戏资源；网页游戏读取 Worker
+会将 `PvZ/properties/` 路径映射到资源桶。Pages 构建仍把 `PVZ_DATA_BASE` 改成同源
+`/pvz-data/`，再由 `deploy/cloudflare-pages/web-game-worker.js` 从网页游戏读取域流式转发并保留 Range / ETag。
 本地验收必须用 `wrangler pages dev .cloudflare-pages/pvz`，普通静态服务器不会执行这条代理。
 
 ⚠️ 清单里的 `properties/` 是可选覆盖配置，全部 404 时允许使用引擎内置默认值；`main.pak` 和
