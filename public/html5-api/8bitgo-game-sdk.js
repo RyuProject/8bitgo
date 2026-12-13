@@ -25,6 +25,8 @@
   const listeners = new Map()
   let parentOrigin = ''
   let hostToken = ''
+  let loginRequestId = 0
+  const pendingLoginRequests = new Map()
   let recording = null
   let lastRecordingBlob = null
   let registeredCanvas = null
@@ -57,6 +59,43 @@
       console.warn('[8BitGo SDK] 无法向播放器发送消息', error)
       return false
     }
+  }
+
+  /** 已登录的主站只返回本局 PKCE 授权码，不向嵌入游戏传递站内 JWT。 */
+  const requestParentLogin = async ({ clientId, redirectUri, state, codeChallenge }, timeoutMs = 9_000) => {
+    if (!parentOrigin || window.parent === window) return null
+    if (!hostToken) {
+      sendParent({ type: 'hello' })
+      // SDK 可能先于播放器握手；重新问候并等一小段时间拿本局随机握手令牌。
+      for (let attempt = 0; attempt < 24 && !hostToken; attempt += 1) {
+        await new Promise((resolve) => window.setTimeout(resolve, 50))
+      }
+    }
+    if (!hostToken) return null
+    const requestId = ++loginRequestId
+    return new Promise((resolve) => {
+      const timer = window.setTimeout(() => {
+        pendingLoginRequests.delete(requestId)
+        resolve(null)
+      }, timeoutMs)
+      pendingLoginRequests.set(requestId, { state, resolve, timer })
+      const sent = sendParent({
+        type: 'auth-request',
+        token: hostToken,
+        requestId,
+        clientId,
+        redirectUri,
+        scope: 'profile',
+        state,
+        codeChallenge,
+        codeChallengeMethod: 'S256',
+      })
+      if (!sent) {
+        window.clearTimeout(timer)
+        pendingLoginRequests.delete(requestId)
+        resolve(null)
+      }
+    })
   }
 
   const allowedParentOrigin = () => {
@@ -356,8 +395,8 @@
   }
 
   /**
-   * 创建 8BitGo 账号登录客户端。只负责授权码 + PKCE；由调用方的服务器兑换授权码，
-   * 这样机密客户端的 AppKey 不会进入浏览器，也不读取站内 Cookie 或申请云存档权限。
+   * 创建 8BitGo 账号登录客户端。已在主站登录且曾同意过的用户可静默拿到一次性 PKCE code；
+   * 首次授权仍由玩家在 8BitGo 授权页确认。主站 JWT 不会离开 8BitGo 页面。
    */
   const createLoginClient = ({ clientId, redirectUri } = {}) => {
     const appId = String(clientId || '').trim()
@@ -393,18 +432,43 @@
       return window.btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '')
     }
 
+    const createProof = () => ({ state: randomBase64Url(), verifier: randomBase64Url(48) })
+    const challengeFor = (proof) => sha256Base64Url(proof.verifier)
+    const authorizeUrl = (proof, challenge) => {
+      const authorize = new URL('https://8bitgo.com/open/authorize')
+      authorize.searchParams.set('client_id', appId)
+      authorize.searchParams.set('redirect_uri', callbackUrl.href)
+      authorize.searchParams.set('response_type', 'code')
+      authorize.searchParams.set('scope', 'profile')
+      authorize.searchParams.set('state', proof.state)
+      authorize.searchParams.set('code_challenge', challenge)
+      authorize.searchParams.set('code_challenge_method', 'S256')
+      return authorize.toString()
+    }
+    const fromResponse = (response, proof) => response?.status === 'authorized'
+      ? { code: response.code, codeVerifier: proof.verifier, state: proof.state }
+      : null
+
     return Object.freeze({
+      /** 页面加载时可调用；没有主站登录态或尚未同意时返回 null，不弹窗、不打断玩家。 */
+      async trySilentLogin() {
+        if (window.location.protocol !== 'https:' && !localCallback) throw new Error('8BitGo 账号登录需要 HTTPS 游戏页面')
+        const proof = createProof()
+        const codeChallenge = await challengeFor(proof)
+        return fromResponse(await requestParentLogin({
+          clientId: appId, redirectUri: callbackUrl.href, state: proof.state, codeChallenge,
+        }), proof)
+      },
       async login() {
         if (window.location.protocol !== 'https:' && !localCallback) throw new Error('8BitGo 账号登录需要 HTTPS 游戏页面')
         if (typeof BroadcastChannel !== 'function') throw new Error('当前浏览器不支持安全的登录回调，请升级浏览器')
-        // 先同步打开窗口，PKCE 摘要稍后才计算，避免浏览器拦截弹窗。
-        const state = randomBase64Url()
-        const verifier = randomBase64Url(48)
+        // 必须在第一次 await 前开窗口，保住浏览器用户手势；已授权时会立刻关闭空窗口。
+        const proof = createProof()
         const popup = window.open('about:blank', `8bitgo-login-${Date.now()}`, 'popup,width=520,height=720,resizable=yes,scrollbars=yes')
         if (!popup) throw new Error('登录窗口被浏览器拦截，请允许此站点打开弹窗后重试')
         try { popup.opener = null } catch { /* 浏览器策略已隔离 opener */ }
         let channel
-        try { channel = new BroadcastChannel(`8bitgo-oauth-${state}`) } catch {
+        try { channel = new BroadcastChannel(`8bitgo-oauth-${proof.state}`) } catch {
           try { popup.close() } catch { /* 忽略已关闭窗口 */ }
           throw new Error('当前浏览器无法建立安全的登录回调通道')
         }
@@ -428,12 +492,12 @@
           }
           const onMessage = async (event) => {
             const message = event.data
-            if (!message || message.source !== '8bitgo-oauth-callback' || message.state !== state) return
+            if (!message || message.source !== '8bitgo-oauth-callback' || message.state !== proof.state) return
             if (message.error) return finish(new Error(String(message.error_description || message.error || '8BitGo 登录未完成').slice(0, 240)))
             if (typeof message.code !== 'string' || message.code.length < 16 || message.code.length > 512) {
               return finish(new Error('8BitGo 返回的授权码无效'))
             }
-            finish(null, { code: message.code, codeVerifier: verifier, state })
+            finish(null, { code: message.code, codeVerifier: proof.verifier, state: proof.state })
           }
 
           channel.addEventListener('message', onMessage)
@@ -447,16 +511,13 @@
           }, 300)
           // 登录授权需要用户阅读权限说明；弹窗等待窗口拉长，避免确认页尚未操作就让游戏端提前超时。
           deadline = window.setTimeout(() => finish(new Error('8BitGo 登录超时，请重试')), 15 * 60 * 1000)
-          sha256Base64Url(verifier).then((challenge) => {
-            const authorize = new URL('https://8bitgo.com/open/authorize')
-            authorize.searchParams.set('client_id', appId)
-            authorize.searchParams.set('redirect_uri', callback)
-            authorize.searchParams.set('response_type', 'code')
-            authorize.searchParams.set('scope', 'profile')
-            authorize.searchParams.set('state', state)
-            authorize.searchParams.set('code_challenge', challenge)
-            authorize.searchParams.set('code_challenge_method', 'S256')
-            popup.location.replace(authorize.toString())
+          challengeFor(proof).then(async (challenge) => {
+            const response = await requestParentLogin({
+              clientId: appId, redirectUri: callbackUrl.href, state: proof.state, codeChallenge: challenge,
+            })
+            const authorization = fromResponse(response, proof)
+            if (authorization) return finish(null, authorization)
+            popup.location.replace(authorizeUrl(proof, challenge))
           }).catch((error) => finish(error instanceof Error ? error : new Error(String(error))))
         })
       },
@@ -834,6 +895,19 @@
       return
     }
     if (!hostToken || message.token !== hostToken) return
+    if (message.type === 'auth-response' && Number.isSafeInteger(message.requestId)) {
+      const pending = pendingLoginRequests.get(message.requestId)
+      if (!pending || message.state !== pending.state) return
+      pendingLoginRequests.delete(message.requestId)
+      window.clearTimeout(pending.timer)
+      const code = typeof message.code === 'string' ? message.code : ''
+      if (message.status === 'authorized' && code.length >= 16 && code.length <= 512) {
+        pending.resolve({ status: 'authorized', code, state: pending.state })
+      } else {
+        pending.resolve(null)
+      }
+      return
+    }
     if (message.type === 'live-frame-ack') {
       const active = liveCapture
       if (!active || message.sessionId !== active.sessionId || !Number.isInteger(message.frameId) || message.frameId !== active.awaitingFrame) return
@@ -870,6 +944,11 @@
     observer?.disconnect()
     observer = null
     window.removeEventListener('message', onHostMessage)
+    for (const [id, pending] of pendingLoginRequests) {
+      window.clearTimeout(pending.timer)
+      pendingLoginRequests.delete(id)
+      pending.resolve(null)
+    }
   }
 
   const scan = () => {

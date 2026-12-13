@@ -87,6 +87,33 @@ window.EightBitGoGameSDK?.registerCaptureStream((canvas, fps) => canvas.captureS
 
 PvZ 的 Pages 中英文游戏入口和 Minecraft Eaglercraft Pages 游戏页会加载同一个 SDK，并在游戏音频初始化前安装媒体桥。Minecraft 从主站进入时直接嵌入 Eaglercraft 游戏页，避免中间启动壳的导航丢掉父页来源校验。用户开始游玩时，SDK 才以最高 30fps 将受限尺寸的 `ImageBitmap` 转给当前播放器；浏览器支持跨页音轨转移时也会带上游戏声音。播放器把它接入原有 8BitGo 直播推流。停播、页面跳转或播放器销毁时会停止帧循环并释放接收资源。浏览器不支持画帧传递或 Canvas 读取时，保留现有「分享标签页」兜底。其它游戏页面不会自动加载 SDK。
 
+### 网页游戏使用 8BitGo 账号登录（可选）
+
+嵌入在 8BitGo 的游戏可以先尝试复用主站登录态。玩家已登录并且已经同意过该游戏的 `profile` 权限时，`trySilentLogin()` 返回一次性授权码，不开弹窗；首次使用或授权已撤销时返回 `null`，游戏显示自己的登录按钮后调用 `login()`，由玩家继续登录和确认。SDK 只把 PKCE 授权码交给游戏，主站 JWT 不会离开主站。
+
+回调页必须与游戏页同源并登记在开放平台应用中。游戏把授权码和 PKCE verifier 发送到自己的后端兑换，`AppKey` 只留在服务器：
+
+```js
+const login = window.EightBitGoGameSDK.createLoginClient({
+  clientId: 'app_your_game',
+  redirectUri: `${location.origin}/8bitgo-oauth-callback.html`,
+})
+
+const exchange = async (authorization) => {
+  // 由你自己的后端持有 AppKey，并把一次性 code 与 verifier 发送到 8BitGo 兑换。
+  return exchangeOnYourServer(authorization.code, authorization.codeVerifier)
+}
+
+const existingLogin = await login.trySilentLogin()
+if (existingLogin) await exchange(existingLogin)
+
+loginButton.addEventListener('click', async () => {
+  await exchange(await login.login())
+})
+```
+
+`trySilentLogin()` 不访问游戏后端，也不会替玩家同意权限；首次授权、权限扩展或登录过期都会走明确的登录/授权页。独立打开游戏时没有 8BitGo 父页登录桥，SDK 会直接使用标准 OAuth + PKCE 流程。主站只为登记过的游戏 slug、AppID 和精确 HTTPS 来源签发静默码；接入新游戏时加一条登记即可复用同一登录桥，不会把主站会话开放给任意第三方 iframe。
+
 ### 网页游戏读取和写入云存档（可选）
 
 SDK 也提供开放平台云存档客户端。游戏必须显式传入由用户授权流程取得的**开放平台用户 access token**；SDK 不读取父页面、`localStorage`、站内 Cookie 或站内登录 JWT。申请权限时分别请求 `saves.read` / `saves.write`，玩家没有同意写入权限时不要启用云端写档。

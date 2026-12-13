@@ -13,10 +13,12 @@ import { findHtml5Canvas, html5CanvasCapabilities, html5MediaBridge } from '../h
 import { dispatchHtml5RuntimeSignal, html5CanvasHasFrame, html5RuntimeSignal } from '../html5Lifecycle'
 import { html5PopupMayEscapeSandbox } from '../html5PopupPolicy'
 import { cloudSaveAccountTag, recordAutoSaveConflict } from '@/services/saves'
+import { api, getToken } from '@/services/api'
 import { coverCdnHint, onCnSite } from '@/services/cnHost'
 import { hotfixFlags } from '@/services/hotfixFlags'
 import { cnEdgeOrigin } from '../../../shared/cover-cdn-hint.js'
 import { isManagedRa2VmEntry } from '../html5GameSdkPolicy'
+import { parseHtml5LoginRequest, resolveHtml5LoginCode, trustedHtml5LoginClient } from '../html5LoginBridge'
 
 const SAVE_BRIDGE_SOURCE = '8bitgo-save-bridge'
 const SAVE_BRIDGE_VERSION = 1
@@ -301,6 +303,12 @@ interface GameSdkMessage {
   frameId?: number
   bitmap?: ImageBitmap
   audioTrack?: MediaStreamTrack
+  clientId?: string
+  redirectUri?: string
+  scope?: string
+  state?: string
+  codeChallenge?: string
+  codeChallengeMethod?: string
   detail?: {
     capabilities?: { screenshot?: boolean; record?: boolean; live?: boolean }
     width?: number
@@ -915,6 +923,43 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
           messageTokenReady: typeof message.token === 'string' && Boolean(message.token),
         })
       }
+      return
+    }
+    if (message.type === 'auth-request') {
+      if (trustedHtml5LoginClient(frameEntry ?? '', options.gameSlug) !== message.clientId) return
+      const request = parseHtml5LoginRequest(message, event.origin)
+      if (!request) return
+      const replyTo = event.source as Window
+      const tokenAtRequest = gameSdkToken
+      const sendAuthResult = (result: { status: string; code?: string; state?: string }) => {
+        // 页面导航或重建后，旧文档迟到的授权码不能交给新一局。
+        if (destroyed || event.source !== iframe.contentWindow || event.origin !== gameSdkOrigin || tokenAtRequest !== gameSdkToken) return
+        try {
+          replyTo.postMessage({
+            source: '8bitgo-host',
+            version: GAME_SDK_VERSION,
+            type: 'auth-response',
+            token: tokenAtRequest,
+            requestId: request.requestId,
+            ...result,
+          }, event.origin)
+        } catch {
+          // 当前游戏页已经退出；授权码短时有效且绑定游戏自己的 PKCE verifier。
+        }
+      }
+      void resolveHtml5LoginCode(request, Boolean(getToken()), async (input) => {
+        const query = new URLSearchParams({
+          client_id: input.clientId,
+          redirect_uri: input.redirectUri,
+          response_type: 'code',
+          scope: input.scope,
+          state: input.state,
+          code_challenge: input.codeChallenge,
+          code_challenge_method: input.codeChallengeMethod,
+        })
+        // 已授权时这个 GET 直接发一次性 PKCE code；首次授权仍由玩家明确确认。
+        return api.get(`/api/oauth/authorize?${query}`, false, undefined, 8_000)
+      }).then(sendAuthResult, () => sendAuthResult({ status: 'unavailable' }))
       return
     }
     if (message.type === 'unready') {
