@@ -279,6 +279,13 @@ assert.match(scoreAssistant, /returnFocusRef=\{dialogOpen \? sampleWorkbenchTrig
 assert.match(scoreAssistant, /if \(workbenchOpenRef\.current\) return/, '采样工作台打开时应由上层工作台独占键盘焦点')
 assert.match(scoreAssistant, /aria-label="分数识别进度"/, '识别助手应明确显示当前进度')
 assert.match(scoreAssistant, /activeStep === 1[\s\S]*activeStep === 2[\s\S]*activeStep === 3[\s\S]*activeStep === 4/, '助手应按采样、标记、候选核对、生成配置顺序给出下一步')
+assert.match(scoreAssistant, /const activeStep = currentStep/, '识别弹窗应按管理员当前选择展示单个步骤')
+assert.match(scoreAssistant, /activeStep === 2 && \([\s\S]*activeStep === 3 && \([\s\S]*activeStep === 4 && \(/, '识别弹窗应逐步显示导入、候选核对和配置面板')
+assert.match(scoreAssistant, /disabled={!canAdvance}/, '只有完成当前步骤的必要输入后才能前进')
+assert.match(scoreAssistant, /disabled=\{number > activeStep\}/, '进度导航不能跳过当前步骤')
+assert.match(scoreAssistant, /const selectedCandidate = completeCandidates\.find\([\s\S]*selectedKey/, '配置必须使用管理员明确选择的 RAM 候选')
+assert.doesNotMatch(scoreAssistant, /selectedCandidate = completeCandidates\.find\([^\n]*\?\? completeCandidates\[0\]/, '不得默认把排序第一的候选当作已核对')
+assert.match(scoreAssistant, /const selected = selectedKey === key/, '候选单选项应与已选 RAM 地址保持一致')
 const assistantSteps = [
   '1. 采样游戏 RAM',
   '2. 导入样本并补记分数',

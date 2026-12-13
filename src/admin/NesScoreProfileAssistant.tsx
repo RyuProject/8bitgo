@@ -70,6 +70,7 @@ export function NesScoreProfileAssistant({ gameName, gameSlug, romChoices, sampl
   const workbenchOpenRef = useRef(false)
   const [dialogOpen, setDialogOpen] = useState(false)
   const [workbenchOpen, setWorkbenchOpen] = useState(false)
+  const [currentStep, setCurrentStep] = useState<1 | 2 | 3 | 4>(1)
   const [trace, setTrace] = useState<NesRamTraceFile | null>(null)
   const [fileName, setFileName] = useState('')
   const [fileError, setFileError] = useState('')
@@ -145,7 +146,8 @@ export function NesScoreProfileAssistant({ gameName, gameSlug, romChoices, sampl
   const selectedAnalysisLabels = useMemo(() => selectNesRamTraceLabels(analysisLabels), [analysisLabels])
   const analysis = useMemo(() => trace ? analyzeNesRamTraceFile(trace, selectedAnalysisLabels) : null, [trace, selectedAnalysisLabels])
   const completeCandidates = analysis?.candidates.filter((candidate) => candidate.matchedLabels === candidate.totalLabels) ?? []
-  const selectedCandidate = completeCandidates.find((candidate) => nesRamTraceCandidateKey(candidate) === selectedKey) ?? completeCandidates[0]
+  // 只有管理员明确选择过候选，才把它带到配置步骤，避免默认首项被误当成已核对。
+  const selectedCandidate = completeCandidates.find((candidate) => nesRamTraceCandidateKey(candidate) === selectedKey)
   const distinctScores = new Set(selectedAnalysisLabels.map((label) => scoreValue(label.score)).filter(Boolean)).size
   const verifiedByDistinctScores = distinctScores >= 2 && !analysis?.provisional
   const slugMatches = Boolean(trace && (!trace.catalogSlug || trace.catalogSlug === gameSlug.trim()))
@@ -238,7 +240,7 @@ export function NesScoreProfileAssistant({ gameName, gameSlug, romChoices, sampl
   const candidateList = completeCandidates.length ? completeCandidates : analysis?.candidates ?? []
   const candidateLimit = 8
   const shownCandidates = showAllCandidates ? candidateList : candidateList.slice(0, candidateLimit)
-  const activeStep = !trace ? 1 : distinctScores < 2 ? 2 : !selectedCandidate ? 3 : 4
+  const activeStep = currentStep
   const stepStatus = [
     Boolean(trace),
     Boolean(trace && verifiedByDistinctScores),
@@ -246,6 +248,8 @@ export function NesScoreProfileAssistant({ gameName, gameSlug, romChoices, sampl
     readyToGenerate,
   ]
   const stepLabels = ['采集 RAM', '导入与标记', '核对候选', '生成配置']
+  const canAdvance = activeStep === 1 || (activeStep === 2 && Boolean(trace)) || (activeStep === 3 && Boolean(selectedCandidate))
+  const nextStepLabels = ['导入样本', '核对候选', '生成配置']
 
   return (
     <section id="game-nes-score" className="scroll-mt-14 rounded-xl border border-line bg-surface-2">
@@ -337,18 +341,26 @@ export function NesScoreProfileAssistant({ gameName, gameSlug, romChoices, sampl
                         <span className="grid h-5 w-5 shrink-0 place-items-center rounded-full border border-current font-semibold">
                           {complete ? '✓' : number}
                         </span>
-                        <span className="truncate">{label}</span>
+                        <button
+                          type="button"
+                          disabled={number > activeStep}
+                          onClick={() => setCurrentStep(number as 1 | 2 | 3 | 4)}
+                          className="min-w-0 truncate text-left font-medium hover:underline disabled:cursor-default disabled:no-underline"
+                        >
+                          {label}
+                        </button>
                       </li>
                     )
                   })}
                 </ol>
                 <p className="mt-2 text-[11px] leading-5 text-muted">
-                  {activeStep === 1 && '先打开采样工作台，记录游戏画面上的分数并下载样本 JSON。'}
-                  {activeStep === 2 && '导入样本后，至少标记两个不同的分数，才能交叉验证 RAM 地址。'}
-                  {activeStep === 3 && '根据画面分数核对候选地址与编码；没有完整匹配时，请补充不同分数样本。'}
-                  {activeStep === 4 && (readyToGenerate ? '候选已通过交叉验证，可以生成配置片段。' : '候选已找到；请先满足下方提示的 ROM 指纹与游戏归属要求。')}
+                  {activeStep === 1 && '先在工作台采样并下载 JSON，再进入下一步导入。'}
+                  {activeStep === 2 && '导入后补记画面分数；两个不同分数可交叉验证 RAM 地址。'}
+                  {activeStep === 3 && '逐项核对解码结果，选择与游戏画面一致的地址和编码。'}
+                  {activeStep === 4 && (readyToGenerate ? 'ROM 与游戏归属已核验，可以复制配置。' : '配置还未开放；请按下方提示补齐核验信息。')}
                 </p>
               </nav>
+              {activeStep === 1 && (
               <div className="mb-3 rounded-lg border border-line bg-surface-2 p-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <p className="text-xs font-semibold text-fg">1. 采样游戏 RAM</p>
@@ -367,8 +379,10 @@ export function NesScoreProfileAssistant({ gameName, gameSlug, romChoices, sampl
                 </p>
                 {workbenchUnavailableReason && <p className="mt-2 text-xs leading-5 text-amber-200">{workbenchUnavailableReason}</p>}
               </div>
+              )}
 
               <div className="space-y-3">
+                {activeStep === 2 && (
                 <div className="space-y-3">
                   <div className="rounded-lg border border-line bg-surface p-3">
                     <p className="text-xs font-semibold text-fg">2. 导入样本并补记分数</p>
@@ -461,7 +475,9 @@ export function NesScoreProfileAssistant({ gameName, gameSlug, romChoices, sampl
                     </div>
                   )}
                 </div>
+                )}
 
+                {activeStep === 3 && (
                 <div className="space-y-3">
                   <div className="rounded-lg border border-line bg-surface p-3">
                     <p className="text-xs font-semibold text-fg">3. 查看自动分析结果</p>
@@ -491,7 +507,7 @@ export function NesScoreProfileAssistant({ gameName, gameSlug, romChoices, sampl
                         <div className="mt-3 grid gap-2">
                           {shownCandidates.map((candidate) => {
                             const key = nesRamTraceCandidateKey(candidate)
-                            const selected = (selectedKey ? selectedKey === key : candidate === completeCandidates[0])
+                            const selected = selectedKey === key
                             return (
                               <label key={key} className={`cursor-pointer rounded-lg border p-3 transition ${selected ? 'border-brand bg-brand/10' : 'border-line bg-surface-2 hover:border-line-strong'}`}>
                                 <span className="flex items-start gap-2.5">
@@ -534,8 +550,10 @@ export function NesScoreProfileAssistant({ gameName, gameSlug, romChoices, sampl
                       </>
                     )}
                   </div>
+                </div>
+                )}
 
-                  {selectedCandidate && (
+                  {activeStep === 4 && (selectedCandidate ? (
                     <div className="rounded-lg border border-line bg-surface p-3">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div>
@@ -580,6 +598,29 @@ export function NesScoreProfileAssistant({ gameName, gameSlug, romChoices, sampl
                       </p>
                       {copyMessage && <p role="status" className="mt-2 text-xs leading-5 text-muted">{copyMessage}</p>}
                     </div>
+                  ) : (
+                    <div className="rounded-lg border border-line bg-surface p-3 text-xs leading-5 text-muted">
+                      当前没有已核对的候选。返回第 3 步选择一个能匹配所有分数的 RAM 地址。
+                    </div>
+                  ))}
+                <div className="mt-4 flex items-center justify-between gap-3 border-t border-line pt-4">
+                  <button
+                    type="button"
+                    disabled={activeStep === 1}
+                    onClick={() => setCurrentStep((activeStep - 1) as 1 | 2 | 3 | 4)}
+                    className="h-9 rounded-lg border border-line bg-surface px-3 text-xs font-medium text-fg transition hover:border-brand/60 disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    上一步
+                  </button>
+                  {activeStep < 4 && (
+                    <button
+                      type="button"
+                      disabled={!canAdvance}
+                      onClick={() => setCurrentStep((activeStep + 1) as 1 | 2 | 3 | 4)}
+                      className="h-9 rounded-lg bg-brand px-3 text-xs font-semibold text-[#183500] transition hover:brightness-105 disabled:cursor-not-allowed disabled:opacity-40"
+                    >
+                      下一步：{nextStepLabels[activeStep - 1]}
+                    </button>
                   )}
                 </div>
               </div>
