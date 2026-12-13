@@ -483,6 +483,23 @@ export function GameForm({
     currentSlug: currentGameSlug,
     personalLibrary,
   })
+  const nesScoreRomChoices = useMemo(() => {
+    const choices: Array<{ key: string; label: string; url: string }> = []
+    const seen = new Set<string>()
+    const addChoice = (rawKey: string | undefined, label: string) => {
+      const key = rawKey?.trim()
+      if (!key || seen.has(key)) return
+      const url = romUrlForKey(key)
+      if (!url) return
+      seen.add(key)
+      choices.push({ key, label, url })
+    }
+    addChoice(form.rom, '通用 ROM')
+    for (const [language, key] of Object.entries(form.roms ?? {})) {
+      addChoice(key, `${romLanguageLabel(language as RomSlotLang)} ROM`)
+    }
+    return choices
+  }, [form.rom, form.roms])
   // 文件选择后会先做本地校验、识别和覆盖确认，活动账本在这些步骤后才开始计数。
   // 保存 / 最小化不能只看账本，否则会把仍在预检的文件当成“没有上传任务”。
   const hasSelectedUploadFiles = () => {
@@ -2206,8 +2223,9 @@ export function GameForm({
 
       {form.platform === 'nes' && (
         <NesScoreProfileAssistant
+          gameName={form.titleZh?.trim() || form.title.trim() || currentGameSlug}
           gameSlug={currentGameSlug}
-          samplingHref={initial ? `/games/${encodeURIComponent(initial.slug)}?nesRamTrace=1` : undefined}
+          romChoices={nesScoreRomChoices}
           samplingReason={nesScoreTraceReason}
         />
       )}

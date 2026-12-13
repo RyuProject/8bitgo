@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
+import type { RefObject } from 'react'
 import { useDocumentTitle } from '@/lib/useDocumentTitle'
+import { lockBodyScroll } from '@/lib/scrollLock'
 import { Button } from '@/components/ui/Button'
 import { EmulatorPlayer } from '@/emulator/PlayerChunk'
 import { platformMap } from '@/data/platforms'
@@ -13,6 +16,29 @@ const MAX_ANALYSIS_LABELS = 64
 interface ScoreCapture {
   sample: NesRamTraceSample
   label: NesRamTraceLabel
+}
+
+export interface NesScoreRomChoice {
+  key: string
+  label: string
+  url: string
+}
+
+interface WorkbenchProps {
+  embedded?: boolean
+  initialGameName?: string
+  initialGameSlug?: string
+  romUrl?: string
+  romLabel?: string
+  onCaptureCountChange?: (count: number) => void
+}
+
+interface NesScoreWorkbenchModalProps {
+  gameName: string
+  gameSlug: string
+  romChoices: readonly NesScoreRomChoice[]
+  onClose: () => void
+  returnFocusRef?: RefObject<HTMLButtonElement | null>
 }
 
 function formatElapsed(ms: number): string {
@@ -42,11 +68,145 @@ function toHex(bytes: Uint8Array): string {
 
 export function AdminNesScore() {
   useDocumentTitle('NES 分数识别')
+  return <NesScoreWorkbench />
+}
+
+export function NesScoreWorkbenchModal({ gameName, gameSlug, romChoices, onClose, returnFocusRef }: NesScoreWorkbenchModalProps) {
+  const firstRomKey = romChoices[0]?.key ?? ''
+  const [selectedRomKey, setSelectedRomKey] = useState(firstRomKey)
+  const [captureCount, setCaptureCount] = useState(0)
+  const dialogRef = useRef<HTMLDivElement>(null)
+  const closeButtonRef = useRef<HTMLButtonElement>(null)
+  const requestCloseRef = useRef<() => void>(() => {})
+  const selectedRom = romChoices.find((choice) => choice.key === selectedRomKey) ?? romChoices[0]
+  const requestClose = useCallback(() => {
+    if (captureCount && !window.confirm('当前已有 RAM 样本。关闭工作台会清除这些样本，请先下载 JSON 保存。仍要关闭吗？')) return
+    onClose()
+  }, [captureCount, onClose])
+
+  useEffect(() => {
+    requestCloseRef.current = requestClose
+  }, [requestClose])
+
+  useEffect(() => {
+    const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    const unlockBody = lockBodyScroll()
+    const focusTimer = window.setTimeout(() => closeButtonRef.current?.focus(), 0)
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        requestCloseRef.current()
+        return
+      }
+      if (event.key !== 'Tab') return
+      const dialog = dialogRef.current
+      const focusable = dialog
+        ? Array.from(dialog.querySelectorAll<HTMLElement>(
+            'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+          )).filter((element) => element.getClientRects().length > 0)
+        : []
+      if (!dialog || !focusable.length) {
+        event.preventDefault()
+        dialog?.focus()
+        return
+      }
+      const first = focusable[0]
+      const last = focusable[focusable.length - 1]
+      if (event.shiftKey && (document.activeElement === first || document.activeElement === dialog)) {
+        event.preventDefault()
+        last.focus()
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault()
+        first.focus()
+      }
+    }
+    document.addEventListener('keydown', onKeyDown)
+    return () => {
+      unlockBody()
+      window.clearTimeout(focusTimer)
+      document.removeEventListener('keydown', onKeyDown)
+      if (returnFocusRef?.current?.isConnected) returnFocusRef.current.focus()
+      else if (previousFocus?.isConnected) previousFocus.focus()
+    }
+  }, [returnFocusRef])
+
+  const chooseRom = (nextKey: string) => {
+    if (nextKey === selectedRomKey) return
+    if (captureCount && !window.confirm('切换 ROM 会清除当前 RAM 样本。请先下载 JSON 保存。仍要切换吗？')) return
+    setCaptureCount(0)
+    setSelectedRomKey(nextKey)
+  }
+
+  if (!selectedRom || typeof document === 'undefined') return null
+
+  return createPortal(
+    <div
+      className="fixed inset-0 z-[90] flex items-center justify-center bg-black/75 p-1.5 backdrop-blur-sm sm:p-3"
+      onMouseDown={(event) => { if (event.target === event.currentTarget) requestCloseRef.current() }}
+    >
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="nes-score-workbench-title"
+        tabIndex={-1}
+        className="flex max-h-[98dvh] w-full max-w-[1740px] flex-col overflow-hidden rounded-2xl border border-line bg-surface shadow-2xl"
+      >
+        <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-line px-4 py-3 sm:px-5">
+          <div className="min-w-0">
+            <h2 id="nes-score-workbench-title" className="truncate text-base font-bold text-fg">{gameName} · NES 分数采样</h2>
+            <p className="mt-0.5 truncate text-xs text-muted">{gameSlug} · {selectedRom.label}</p>
+          </div>
+          <div className="flex min-w-0 items-center gap-2">
+            {romChoices.length > 1 && (
+              <label className="flex min-w-0 items-center gap-2 text-xs text-muted">
+                <span className="hidden sm:inline">ROM 版本</span>
+                <select
+                  value={selectedRom.key}
+                  onChange={(event) => chooseRom(event.target.value)}
+                  aria-label="选择采样 ROM 版本"
+                  className="h-9 max-w-[min(48vw,18rem)] rounded-lg border border-line bg-bg px-2 text-xs text-fg"
+                >
+                  {romChoices.map((choice) => <option key={choice.key} value={choice.key}>{choice.label}</option>)}
+                </select>
+              </label>
+            )}
+            <button
+              ref={closeButtonRef}
+              type="button"
+              onClick={() => requestCloseRef.current()}
+              aria-label="关闭 NES 分数采样工作台"
+              className="grid h-9 w-9 shrink-0 place-items-center rounded-lg text-muted transition hover:bg-surface-2 hover:text-fg"
+            >
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden>
+                <path d="M6 6l12 12M18 6L6 18" />
+              </svg>
+            </button>
+          </div>
+        </header>
+        <div className="min-h-0 flex-1 overflow-y-auto">
+          <NesScoreWorkbench
+            key={selectedRom.key}
+            embedded
+            initialGameName={gameName}
+            initialGameSlug={gameSlug}
+            romUrl={selectedRom.url}
+            romLabel={selectedRom.label}
+            onCaptureCountChange={setCaptureCount}
+          />
+        </div>
+      </div>
+    </div>,
+    document.body,
+  )
+}
+
+function NesScoreWorkbench({ embedded = false, initialGameName = '', initialGameSlug = '', romUrl, romLabel, onCaptureCountChange }: WorkbenchProps) {
   const [handle, setHandle] = useState<RuntimeHandle | null>(null)
   const [captures, setCaptures] = useState<ScoreCapture[]>([])
   const [score, setScore] = useState('')
-  const [gameName, setGameName] = useState('')
-  const [gameSlug, setGameSlug] = useState('')
+  const [gameName, setGameName] = useState(initialGameName)
+  const [gameSlug, setGameSlug] = useState(initialGameSlug)
   const [romSha256, setRomSha256] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const lastHandleRef = useRef<RuntimeHandle | null>(null)
@@ -83,6 +243,10 @@ export function AdminNesScore() {
   const analysis = useMemo(() => analyzeNesRamTrace(analysisLabels, samples), [analysisLabels, samples])
   const distinctScores = useMemo(() => new Set(analysisLabels.map(({ score: value }) => value)).size, [analysisLabels])
   const canRecord = Boolean(handle?.readSystemRam) && captures.length < MAX_SCORE_SAMPLES
+
+  useEffect(() => {
+    onCaptureCountChange?.(captures.length)
+  }, [captures.length, onCaptureCountChange])
 
   const recordScore = useCallback(() => {
     const normalizedScore = score.trim()
@@ -173,6 +337,9 @@ export function AdminNesScore() {
               runtime="emulatorjs"
               core="fceumm"
               gameName={gameName.trim() || 'NES ROM'}
+              gameSlug={embedded ? gameSlug : undefined}
+              romUrl={romUrl}
+              autoStart={Boolean(romUrl)}
               icon="🎮"
               fill
               className="h-full w-full"
@@ -180,7 +347,9 @@ export function AdminNesScore() {
             />
           </div>
           <p className="text-xs leading-relaxed text-muted">
-            可在模拟器里选择或拖入 NES ROM。开始游戏后，右侧记录按钮会读取这局的 RAM；换 ROM 后旧样本会清空，避免把不同游戏的数据混在一起。
+            {embedded
+              ? `已自动加载当前绑定的 ${romLabel || 'NES ROM'}。每次分数变化后手动记录；切换 ROM 版本会重新开始一组样本。`
+              : '可在模拟器里选择或拖入 NES ROM。开始游戏后，右侧记录按钮会读取这局的 RAM；换 ROM 后旧样本会清空，避免把不同游戏的数据混在一起。'}
           </p>
         </section>
 
@@ -197,16 +366,18 @@ export function AdminNesScore() {
                 </span>
               </div>
 
-              <div className="mt-4 grid gap-3 sm:grid-cols-2">
-                <label className="space-y-1.5 text-xs font-semibold text-muted">
-                  游戏名称
-                  <input value={gameName} onChange={(event) => setGameName(event.target.value)} placeholder="例如：超级马力欧兄弟" className="h-10 w-full rounded-xl border border-line bg-bg px-3 text-sm text-fg outline-none focus:border-brand" />
-                </label>
-                <label className="space-y-1.5 text-xs font-semibold text-muted">
-                  游戏 slug（可选）
-                  <input value={gameSlug} onChange={(event) => setGameSlug(event.target.value)} placeholder="super-mario-bros" className="h-10 w-full rounded-xl border border-line bg-bg px-3 text-sm text-fg outline-none focus:border-brand" />
-                </label>
-              </div>
+              {!embedded && (
+                <div className="mt-4 grid gap-3 sm:grid-cols-2">
+                  <label className="space-y-1.5 text-xs font-semibold text-muted">
+                    游戏名称
+                    <input value={gameName} onChange={(event) => setGameName(event.target.value)} placeholder="例如：超级马力欧兄弟" className="h-10 w-full rounded-xl border border-line bg-bg px-3 text-sm text-fg outline-none focus:border-brand" />
+                  </label>
+                  <label className="space-y-1.5 text-xs font-semibold text-muted">
+                    游戏 slug（可选）
+                    <input value={gameSlug} onChange={(event) => setGameSlug(event.target.value)} placeholder="super-mario-bros" className="h-10 w-full rounded-xl border border-line bg-bg px-3 text-sm text-fg outline-none focus:border-brand" />
+                  </label>
+                </div>
+              )}
 
               <label className="mt-4 block space-y-1.5 text-xs font-semibold text-muted">
                 当前画面分数

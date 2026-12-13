@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import type { ChangeEvent, DragEvent } from 'react'
 import { nesRamTraceCandidateKey, selectNesRamTraceLabels } from '@/emulator/nesRamTraceAnalysis'
 import { lockBodyScroll } from '@/lib/scrollLock'
@@ -14,10 +14,13 @@ import {
 } from './nesScoreTraceEntry'
 
 interface Props {
+  gameName: string
   gameSlug: string
-  samplingHref?: string
+  romChoices: readonly { key: string; label: string; url: string }[]
   samplingReason: string | null
 }
+
+const NesScoreWorkbenchModal = lazy(() => import('./AdminNesScore').then((module) => ({ default: module.NesScoreWorkbenchModal })))
 
 function scoreValue(value: string): string {
   return value.trim().replace(/[\s,._]/g, '')
@@ -48,13 +51,15 @@ function conciseScore(value: string): string {
 }
 
 /** 将原始样本、分数标记和候选配置收在一个本地助手中，避免管理员手算 RAM 地址 / 编码。 */
-export function NesScoreProfileAssistant({ gameSlug, samplingHref, samplingReason }: Props) {
+export function NesScoreProfileAssistant({ gameName, gameSlug, romChoices, samplingReason }: Props) {
   const triggerRef = useRef<HTMLButtonElement>(null)
+  const workbenchTriggerRef = useRef<HTMLButtonElement>(null)
   const dialogRef = useRef<HTMLDivElement>(null)
   const closeButtonRef = useRef<HTMLButtonElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const snippetRef = useRef<HTMLTextAreaElement>(null)
   const [dialogOpen, setDialogOpen] = useState(false)
+  const [workbenchOpen, setWorkbenchOpen] = useState(false)
   const [trace, setTrace] = useState<NesRamTraceFile | null>(null)
   const [fileName, setFileName] = useState('')
   const [fileError, setFileError] = useState('')
@@ -65,6 +70,16 @@ export function NesScoreProfileAssistant({ gameSlug, samplingHref, samplingReaso
   const [copyMessage, setCopyMessage] = useState('')
   const [dragging, setDragging] = useState(false)
   const [showAllCandidates, setShowAllCandidates] = useState(false)
+
+  const workbenchUnavailableReason = samplingReason || (!romChoices.length ? '请先为这款游戏绑定一个 NES ROM。' : null)
+  const openWorkbench = () => {
+    setDialogOpen(false)
+    setWorkbenchOpen(true)
+  }
+  const closeWorkbench = () => {
+    setWorkbenchOpen(false)
+    window.setTimeout(() => workbenchTriggerRef.current?.focus(), 0)
+  }
 
   useEffect(() => {
     setConfirmedGameSlug('')
@@ -221,14 +236,26 @@ export function NesScoreProfileAssistant({ gameSlug, samplingHref, samplingReaso
             按步骤从游戏 RAM 样本识别分数地址和编码，并生成可加入配置表的 JSON；样本只在本机分析。
           </p>
         </div>
-        <button
-          ref={triggerRef}
-          type="button"
-          onClick={() => setDialogOpen(true)}
-          className="inline-flex h-9 shrink-0 items-center rounded-lg bg-brand px-3 text-xs font-semibold text-[#183500] transition hover:brightness-105"
-        >
-          {trace ? '继续识别' : '打开识别助手'}
-        </button>
+        <div className="flex shrink-0 flex-wrap gap-2">
+          <button
+            ref={workbenchTriggerRef}
+            type="button"
+            disabled={Boolean(workbenchUnavailableReason)}
+            onClick={() => setWorkbenchOpen(true)}
+            title={workbenchUnavailableReason ?? undefined}
+            className="inline-flex h-9 items-center rounded-lg border border-line bg-surface px-3 text-xs font-semibold text-fg transition hover:border-brand/60 disabled:cursor-not-allowed disabled:opacity-45"
+          >
+            打开采样工作台
+          </button>
+          <button
+            ref={triggerRef}
+            type="button"
+            onClick={() => setDialogOpen(true)}
+            className="inline-flex h-9 items-center rounded-lg bg-brand px-3 text-xs font-semibold text-[#183500] transition hover:brightness-105"
+          >
+            {trace ? '继续识别' : '打开识别助手'}
+          </button>
+        </div>
       </header>
 
       <div className="p-4">
@@ -236,7 +263,7 @@ export function NesScoreProfileAssistant({ gameSlug, samplingHref, samplingReaso
         <p className="mt-1 text-xs leading-5 text-muted">
           采样并导出 → 导入一次 → 自动筛选候选 → 核对后生成。一个分数可先看趋势建议；生成正式配置前至少需要两个不同分数。
         </p>
-        {samplingReason && <p className="mt-2 rounded-lg bg-amber-500/10 px-3 py-2 text-xs leading-5 text-amber-200">{samplingReason}</p>}
+        {workbenchUnavailableReason && <p className="mt-2 rounded-lg bg-amber-500/10 px-3 py-2 text-xs leading-5 text-amber-200">{workbenchUnavailableReason}</p>}
       </div>
 
       {dialogOpen && (
@@ -277,16 +304,19 @@ export function NesScoreProfileAssistant({ gameSlug, samplingHref, samplingReaso
               <div className="mb-3 rounded-lg border border-line bg-surface-2 p-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <p className="text-xs font-semibold text-fg">1. 采样游戏 RAM</p>
-                  {samplingHref && !samplingReason && (
-                    <a href={samplingHref} target="_blank" rel="noreferrer" className="inline-flex h-8 items-center rounded-lg border border-line bg-surface px-3 text-xs font-medium text-fg transition hover:border-brand/60">
-                      打开游戏采样
-                    </a>
-                  )}
+                  <button
+                    type="button"
+                    disabled={Boolean(workbenchUnavailableReason)}
+                    onClick={openWorkbench}
+                    className="inline-flex h-8 items-center rounded-lg border border-line bg-surface px-3 text-xs font-medium text-fg transition hover:border-brand/60 disabled:cursor-not-allowed disabled:opacity-45"
+                  >
+                    打开采样工作台
+                  </button>
                 </div>
                 <p className="mt-1 text-xs leading-5 text-muted">
-                  打开游戏后开始采样。一个已知分数即可先看自动趋势建议；若想生成配置，至少在分数变化后再标记一个不同分数。停止采样并下载 JSON。若入口不可用，请先保存并公开当前 NES 游戏。
+                  工作台会自动加载当前游戏和已绑定 ROM。记录分数变化后下载 JSON，再回到这里导入并分析。
                 </p>
-                {samplingReason && <p className="mt-2 text-xs leading-5 text-amber-200">{samplingReason}</p>}
+                {workbenchUnavailableReason && <p className="mt-2 text-xs leading-5 text-amber-200">{workbenchUnavailableReason}</p>}
               </div>
 
               <div className="space-y-3">
@@ -507,6 +537,21 @@ export function NesScoreProfileAssistant({ gameSlug, samplingHref, samplingReaso
             </div>
           </div>
         </div>
+      )}
+      {workbenchOpen && (
+        <Suspense fallback={(
+          <div className="fixed inset-0 z-[90] grid place-items-center bg-black/75 p-4" role="status">
+            <p className="rounded-xl border border-line bg-surface px-4 py-3 text-sm text-fg">正在加载 NES 分数采样工作台…</p>
+          </div>
+        )}>
+          <NesScoreWorkbenchModal
+            gameName={gameName}
+            gameSlug={gameSlug}
+            romChoices={romChoices}
+            onClose={closeWorkbench}
+            returnFocusRef={workbenchTriggerRef}
+          />
+        </Suspense>
       )}
     </section>
   )

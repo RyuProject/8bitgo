@@ -270,6 +270,10 @@ assert.match(scoreAssistant, /document\.activeElement === last/, '键盘焦点�
 assert.match(scoreAssistant, /previousFocus\?\.isConnected[\s\S]*previousFocus\.focus\(\)/, '关闭弹窗后应还原触发按钮焦点')
 assert.match(scoreAssistant, /onMouseDown=\{\(event\) => \{ if \(event\.target === event\.currentTarget\)/, '点击遮罩可关闭弹窗，点击内容不应误关')
 assert.match(scoreAssistant, /加入 shared\/nes-score-profiles\.json 并部署后/, '弹窗应说明复制配置不等于提交上线')
+assert.match(scoreAssistant, /NesScoreWorkbenchModal/, '识别助手应在编辑弹窗中打开采样工作台')
+assert.match(scoreAssistant, /lazy\(\(\) => import\('\.\/AdminNesScore'\)/, '采样模拟器应在工作台打开时再加载')
+assert.match(scoreAssistant, /romChoices\.length/, '无已绑定 ROM 时应禁用工作台入口')
+assert.match(scoreAssistant, /setDialogOpen\(false\)[\s\S]{0,80}setWorkbenchOpen\(true\)/, '从识别助手打开工作台前应先关闭当前弹窗')
 const assistantSteps = [
   '1. 采样游戏 RAM',
   '2. 导入样本并补记分数',
@@ -281,7 +285,11 @@ assert.deepEqual(assistantSteps, [...assistantSteps].sort((a, b) => a - b), '分
 assert.match(scoreAssistant, /verifiedByDistinctScores = distinctScores >= 2 && !analysis\?\.provisional/, '一个锚点只能给趋势建议，至少两个不同分数才能生成配置')
 assert.match(scoreAssistant, /临时建议，不能据此生成正式配置/, '助手必须把单锚点候选明确标为临时建议')
 assert.match(scoreAssistant, /至少需要两个不同分数/, '助手流程提示应与正式配置门槛一致')
-assert.match(adminEditor, /nesRamTrace=1/, '编辑器入口应直接打开分数采样模式')
+assert.doesNotMatch(adminEditor, /nesRamTrace=1/, '编辑器应在当前弹窗中采样，不应另开游戏详情页')
+assert.match(adminEditor, /gameName=\{form\.titleZh\?\.trim\(\)/, '采样工作台应使用编辑中的游戏名称')
+assert.match(adminEditor, /romChoices=\{nesScoreRomChoices\}/, '采样工作台应使用编辑中的已绑定 ROM 版本')
+assert.match(adminEditor, /romUrlForKey\(key\)/, 'ROM 绑定 key 应转换成模拟器可加载的 URL')
+assert.match(standalonePage, /romUrl=\{romUrl\}[\s\S]{0,80}autoStart=\{Boolean\(romUrl\)\}/, '编辑弹窗工作台应自动加载已绑定 ROM')
 assert.match(adminEditor, /nesScoreTraceUnavailableReason/, '编辑器必须使用采样入口安全门禁')
 assert.match(entryRules, /ROM 有未保存的改动/, '未保存 ROM 时应阻止采样正式页面的旧 ROM')
 assert.match(entryRules, /selectedCandidateKey/, '采样文件结构应保存所选 RAM 候选')
