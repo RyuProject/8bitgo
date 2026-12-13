@@ -614,10 +614,12 @@ console.log('\n── 独立游戏 SDK 截图与录制 RPC ──')
       authorizeUrls.push(url)
       const authorize = new URL(url)
       const channel = channels.get(`8bitgo-oauth-${authorize.searchParams.get('state')}`)
-      queueMicrotask(() => {
+      // 回调窗口先关闭，随后再送达跨进程 BroadcastChannel 消息，覆盖 Chromium 的真实竞态。
+      popup.closed = true
+      setTimeout(() => {
         channel.send({ source: '8bitgo-oauth-callback', state: 'wrong-state', code: 'attacker-code' })
         channel.send({ source: '8bitgo-oauth-callback', state: authorize.searchParams.get('state'), code: 'test-authorization-code' })
-      })
+      }, 450)
     } },
     close() { this.closed = true },
   }

@@ -413,11 +413,13 @@
           let settled = false
           let poll = 0
           let deadline = 0
+          let closeGrace = 0
           const finish = (error, value) => {
             if (settled) return
             settled = true
             if (poll) window.clearInterval(poll)
             if (deadline) window.clearTimeout(deadline)
+            if (closeGrace) window.clearTimeout(closeGrace)
             channel.removeEventListener('message', onMessage)
             channel.close()
             try { if (!popup.closed) popup.close() } catch { /* 窗口可能已由浏览器关闭 */ }
@@ -436,7 +438,12 @@
 
           channel.addEventListener('message', onMessage)
           poll = window.setInterval(() => {
-            if (popup.closed) finish(new Error('8BitGo 登录窗口已关闭'))
+            if (!popup.closed || closeGrace) return
+            // 回调页会先向 BroadcastChannel 发消息，再关闭弹窗；浏览器可能先让父页观察到关闭状态。
+            // 留出短暂窗口让跨进程的消息任务送达，避免把成功回调误判成用户关闭。
+            window.clearInterval(poll)
+            poll = 0
+            closeGrace = window.setTimeout(() => finish(new Error('8BitGo 登录窗口已关闭')), 2000)
           }, 300)
           // 登录授权需要用户阅读权限说明；弹窗等待窗口拉长，避免确认页尚未操作就让游戏端提前超时。
           deadline = window.setTimeout(() => finish(new Error('8BitGo 登录超时，请重试')), 15 * 60 * 1000)
