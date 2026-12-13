@@ -232,13 +232,26 @@ const REPORT_PARSE_TO =
   '"! Core caching will be disabled!"),i.buildStart=100*Math.random())'
 
 /**
- * ── 七、7z 解压 Worker 用完即关（2026-10-27）─────────────────────
- * 引擎每解一次核心就 `new Worker(blob:extract7z)`，收到完成消息 `t===1` 后从不 terminate：
- * 那只 Worker 的堆（输入 7z + 解出的全部文件，mame-current 是 37MB + 242MB）一直活到关页。
- * 手机上这几百 MB 正好压在游戏运行时，GC 与内存压力都更大。完成后立刻关掉。
+ * ── 七、7z / ZIP 解压 Worker 有界运行并及时释放（2026-12-13）────────
+ * Worker 抛错、结构化克隆失败或内部解压停住时，上游 Promise 原来永不结束；核心解压链又没有 catch，
+ * 玩家只能等外层看门狗。给脚本获取与解压阶段都加无进展时限，成功和失败都及时结束 Worker。
+ * 242MB WASM 通过 Transferable 交还主线程，避免复制一整份并额外挤占移动设备内存。
  */
-const EXTRACT_DONE_FROM = '1===t.data.t&&s(l)}},a.postMessage(e)'
-const EXTRACT_DONE_TO = '1===t.data.t&&(a.terminate(),s(l))}},a.postMessage(e)'
+const EXTRACT_WORKER_FROM =
+  'decompressFile(t,e,i,n){return new Promise(async s=>{const o=await this.getWorkerFile(t),a=new Worker(URL.createObjectURL(o)),l={};' +
+  'a.onmessage=t=>{if(t.data){if(4===t.data.t){const e=t.data,n=Math.floor(e.current/e.total*100);if(isNaN(n))return;const s=" "+n.toString()+"%";i(s,!0)}' +
+  '2===t.data.t&&("function"==typeof n?(n(t.data.file,t.data.data),l[t.data.file]=!0):l[t.data.file]=t.data.data),1===t.data.t&&(a.terminate(),s(l))}},a.postMessage(e)})}'
+const EXTRACT_WORKER_TO =
+  'decompressFile(t,e,i,n){return new Promise(async(s,o)=>{let a=null,l={},c=0,u=!1;const f=t=>{if(u)return;u=!0,clearTimeout(c),a&&a.terminate(),t?o(t):s(l)},d=()=>{clearTimeout(c),c=setTimeout(()=>f(new Error("解压 Worker 连续 60 秒无进度")),6e4)};' +
+  'try{d();const r=await this.getWorkerFile(t);if(u)return;const h=URL.createObjectURL(r);try{a=new Worker(h)}finally{URL.revokeObjectURL(h)}if(u)return;d();' +
+  'a.onmessage=t=>{if(!t.data)return;d();try{if(4===t.data.t){const e=t.data,n=Math.floor(e.current/e.total*100);if(!isNaN(n)&&"function"==typeof i){const s=" "+n.toString()+"%";i(s,!0)}}' +
+  '2===t.data.t&&("function"==typeof n?(n(t.data.file,t.data.data),l[t.data.file]=!0):l[t.data.file]=t.data.data),1===t.data.t&&f()}catch(t){f(t)}};' +
+  'a.onerror=t=>{t.preventDefault&&t.preventDefault(),f(new Error("解压 Worker 失败："+(t.message||"未知错误")))};' +
+  'a.onmessageerror=()=>f(new Error("解压 Worker 返回数据无法读取"));a.postMessage(e)}catch(t){f(t)}})}'
+const CORE_DECOMPRESS_FROM = '.then(async t=>{this.processCore(t)})'
+const CORE_DECOMPRESS_TO =
+  '.then(async t=>{this.processCore(t)}).catch(t=>{console.error("[EJS Core] 解压失败：",t);' +
+  'this.startGameError("Core extraction failed: "+(t&&t.message||String(t)))})'
 
 /**
  * ── 八、缓存键只抽样哈希（2026-10-27）───────────────────────────
@@ -453,6 +466,11 @@ for (const [from, to, label] of [
   if (next === CORE_STREAM_BODY_TO) throw new Error(`核心流式缓冲${label}补丁未命中`)
   CORE_STREAM_BODY_TO = next
 }
+const CORE_STREAM_BODY_ROM_XHR_TO = CORE_STREAM_BODY_TO.replace(
+  'const __8bgResult=await __8bgCoreResume.xhrFallback({url:y.url,originalHeaders:s,state:__8bgResumeState,offset:i,progress:r,readError:__8bgReadError});const __8bgBuf=__8bgResult.body;',
+  'const __8bgResult=await (Array.isArray(y.__8bgFallbackUrls)&&typeof window.__8bgRomXhrFallback==="function"?{body:await window.__8bgRomXhrFallback(y.url,y.__8bgFallbackUrls,s,i,t,Boolean(y.headers.get("Content-Encoding")),r,Boolean(f.__8bgStalled)),resumed:false}:await __8bgCoreResume.xhrFallback({url:y.url,originalHeaders:s,state:__8bgResumeState,offset:i,progress:r,readError:__8bgReadError}));const __8bgBuf=__8bgResult.body;',
+)
+if (CORE_STREAM_BODY_ROM_XHR_TO === CORE_STREAM_BODY_TO) throw new Error('ROM 备用线路 XHR 分支未能加入核心流式下载器')
 const uncappedCoreProgress = (source) => source.replaceAll('Math.min(99,Math.floor(i/t*100))', 'Math.floor(i/t*100)')
 const BODY_READ_RESUME_TO_PREVIOUS = uncappedCoreProgress(BODY_READ_RESUME_TO)
 const BODY_READ_HEADER_FALLBACK_TO_PREVIOUS = uncappedCoreProgress(BODY_READ_HEADER_FALLBACK_TO)
@@ -703,11 +721,11 @@ const GROUPS = [
     ],
   },
   {
-    name: '7z 解压 Worker 用完即关',
-    patches: [[EXTRACT_DONE_FROM, EXTRACT_DONE_TO]],
+    name: '7z / ZIP 解压 Worker 有界运行并正确报错',
+    patches: [[EXTRACT_WORKER_FROM, EXTRACT_WORKER_TO], [CORE_DECOMPRESS_FROM, CORE_DECOMPRESS_TO]],
     hint: [
-      '在 decompressFile / extract7z 那段找 new Worker(URL.createObjectURL(...)) 的 onmessage；',
-      '完成消息（t===1）里先 terminate 这只 Worker 再 resolve。',
+      'Worker 的 error / messageerror / 60 秒无进展都必须 terminate 并 reject；完成（t===1）后 terminate 并 resolve。',
+      '核心解压链必须 catch worker 错误并调用 startGameError，不能只等 120 秒启动看门狗。',
     ],
   },
   {
@@ -861,12 +879,13 @@ const GROUPS = [
     name: '核心数据流直写最终缓冲',
     patches: [
       [CORE_READER_INIT_TO, CORE_READER_STREAM_INIT_TO],
-      [BODY_READ_HEADER_FALLBACK_TO, CORE_STREAM_BODY_TO],
+      [BODY_READ_HEADER_FALLBACK_TO, CORE_STREAM_BODY_ROM_XHR_TO],
     ],
     hint: [
       '仅使用版本绑定清单给出的精确核心长度；首个响应块抵达后预分配最终 Uint8Array，避免完整网络块与最终副本并存。',
       '未知长度或分配失败时必须保留原分块路径；流长度错误仍走既有完整长度校验与受限 XHR 恢复。',
     ],
+    legacy: (to) => to === CORE_STREAM_BODY_ROM_XHR_TO ? CORE_STREAM_BODY_TO : undefined,
   },
   {
     name: 'EmulatorJS 核心缓存与下载内容校验',
@@ -924,12 +943,12 @@ const GROUPS = [
 const SUPERSEDED = new Map([
   [CORE_FETCH_TO, [CORE_FETCH_HEADER_FALLBACK_TO_PREVIOUS, CORE_FETCH_HEADER_FALLBACK_TO]],
   [CORE_READER_INIT_TO, [CORE_READER_STREAM_INIT_TO]],
-  [BODY_READ_RESUME_TO, [BODY_READ_HEADER_FALLBACK_TO, BODY_READ_HEADER_FALLBACK_TO_PREVIOUS, CORE_STREAM_BODY_TO]],
-  [BODY_READ_TO, [BODY_READ_DIAGNOSTICS_TO, BODY_READ_FALLBACK_FROM, BODY_READ_FALLBACK_PREVIOUS, BODY_READ_FALLBACK_TO, BODY_READ_RESUME_TO, BODY_READ_RESUME_TO_PREVIOUS, BODY_READ_HEADER_FALLBACK_TO, BODY_READ_HEADER_FALLBACK_TO_PREVIOUS, BODY_READ_FALLBACK_BROKEN, CORE_STREAM_BODY_TO]],
-  [BODY_READ_DIAGNOSTICS_TO, [BODY_READ_FALLBACK_FROM, BODY_READ_FALLBACK_PREVIOUS, BODY_READ_FALLBACK_TO, BODY_READ_RESUME_TO, BODY_READ_RESUME_TO_PREVIOUS, BODY_READ_HEADER_FALLBACK_TO, BODY_READ_HEADER_FALLBACK_TO_PREVIOUS, BODY_READ_FALLBACK_BROKEN, CORE_STREAM_BODY_TO]],
-  [BODY_READ_FALLBACK_FROM, [BODY_READ_FALLBACK_PREVIOUS, BODY_READ_FALLBACK_TO, BODY_READ_RESUME_TO, BODY_READ_RESUME_TO_PREVIOUS, BODY_READ_HEADER_FALLBACK_TO, BODY_READ_HEADER_FALLBACK_TO_PREVIOUS, CORE_STREAM_BODY_TO]],
-  [BODY_READ_FALLBACK_TO, [BODY_READ_RESUME_TO, BODY_READ_RESUME_TO_PREVIOUS, BODY_READ_HEADER_FALLBACK_TO, BODY_READ_HEADER_FALLBACK_TO_PREVIOUS, CORE_STREAM_BODY_TO]],
-  [BODY_READ_HEADER_FALLBACK_TO, [CORE_STREAM_BODY_TO]],
+  [BODY_READ_RESUME_TO, [BODY_READ_HEADER_FALLBACK_TO, BODY_READ_HEADER_FALLBACK_TO_PREVIOUS, CORE_STREAM_BODY_TO, CORE_STREAM_BODY_ROM_XHR_TO]],
+  [BODY_READ_TO, [BODY_READ_DIAGNOSTICS_TO, BODY_READ_FALLBACK_FROM, BODY_READ_FALLBACK_PREVIOUS, BODY_READ_FALLBACK_TO, BODY_READ_RESUME_TO, BODY_READ_RESUME_TO_PREVIOUS, BODY_READ_HEADER_FALLBACK_TO, BODY_READ_HEADER_FALLBACK_TO_PREVIOUS, BODY_READ_FALLBACK_BROKEN, CORE_STREAM_BODY_TO, CORE_STREAM_BODY_ROM_XHR_TO]],
+  [BODY_READ_DIAGNOSTICS_TO, [BODY_READ_FALLBACK_FROM, BODY_READ_FALLBACK_PREVIOUS, BODY_READ_FALLBACK_TO, BODY_READ_RESUME_TO, BODY_READ_RESUME_TO_PREVIOUS, BODY_READ_HEADER_FALLBACK_TO, BODY_READ_HEADER_FALLBACK_TO_PREVIOUS, BODY_READ_FALLBACK_BROKEN, CORE_STREAM_BODY_TO, CORE_STREAM_BODY_ROM_XHR_TO]],
+  [BODY_READ_FALLBACK_FROM, [BODY_READ_FALLBACK_PREVIOUS, BODY_READ_FALLBACK_TO, BODY_READ_RESUME_TO, BODY_READ_RESUME_TO_PREVIOUS, BODY_READ_HEADER_FALLBACK_TO, BODY_READ_HEADER_FALLBACK_TO_PREVIOUS, CORE_STREAM_BODY_TO, CORE_STREAM_BODY_ROM_XHR_TO]],
+  [BODY_READ_FALLBACK_TO, [BODY_READ_RESUME_TO, BODY_READ_RESUME_TO_PREVIOUS, BODY_READ_HEADER_FALLBACK_TO, BODY_READ_HEADER_FALLBACK_TO_PREVIOUS, CORE_STREAM_BODY_TO, CORE_STREAM_BODY_ROM_XHR_TO]],
+  [BODY_READ_HEADER_FALLBACK_TO, [CORE_STREAM_BODY_TO, CORE_STREAM_BODY_ROM_XHR_TO]],
   [CACHE_GET_TO, [CACHE_GET_DEAD_TO, CACHE_GET_CLEAR_TO]],
   [CACHE_PUT_TO, [CACHE_PUT_DEAD_TO, CACHE_PUT_CLEAR_TO, CACHE_PUT_CLEAR_TO_LEGACY, CACHE_PUT_CLEAR_TO_COMPLETED]],
   [CACHE_GET_DEAD_TO, [CACHE_GET_CLEAR_TO]],
@@ -980,6 +999,34 @@ for (const group of GROUPS) {
     changed = true
   }
   report.push(applied ? `${group.name}：新打 ${applied} 处，已存在 ${already} 处` : `${group.name}：已在位（${already} 处）`)
+}
+
+// 解压器是独立 Worker 文件；把成员字节转移回主线程，避免大核心 / ROM 再复制一份。
+for (const [name, from, to] of [
+  ['compression/extract7z.js', 'postMessage({t:2,file:Pointer_stringify(e),size:r,data:n})', 'postMessage({t:2,file:Pointer_stringify(e),size:r,data:n},[n.buffer])'],
+  ['compression/extractzip.js', 'postMessage({t:2,file:Pointer_stringify(e),size:r,data:n}),n=null', 'postMessage({t:2,file:Pointer_stringify(e),size:r,data:n},[n.buffer]),n=null'],
+]) {
+  const workerFile = join(root, 'public', 'emulatorjs', name)
+  let worker = readFileSync(workerFile, 'utf8')
+  if (worker.includes(to)) {
+    report.push(`${name}：字节转移补丁已在位`)
+    continue
+  }
+  const count = worker.split(from).length - 1
+  if (count !== 1) {
+    console.error(`✖ [${name}] 找到 ${count} 处解压成员回传代码，预期恰好 1 处；没有写入该 Worker。`)
+    process.exit(1)
+  }
+  worker = worker.replace(from, to)
+  try {
+    const vm = await import('node:vm')
+    new vm.Script(worker, { filename: name })
+  } catch (error) {
+    console.error(`✖ [${name}] 字节转移补丁后无法解析：${error?.message ?? error}`)
+    process.exit(1)
+  }
+  writeFileSync(workerFile, worker)
+  report.push(`${name}：字节转移补丁已写入`)
 }
 
 if (changed) {

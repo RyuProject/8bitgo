@@ -2647,7 +2647,7 @@ async function blobWithProgressGuarded(url: string, opts: GuardedFetchOptions, g
     return target
   }
   let workersDone = false
-  // 不用 AbortSignal.any：Chrome 116 以前没有它，而模拟器下限是 Chrome 80
+  // 不用 AbortSignal.any：Chrome 116 以前没有它，而模拟器运行时最低支持 Chrome 85
   const rescueStop = new AbortController()
   const stopRescueFromGuard = () => rescueStop.abort()
   const rescueMonitor = async () => {

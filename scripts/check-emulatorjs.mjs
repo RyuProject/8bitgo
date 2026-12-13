@@ -48,6 +48,8 @@ if (!existsSync(join(dir, 'emulator.min.js')) || !existsSync(join(dir, 'loader.j
 }
 
 const js = readFileSync(join(dir, 'emulator.min.js'), 'utf8')
+const extract7z = readFileSync(join(dir, 'compression', 'extract7z.js'), 'utf8')
+const extractzip = readFileSync(join(dir, 'compression', 'extractzip.js'), 'utf8')
 const resumeHelper = renderEjsCoreResumeHelper()
 if (!js.includes(resumeHelper)) {
   fail(
@@ -139,7 +141,10 @@ if (
 }
 
 for (const [needle, what, why] of [
-  ['1===t.data.t&&(a.terminate(),s(l))', '7z 解压 Worker 用完即关', 'mame-current 解压后的 242MB 会一直挂在那只 Worker 的堆里到关页'],
+  ['Array.isArray(y.__8bgFallbackUrls)&&typeof window.__8bgRomXhrFallback==="function"', 'ROM / BIOS 流读取失速后使用备用线路 XHR', 'Fetch 的备用线路续传失败时不能让 XHR 固定回到已经失速的原域名'],
+  ['解压 Worker 连续 60 秒无进度', '7z / ZIP 解压 Worker 有界运行', 'worker 脚本加载或解压停住时不能让玩家永久等启动看门狗'],
+  ['a.onmessageerror=()=>f(new Error("解压 Worker 返回数据无法读取"))', '解压 Worker 结构化克隆失败处理', 'Worker 消息不可读时必须结束 Promise 并释放 Worker'],
+  ['this.startGameError("Core extraction failed: "+', '核心解压错误可见', '核心解压 Promise 失败必须落到玩家可见错误，不能变成未处理 rejection'],
   ['n<=3*s?o(0,n):(o(0,s),o((n>>1)-(s>>1),(n>>1)+(s>>1)),o(n-s,n))', '缓存键抽样哈希', '主线程会逐字节哈希 242MB 的 wasm（实测 1.3 秒卡顿），街机 blob ROM 每局也算一遍'],
   ['Could not load previous settings",t)}if(this.config.defaultOptions){', '首次开局带核心默认选项', '只在 retro_load_game 读取的核心选项（FBNeo 采样率 / 色深）对没保存过设置的玩家永不生效'],
   ['try{for(;;){__8bgArm();const{done:s,value:o}=await e.read()', '下载包体 20 秒无数据中止', '跨洲线路丢了流结尾时会永远停在「下载游戏核心 100%」'],
@@ -169,6 +174,14 @@ for (const [needle, what, why] of [
   ['["pcsx_rearmed","pcsx_rearmed-lowmem","genesis_plus_gx"', 'PS1 低内存核心沿用 PCSX 的 CUE 处理', '内存不足换到 pcsx_rearmed-lowmem 后，cue+bin 压缩包会按另一套规则挑文件，和默认 PCSX 不一致'],
 ]) {
   if (!js.includes(needle)) fail(`emulator.min.js 缺「${what}」补丁 —— ${why}`, 'npm run ejspatch，然后换 EJS_RUNTIME_GENERATION')
+}
+
+const transferMarker = 'postMessage({t:2,file:Pointer_stringify(e),size:r,data:n},[n.buffer])'
+if (!extract7z.includes(transferMarker) || !extractzip.includes(transferMarker) || !extractzip.includes(`${transferMarker},n=null`)) {
+  fail(
+    '7z / ZIP Worker 仍会复制完整解压文件，移动设备解压大核心时容易触发内存不足',
+    'npm run ejspatch；Worker 应转移 Uint8Array 的 ArrayBuffer，并立即丢弃 ZIP 的局部引用',
+  )
 }
 
 // 上面只查补丁字符串在不在。2026-11-17 补丁写进去一个没转义 `/` 的正则，字符串全都在、构建全绿，

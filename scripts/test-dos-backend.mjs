@@ -66,6 +66,9 @@ const gameStore = readFileSync(new URL('../src/services/store.ts', import.meta.u
 const runtimeMeta = readFileSync(new URL('../src/emulator/runtimeMeta.ts', import.meta.url), 'utf8')
 assert.match(runtimeMeta, /id: 'jsdos',[\s\S]*?extensions: \['jsdos', 'zip', 'exe', 'com', 'fdi'\]/,
   'PC-98 FDI 必须由 js-dos 处理，不能误交给 EmulatorJS 的通用 DOS 核心')
+assert.match(readFileSync(new URL('../src/emulator/registry.ts', import.meta.url), 'utf8'),
+  /platform === 'dos' && \(ctx\.dosPc98 \|\| ext === 'fdi'\)[\s\S]{0,220}?getRuntime\('jsdos'\)/,
+  'PC-98 标记或 FDI 扩展名必须压过历史逐游戏运行时覆盖')
 // 运行区只有两列；子项 span 4 会创建隐式轨道，把 col-span-full 压成一条窄列。
 assert.match(gameForm, /<div className="grid w-full min-w-0 gap-3 sm:grid-cols-2">/)
 assert.match(gameForm, /<Field label="附加文件（资料片 \/ 补丁）" className="col-span-full min-w-0">/)

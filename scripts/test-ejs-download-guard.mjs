@@ -26,7 +26,7 @@ const prelude = engine.slice(0, cut)
 assert.match(prelude, /class s\{constructor\(t=null,e=null\)\{this\.storageCache=t,this\.EJS=e\}/, '下载器类名变了，更新本测试')
 const coreContentManifest = computeCoreContentManifest()
 
-function makeContext({ fetchImpl, indexedDB, localStorage, XMLHttpRequest, sessionStorage, navigator = {}, performanceImpl = performance, Uint8ArrayImpl = Uint8Array }) {
+function makeContext({ fetchImpl, indexedDB, localStorage, XMLHttpRequest, sessionStorage, navigator = {}, performanceImpl = performance, Uint8ArrayImpl = Uint8Array, windowProps = {} }) {
   const realSetTimeout = setTimeout
   const visibilityListeners = new Set()
   const document = {
@@ -57,7 +57,7 @@ function makeContext({ fetchImpl, indexedDB, localStorage, XMLHttpRequest, sessi
     Date,
     Promise,
     performance: performanceImpl,
-    window: { indexedDB },
+    window: { indexedDB, ...windowProps },
     indexedDB,
     ...(localStorage ? { localStorage } : {}),
   }
@@ -108,6 +108,49 @@ function makeContext({ fetchImpl, indexedDB, localStorage, XMLHttpRequest, sessi
   assert.equal(streamClosed, true, '下载器必须读到完整响应流')
   assert.ok(chunksPulled > 1, '夹具应覆盖多个网络块')
   assert.deepEqual(targetAllocationsAfterChunks, [1], '只分配一份最终缓冲，并在首块后、整份响应到手前分配')
+}
+
+{
+  // ROM 正文读流卡住后，必须把引擎的失速重取交还给适配器的备用线路，而不是重下同一慢域。
+  const originalUrl = 'https://cn-assets.8bitgo.test/roms/gba/pokemon-sapphire.gba?romv=abc'
+  const alternateUrls = ['https://rom.8bitgo.test/roms/gba/pokemon-sapphire.gba?romv=abc']
+  const fullRom = new Uint8Array([10, 20, 30, 40])
+  const fallbackCalls = []
+  const fetchImpl = async (url, init) => {
+    let streamController
+    const body = new ReadableStream({
+      start(controller) {
+        streamController = controller
+        controller.enqueue(new Uint8Array([10]))
+      },
+    })
+    init.signal.addEventListener('abort', () => {
+      try { streamController.error(new DOMException('stalled body aborted', 'AbortError')) } catch { /* 已被 reader 关闭 */ }
+    }, { once: true })
+    const response = new Response(body, { status: 200, headers: { 'Content-Length': String(fullRom.byteLength) } })
+    Object.defineProperties(response, {
+      url: { value: url },
+      __8bgFallbackUrls: { value: alternateUrls },
+    })
+    return response
+  }
+  const windowProps = {
+    __8bgRomXhrFallback: async (...args) => {
+      fallbackCalls.push(args)
+      return fullRom.buffer
+    },
+  }
+  const { __classes } = makeContext({ fetchImpl, indexedDB: undefined, windowProps })
+  const downloader = new __classes.Downloader(null, null)
+  const item = await downloader.downloadFile(originalUrl, 'ROM', 'GET', { 'X-Game-Test': 'yes' }, null, null, null, 30000, 'arraybuffer')
+  assert.deepEqual([...item.files[0].bytes], [...fullRom], 'XHR 备用线路完整响应必须交回原下载器继续处理')
+  assert.equal(fallbackCalls.length, 1, '引擎流失速时只触发一次适配器 XHR 恢复')
+  assert.equal(fallbackCalls[0][0], originalUrl)
+  assert.deepEqual(fallbackCalls[0][1], alternateUrls, '沿用 fetch 响应绑定的可信同对象备用地址')
+  assert.equal(new Headers(fallbackCalls[0][2]).get('X-Game-Test'), 'yes', '保留原请求头')
+  assert.equal(fallbackCalls[0][3], 1, '把已收到的正文长度交给完整响应校验')
+  assert.equal(fallbackCalls[0][4], fullRom.byteLength, '把原响应长度交给完整响应校验')
+  assert.equal(fallbackCalls[0][7], true, '仅本地检测到的失速优先走备用线路')
 }
 
 const stalledBody = (bytes) => new ReadableStream({

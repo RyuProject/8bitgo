@@ -4468,7 +4468,7 @@ React 仍从原父元素删那个文本节点 → 整页崩到兜底页（facebo
 的纠正分支（正常路径不变，只 warn 一次）；纯数字徽标加 `translate="no"`，两种形态用不同 key 整块替换。
 新写会在文字与元素之间切换的组件时，把可变文字包进自己的元素里。回归：`npm run test:translator-dom-guard`。
 
-### 2.38 浏览器兼容下限：页面 Chrome 64，模拟器运行时 Chrome 80（2026-11-15）
+### 2.38 浏览器兼容下限：页面 Chrome 64，模拟器运行时 Chrome 85（2026-12-13）
 
 两层下限不一样，别混为一谈：
 
@@ -4477,8 +4477,8 @@ React 仍从原父元素删那个文本节点 → 整页崩到兜底页（facebo
   不满足的浏览器自动改走转译好的 legacy 包。2026-11-15 用 Chromium 强制走 legacy 包实测线上《拳皇97》：
   详情页正常渲染、能开局、FBNeo 起来了。
 - **模拟器运行时**是第三方预编译产物、原样发布，不经过 Vite。acorn 取证的最低语法：EmulatorJS 引擎 ES2020，
-  各核心胶水 ES2022（类字段 + `?.` / `??`），binjgb / js-dos ES2022，Ruffle ES2021 —— 合起来要
-  **Chrome 80 / Safari 14 / Firefox 74**。更老的浏览器页面打得开，点开始后在 iframe / Worker 里静默语法错误，
+  各核心胶水 ES2022（类字段 + `?.` / `??`；melonDS DS 另含 `&&=` / `||=` / `??=`），binjgb / js-dos ES2022，Ruffle ES2021 —— 合起来要
+  **Chrome 85 / Safari 14 / Firefox 79**。2026-12-13 线上诊断 #5209–#5211：Android 4 的 Chrome 81 能解析引擎但不能解析 melonDS DS 胶水的 `??=`，旧探测漏掉逻辑赋值，导致核心下载后报 `SyntaxError: Unexpected token '='`；现将三种逻辑赋值纳入 `new Function` 预检，下载前拒绝不兼容浏览器。更老的浏览器页面打得开，点开始后在 iframe / Worker 里静默语法错误，
   只剩看门狗超时。`src/emulator/browserSupport.ts` 用 `new Function` 探一次（只认 SyntaxError，CSP 的 EvalError 不算）：
   NES 改走 jsnes（随 Vite 转译），其它运行时在 `begin()` 一开头报 `browserTooOld`，不下载核心和 ROM。
   **没有 WebAssembly 的浏览器**（Edge 增强安全性、iOS 锁定模式、关了 JIT 的安卓模拟器）另算：2026-11-15 Android 模拟器

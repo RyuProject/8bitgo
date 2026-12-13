@@ -97,6 +97,17 @@ export { RUFFLE_PATH } from '../paths'
 import { markRuffleEdgeFailed, RUFFLE_PATH, RUFFLE_VERSION, ruffleBase } from '../paths'
 import { installRuffleRuntimeIntegrity } from '../ruffleIntegrity'
 
+function ruffleSourceRoot(pageOrigin: string): string {
+  try {
+    const canonicalOrigin = import.meta.env.PROD && import.meta.env.VITE_SITE_URL
+      ? new URL(import.meta.env.VITE_SITE_URL).origin
+      : pageOrigin
+    return new URL(RUFFLE_PATH, `${canonicalOrigin}/`).href
+  } catch {
+    return RUFFLE_PATH
+  }
+}
+
 /* ---------------- 设备字体（中文不显示的根因）---------------- */
 
 /**
@@ -298,12 +309,15 @@ function installRuffleStageFit(
 
 export function mount(container: HTMLElement, options: MountOptions): RuntimeHandle {
   const rt = getT().runtime
+  const mainRuffleRoot = ruffleSourceRoot(window.location.origin)
   /*
     大陆访客从 EdgeOne 取 Ruffle（paths.ts 的 ruffleBase）。开局前任何报错都可能是这条线路造成的，
     记下来让自动重试退回同源；开局后的运行期错误与线路无关，不动它。
   */
   let ruffleRoot = ruffleBase()
-  if (ruffleRoot !== RUFFLE_PATH) {
+  // cn 子域使用相对 /ruffle/ 时字符串看起来与主站相同，实际 origin 仍是 cn.8bitgo.com。
+  const isRuffleEdge = () => ruffleRoot !== RUFFLE_PATH && ruffleRoot !== mainRuffleRoot
+  if (isRuffleEdge()) {
     const { onError: reportError, onReady: reportReady } = options
     let started = false
     options = {
@@ -351,7 +365,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     阶段推进（markStage）之外，这是 load() 等核心那段唯一的真实信号。
   */
   let lastCoreActivityAt = 0
-  const coreActivityRoots = [ruffleRoot, RUFFLE_PATH]
+  const coreActivityRoots = [ruffleRoot, RUFFLE_PATH, mainRuffleRoot]
   let stopCoreActivity: (() => void) | null = subscribeHttpWarmActivity((url) => {
     if (destroyed || startupDone || !coreActivityRoots.some((root) => url.startsWith(root))) return
     const now = Date.now()
@@ -760,7 +774,23 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     // Ruffle 的 build 清单只在构建机核对不够：浏览器还要对动态核心 JS 用 SRI、对 WASM 验 SHA-256。
     // 根目录可在 EdgeOne 故障时切换；两条线路都必须返回同一份经清单锁定的字节。
     restoreRuntimeIntegrity?.()
-    restoreRuntimeIntegrity = installRuffleRuntimeIntegrity(win, doc, () => ruffleRoot)
+    restoreRuntimeIntegrity = installRuffleRuntimeIntegrity(
+      win,
+      doc,
+      () => ruffleRoot,
+      () => mainRuffleRoot,
+      (name, primaryUrl, fallbackUrl) => {
+        // cn 子域上的相对路径也是加速线路，失败时须转到规范主站恢复。
+        let crossesOrigin = false
+        try { crossesOrigin = new URL(primaryUrl, doc.baseURI).origin !== new URL(fallbackUrl, doc.baseURI).origin } catch { /* 地址无效时不改变线路状态 */ }
+        if (!crossesOrigin) return
+        console.warn(`[ruffle] ${name} 当前资源线路失败，改走主站 ${fallbackUrl}`)
+        diagLog('ruffle', 'warn', `核心 ${name} 加速线路失败，切到主站重试一次`)
+        markRuffleEdgeFailed()
+        ruffleRoot = mainRuffleRoot
+        markStage('等待 Ruffle 核心', '加速线路失败，改走主站')
+      },
+    )
     /*
       load() 成功只代表启动链走完，不代表后面的 WASM 时间轴永远不会崩。
       森林冰火人这类游戏会在菜单之后才进入大量脚本逻辑；若那时 Ruffle panic，旧行为仍保留
@@ -781,15 +811,15 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     const script = doc.createElement('script')
     let activeRuffleScript: HTMLScriptElement = script
     script.src = `${ruffleRoot}ruffle.js`
-    markStage('取 ruffle.js', ruffleRoot === RUFFLE_PATH ? '同源' : '加速线路')
+    markStage('取 ruffle.js', isRuffleEdge() ? '加速线路' : '同源')
     /*
       加速入口上的 ruffle.js 可能一直挂着既不 load 也不 error（js-dos 的 emulators.js 在 EdgeOne 上出过同样现场，#1518）。
       没有时限时整局停在「取 ruffle.js」直到外层 120 秒看门狗；只给加速线路设时限，到点按失败换同源。
     */
-    let edgeScriptTimer = ruffleRoot !== RUFFLE_PATH
+    let edgeScriptTimer = isRuffleEdge()
       ? window.setTimeout(() => {
           edgeScriptTimer = 0
-          if (destroyed || ruffleRoot === RUFFLE_PATH) return
+          if (destroyed || !isRuffleEdge()) return
           console.warn(`[ruffle] ${ruffleRoot}ruffle.js ${RUFFLE_EDGE_SCRIPT_TIMEOUT_MS / 1000} 秒没有加载完成，按失败处理`)
           script.onerror?.(new Event('error'))
         }, RUFFLE_EDGE_SCRIPT_TIMEOUT_MS)
@@ -806,14 +836,14 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
       // 已换到同源后，迟到的加速线路脚本报错不算数，只认同源那一份的结果
       if (typeof event === 'object' && event?.target && event.target !== activeRuffleScript) return
       // 加速入口取不到 ruffle.js：这一局当场换同源再试一次，不让玩家等自动重试
-      if (ruffleRoot !== RUFFLE_PATH && !destroyed) {
-        console.warn(`[ruffle] ${ruffleRoot}ruffle.js 加载失败，改走同源 ${RUFFLE_PATH}`)
+      if (isRuffleEdge() && !destroyed) {
+        console.warn(`[ruffle] ${ruffleRoot}ruffle.js 加载失败，改走主站 ${mainRuffleRoot}`)
         markRuffleEdgeFailed()
-        ruffleRoot = RUFFLE_PATH
-        markStage('取 ruffle.js', '加速线路失败，改同源')
+        ruffleRoot = mainRuffleRoot
+        markStage('取 ruffle.js', '加速线路失败，改走主站')
         const retry = doc.createElement('script')
         activeRuffleScript = retry
-        retry.src = `${ruffleRoot}ruffle.js`
+        retry.src = new URL('ruffle.js', ruffleRoot).href
         retry.onerror = script.onerror
         retry.onload = script.onload
         doc.head.appendChild(retry)

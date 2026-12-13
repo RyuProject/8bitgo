@@ -1769,7 +1769,9 @@ function installNetTap(
     onCoreLoadEvent?: MountOptions['onCoreLoadEvent']
     /** 有任何网络动静就拍一下，卡死检测靠它判断「引擎还有没有在动」 */
     onBeat: () => void
-    /** 开不了局的文件下载失败了（HTTP 4xx / 5xx） */
+    /** 引擎内置下载器的 XHR 失速重试也要随这一局销毁，不能继续占网和内存。 */
+    signal: AbortSignal
+    /** 开不了局的 ROM / BIOS / 核心请求失败（HTTP 响应或网络请求被拒绝） */
     onFailed: (status: number, url: string, phase: LoadPhase, detail?: string, failureKind?: 'network' | 'content') => void
   },
 ) {
@@ -1847,6 +1849,40 @@ function installNetTap(
   const recoveredAfterEngineTimeout = new WeakSet<Response>()
   /** HTTP 备用线路耗尽后仍把原响应交给下游截错；用弱映射保留逐线路结果，避免提前报两次。 */
   const failedRouteResponseDetails = new WeakMap<Response, string>()
+  // 引擎的 XHR 重取绕过 fetch 拦截器；把受信任备用地址和同一套限时 / 取消逻辑接回去。
+  Object.defineProperty(win, '__8bgRomXhrFallback', {
+    configurable: true,
+    value: (
+      url: string,
+      alternateUrls: string[],
+      headers: HeadersInit | undefined,
+      minBytes: number,
+      expectedBytes: number,
+      encoded: boolean,
+      reportProgress: ((phase: string, ratio: number, loaded: number, total: number) => void) | null,
+      preferAlternate: boolean,
+    ) => downloadEjsRomWithXhrFallback({
+      url,
+      alternateUrls,
+      headers,
+      minBytes,
+      expectedBytes,
+      encoded,
+      preferAlternate,
+      signal: ctx.signal,
+      isLive: ctx.live,
+      document: win.document,
+      xhrFactory: () => new (win as unknown as { XMLHttpRequest: typeof XMLHttpRequest }).XMLHttpRequest(),
+      onProgress: (loaded, total) => reportProgress?.('downloading', total > 0 ? Math.min(99, Math.floor(loaded / total * 100)) : 0, loaded, total),
+      onRouteFailure: (route, reason) => {
+        try { recordRomRouteFailure(route, reason) } catch { /* 记分失败不能中断开局 */ }
+      },
+      onRouteTransfer: (route, bytes, elapsedMs) => {
+        try { recordRomRouteTransfer(route, bytes, elapsedMs) } catch { /* 同上 */ }
+      },
+      onRouteChange: (route) => diagLog('adapter', 'warn', `[download] EmulatorJS XHR 失速重取改走 ${safeHost(route)}`),
+    }),
+  })
   /**
    * 小卡带（NES / GB / GBA）与 BIOS 由引擎直取，旧逻辑一条线路连接失败就整局失败，播放器原地重试三次都打同一个域名。
    * 2026-11-30～12-01 香港 iOS（rom.8bitgo.com，Load failed）与澳洲 Edge（cn-assets，Failed to fetch）各连失败数次，
@@ -2258,7 +2294,15 @@ function installNetTap(
           }),
         )
         // 必须带回原地址：引擎 XHR 兜底用 response.url 重取，空串会去取当前游戏页 HTML（见 preserveResponseUrl）。
-        return preserveResponseUrl(new W.Response!(counting, { status: res.status, statusText: res.statusText, headers: res.headers }), responseUrl)
+        const response = preserveResponseUrl(new W.Response!(counting, { status: res.status, statusText: res.statusText, headers: res.headers }), responseUrl)
+        if (!coreDataKey && critical(url)) {
+          const candidates = rankRomRoutes(alternateRomUrls(responseUrl))
+          if (candidates.length) {
+            try { Object.defineProperty(response, '__8bgFallbackUrls', { configurable: true, value: candidates }) }
+            catch { /* 不支持扩展 Response 时仍保留引擎原有 XHR 兜底 */ }
+          }
+        }
+        return response
       } catch {
         // 包不上就原样放行 —— 少一层进度，总好过把下载弄断
         return res
@@ -6762,6 +6806,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
           onRomNetworkStage: options.onRomNetworkStage,
           onCoreLoadEvent: options.onCoreLoadEvent,
           onBeat: beat,
+          signal: prepareAbort.signal,
           onFailed: (status, url, phase, detail, failureKind) => {
             const message = phase === 'engine'
               // 核心是自托管运行时的一部分；不要把它误说成“游戏文件”，更不能放任引擎

@@ -71,9 +71,20 @@ try {
   // --no-cone：cone 模式只接受目录，而我们还需要根目录下的 LICENSE 文件
   run('git', ['sparse-checkout', 'set', '--no-cone', '/web/', '/LICENSE'], tmp)
 
+  /*
+    Git 的稀疏检出在部分版本 / 部分 partial-clone 情况下会漏掉 web/ 下唯一被单独校验的 JAR，
+    其余网页文件都在；GitHub 上该文件仍受版本控制。显式 checkout 这个路径会按需取回 blob，
+    否则干净构建误报「上游没有 JAR」，本机已有运行时时又因 --if-missing 被掩盖。
+  */
+  if (!existsSync(path.join(tmp, 'web/freej2me-web.jar'))) {
+    run('git', ['checkout', 'HEAD', '--', 'web/freej2me-web.jar'], tmp)
+  }
+
   const src = path.join(tmp, 'web')
   const missingSource = REQUIRED.filter((file) => !existsSync(path.join(src, file)))
   if (missingSource.length) throw new Error(`检出结果不完整，缺 ${missingSource.join(', ')}`)
+  const jarHeader = readFileSync(path.join(src, 'freej2me-web.jar')).subarray(0, 4)
+  if (jarHeader[0] !== 0x50 || jarHeader[1] !== 0x4b) throw new Error('freej2me-web.jar 不是有效 ZIP/JAR 文件，拒绝安装不完整运行时')
 
   rmSync(dest, { recursive: true, force: true })
   mkdirSync(path.dirname(dest), { recursive: true })

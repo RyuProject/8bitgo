@@ -3,6 +3,7 @@
  *   - 探测：只有 SyntaxError 才判「太旧」，CSP 禁 eval 的 EvalError 不误伤；
  *   - 接线：开局前拦住需要新语法的运行时，NES 改走 jsnes；
  *   - 取证：发布的运行时产物的最低语法没有超过 browserSupport.ts 写的下限（ES2022）。
+ *     melonDS DS 胶水还包含逻辑赋值；能力探测必须识别 Chrome 81 这类会在核心胶水里报 Unexpected token '=' 的浏览器。
  *     哪天引擎 / 核心升级用上 ES2023+，这里会红，提醒同步改下限和提示文案。
  */
 import assert from 'node:assert/strict'
@@ -22,7 +23,12 @@ const b = await import('../src/emulator/browserSupport.ts')
 b.resetBrowserSupportProbe()
 assert.equal(b.modernRuntimeSyntaxSupported(() => {}), true)
 b.resetBrowserSupportProbe()
-assert.equal(b.modernRuntimeSyntaxSupported(() => { throw new SyntaxError('Unexpected token .') }), false, '解析不了类字段 / ?. 就是太旧')
+assert.equal(b.modernRuntimeSyntaxSupported((source) => {
+  assert.match(source, /v\?\?=/, '探测必须覆盖 melonDS DS 胶水实际使用的 ??=')
+  assert.match(source, /v\|\|=/, '探测必须覆盖逻辑 OR 赋值')
+  assert.match(source, /v&&=/, '探测必须覆盖逻辑 AND 赋值')
+  throw new SyntaxError("Unexpected token '='")
+}), false, '解析不了逻辑赋值就必须在下载核心前判定浏览器太旧')
 b.resetBrowserSupportProbe()
 assert.equal(b.modernRuntimeSyntaxSupported(() => { throw new EvalError('Refused to evaluate a string as JavaScript') }), true, 'CSP 禁 eval 不能误判成太旧')
 b.resetBrowserSupportProbe()
@@ -117,7 +123,7 @@ assert.match(read('src/emulator/registry.ts'), /\(platform === 'gb' \|\| platfor
 }
 assert.match(player, /targetPlatform === 'nes' && \(!modernRuntimeSyntaxSupported\(\) \|\| !webAssemblyAvailable\(\)\)/, '本地 ROM 的 NES 也走 jsnes')
 for (const lang of ['zh-Hans', 'zh-Hant', 'en', 'es', 'de', 'it', 'fr', 'ja']) {
-  assert.match(read(`src/locales/${lang}.ts`), /browserTooOld: ['"][^\n]*Chrome 80[^\n]*Safari 14/, `${lang} 有升级提示`)
+  assert.match(read(`src/locales/${lang}.ts`), /browserTooOld: ['"][^\n]*Chrome 85[^\n]*Safari 14[^\n]*Firefox 79/, `${lang} 有准确的升级提示`)
 }
 // 页面本身的下限：legacy 包按这些目标转译（改了这里要同步 browserSupport.ts 头注释）
 const vite = read('vite.config.ts')

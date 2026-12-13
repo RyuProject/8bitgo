@@ -19,7 +19,15 @@
  */
 export function j2meFileName(url: string): string {
   const clean = String(url).split(/[?#]/)[0]
-  return clean.slice(clean.lastIndexOf('/') + 1)
+  const segment = clean.slice(clean.lastIndexOf('/') + 1)
+  // 游戏库中的旧地址可能已把中文文件名编码成 %E4…；下游会在拼 URL 时再编码，
+  // 所以这里先还原成真实文件名，避免备用运行时请求到字面量 %E4… 并被安全闸拒绝。
+  try {
+    return decodeURIComponent(segment)
+  } catch {
+    // 字面百分号必须由来源 URL 写成 %25；畸形转义不能继续传给浏览器和代理各自猜解。
+    return ''
+  }
 }
 
 /**

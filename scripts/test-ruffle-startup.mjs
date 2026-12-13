@@ -155,7 +155,10 @@ assert.match(adapter, /options\.onStartupActivity\?\.\(\)\n\s*\}\)\n\s*const rel
 assert.ok(adapter.indexOf('releaseCoreActivity()', destroyAt) > destroyAt, '销毁时必须退订核心活动')
 const edgeMs = Number(adapter.match(/RUFFLE_EDGE_SCRIPT_TIMEOUT_MS = ([\d_]+)/)?.[1].replace(/_/g, ''))
 assert.ok(edgeMs >= 10_000 && edgeMs < 120_000, '加速线路 ruffle.js 时限要早于外层 120 秒看门狗')
-assert.match(adapter, /let edgeScriptTimer = ruffleRoot !== RUFFLE_PATH\n\s*\? window\.setTimeout\(/, '同源不设时限')
+assert.match(adapter, /let edgeScriptTimer = isRuffleEdge\(\)\n\s*\? window\.setTimeout\(/, '只有真正的加速线路才设换线时限')
+assert.match(adapter, /function ruffleSourceRoot\(pageOrigin: string\)/, '生产 cn 子域必须能解析到规范主站的 Ruffle 资源根')
+assert.match(adapter, /const isRuffleEdge = \(\) => ruffleRoot !== RUFFLE_PATH && ruffleRoot !== mainRuffleRoot/, '相对 /ruffle/ 在 cn 子域也必须识别为加速线路')
+assert.match(adapter, /\(\) => mainRuffleRoot,\n\s*\(name, primaryUrl, fallbackUrl\)/, 'Ruffle 核心错误时应启用主站同版资源回退')
 assert.match(adapter, /if \(destroyed \|\| ruffleScriptHandled\) return\n\s*ruffleScriptHandled = true/, '迟到的加速脚本不能再建一个播放器')
 assert.match(adapter, /event\.target !== activeRuffleScript\) return/, '换线后迟到的加速脚本报错不能把同源这局也判死')
 

@@ -469,6 +469,7 @@ export function GameDetailPage() {
       : resolveRuntime({
           platform: platform.id,
           ext: rom.status === 'found' ? extOf(rom.url) : undefined,
+          dosPc98: Boolean(game.dosPc98),
           runtimeOverride: nesRamTraceMode ? 'emulatorjs' : (hotfix.runtime as typeof game.runtime | undefined) ?? game.runtime,
         }) ?? runtimesFor(platform.id)[0] ?? resolveRuntime(platform.id)!
   /*

@@ -1025,7 +1025,7 @@ const ja: Translation = {
     rewatchLive: 'もう一度視聴する',
     goWatch: '観戦にまわる',
     roleFailed: '切り替えできません：空きがないか、部屋が終了しています。',
-    browserTooOld: 'お使いのブラウザは古すぎて、このエミュレーターを実行できません。最新版に更新するか（Chrome 80・Safari 14・Firefox 74 以上）、最新の Chrome・Edge・Firefox でこのページを開いてください。',
+    browserTooOld: 'お使いのブラウザは古すぎて、このエミュレーターを実行できません。更新するか（Chrome 85・Safari 14・Firefox 79 以上）、最新の Chrome・Edge・Firefox でこのページを開いてください。',
     browserNoWasm: 'このブラウザでは WebAssembly が無効になっているため、エミュレーターを実行できません。主な原因：Edge の「セキュリティ強化」、iPhone のロックダウンモード、一部の Android エミュレーターや軽量ブラウザ。これらを無効にするか、最新の Chrome・Edge・Firefox でこのページを開いてください。',
     seatAskFrom: '{name} がプレイヤー参加を希望しています',
     seatAskTitle: '観戦者がプレイヤー参加を希望しています',

@@ -23,6 +23,27 @@ function runtimeFile(rawUrl: string | URL, root: string, base: string): string |
   } catch { return null }
 }
 
+/** EdgeOne 的 Ruffle 核心失败时，用固定清单里的同名文件切回主站；返回地址仍会经过 SRI / SHA-256。 */
+export function ruffleAssetFallbackUrl(
+  rawUrl: string | URL,
+  name: string,
+  root: string,
+  fallbackRoot: string,
+  base: string,
+): string | null {
+  if (!RUFFLE_RUNTIME_SHA256[name] || !/^(?:core\.ruffle\.[\w.-]+\.js|[\w.-]+\.wasm)$/i.test(name)) return null
+  try {
+    const primaryRoot = new URL(root, base)
+    const fallbackBase = new URL(fallbackRoot, base)
+    const requested = new URL(rawUrl, primaryRoot)
+    if (primaryRoot.origin === fallbackBase.origin && primaryRoot.pathname === fallbackBase.pathname) return null
+    const fallback = new URL(name, fallbackBase)
+    fallback.search = requested.search
+    fallback.hash = ''
+    return fallback.href === requested.href ? null : fallback.href
+  } catch { return null }
+}
+
 /** 给 Ruffle 按需插入的核心 JS 预先挂 SRI，必须在设置 src 前完成。 */
 export function applyRuffleScriptIntegrity(script: HTMLScriptElement, rawUrl: string, root: string, base: string): void {
   const name = runtimeFile(rawUrl, root, base)
@@ -72,37 +93,102 @@ export function installRuffleRuntimeIntegrity(
   win: Window & typeof globalThis,
   doc: Document,
   getRoot: () => string,
+  getFallbackRoot?: () => string,
+  onFallback?: (name: string, primaryUrl: string, fallbackUrl: string) => void,
 ): () => void {
   const originalFetch = win.fetch
+  const failedFallbacks = new Set<string>()
+  // Ruffle 会把 ruffle.js 的初始地址记作后续 chunk 的 publicPath；适配器切线后，旧地址仍可能继续发请求。
+  const initialRoot = getRoot()
+  const rootsFor = (rawUrl: string | URL): string[] => {
+    const roots = [getRoot(), initialRoot, getFallbackRoot?.() ?? '']
+    return [...new Set(roots.filter(Boolean))].filter((root) => runtimeFile(rawUrl, root, doc.baseURI) !== null)
+  }
   const wrappedFetch: typeof fetch = async (input, init) => {
     // iframe 与父页面属于不同 JS realm；用结构判断，避免跨 realm 的 Request instanceof 失败后漏验 WASM。
     const requested = input && typeof input === 'object' && 'url' in input
       ? String((input as Request).url)
       : String(input)
-    const response = await originalFetch.call(win, input, init)
-    const name = runtimeFile(requested, getRoot(), doc.baseURI)
-    if (!name?.endsWith('.wasm')) return response
-    // 保持响应对象属于 Ruffle iframe 的 realm，否则它会把 Response 当成 wasm 字节数组而启动失败。
-    return verifyRuffleWasmResponse(response, name, win.Response)
+    const root = rootsFor(requested)[0]
+    const name = root ? runtimeFile(requested, root, doc.baseURI) : null
+    if (!root || !name?.endsWith('.wasm')) return originalFetch.call(win, input, init)
+    const requestSignal = init?.signal ?? (
+      input && typeof input === 'object' && 'signal' in input
+        ? (input as Request).signal
+        : undefined
+    )
+    const fallbackRoot = getFallbackRoot?.()
+    const fallbackUrl = fallbackRoot
+      ? ruffleAssetFallbackUrl(requested, name, root, fallbackRoot, doc.baseURI)
+      : null
+    try {
+      const response = await originalFetch.call(win, input, init)
+      // 保持响应对象属于 Ruffle iframe 的 realm，否则它会把 Response 当成 wasm 字节数组而启动失败。
+      return await verifyRuffleWasmResponse(response, name, win.Response)
+    } catch (primaryError) {
+      // 用户取消 / 玩家销毁时不再开启第二条请求；网络、边缘 4xx/5xx 和坏缓存都可改走主站校验同版文件。
+      if (!fallbackUrl || failedFallbacks.has(fallbackUrl) || requestSignal?.aborted || (primaryError as { name?: unknown } | null)?.name === 'AbortError') throw primaryError
+      try {
+        onFallback?.(name, requested, fallbackUrl)
+        const fallbackInput = typeof input === 'object' && input !== null && 'url' in input
+          ? new win.Request(fallbackUrl, input as Request)
+          : fallbackUrl
+        const response = await originalFetch.call(win, fallbackInput, init)
+        // 备用响应仍走同一份清单与 realm 校验，禁止把未验字节交给 WebAssembly。
+        return await verifyRuffleWasmResponse(response, name, win.Response)
+      } catch (fallbackError) {
+        // 成功过的备用地址仍可用于后续独立加载；只有备用本身也失败时才抑制重复请求。
+        failedFallbacks.add(fallbackUrl)
+        const failure = new Error(`Ruffle 核心主站回退失败：${fallbackError instanceof Error ? fallbackError.message : String(fallbackError)}`, { cause: fallbackError })
+        ;(failure as Error & { primaryError?: unknown }).primaryError = primaryError
+        throw failure
+      }
+    }
   }
   win.fetch = wrappedFetch
 
   const scriptPrototype = win.HTMLScriptElement.prototype
   const srcDescriptor = Object.getOwnPropertyDescriptor(scriptPrototype, 'src')
   const originalSetAttribute = scriptPrototype.setAttribute
+  const addCoreScriptFallback = (script: HTMLScriptElement, rawUrl: string): void => {
+    if (!getFallbackRoot) return
+    const root = rootsFor(rawUrl).find((candidate) => candidate !== getFallbackRoot())
+    const name = root ? runtimeFile(rawUrl, root, doc.baseURI) : null
+    if (!root || !name || !name.startsWith('core.ruffle.') || !name.endsWith('.js')) return
+    const fallbackUrl = ruffleAssetFallbackUrl(rawUrl, name, root, getFallbackRoot(), doc.baseURI)
+    if (!fallbackUrl) return
+    let retried = false
+    const retryOnEdgeFailure = (event: Event) => {
+      if (retried) return
+      retried = true
+      // 先截住 Ruffle 自己的 load rejection；只有主站也失败时才把 error 交回引擎。
+      event.stopImmediatePropagation()
+      onFallback?.(name, rawUrl, fallbackUrl)
+      applyRuffleScriptIntegrity(script, fallbackUrl, getFallbackRoot(), doc.baseURI)
+      if (srcDescriptor?.set) srcDescriptor.set.call(script, fallbackUrl)
+      else originalSetAttribute.call(script, 'src', fallbackUrl)
+    }
+    script.addEventListener('error', retryOnEdgeFailure, { capture: true, once: true })
+  }
   if (srcDescriptor?.set && srcDescriptor.get) {
     Object.defineProperty(scriptPrototype, 'src', {
       configurable: srcDescriptor.configurable,
       enumerable: srcDescriptor.enumerable,
       get() { return srcDescriptor.get!.call(this) },
       set(value: string) {
-        applyRuffleScriptIntegrity(this, value, getRoot(), doc.baseURI)
+        const integrityRoot = rootsFor(value)[0]
+        if (integrityRoot) applyRuffleScriptIntegrity(this, value, integrityRoot, doc.baseURI)
+        addCoreScriptFallback(this, value)
         srcDescriptor.set!.call(this, value)
       },
     })
   }
   scriptPrototype.setAttribute = function(name: string, value: string): void {
-    if (name.toLowerCase() === 'src') applyRuffleScriptIntegrity(this, value, getRoot(), doc.baseURI)
+    if (name.toLowerCase() === 'src') {
+      const integrityRoot = rootsFor(value)[0]
+      if (integrityRoot) applyRuffleScriptIntegrity(this, value, integrityRoot, doc.baseURI)
+      addCoreScriptFallback(this, value)
+    }
     originalSetAttribute.call(this, name, value)
   }
 

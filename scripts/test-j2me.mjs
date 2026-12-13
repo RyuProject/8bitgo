@@ -53,6 +53,24 @@ check('播放地址压成纯文件名，查询串和 hash 都要剥掉', () => {
   assert.equal(j2meFileName('snake.jar'), 'snake.jar')
   // 中文名要原样留着，编码交给 buildJ2meUrl
   assert.equal(j2meFileName('https://x/roms/java/贪吃蛇.jar?v=1'), '贪吃蛇.jar')
+  // 线上中文仙剑的 ROM 地址本身已 percent-encode；备用运行时再 encode 一次会让
+  // /j2me/jar 收到字面量 %E4… 并返回 400。提取文件名必须只解码这一层。
+  const encodedChinese = 'https://assets.8bitgo.com/roms/java/%E4%BB%99%E5%89%91%E5%A5%87%E4%BE%A0%E4%BC%A0-2004.zh-Hans.jar?romv=1'
+  const chineseName = '仙剑奇侠传-2004.zh-Hans.jar'
+  assert.equal(j2meFileName(encodedChinese), chineseName)
+  assert.equal(new URL(buildJ2meUrl('/j2me/', j2meFileName(encodedChinese)), 'https://8bitgo.com').searchParams.get('jar'), chineseName)
+  assert.equal(isSafeJarName(j2meFileName(encodedChinese)), true)
+  const fallbackPath = `/j2me/jar/${encodeURIComponent(j2meFileName(encodedChinese))}`
+  const fallbackName = decodeURIComponent(fallbackPath.split('/').at(-1))
+  assert.equal(fallbackName, chineseName, '备用运行时代理必须收到解码后且安全的中文文件名')
+  assert.equal(isSafeJarName(fallbackName), true)
+  assert.match(readFileSync(new URL('../src/emulator/adapters/j2me.ts', import.meta.url), 'utf8'),
+    /new URL\(`\$\{J2ME_PATH\}jar\/\$\{encodeURIComponent\(jarName\)\}`/, '备用运行时代理 URL 只能编码一次中文文件名')
+  // 不允许解码后的路径分隔符穿过后端单文件名安全闸。
+  assert.equal(isSafeJarName(j2meFileName('https://x/%2e%2e%2Fescape.jar')), false)
+  // 坏百分号序列明确变成空名，由后端安全闸拒绝，而不是被当成真实文件名发往 R2。
+  assert.equal(j2meFileName('https://x/%E4%ZZ.jar'), '')
+  assert.equal(isSafeJarName(j2meFileName('https://x/%E4%ZZ.jar')), false)
 })
 
 check('jar 模式与 app 模式分流（.zip 走 app 且要去后缀）', () => {
@@ -458,7 +476,7 @@ check('⭐ 预热与 CheerpJ 并行：最多等 2 秒就设 src，不再等预�
   assert.ok(warm >= 0 && warm < upload, '运行时预热必须先于 ROM 解密/上传开始')
   assert.ok(adapterCode.includes('const warmAbort = new AbortController()'), '本局必须有独立的预热取消信号')
   assert.ok(adapterCode.includes('warmHttpCache(warmUrl(url), warmAbort.signal)'), '运行时预热必须持有本局取消信号')
-  assert.ok(adapterCode.includes('warmHttpCache(warmUrl(`${J2ME_PATH}jar/${directName}`), warmAbort.signal)'), '正式 JAR 预热必须持有本局取消信号')
+  assert.ok(adapterCode.includes('warmHttpCache(warmUrl(`${J2ME_PATH}jar/${encodeURIComponent(directName)}`), warmAbort.signal)'), '正式 JAR 预热必须编码已解码的文件名且持有本局取消信号')
   assert.match(adapterCode.slice(adapterCode.indexOf('const destroy = ()')), /warmAbort\.abort\(\)/,
     '播放器销毁必须释放 J2ME 预热租约')
   assert.match(adapterCode, /fetch\(`\$\{J2ME_PATH\}jar\/\$\{packedName\}`,[\s\S]{0,120}?signal: probe\.signal/,
@@ -543,6 +561,10 @@ check('⭐ 构建时补掉上游高频按键日志，且运行时重新安装后
   const setup = readFileSync(new URL('../scripts/setup-j2me.mjs', import.meta.url), 'utf8')
   assert.equal((setup.match(/applyLocalRuntimePatches\(\)/g) ?? []).length, 3,
     '已安装跳过分支和全新安装分支都必须应用补丁')
+  assert.match(setup, /git', \['checkout', 'HEAD', '--', 'web\/freej2me-web\.jar'\]/,
+    'partial clone 漏掉被 sparse checkout 排除的 JAR 时，安装器必须按需从 HEAD 取回')
+  assert.match(setup, /jarHeader\[0\] !== 0x50 \|\| jarHeader\[1\] !== 0x4b/,
+    '运行时 JAR 必须验证为真实 ZIP 字节，不能把 Git LFS 指针或错误页安装成核心')
 })
 
 console.log('\n八、CheerpJ CDN 兜底：探测、抖动重载、快速失败')

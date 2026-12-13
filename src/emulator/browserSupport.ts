@@ -6,11 +6,12 @@
  * 但模拟器运行时不经过 Vite，是第三方预编译产物，原样发布，2026-11-15 用 acorn 逐个取证的最低语法：
  *
  *   EmulatorJS 引擎 emulator.min.js     ES2020（`?.`、`??`，动态 import 的 ES 模块）
- *   EmulatorJS 各核心胶水 *_libretro.js   ES2022（公有类字段）+ `?.` / `??`
+ *   EmulatorJS 各核心胶水 *_libretro.js   ES2022（公有类字段）+ `?.` / `??` / `&&=` / `||=` / `??=`
  *   binjgb.js / js-dos emulators.js        ES2022
  *   Ruffle ruffle.js                       ES2021
  *
- * 合起来下限是 Chrome 80、Safari 14、Firefox 74。更老的浏览器（Android 旧 WebView、iOS 12–13、
+ * melonDS DS 的 Emscripten 胶水使用逻辑赋值（Chrome 85 / Firefox 79 / Safari 14 才支持）；
+ * 所以实际下限是 Chrome 85、Safari 14、Firefox 79。更老的浏览器（Android 旧 WebView、iOS 12–13、
  * 内核较老的应用内浏览器）页面打得开，点开始后却在 iframe / Worker 里静默语法错误，只剩看门狗超时。
  * 转译这些产物不现实（核心胶水封在 7z 包里、随核心一起更新），所以：
  *   - NES 改走 jsnes（随 Vite 打包，legacy 包里已经转译过）；GBA 改走 legacy 安全的 gbajs2-fix；
@@ -28,7 +29,7 @@ export function runtimeNeedsModernBrowser(id: RuntimeId): boolean {
 let cached: boolean | undefined
 
 /**
- * 这个浏览器能不能解析运行时用到的最新语法（类字段 + `?.` + `??`）。
+ * 这个浏览器能不能解析运行时用到的语法（类字段、`?.` / `??` 与逻辑赋值）。
  * 只有 SyntaxError 才算不支持：站点若被 CSP 禁了 eval，`new Function` 抛的是 EvalError，
  * 那说明不了语法能力，按「支持」处理，不能因此把所有玩家都挡在门外。
  */
@@ -37,7 +38,7 @@ export function modernRuntimeSyntaxSupported(
 ): boolean {
   if (cached !== undefined) return cached
   try {
-    compile('class A{x=1};var o={a:{b:1}};return o.a?.b??new A().x')
+    compile('class A{x=1};var o={a:{b:1}};let v=null;v??=o.a?.b;v||=1;v&&=1;return v??new A().x')
     cached = true
   } catch (error) {
     cached = !(error instanceof SyntaxError)

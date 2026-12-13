@@ -1036,7 +1036,7 @@ const es: Translation = {
     rewatchLive: 'Volver a ver',
     goWatch: 'Solo mirar',
     roleFailed: 'No se pudo cambiar: no hay mando libre o la sala ha terminado.',
-    browserTooOld: 'Tu navegador es demasiado antiguo para ejecutar este emulador. Actualízalo a la última versión (al menos Chrome 80, Safari 14 o Firefox 74) o abre esta página en un Chrome, Edge o Firefox actualizado.',
+    browserTooOld: 'Tu navegador es demasiado antiguo para ejecutar este emulador. Actualízalo (al menos Chrome 85, Safari 14 o Firefox 79) o abre esta página en un Chrome, Edge o Firefox actualizado.',
     browserNoWasm: 'WebAssembly está desactivado en este navegador, así que el emulador no puede ejecutarse. Causas habituales: la «seguridad mejorada» de Edge, el modo de aislamiento del iPhone, algunos emuladores de Android o navegadores ligeros. Desactívalo o abre esta página en un Chrome, Edge o Firefox actualizado.',
     seatAskFrom: '{name} quiere unirse como jugador',
     seatAskTitle: 'Un espectador quiere unirse como jugador',

@@ -441,6 +441,8 @@ export interface ResolveContext {
   platform: PlatformId
   /** 文件扩展名，不带点、小写。来自本地文件名或云端 ROM 的 key */
   ext?: string
+  /** DOS 分类下的 PC-98 游戏必须走 js-dos 的 DOSBox-X，不允许旧 runtime 覆盖把它送到 EmulatorJS。 */
+  dosPc98?: boolean
   /**
    * 逐游戏的运行时覆盖（来自 GameRecord.runtime）。
    * 设了就优先于自动格式 / mapper 策略和平台默认引擎生效 —— 例如已人工验收的 NES 容器包

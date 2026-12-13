@@ -80,6 +80,13 @@ export function resolveRuntime(target: PlatformId | ResolveContext): Runtime | u
     if (fallback?.available() && fallback.supports(platform)) return fallback
   }
 
+  // PC-98 的 FDI 必须由 DOSBox-X 启动；旧游戏记录可能仍显式写着 EmulatorJS，
+  // 但通用 DOS 核心既没有对应 FDI 启动链，核心资源也不存在，不能让旧覆盖优先。
+  if (platform === 'dos' && (ctx.dosPc98 || ext === 'fdi')) {
+    const pc98Runtime = getRuntime('jsdos')
+    if (pc98Runtime?.available() && pc98Runtime.supports(platform)) return pc98Runtime
+  }
+
   // 正常浏览器使用 EmulatorJS / mGBA；低能力浏览器与需要本地双机的电缆联机统一使用 gbajs2-fix。
   if (platform === 'gba') {
     if (ctx.gbaLinkNetplay) {

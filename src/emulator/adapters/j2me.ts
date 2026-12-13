@@ -317,7 +317,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
   const runtimeWarmup = Promise.all(j2meWarmTargets(J2ME_PATH).map((url) => warmHttpCache(warmUrl(url), warmAbort.signal)))
   const directName = !needsTempJar && typeof options.game === 'string' ? j2meFileName(options.game) : null
   const directJarWarmup = directName
-    ? warmHttpCache(warmUrl(`${J2ME_PATH}jar/${directName}`), warmAbort.signal)
+    ? warmHttpCache(warmUrl(`${J2ME_PATH}jar/${encodeURIComponent(directName)}`), warmAbort.signal)
     : Promise.resolve()
   const touchControls = Boolean(
     (navigator.maxTouchPoints ?? 0) > 0 || window.matchMedia?.('(pointer: coarse)').matches,

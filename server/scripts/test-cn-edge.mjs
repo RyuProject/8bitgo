@@ -202,7 +202,7 @@ assert.match(ejs, /if \(usedEjsEdge\) markEjsEdgeFailed\(\)\s*console\.warn/, '�
 const ruffle = readFileSync(new URL('../../src/emulator/adapters/ruffle.ts', import.meta.url), 'utf8')
 assert.match(ruffle, /script\.src = `\$\{ruffleRoot\}ruffle\.js`/)
 assert.match(ruffle, /publicPath: ruffleRoot,/, 'Ruffle 核心 wasm 与入口同一条线路')
-assert.match(ruffle, /markRuffleEdgeFailed\(\)\s*ruffleRoot = RUFFLE_PATH/, 'ruffle.js 取不到当场换同源')
+assert.match(ruffle, /markRuffleEdgeFailed\(\)\s*ruffleRoot = mainRuffleRoot/, 'ruffle.js 取不到当场切到主站同版本资源')
 assert.match(ruffle, /if \(!started\) markRuffleEdgeFailed\(\)/, '开局前报错让自动重试走同源')
 const jsdos = readFileSync(new URL('../../src/emulator/adapters/jsdos.ts', import.meta.url), 'utf8')
 assert.match(jsdos, /loadJsdosScript\(document, `\$\{root\}js-dos\.js`/, 'js-dos 入口由有界加载器插入并设置时限')

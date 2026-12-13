@@ -2006,7 +2006,7 @@ export function EmulatorPlayer({
         : platform.id === 'gba'
           ? 'gbajs2-fix（Canvas 2D）'
           : !webAssemblyAvailable() ? 'binjgb（纯 JavaScript 构建）' : 'binjgb'
-      const why = noWebgl ? '建不出 WebGL' : !webAssemblyAvailable() ? '没有 WebAssembly' : '太旧（不支持类字段 / ?. / ??）'
+      const why = noWebgl ? '建不出 WebGL' : !webAssemblyAvailable() ? '没有 WebAssembly' : '不支持运行时所需的逻辑赋值语法'
       console.warn(`[8bitgo/runtime] 这个浏览器${why}，${platform.id.toUpperCase()} 改用 ${fallback}`)
     }
     // 这个字段只代表 WebGL 本身是否可用；WebAssembly / 新语法缺失由各自的回退条件处理。
@@ -2024,6 +2024,7 @@ export function EmulatorPlayer({
     return resolveRuntime({
       platform: platform.id,
       ext: extOf(romUrl),
+      dosPc98,
       runtimeOverride: runtime,
       jsnesNetplay,
       gbaLinkNetplay,
@@ -2106,7 +2107,7 @@ export function EmulatorPlayer({
       return
     }
     /*
-      模拟器运行时是原样发布的第三方产物，最低要 Chrome 80 / Safari 14 / Firefox 74（browserSupport.ts）。
+      模拟器运行时是原样发布的第三方产物，最低要 Chrome 85 / Safari 14 / Firefox 79（browserSupport.ts）。
       更老的浏览器页面能打开，点开始后会在 iframe / Worker 里静默语法错误、等满看门狗才报超时：
       开局前就说清楚，不白下几十 MB 的核心和 ROM。NES 已在选运行时那一步改走 jsnes。
     */
@@ -2121,7 +2122,7 @@ export function EmulatorPlayer({
       return
     }
     if (runtimeNeedsModernBrowser(runtime.id) && !modernRuntimeSyntaxSupported()) {
-      console.warn(`[8bitgo/runtime] 浏览器不支持 ${runtime.id} 需要的语法（类字段 / ?. / ??），不开局`)
+      console.warn(`[8bitgo/runtime] 浏览器不支持 ${runtime.id} 需要的语法（类字段 / 可选链 / 逻辑赋值），不开局`)
       setError(t.player.browserTooOld)
       setStatus('error')
       return
