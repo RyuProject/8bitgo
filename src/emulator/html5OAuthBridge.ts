@@ -7,6 +7,7 @@ export interface GameOAuthStart {
   redirectUri: string
   state: string
   codeChallenge: string
+  silent: boolean
 }
 
 /** 只接受当前受信任游戏源的同源回调地址，避免播放器替游戏扩大跳转范围。 */
@@ -30,7 +31,7 @@ export function normalizeGameOAuthStart(value: unknown, gameOrigin: string): Gam
   } catch {
     return null
   }
-  return { requestId: Number(requestId), clientId, redirectUri, state, codeChallenge }
+  return { requestId: Number(requestId), clientId, redirectUri, state, codeChallenge, silent: message.silent === true }
 }
 
 /** OAuth 参数由播放器组装；游戏不能改 scope，也不能把令牌放进回调 URL。 */

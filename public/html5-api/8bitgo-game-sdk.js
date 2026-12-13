@@ -29,6 +29,28 @@
   let parentOAuthBridgeEnabled = false
   let oauthRequestId = 0
   const pendingOAuthLogins = new Map()
+  const parentHandshakeWaiters = new Set()
+
+  const resolveParentHandshakeWaiters = (available) => {
+    for (const waiter of parentHandshakeWaiters) {
+      parentHandshakeWaiters.delete(waiter)
+      window.clearTimeout(waiter.timer)
+      waiter.resolve(available)
+    }
+  }
+
+  const waitForParentOAuthBridge = () => {
+    if (hostToken) return Promise.resolve(parentOAuthBridgeEnabled)
+    if (!parentOrigin) return Promise.resolve(false)
+    return new Promise((resolve) => {
+      const waiter = { resolve, timer: 0 }
+      waiter.timer = window.setTimeout(() => {
+        parentHandshakeWaiters.delete(waiter)
+        resolve(false)
+      }, 1_500)
+      parentHandshakeWaiters.add(waiter)
+    })
+  }
   let recording = null
   let lastRecordingBlob = null
   let registeredCanvas = null
@@ -398,35 +420,49 @@
       return window.btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '')
     }
 
+    const requestThroughParent = async (state, verifier, silent = false) => {
+      if (!parentOAuthBridgeEnabled || !hostToken) return null
+      const codeChallenge = await sha256Base64Url(verifier)
+      const requestId = ++oauthRequestId
+      return new Promise((resolve, reject) => {
+        const timer = window.setTimeout(() => {
+          pendingOAuthLogins.delete(requestId)
+          if (silent) resolve(null)
+          else reject(new Error('8BitGo 登录超时，请重试'))
+        }, silent ? 8_500 : 15 * 60 * 1000)
+        pendingOAuthLogins.set(requestId, { state, verifier, resolve, reject, timer, silent })
+        if (!sendParent({
+          type: 'oauth-login-start',
+          token: hostToken,
+          requestId,
+          clientId: appId,
+          redirectUri: callback,
+          state,
+          codeChallenge,
+          ...(silent ? { silent: true } : {}),
+        })) {
+          window.clearTimeout(timer)
+          pendingOAuthLogins.delete(requestId)
+          if (silent) resolve(null)
+          else reject(new Error('无法连接 8BitGo 授权窗口，请刷新游戏后重试'))
+        }
+      })
+    }
+
     return Object.freeze({
+      async trySilentLogin() {
+        if (!parentOAuthBridgeEnabled || !hostToken) {
+          if (!await waitForParentOAuthBridge() || !parentOAuthBridgeEnabled || !hostToken) return null
+        }
+        const state = randomBase64Url()
+        const verifier = randomBase64Url(48)
+        return requestThroughParent(state, verifier, true)
+      },
       async login() {
         if (window.location.protocol !== 'https:' && !localCallback) throw new Error('8BitGo 账号登录需要 HTTPS 游戏页面')
         const state = randomBase64Url()
         const verifier = randomBase64Url(48)
-        if (parentOAuthBridgeEnabled && hostToken) {
-          const codeChallenge = await sha256Base64Url(verifier)
-          const requestId = ++oauthRequestId
-          return new Promise((resolve, reject) => {
-            const timer = window.setTimeout(() => {
-              pendingOAuthLogins.delete(requestId)
-              reject(new Error('8BitGo 登录超时，请重试'))
-            }, 15 * 60 * 1000)
-            pendingOAuthLogins.set(requestId, { state, verifier, resolve, reject, timer })
-            if (!sendParent({
-              type: 'oauth-login-start',
-              token: hostToken,
-              requestId,
-              clientId: appId,
-              redirectUri: callback,
-              state,
-              codeChallenge,
-            })) {
-              window.clearTimeout(timer)
-              pendingOAuthLogins.delete(requestId)
-              reject(new Error('无法连接 8BitGo 授权窗口，请刷新游戏后重试'))
-            }
-          })
-        }
+        if (parentOAuthBridgeEnabled && hostToken) return requestThroughParent(state, verifier)
         // 独立打开游戏时保留标准 OAuth 弹窗流程；嵌入 8BitGo 播放器时优先用站内授权桥。
         const popup = window.open('about:blank', `8bitgo-login-${Date.now()}`, 'popup,width=520,height=720,resizable=yes,scrollbars=yes')
         if (!popup) throw new Error('登录窗口被浏览器拦截，请允许此站点打开弹窗后重试')
@@ -867,6 +903,7 @@
     if (message.type === 'init' && typeof message.token === 'string' && message.token.length > 0 && message.token.length <= 128) {
       hostToken = message.token
       parentOAuthBridgeEnabled = message.oauthBridge === true
+      resolveParentHandshakeWaiters(parentOAuthBridgeEnabled)
       console.info('[8BitGo SDK] 已收到播放器握手')
       if (state.ready) reportReady()
       return
@@ -890,7 +927,10 @@
       pendingOAuthLogins.delete(id)
       window.clearTimeout(pending.timer)
       if (message.error) {
-        pending.reject(new Error(String(message.errorDescription || message.error || '8BitGo 登录未完成').slice(0, 240)))
+        if (pending.silent) pending.resolve(null)
+        else pending.reject(new Error(String(message.errorDescription || message.error || '8BitGo 登录未完成').slice(0, 240)))
+      } else if (pending.silent && message.silent === true && !message.code) {
+        pending.resolve(null)
       } else if (typeof message.code !== 'string' || message.code.length < 16 || message.code.length > 512) {
         pending.reject(new Error('8BitGo 返回的授权码无效'))
       } else {
@@ -922,6 +962,7 @@
       pending.reject(new Error('游戏页面已关闭'))
     }
     pendingOAuthLogins.clear()
+    resolveParentHandshakeWaiters(false)
     observer?.disconnect()
     observer = null
     window.removeEventListener('message', onHostMessage)

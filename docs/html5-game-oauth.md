@@ -28,7 +28,16 @@ const { code, codeVerifier, state } = await loginClient.login()
 // https://8bitgo.com/api/oauth/token。机密客户端的 AppKey 只放在服务器。
 ```
 
-嵌在本站播放器里的受管理游戏会收到 `oauthBridge: true` 握手，并由播放器显示第一方授权面板；用户已登录且已授权时会直接返回，不再要求重复登录或重复同意。独立打开游戏时 SDK 继续使用标准 OAuth 弹窗。
+嵌在本站播放器里的受管理游戏会收到 `oauthBridge: true` 握手，并由播放器显示第一方授权面板。页面加载后可先调用 `trySilentLogin()`：用户在 8BitGo 已登录且已给该应用授权时，SDK 会自动取得一次性 code；没有登录或首次授权时返回 `null`，不弹窗、不绕过授权确认，再显示游戏自己的登录按钮即可。独立打开游戏时 `trySilentLogin()` 返回 `null`，`login()` 继续使用标准 OAuth 弹窗。
+
+```js
+const session = await loginClient.trySilentLogin()
+if (session) {
+  await exchangeWithGameServer(session)
+} else {
+  showLoginButton(() => loginClient.login().then(exchangeWithGameServer))
+}
+```
 
 ## 新增受管理游戏
 

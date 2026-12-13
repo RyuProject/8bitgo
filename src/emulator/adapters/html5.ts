@@ -16,8 +16,9 @@ import { gameOAuthAuthorizeUrl, normalizeGameOAuthStart } from '../html5OAuthBri
 import { cloudSaveAccountTag, recordAutoSaveConflict } from '@/services/saves'
 import { coverCdnHint, onCnSite } from '@/services/cnHost'
 import { hotfixFlags } from '@/services/hotfixFlags'
+import { api, getToken } from '@/services/api'
 import { cnEdgeOrigin } from '../../../shared/cover-cdn-hint.js'
-import { isManagedRa2VmEntry } from '../html5GameSdkPolicy'
+import { isManagedMir2Entry, isManagedRa2VmEntry } from '../html5GameSdkPolicy'
 
 const SAVE_BRIDGE_SOURCE = '8bitgo-save-bridge'
 const SAVE_BRIDGE_VERSION = 1
@@ -299,6 +300,7 @@ interface GameSdkMessage {
   redirectUri?: string
   state?: string
   codeChallenge?: string
+  silent?: boolean
   code?: string
   error?: string
   errorDescription?: string
@@ -798,10 +800,11 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
   const isManagedStoneAgeGameEntry = () => options.gameSlug === 'stone-age-online' && isManagedStoneAgeEntry(frameEntry ?? '')
 
   const isManagedRa2VmEntryPoint = () => isManagedRa2VmEntry(frameEntry ?? '', options.gameSlug)
+  const isManagedMir2GameEntry = () => isManagedMir2Entry(frameEntry ?? '', options.gameSlug)
 
   const isManagedGameSdkEntry = () =>
     isManagedPvzEntry() || isManagedMinecraftEntry() || isManagedCs16Entry() || isManagedGamblersTableEntry() || isManagedSubwayEntry() ||
-    isManagedBrotatoGameEntry() || isManagedRa2VmEntryPoint() || isManagedStoneAgeGameEntry()
+    isManagedBrotatoGameEntry() || isManagedRa2VmEntryPoint() || isManagedStoneAgeGameEntry() || isManagedMir2GameEntry()
     || isManagedUndertaleEntry()
 
   const clearRemoteLiveCanvas = () => {
@@ -882,7 +885,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     }
   }
 
-  const startGameOAuth = (message: GameSdkMessage): void => {
+  const startGameOAuth = async (message: GameSdkMessage): Promise<void> => {
     const requestId = Number(message.requestId)
     if (!Number.isSafeInteger(requestId) || requestId < 1 || !gameSdkOrigin || !gameSdkToken) return
     if (!isManagedGameSdkEntry()) {
@@ -900,6 +903,47 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
         token: gameSdkToken, requestId, state: message.state, error: 'invalid_request',
         errorDescription: '登录请求无效，请刷新游戏后重试',
       }, gameSdkOrigin)
+      return
+    }
+    if (request.silent) {
+      const target = iframe.contentWindow
+      const token = gameSdkToken
+      const origin = gameSdkOrigin
+      const finishSilent = (result: { code?: string }) => {
+        if (destroyed || iframe.contentWindow !== target || gameSdkToken !== token || gameSdkOrigin !== origin) return
+        try {
+          target?.postMessage({
+            source: '8bitgo-host', version: GAME_SDK_VERSION, type: 'oauth-login-result', token,
+            requestId, state: request.state, silent: true,
+            ...(result.code ? { code: result.code } : {}),
+          }, origin)
+        } catch {
+          /* 游戏页已离开时丢弃静默结果；不打开授权窗口打断当前页面。 */
+        }
+      }
+      // 没有主站令牌时不发请求；静默检查只复用现有会话与既有授权，不登录、不展示同意页。
+      if (!getToken()) {
+        finishSilent({})
+        return
+      }
+      try {
+        const authorizeUrl = new URL(gameOAuthAuthorizeUrl(request, window.location.origin))
+        const result = await api.get<{
+          redirect_uri?: string
+          state?: string | null
+          code?: string | null
+          already_authorized?: boolean
+        }>(`/api/oauth/authorize${authorizeUrl.search}`, false, undefined, 8_000)
+        if (result.already_authorized === true && result.redirect_uri === request.redirectUri &&
+          result.state === request.state && typeof result.code === 'string' && result.code.length >= 16 && result.code.length <= 512) {
+          finishSilent({ code: result.code })
+        } else {
+          finishSilent({})
+        }
+      } catch {
+        // 静默登录只改善已有会话；网络或登录态异常交给游戏原有的手动登录入口处理。
+        finishSilent({})
+      }
       return
     }
     if (pendingGameOAuthRequests.size > 0) {
