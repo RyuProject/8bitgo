@@ -5,13 +5,12 @@
  * #dfe4ea / #f44527 …）：它们来自另一套设计系统，和站点的绿色系令牌不是一一对应的，硬套令牌会走样。
  *
  * 数据边界（2026-11-18 和站长确认过的范围）：
- *   - 有真实数据的照常接：游玩数、正在玩（直播 + 联机房实时数）、评分、评论、相关推荐、推荐合集、开发商 logo；
- *   - 后端还没有数据的区块（贡献者、攻略、近期动态里的「谁做了什么」）显示**真实的空状态**，
- *     不放设计稿上的示例头像 / 示例文字，也不新增任何写入入口 —— 「写攻略」走联系邮箱。
+ *   - 有真实数据的照常接：游玩数、正在玩（直播 + 联机房实时数）、评分、评论、攻略、相关推荐、推荐合集、开发商 logo；
+ *   - 后端还没有数据的区块（贡献者、近期动态里的「谁做了什么」）显示**真实的空状态**，
+ *     不放设计稿上的示例头像 / 示例文字，也不编造用户行为。
  *   - 「近期动态」只用游戏本身带的时间戳（上线 / 资料更新 / 最新评论），不编造用户行为。
  *
- * 性能：这些区块都在首屏以下或右栏。需要额外请求的只有「正在玩」（页面空闲后再拉）和
- * 「推荐合集」（滚到附近才拉），都不阻塞首屏、不进 SSR。
+ * 性能：这些区块都在首屏以下或右栏。额外请求都在页面空闲后或滚到附近才拉，不阻塞首屏、也不进 SSR。
  */
 import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
@@ -27,10 +26,10 @@ import { InternalLink } from '@/components/ui/InternalLink'
 import { SkeletonBlock } from '@/components/ui/PageSkeleton'
 import { GameCard } from './GameCard'
 import { CollectionCard } from './CollectionCard'
+import { GameGuidesSection } from './GameGuidesSection'
 import { listGameCollections } from '@/services/collections'
 import { usePlayingNow } from '@/services/playingNow'
 import { timeAgo } from '@/services/comments'
-import { CONTACT_EMAIL } from '@/components/layout/Logo'
 import playsIcon from '@/assets/game-detail/plays.svg?no-inline'
 import playingNowIcon from '@/assets/game-detail/playing-now.svg?no-inline'
 
@@ -279,32 +278,9 @@ export function ContributorsSection() {
 
 /* ---------------- 攻略 ---------------- */
 
-/**
- * 攻略：还没有投稿 / 审核系统（2026-11 决定先不做写入入口），「写攻略」打开写给站长的邮件。
- * 用 mailto 而不是站内表单：表单就得有存储、审核、防刷，那是一整套新功能。
- */
-export function GuidesSection({ gameTitle }: { gameTitle: string }) {
-  const t = useT()
-  const subject = fmt(t.game.guidesMailSubject, { title: gameTitle })
-  return (
-    <section aria-labelledby="game-guides">
-      <DetailSectionTitle
-        id="game-guides"
-        icon="💡"
-        title={t.game.guidesTitle}
-        subtitle={t.game.guidesSubtitle}
-        action={
-          <a href={`mailto:${CONTACT_EMAIL}?subject=${encodeURIComponent(subject)}`} title={t.game.guidesWriteHint} className={DETAIL_PILL_BUTTON}>
-            <span aria-hidden>✏️</span>
-            {t.game.guidesWrite}
-          </a>
-        }
-      />
-      <div className="mt-4 grid h-[111px] place-items-center rounded-[14px] border border-dashed border-[#dfe4ea] px-4 text-center text-sm leading-5 tracking-[-0.15px] text-[#536354]">
-        {t.game.guidesEmpty}
-      </div>
-    </section>
-  )
+/** 攻略投稿、公开展示与审核状态集中在可独立懒取数的区块中。 */
+export function GuidesSection({ gameSlug, gameTitle }: { gameSlug: string; gameTitle: string }) {
+  return <GameGuidesSection gameSlug={gameSlug} gameTitle={gameTitle} />
 }
 
 /* ---------------- 你可能也喜欢 / 推荐合集 ---------------- */

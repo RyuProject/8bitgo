@@ -868,6 +868,47 @@ CREATE TABLE IF NOT EXISTS game_comments (
   CONSTRAINT fk_cmt_parent FOREIGN KEY (parent_id) REFERENCES game_comments(id) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+-- ---------- 玩家游戏攻略 ----------
+-- 正文始终按纯文本输出；HTML 不进入数据库渲染路径。公开接口只取 published 状态。
+-- 投稿编号用于弱网重试幂等；deleted_at 保留撤稿记录，避免删除后失去审核留痕。
+CREATE TABLE IF NOT EXISTS game_guides (
+  id         BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  game_id    BIGINT UNSIGNED NOT NULL,
+  user_id    VARCHAR(40)     NOT NULL,
+  title      VARCHAR(160)    NOT NULL,
+  content    MEDIUMTEXT      NOT NULL,
+  status     ENUM('pending','published','rejected','hidden') NOT NULL DEFAULT 'pending',
+  review_note VARCHAR(1000)  NULL,
+  reviewed_by VARCHAR(40)    NULL,
+  reviewed_at TIMESTAMP(3)  NULL DEFAULT NULL,
+  client_request_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NULL,
+  request_hash CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NULL,
+  deleted_at TIMESTAMP(3)   NULL DEFAULT NULL,
+  created_at TIMESTAMP(3)   NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  updated_at TIMESTAMP(3)   NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  KEY idx_guide_public (game_id, status, deleted_at, created_at DESC, id DESC),
+  KEY idx_guide_user (user_id, deleted_at, created_at DESC, id DESC),
+  KEY idx_guide_review (status, deleted_at, updated_at DESC, id DESC),
+  UNIQUE KEY uq_guide_user_request (user_id, client_request_id),
+  CONSTRAINT fk_guide_game FOREIGN KEY (game_id) REFERENCES games(id) ON DELETE CASCADE,
+  CONSTRAINT fk_guide_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+  CONSTRAINT fk_guide_reviewer FOREIGN KEY (reviewed_by) REFERENCES users(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- 每次审核都留流水，方便追溯发布、驳回、隐藏与恢复操作。
+CREATE TABLE IF NOT EXISTS game_guide_reviews (
+  id          BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  guide_id    BIGINT UNSIGNED NOT NULL,
+  reviewer_id VARCHAR(40)     NULL,
+  action      ENUM('publish','reject','hide','restore','author_edit','author_delete') NOT NULL,
+  note        VARCHAR(1000)   NULL,
+  created_at  TIMESTAMP(3)    NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  KEY idx_guide_review_history (guide_id, created_at DESC, id DESC),
+  KEY idx_guide_reviewer_time (reviewer_id, created_at DESC),
+  CONSTRAINT fk_guide_review_guide FOREIGN KEY (guide_id) REFERENCES game_guides(id) ON DELETE CASCADE,
+  CONSTRAINT fk_guide_review_user FOREIGN KEY (reviewer_id) REFERENCES users(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 -- ---------------------------------------------------------------------------
 -- 游戏评价：好评 / 差评二选一，每个身份一票
 --

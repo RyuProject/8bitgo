@@ -144,6 +144,8 @@ export const EXPECTED_TABLES = [
     table: 'game_comments',
     why: '游戏评论；缺了详情页评论区读不出来、发表全 500，而页面其它部分一切正常',
   },
+  { table: 'game_guides', why: '游戏攻略投稿与发布状态；缺表时攻略读取、投稿和后台审核会 500' },
+  { table: 'game_guide_reviews', why: '攻略审核留痕；缺表时管理员无法保存发布、驳回或隐藏记录' },
   { table: 'login_codes', why: '邮箱验证码；缺了会自动退回进程内存（重启丢码、多实例对不上），登录能用但不可靠' },
   { table: 'collections', why: '用户自建合集；缺了首页那一栏是空的，/collections 与「我的合集」全 500' },
   { table: 'collection_items', why: '合集里的游戏；缺了合集能建但加不进游戏、封面也取不出来' },
