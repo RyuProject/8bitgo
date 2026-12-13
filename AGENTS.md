@@ -65,6 +65,31 @@ GIT_TERMINAL_PROMPT=0 git push origin <分支>
 - 工作区常有其它会话未提交的改动：只 `git add` 自己的文件；同一文件混着别人的改动时，用 `git diff <文件>` 生成只含自己那段的补丁再
   `git apply --cached`，不要整文件提交。rebase 被别人的改动挡住时，在干净的 `git worktree` 里提交推送。
 
+### 1.3 Cloudflare CLI 凭据不要靠 OAuth 会话（2026-12-14）
+
+**为什么老是过期**：`cf`（`~/Library/Preferences/cloudflare/config/default.enc`）和 `wrangler`
+（`~/Library/Preferences/.wrangler/config/default.toml`）各存一份 OAuth 会话。访问令牌约 1 小时过期，到期后用刷新令牌换新，
+而**刷新令牌每用一次就轮换**。多个代理会话（Claude Code、Codex、子会话）同时调用时会并发刷新，先刷新的那一方把另一方手里的
+刷新令牌作废；沙箱里的会话刷新成功了也写不回配置文件，下次又拿旧刷新令牌去换。两种情况的结果都是 OAuth 会话失效，只能重新登录。
+另外这份 OAuth 只授权了 Workers / Pages / R2 一类范围，改区域设置、清缓存、自定义主机名都做不了（§2.36 / §2.37 遇到过）。
+
+**做法：长期 API 令牌 + macOS 钥匙串**（`cf` 和 `wrangler` 都优先认 `CLOUDFLARE_API_TOKEN`，API 令牌不轮换、可设为不过期）：
+
+1. 由用户本人在 Cloudflare 控制台 → My Profile → API Tokens 建一个自定义令牌（**代理不要代建或经手令牌值**），权限按实际用途勾：
+   - Account：Workers Scripts Edit、Workers R2 Storage Edit、Cloudflare Pages Edit、Workers KV Storage Edit、Account Settings Read；
+   - Zone（8bitgo.com 与 SaaS 区域 8bitgo.top）：Zone Read、Zone Settings Edit、Cache Purge、Workers Routes Edit、
+     SSL and Certificates Edit（Cloudflare for SaaS 自定义主机名）、Transform Rules Edit、Zone WAF Edit、DNS Edit（8bitgo.top）。
+2. 用户本人把令牌存进钥匙串（`-w` 不带值时会交互提示输入，令牌不会进 shell 历史）：
+   `security add-generic-password -U -a "$USER" -s cloudflare-api-token -w`
+3. `~/.zshenv` 在钥匙串里有这一项时导出 `CLOUDFLARE_API_TOKEN` 和 `CLOUDFLARE_ACCOUNT_ID=f0381795e51dc6dbfd66ca30ab3d1979`，
+   没有就什么都不做，照旧走 OAuth。验收：`cf auth whoami` 的 `authSource` 应显示来自环境变量里的 API 令牌，而不是 OAuth 文件。
+
+**规矩**：
+- 令牌值不写进仓库、`.env`、命令参数或日志；`server/.env` 里那把 `CF_PURGE_API_TOKEN` 只给源站清缓存用，别拿来跑 CLI。
+- CLI 报 401 / `Authentication error` 时先查 `echo ${CLOUDFLARE_API_TOKEN:+set}`；没设上就是钥匙串没有这一项，或沙箱读不到钥匙串
+  （Codex 沙箱里常见），这时申请在沙箱外执行，**不要**跑 `cf auth login` / `wrangler login` 再开一份会被抢刷新的 OAuth 会话。
+- 报 403 / 权限不足是令牌少勾了权限，请用户在控制台给同一个令牌补权限，不用换令牌。
+
 ---
 
 ## 2. 十条铁律（每一条都对应一次真实事故）
