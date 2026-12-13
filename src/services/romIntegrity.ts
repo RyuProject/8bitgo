@@ -224,7 +224,8 @@ export function fetchRomIntegrityManifest(
           sawMissing = true
           return { manifest: null }
         }
-        if (!response.ok) {
+        // 只接受明确的 2xx 清单响应；边缘错误页或重定向正文不能进入清单结构校验。
+        if (response.status < 200 || response.status >= 300) {
           const error = new RomIntegrityError(response.status === 503 || response.status === 412
             ? `Worker 拒绝使用不完整或版本不符的 ROM / BIOS 校验清单（HTTP ${response.status}）`
             : `Worker 清单接口返回 HTTP ${response.status}`)
@@ -232,10 +233,14 @@ export function fetchRomIntegrityManifest(
           if (response.status === 503 || response.status === 412) integrityFailure = error
           return { manifest: null }
         }
-        const value = await response.json().catch((error) => {
+        let value: { etag?: unknown; size?: unknown; manifest?: unknown } | null
+        try {
+          value = await response.json() as { etag?: unknown; size?: unknown; manifest?: unknown }
+        } catch (error) {
+          // 读取被中止或边缘只送来半截 JSON 属于线路故障，应该继续尝试其它可信 Worker 域名。
           lastFailure = error
-          return null
-        }) as { etag?: unknown; size?: unknown; manifest?: unknown } | null
+          return { manifest: null }
+        }
         const rawPayload: unknown = value?.manifest ?? value
         const payload = rawPayload && typeof rawPayload === 'object'
           ? rawPayload as { etag?: unknown; size?: unknown }

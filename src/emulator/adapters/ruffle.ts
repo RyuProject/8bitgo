@@ -11,7 +11,7 @@ import type { CaptureSources, Capability, MountOptions, PadButton, RuntimeHandle
 import { flashKeysFor, keyDesc, type KeyDesc } from '../flashKeys'
 import { loadGameBytes } from '../romLoader'
 import { isRomNetworkFailure } from '../loadProgress'
-import { classifyRuffleFailure } from '../ruffleFailure'
+import { classifyRuffleFailure, describeRuffleFailure } from '../ruffleFailure'
 import { assertSwf, assertSwfBlob, MAX_SWF_BYTES } from '@/lib/romValidation'
 import { captureCanvasScreenshot } from '../recorder'
 import { usableVideoSize } from '../videoTuning'
@@ -1258,7 +1258,9 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
         // 再把同一故障当作 ROM 损坏上报，否则会触发重复重试 / 备用 ROM 切换。
         if (runtimeFatalReported) return
         const errorScope = classifyRuffleFailure(err, gameBytesFailureScope)
-        options.onError?.(fmt(rt.flashLoadFailed, { msg: err instanceof Error ? err.message : String(err) }), errorScope)
+        const detail = describeRuffleFailure(err)
+        diagLog('ruffle', 'error', `load() 失败（${errorScope}）：${detail}`)
+        options.onError?.(fmt(rt.flashLoadFailed, { msg: detail }), errorScope)
       }
     }
     doc.head.appendChild(script)

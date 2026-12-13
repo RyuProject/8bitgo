@@ -5,7 +5,7 @@ import { deletePost, fetchAdminPost, fetchAdminPostSummaries, savePost, setPostP
 import { renderMarkdown } from '@/lib/markdown'
 import { cx } from '@/lib/format'
 import { apiEnabled } from '@/services/api'
-import { slugify } from './GameForm'
+import { slugify } from './slugify'
 import { Field, btnClass, inputClass } from './ui'
 import { useAdminData } from './AdminLayout'
 

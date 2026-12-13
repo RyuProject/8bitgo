@@ -7,6 +7,8 @@ const adapterSource = readFileSync(new URL('../src/emulator/adapters/emulatorjs.
 assert.match(adapterSource, /Object\.defineProperty\(win, '__8bgRomXhrFallback'/, '适配器必须向引擎 iframe 安装受控 XHR 恢复入口')
 assert.match(adapterSource, /Object\.defineProperty\(response, '__8bgFallbackUrls'/, 'ROM 响应必须携带同对象的可信备用域')
 assert.match(adapterSource, /signal: prepareAbort\.signal/, '切换游戏或销毁播放器时必须取消备用 XHR')
+assert.match(adapterSource, /ctx\.live\(\) && critical\(url\) && isHttpRequest\(url\)[\s\S]{0,700}ctx\.onFailed\(0, url, phase, detail, 'network'\)/,
+  '关键核心 fetch 的网络拒绝也必须立即通知播放器切线路，不能等 120 秒看门狗')
 
 class FakeXhr {
   constructor(routes) {

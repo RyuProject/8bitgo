@@ -485,6 +485,21 @@ try {
     assert.equal(transientFetches, failedAttempts + 1)
   } finally { Date.now = originalNow }
 
+  // 边缘偶发以 200 回 HTML 时，解析失败必须仍按 CandidateResult 返回并继续切换可信域。
+  globalThis.localStorage = { getItem: (key) => key === '8bitgo.rom.api' ? 'https://rom.8bitgo.com' : null }
+  const htmlManifestKey = 'roms/integrity-test/manifest-html-response.gba'
+  const manifestHosts = []
+  globalThis.fetch = async (input) => {
+    const url = new URL(String(input))
+    manifestHosts.push(url.host)
+    if (url.host === 'rom.8bitgo.com') return new Response('<html>edge error page</html>', { status: 200 })
+    throw new TypeError('temporary network outage')
+  }
+  assert.equal(await fetchRomIntegrityManifest(
+    `https://rom.8bitgo.com/${htmlManifestKey}?romv=manifest-html-response-v1`,
+  ), null, '200 HTML 正文是线路故障，不能伪装成清单损坏或留下永不结束的请求')
+  assert.ok(manifestHosts.includes('assets.8bitgo.com'), 'HTML 清单响应后应继续尝试直连 Worker 域')
+
   const responseUrl = `https://rom.8bitgo.com/${tinyManifest.key}?romv=manifest-shape-v1`
   let optionalManifestRequested = false
   globalThis.fetch = async () => {
@@ -703,10 +718,12 @@ try {
   const manifestUnavailableUrl = `https://rom.8bitgo.com/${manifestUnavailableKey}?romv=manifest-unavailable-v1`
   let manifestUnavailableRequests = 0
   let manifestUnavailableRomRequests = 0
+  const manifestUnavailableHostAttempts = new Map()
   globalThis.fetch = async (input) => {
     const target = new URL(String(input))
     if (target.pathname === '/integrity') {
       manifestUnavailableRequests++
+      manifestUnavailableHostAttempts.set(target.host, (manifestUnavailableHostAttempts.get(target.host) ?? 0) + 1)
       throw new TypeError('temporary network outage')
     }
     manifestUnavailableRomRequests++
@@ -723,7 +740,11 @@ try {
     fetchImpl: globalThis.fetch,
   }), RomIntegrityManifestUnavailableError,
   '强制清单经过一次有界重取仍不可用时必须明确拒绝')
-  assert.equal(manifestUnavailableRequests, 6, '失败时只执行两轮受限的三线路清单请求')
+  assert.ok(manifestUnavailableHostAttempts.size > 0, '至少尝试一条可信清单线路')
+  assert.equal(manifestUnavailableRequests, manifestUnavailableHostAttempts.size * 2,
+    '每条去重后的可信线路最多执行两轮清单请求')
+  assert.ok([...manifestUnavailableHostAttempts.values()].every((attempts) => attempts === 2),
+    '清单不可用时每条可信线路恰好执行两轮受限尝试')
   assert.equal(manifestUnavailableRomRequests, 1, '清单失败后不能重复下载同一个首片')
   globalThis.fetch = fetchBeforeManifestRetry
 

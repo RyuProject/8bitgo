@@ -630,6 +630,7 @@ function ReadyEmulatorTools({ handle, caps, droppedSaveRequest, onDroppedSaveFil
       selectedCandidateKey: selectedCandidate ? nesRamTraceCandidateKey(selectedCandidate) : null,
     }
     downloadBlob(new Blob([JSON.stringify(payload)], { type: 'application/json' }), mediaFileName(gameName, 'nes-ram-trace.json'))
+    // 下载后保留快照以便补记；只有再次下载最新版本，才能开始新一轮覆盖它。
     setNesRamTraceDownloaded(true)
   }
 

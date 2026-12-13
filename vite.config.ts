@@ -422,6 +422,15 @@ export default defineConfig(({ mode }) => {
             },
             {
               /*
+                游戏启动会同时经过 ROM 校验、格式校验和内容版本缓存；拆成多个请求会放大弱网下的失败面。
+                把这几块仅在玩家加载游戏时使用的代码放进同一个懒加载包，减少 JS-DOS 启动图的并发请求；
+                它们都在播放器动态导入之后才用，不进入站点首屏。
+              */
+              name: 'rom-integrity-cache',
+              test: /[\\/]src[\\/](?:emulator[\\/](?:romCache|romCacheKey)|services[\\/]romIntegrity|lib[\\/]romValidation)\.ts$/,
+            },
+            {
+              /*
                 DOS 详情和 js-dos 同一会话总会读取额外文件清单、按键映射与鼠标设置；拆成三次
                 请求没有带宽收益。它们只在 DOS 游戏页出现，合并可减少弱网启动的往返和失败点。
               */

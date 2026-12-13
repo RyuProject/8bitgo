@@ -56,6 +56,11 @@ const BASE = 'https://8bitgo.com/assets/'
   assert.ok(RESILIENT_PRELOAD_CODE.includes(PRELOAD_FAILURE_PROP))
   const config = read('vite.config.ts')
   assert.match(config, /resilientPreloadPlugin\(\),/, 'vite 配置挂上了插件')
+  assert.ok(config.includes("name: 'rom-integrity-cache'")
+    && config.includes('romCache|romCacheKey')
+    && config.includes('services[\\\\/]romIntegrity')
+    && config.includes('romValidation'),
+  'ROM 校验、格式校验与版本缓存模块应合并为播放器懒加载包，减少弱网启动请求数')
   assert.match(read('package.json'), /check-asset-integrity\.mjs && node scripts\/check-lazy-imports\.mjs/, 'postbuild 跑懒加载导入图检查')
   assert.doesNotMatch(RESILIENT_PRELOAD_CODE, /=>\s*\{[^}]*import\(/, '助手不自己发 import()')
 }

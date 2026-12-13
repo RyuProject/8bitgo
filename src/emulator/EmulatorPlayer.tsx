@@ -2676,12 +2676,7 @@ export function EmulatorPlayer({
           return { enabled: false, data: null, paused: true, reason }
         }
         try {
-          const result = await prepareCloudSaveAutoSync('html5', saveGameSlug, 0, {
-            core: 'html5-bridge',
-            format: saveGameSlug === 'undertale'
-              ? '8bitgo-undertale-opfs-v1'
-              : saveGameSlug === 'gamblers-table' ? '8bitgo-gamblers-table-idbfs-v1' : 'pvzsave.zip',
-          })
+          const result = await prepareCloudSaveAutoSync('html5', saveGameSlug, 0)
           if (result.paused && isCurrent()) {
             const reason = result.reason === 'conflict'
               ? '云存档在另一台设备上已有更新；本地进度已保留，请在存档面板手动处理'

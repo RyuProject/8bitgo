@@ -168,7 +168,7 @@ for (const marker of [
   'const stale=document.querySelector("#emulators-js");stale&&stale.remove()',
   'if(__8bitgoEmulatorsLoading)return __8bitgoEmulatorsLoading.then(()=>{window.emulators.pathPrefix=e,window.emulators.pathSuffix=t})',
   'return __8bitgoEmulatorsLoading=new Promise(',
-  'timeout=setTimeout(()=>{clearTimeout(timeout),r.remove(),o(new Error("emulators.js load timed out"))},7000)',
+  'timeout=setTimeout(()=>{clearTimeout(timeout),r.remove(),o(new Error("emulators.js load timed out"))},25000)',
   '.finally(()=>{__8bitgoEmulatorsLoading=null})',
   'r.onload=()=>{clearTimeout(timeout);const a=window.emulators;if(!a){r.remove();return o(new Error(',
   'emulators.js loaded without window.emulators',

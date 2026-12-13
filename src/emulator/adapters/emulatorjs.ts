@@ -99,6 +99,7 @@ import { FBNEO_LOWMEM_CORE } from '../fbneoLowmem'
 import { PSX_LOWMEM_CORE } from '../psxLowmem'
 import { createSystemRamReader } from '../libretroMemory'
 import { canAllocateWasmMemory, preflightPagesFor, WASM_PAGE_BYTES } from '../ejsCoreMemory'
+import { downloadEjsRomWithXhrFallback } from '../ejsRomXhrFallback'
 import {
   NDS_PERFORMANCE_SAMPLE_MS,
   NDS_PERFORMANCE_SLOW_FPS,
@@ -2175,7 +2176,22 @@ function installNetTap(
       }
       if (phase === 'rom' && ctx.live()) ctx.onRomLoadStart?.()
       reportRomNetworkStage(url, 'start')
-      let res = await fetchRomWithFailover(input, url, init, coreDataKey)
+      let res: Response
+      try {
+        res = await fetchRomWithFailover(input, url, init, coreDataKey)
+      } catch (error) {
+        const errorName = (error as { name?: unknown } | null)?.name
+        if (ctx.live() && critical(url) && isHttpRequest(url) && !init?.signal?.aborted && errorName !== 'AbortError') {
+          // 引擎会吞掉核心 fetch rejection，最后只剩 120 秒看门狗；ROM、BIOS、核心都要立即交给播放器切线重试。
+          const rawDetail = describeFetchFailure(error)
+          const detail = rawDetail.includes('ROM 请求在所有可用线路均失败')
+            ? rawDetail
+            : `${classifyRomRoute(url)}: ${rawDetail}；请求没有成功恢复`
+          diagLog('adapter', 'error', `[${phase}-fetch] 关键资源请求失败；线路与结果：${detail}`)
+          ctx.onFailed(0, url, phase, detail, 'network')
+        }
+        throw error
+      }
       let responseUrl = res.url || url
       if (!res.url && url) {
         // 相对地址按 iframe 文档解析成绝对地址；srcdoc 的 base 是外层游戏页，空串或相对串都会被 XHR 兜底误取成那一页。

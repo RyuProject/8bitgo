@@ -457,7 +457,7 @@ export function GameDetailPage() {
   */
   const grindcraftHtml5Url = grindcraftHtml5Entry(game.slug)
   const playerPlatform = grindcraftHtml5Url ? platformMap.html5 : platform
-  // 管理员从 NES 编辑器进入采样模式时，临时固定可读 RAM 的 FCEUmm，不改游戏保存的引擎 / 核心配置。
+  // NES RAM 采样模式必须在运行时解析前固定到可读 RAM 的 FCEUmm，不改游戏保存的引擎 / 核心配置。
   const nesRamTraceMode = playerPlatform.id === 'nes' && searchParams.get('nesRamTrace') === '1'
   // 操作说明必须跟播放器使用同一套“平台 + 实际 ROM 扩展名 + 逐游戏覆盖”解析。
   // 以前这里只拿平台优先级，NES 页面永远显示 jsnes 键位；现在容器包会稳定走 EmulatorJS，
@@ -477,11 +477,13 @@ export function GameDetailPage() {
     地址解析出来前（SSR 与水合首帧都是 checking）先看 game.roms 里登记的入口，
     这样提示随首屏 HTML 一起出来，水合后换成实际选中的那条也不会让版面跳一下。
   */
-  const embedLogin = platform.id !== 'html5'
-    ? null
-    : rom.status === 'found'
-      ? html5EmbedLoginFor(rom.url)
-      : Object.values(game.roms ?? {}).map((entry) => html5EmbedLoginFor(entry)).find(Boolean) ?? null
+  const embedLogin = playerPlatform.id === 'html5'
+    ? (grindcraftHtml5Url
+        ? html5EmbedLoginFor(grindcraftHtml5Url)
+        : rom.status === 'found'
+          ? html5EmbedLoginFor(rom.url)
+          : Object.values(game.roms ?? {}).map((entry) => html5EmbedLoginFor(entry)).find(Boolean) ?? null)
+    : null
   /*
     标题下面那一句「电脑、手机和平板」。和页面下方「操作说明」用同一份判断（getDefaultKeymap 的 touch）：
     运行时会在手机上画屏幕按键的才说手机能玩；只有部分游戏有（Flash / AwayFL）就说部分支持；

@@ -117,7 +117,7 @@ assert.equal(timers[3].cleared, true, 'onload 没有全局对象时应清理超�
 // 没有 load / error 的慢请求必须自我结束，不能让下一次同源重试继续等待旧 Promise。
 const hanging = loadEmulators('https://cn-assets.8bitgo.com/jsdos/', '?v=5')
 assert.equal(scripts.length, 5)
-assert.equal(timers[4].delay, 7000, '依赖请求超时必须早于适配器 8 秒兜底')
+assert.equal(timers[4].delay, 25000, '弱网入口必须允许 15 秒实测下载时长后再判失败')
 timers[4].callback()
 await assert.rejects(hanging, /emulators\.js load timed out/)
 assert.equal(scripts[4].removed, true, '请求超时后应移除仍 pending 的 script')

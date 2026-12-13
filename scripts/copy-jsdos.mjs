@@ -192,7 +192,7 @@ function patchLifecycle(file) {
  * EdgeOne / 弱网下 emulators.js 请求失败后，上游会留下 `#emulators-js` 标签。
  * 下一局只要看到标签就跳过加载，随后读 `emulators.version` 才报 ReferenceError，
  * 同源重试也因此无法恢复。只有确认全局对象存在才算加载成功；失败时删掉标签，
- * 让适配器切回同源后能重新请求。请求若一直 pending，7 秒超时要早于适配器的 8 秒兜底，
+ * 让适配器切回同源后能重新请求。弱网下 93KB 的入口曾需 15 秒才传完；内部时限必须给足，
  * 否则自动重开仍会等同一个挂起的 Promise。并发开局共用一个 in-flight Promise，避免误删正在下载的标签。
  */
 function patchEmulatorsScriptRecovery(file) {
@@ -220,7 +220,7 @@ function patchEmulatorsScriptRecovery(file) {
   )
   code = code.replace(
     promiseNeedle,
-    'return __8bitgoEmulatorsLoading=new Promise(((n,o)=>{const r=document.createElement("script"),timeout=setTimeout(()=>{clearTimeout(timeout),r.remove(),o(new Error("emulators.js load timed out"))},7000);r.id="emulators-js",r.async=!0,r.type="text/javascript",r.src=e+"emulators.js"+t,',
+    'return __8bitgoEmulatorsLoading=new Promise(((n,o)=>{const r=document.createElement("script"),timeout=setTimeout(()=>{clearTimeout(timeout),r.remove(),o(new Error("emulators.js load timed out"))},25000);r.id="emulators-js",r.async=!0,r.type="text/javascript",r.src=e+"emulators.js"+t,',
   )
   code = code.replace(
     promiseEndNeedle,

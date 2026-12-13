@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url'
 import { isRomPackUrl } from '../src/emulator/romLoader.ts'
 import { warmRuffleCore } from '../src/emulator/ruffleWarm.ts'
 import { subscribeHttpWarmActivity } from '../src/emulator/httpWarm.ts'
-import { classifyRuffleFailure } from '../src/emulator/ruffleFailure.ts'
+import { classifyRuffleFailure, describeRuffleFailure } from '../src/emulator/ruffleFailure.ts'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const read = (path) => readFileSync(join(root, path), 'utf8')
@@ -27,6 +27,14 @@ assert.equal(classifyRuffleFailure(Object.assign(new Error('Failed to load Ruffl
 assert.equal(classifyRuffleFailure(new Error('invalid SWF'), 'content'), 'content',
   '只有下载器或 SWF 校验确认内容错误时才归内容故障')
 assert.equal(classifyRuffleFailure(new Error('unknown startup error'), 'network'), 'network')
+const wasmCause = new Error('Failed to begin SWF load: Error: Failed to load Ruffle WASM', {
+  cause: new TypeError('Failed to fetch https://edge.example/core.wasm?token=secret'),
+})
+assert.equal(classifyRuffleFailure(wasmCause), 'network', 'WASM 内部 cause 必须保留网络故障类别')
+assert.equal(describeRuffleFailure(wasmCause),
+  'Error: Failed to begin SWF load: Error: Failed to load Ruffle WASM ← TypeError: Failed to fetch [URL]',
+  'Ruffle 通用包装错误应在诊断里展开 cause，并清除带凭据 URL')
+assert.ok(describeRuffleFailure(new Error('x'.repeat(900))).length <= 600, '错误链长度必须有上限')
 
 console.log('── 8BG 地址识别 ──')
 assert.equal(isRomPackUrl('https://cn-assets.8bitgo.com/roms/flash/fireboy.zh-Hans.swf.8bg?romv=abc'), true)
@@ -159,6 +167,8 @@ assert.match(adapter, /let edgeScriptTimer = isRuffleEdge\(\)\n\s*\? window\.set
 assert.match(adapter, /function ruffleSourceRoot\(pageOrigin: string\)/, '生产 cn 子域必须能解析到规范主站的 Ruffle 资源根')
 assert.match(adapter, /const isRuffleEdge = \(\) => ruffleRoot !== RUFFLE_PATH && ruffleRoot !== mainRuffleRoot/, '相对 /ruffle/ 在 cn 子域也必须识别为加速线路')
 assert.match(adapter, /\(\) => mainRuffleRoot,\n\s*\(name, primaryUrl, fallbackUrl\)/, 'Ruffle 核心错误时应启用主站同版资源回退')
+assert.match(adapter, /describeRuffleFailure\(err\)/, 'Ruffle load 包装错误必须把 cause 链写进诊断，避免只剩泛化 WASM 错误')
+assert.match(adapter, /diagLog\('ruffle', 'error', `load\(\) 失败/, '错误链必须进入失败诊断包')
 assert.match(adapter, /if \(destroyed \|\| ruffleScriptHandled\) return\n\s*ruffleScriptHandled = true/, '迟到的加速脚本不能再建一个播放器')
 assert.match(adapter, /event\.target !== activeRuffleScript\) return/, '换线后迟到的加速脚本报错不能把同源这局也判死')
 

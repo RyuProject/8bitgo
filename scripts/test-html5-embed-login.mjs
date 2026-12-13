@@ -75,7 +75,7 @@ const roms = readFileSync(new URL('../src/services/roms.ts', import.meta.url), '
 assert.match(page, /Object\.keys\(undertaleLanguageUrls\)/, '详情页语言选项必须直接来自内置游戏语言配置')
 ok('Undertale 详情页自动显示配置中的西班牙语选项')
 assert.match(page, /import \{ html5EmbedLoginFor \} from '@\/emulator\/html5EmbedLogin'/)
-assert.match(page, /platform\.id !== 'html5'\s*\?\s*null/, '只给 HTML5 平台算这条提示')
+assert.match(page, /const embedLogin = playerPlatform\.id === 'html5'\s*\?[\s\S]{0,450}\n\s*: null/, '只给实际交给播放器的 HTML5 平台算这条提示')
 assert.match(page, /const externalLaunchUrl = game\?\.platform === 'html5'\s*\? builtinWebGameFor\(game\.slug\)\?\.externalLaunchUrl\s*: undefined/, '外开只由 HTML5 游戏登记表中的单款游戏控制')
 assert.match(page, /const faqItems = game && faqNs && !externalLaunchUrl/, '外链游戏不显示会误称本站负责运行与存档的通用 FAQ')
 ok('外链游戏详情页隐藏与第三方运行方式冲突的通用 FAQ')
