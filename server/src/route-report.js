@@ -18,6 +18,7 @@ import express, { Router } from 'express'
 import { CACHE } from './cache.js'
 import { clientIp } from './playcount.js'
 import { resolveCountry } from './presence.js'
+import { ispOfIp } from './route-isp.js'
 import { takeAnonymous } from './rateLimit.js'
 
 export const DEFAULT_REPORT_HOSTS = ['rom.8bitgo.com', 'download.8bitgo.com', 'cn-assets.8bitgo.com']
@@ -32,6 +33,8 @@ const MAX_METRIC_MS = 50 * 60 * 1000
 const MAX_REPORTS_PER_VISITOR = 35
 /** 每个域名最多记这么多访客，防内存被刷爆（满了先清过期，再不行丢最旧的） */
 const MAX_VISITORS_PER_HOST = 5000
+/** 运营商标签：优选任务按电信 / 联通 / 移动各管一条线路，回报也按这三个分组 */
+export const REPORT_ISPS = ['ct', 'cu', 'cm']
 
 const PROXY_HEADERS = ['x-forwarded-for', 'x-real-ip', 'forwarded', 'cf-connecting-ip', 'cf-ray', 'eo-connecting-ip', 'true-client-ip', 'x-8bitgo-edge', 'x-8bitgo-site']
 const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1'])
@@ -101,7 +104,7 @@ export function createRouteReportStore({ windowMs = REPORT_WINDOW_MS, maxVisitor
     }
   }
 
-  function record(host, visitor, { ok, fail, bytes = 0, elapsedMs = 0, samples = 0 }, now = Date.now()) {
+  function record(host, visitor, { ok, fail, bytes = 0, elapsedMs = 0, samples = 0 }, now = Date.now(), isp = null) {
     let visitors = byHost.get(host)
     if (!visitors) byHost.set(host, (visitors = new Map()))
     if (!visitors.has(visitor) && visitors.size >= maxVisitors) {
@@ -109,7 +112,7 @@ export function createRouteReportStore({ windowMs = REPORT_WINDOW_MS, maxVisitor
       while (visitors.size >= maxVisitors) visitors.delete(visitors.keys().next().value)
     }
     const reports = visitors.get(visitor) || []
-    reports.push({ at: now, ok, fail, bytes, elapsedMs, samples })
+    reports.push({ at: now, ok, fail, bytes, elapsedMs, samples, isp: REPORT_ISPS.includes(isp) ? isp : null })
     // 删掉再插回，Map 的顺序就是「最近活跃」的顺序，满了丢的是最久没动静的访客
     visitors.delete(visitor)
     visitors.set(visitor, reports.slice(-MAX_REPORTS_PER_VISITOR))
@@ -119,39 +122,49 @@ export function createRouteReportStore({ windowMs = REPORT_WINDOW_MS, maxVisitor
    * since 之后（且在窗口内）的汇总：每个访客一票——
    * okVisitors 有过成功；failOnlyVisitors 只有失败；速率只按每访客汇总后取中位数，避免高频用户占权重。
    */
+  function summarize(visitors, from, isp) {
+    const s = { visitors: 0, okVisitors: 0, failOnlyVisitors: 0, okEvents: 0, failEvents: 0, rateVisitors: 0, medianBytesPerMs: null }
+    const rates = []
+    for (const reports of visitors.values()) {
+      let ok = 0
+      let fail = 0
+      let bytes = 0
+      let elapsedMs = 0
+      for (const r of reports) if (r.at >= from && (!isp || r.isp === isp)) {
+        ok += r.ok
+        fail += r.fail
+        bytes += r.bytes || 0
+        elapsedMs += r.elapsedMs || 0
+      }
+      // 只测了速、没记成败的包（后台测速）也算这位访客连上了这条线路
+      if (!ok && !fail && !(bytes >= 64 * 1024 && elapsedMs >= 20)) continue
+      s.visitors++
+      s.okEvents += ok
+      s.failEvents += fail
+      if (ok || (bytes >= 64 * 1024 && elapsedMs >= 20)) s.okVisitors++
+      else s.failOnlyVisitors++
+      if (bytes >= 64 * 1024 && elapsedMs >= 20) rates.push(bytes / elapsedMs)
+    }
+    rates.sort((a, b) => a - b)
+    s.rateVisitors = rates.length
+    if (rates.length) {
+      const mid = Math.floor(rates.length / 2)
+      s.medianBytesPerMs = rates.length % 2 ? rates[mid] : (rates[mid - 1] + rates[mid]) / 2
+    }
+    return s
+  }
+
+  /**
+   * since 之后（且在窗口内）的汇总：每个访客一票——
+   * okVisitors 有过成功；failOnlyVisitors 只有失败；速率只按每访客汇总后取中位数，避免高频用户占权重。
+   * byIsp 是同样的口径按运营商拆开（认不出运营商的访客只进总数）。
+   */
   function summary(since = 0, now = Date.now()) {
     const from = Math.max(Number(since) || 0, now - windowMs)
     const hosts = {}
     for (const [host, visitors] of byHost) {
       prune(visitors, now)
-      const s = { visitors: 0, okVisitors: 0, failOnlyVisitors: 0, okEvents: 0, failEvents: 0, rateVisitors: 0, medianBytesPerMs: null }
-      const rates = []
-      for (const reports of visitors.values()) {
-        let ok = 0
-        let fail = 0
-        let bytes = 0
-        let elapsedMs = 0
-        for (const r of reports) if (r.at >= from) {
-          ok += r.ok
-          fail += r.fail
-          bytes += r.bytes || 0
-          elapsedMs += r.elapsedMs || 0
-        }
-        if (!ok && !fail) continue
-        s.visitors++
-        s.okEvents += ok
-        s.failEvents += fail
-        if (ok) s.okVisitors++
-        else s.failOnlyVisitors++
-        if (bytes >= 64 * 1024 && elapsedMs >= 20) rates.push(bytes / elapsedMs)
-      }
-      rates.sort((a, b) => a - b)
-      s.rateVisitors = rates.length
-      if (rates.length) {
-        const mid = Math.floor(rates.length / 2)
-        s.medianBytesPerMs = rates.length % 2 ? rates[mid] : (rates[mid - 1] + rates[mid]) / 2
-      }
-      hosts[host] = s
+      hosts[host] = { ...summarize(visitors, from, null), byIsp: Object.fromEntries(REPORT_ISPS.map((isp) => [isp, summarize(visitors, from, isp)])) }
     }
     return { since: from, now, windowMs, hosts }
   }
@@ -171,6 +184,7 @@ export function createRouteReportRouter({
   store = createRouteReportStore(),
   hosts = (process.env.ROUTE_REPORT_HOSTS || '').split(',').map((h) => h.trim()).filter(Boolean),
   countryOf = (req) => resolveCountry(clientIp(req), req.headers),
+  ispOf = (req) => ispOfIp(clientIp(req)),
   now = () => Date.now(),
 } = {}) {
   const allowedHosts = hosts.length ? hosts : DEFAULT_REPORT_HOSTS
@@ -189,7 +203,8 @@ export function createRouteReportRouter({
     if (countryOf(req) !== 'CN') return res.status(204).end()
     const visitor = visitorOf(req)
     const t = now()
-    for (const [host, counts] of parsed) store.record(host, visitor, counts, t)
+    const isp = ispOf(req)
+    for (const [host, counts] of parsed) store.record(host, visitor, counts, t, isp)
     res.status(204).end()
   })
 

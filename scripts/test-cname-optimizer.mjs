@@ -8,6 +8,7 @@ import {
   resolveViaDoh, checkedRecord, dnspodRecordToCommon, dnspodSubdomain, dnsProviderFor,
   DEFAULT_LINE, buildSlots, withSlotVerdict, fasterCandidate, shouldDiversify, assignRecordsToSlots,
   chooseCandidateListText, planAlerts, tc3Authorization,
+  buildEcsQuery, parseDnsAnswer, slotReportStats,
 } from '../deploy/cname-optimizer/cname-optimizer.mjs'
 
 assert.equal(inCloudflare('104.18.35.15'), true)
@@ -438,6 +439,62 @@ assert.equal(reportSince({}, 'a', t0, grace), t0 + grace)
   const fromInfo = dnspodRecordToCommon(cfg, { Id: 9, SubDomain: 'rom', RecordType: 'CNAME', RecordLine: '电信', Value: 'x.example.net.', TTL: 600, Enabled: 1 })
   assert.deepEqual(fromList, fromInfo)
   assert.equal(dnspodRecordToCommon(cfg, { RecordId: 9, Name: 'rom', Type: 'CNAME', Line: '电信', Value: 'x.example.net.', Status: 'DISABLE' }).proxied, undefined)
+}
+
+// UDP DNS + ECS：报文结构正确，应答解析处理压缩指针、截断与 ID 校验
+{
+  const q = buildEcsQuery('cf.0sm.com', '202.96.134.0/24', 0x1234)
+  assert.equal(q.readUInt16BE(0), 0x1234)
+  assert.equal(q.readUInt16BE(4), 1, 'QDCOUNT')
+  assert.equal(q.readUInt16BE(10), 1, 'ARCOUNT=OPT')
+  const qname = Buffer.from([3, ...Buffer.from('cf0'), 3, ...Buffer.from('0sm'), 3, ...Buffer.from('com'), 0])
+  assert.ok(q.includes(Buffer.from([2, ...Buffer.from('cf'), 3, ...Buffer.from('0sm'), 3, ...Buffer.from('com'), 0, 0, 1, 0, 1])), '问题段是 cf.0sm.com A IN')
+  assert.ok(!q.includes(qname))
+  assert.ok(q.subarray(-11).equals(Buffer.from([0, 8, 0, 7, 0, 1, 24, 0, 202, 96, 134])), 'ECS 选项：IPv4 /24，只带前 3 字节')
+  // 拼一个应答：问题段 + 一条 CNAME（压缩名）+ 两条 A
+  const question = q.subarray(12, q.length - 22)
+  const head = Buffer.from([0x12, 0x34, 0x81, 0x80, 0, 1, 0, 3, 0, 0, 0, 0])
+  const rr = (type, rdata) => Buffer.concat([Buffer.from([0xc0, 0x0c]), Buffer.from([0, type, 0, 1, 0, 0, 0, 60, 0, rdata.length]), rdata])
+  const answer = Buffer.concat([head, question, rr(5, Buffer.from([1, 120, 0xc0, 0x0c])), rr(1, Buffer.from([104, 16, 118, 224])), rr(1, Buffer.from([104, 19, 138, 213]))])
+  assert.deepEqual(parseDnsAnswer(answer, 0x1234), { rcode: 0, ips: ['104.16.118.224', '104.19.138.213'] })
+  assert.throws(() => parseDnsAnswer(answer, 0x9999), /ID/)
+  const truncated = Buffer.from(answer); truncated[2] |= 0x02
+  assert.throws(() => parseDnsAnswer(truncated, 0x1234), /截断/)
+  const nx = Buffer.from(head); nx[3] = 0x83; nx[7] = 0
+  assert.equal(parseDnsAnswer(Buffer.concat([nx, question]), 0x1234).rcode, 3)
+  assert.throws(() => parseDnsAnswer(answer.subarray(0, answer.length - 3), 0x1234), /越界/)
+}
+
+// DoH 都挂了退到 UDP；UDP NXDOMAIN 是明确答案；默认带 DNSPod 的 UDP 解析器
+{
+  const cfg = { dohUrls: ['https://dns.alidns.com/resolve', 'https://dns.google/resolve', 'udp://119.29.29.29'] }
+  const stats = { primaryFailures: 0, fallbackUsed: false, lastError: '' }
+  const asked = []
+  const ips = await resolveViaDoh(cfg, 'x.example', '210.21.196.0/24', async () => { throw new Error('reset') }, stats,
+    async (server, name, subnet) => { asked.push([server, name, subnet]); return { rcode: 0, ips: ['172.67.75.210', 'bad'] } })
+  assert.deepEqual(ips, ['172.67.75.210'])
+  assert.deepEqual(asked, [['119.29.29.29', 'x.example', '210.21.196.0/24']])
+  assert.equal(stats.fallbackUsed, true)
+  assert.deepEqual(await resolveViaDoh(cfg, 'gone.example', 'n', async () => { throw new Error('reset') }, stats, async () => ({ rcode: 3, ips: [] })), [])
+  await assert.rejects(resolveViaDoh(cfg, 'x.example', 'n', async () => { throw new Error('reset') }, stats, async () => ({ rcode: 2, ips: [] })), /RCODE 2/)
+  assert.ok(DEFAULTS.dohUrls.includes('udp://119.29.29.29'))
+  assert.throws(() => loadConfig({ CNAME_OPT_DOH_URLS: 'udp://999.1.1.1' }), /udp:\/\/IPv4/)
+  assert.throws(() => loadConfig({ CNAME_OPT_DOH_URLS: 'udp://dns.example' }), /udp:\/\/IPv4/)
+  assert.deepEqual(loadConfig({ CNAME_OPT_DOH_URLS: 'udp://119.29.29.29,https://dns.google/resolve' }).dohUrls, ['udp://119.29.29.29', 'https://dns.google/resolve'])
+}
+
+// 运营商槽位用本运营商回报（够人数），不够退回全部；默认槽一直看全部
+{
+  const slots = buildSlots(loadConfig({ DNSPOD_TOKEN: '1,' + 'b'.repeat(32) }), true)
+  const by = (k) => slots.find((x) => x.key === k)
+  const host = { visitors: 12, okVisitors: 8, failOnlyVisitors: 4, byIsp: { ct: { visitors: 6, okVisitors: 6, failOnlyVisitors: 0 }, cu: { visitors: 2, okVisitors: 2, failOnlyVisitors: 0 }, cm: { visitors: 5, okVisitors: 1, failOnlyVisitors: 4 } } }
+  assert.deepEqual(slotReportStats(host, by('rom.8bitgo.com'), 5), { stats: host, scope: 'all' })
+  assert.deepEqual(slotReportStats(host, by('rom.8bitgo.com#ct'), 5), { stats: host.byIsp.ct, scope: 'isp' })
+  assert.deepEqual(slotReportStats(host, by('rom.8bitgo.com#cu'), 5), { stats: host, scope: 'all' }, '联通不够 5 人退回全量')
+  const cm = slotReportStats(host, by('rom.8bitgo.com#cm'), 5)
+  assert.equal(judgeUserReports(cm.stats, { minVisitors: 5 }).verdict, 'bad', '移动线路由移动玩家判坏')
+  assert.equal(judgeUserReports(slotReportStats(host, by('rom.8bitgo.com#ct'), 5).stats, { minVisitors: 5 }).verdict, 'good', '电信线路不受影响')
+  assert.deepEqual(slotReportStats({ visitors: 3 }, by('rom.8bitgo.com#ct'), 5), { stats: { visitors: 3 }, scope: 'all' }, '旧服务端没有 byIsp 时退回全量')
 }
 
 console.log('cname-optimizer：全部通过')

@@ -23,6 +23,7 @@
 
 import crypto from 'node:crypto'
 import https from 'node:https'
+import dgram from 'node:dgram'
 import dns from 'node:dns/promises'
 import fs from 'node:fs/promises'
 import path from 'node:path'
@@ -54,7 +55,9 @@ export const DEFAULTS = {
   // （dns.alidns.com 与 223.5.5.5 都是），三网解析全部「未知」、体检永远 0 个健康；Google DoH 在香港可用且会把 ECS
   // 转给权威（实测 cf.0sm.com 对电信 / 联通 / 移动子网各回不同答案），作为第二个解析器。只有网络 / HTTP / 非 0/3
   // 的 Status 才换下一个；明确的 NXDOMAIN 是答案，不再问别家。
-  dohUrls: ['https://dns.alidns.com/resolve', 'https://dns.google/resolve'],
+  // 第三个是 DNSPod 公共 DNS 的普通 UDP 查询（自己拼 EDNS Client Subnet）：2026-12-13 实测香港可达，三网子网的答案与 Google DoH
+  // 一致；阿里的 UDP 223.5.5.5 / 223.6.6.6 虽然也收 ECS，但不同子网会拿到彼此缓存的答案，不用。
+  dohUrls: ['https://dns.alidns.com/resolve', 'https://dns.google/resolve', 'udp://119.29.29.29'],
   ipsPerIsp: 2,
   probeTimeoutMs: 12000,
   failThreshold: 3,
@@ -376,6 +379,18 @@ export function buildSlots(cfg, supportsLines) {
   return slots
 }
 
+/**
+ * 槽位该看哪份玩家回报：服务端按访客 IP 的 ASN 把回报拆成电信 / 联通 / 移动（route-report.js 的 byIsp）。
+ * 运营商槽位优先用自己运营商的数据，够 minVisitors 个访客才用；不够就退回全部大陆回报（以前的口径），
+ * 免得流量小的运营商永远凑不够票。默认线路一直看全部。
+ */
+export function slotReportStats(hostStats, slot, minVisitors) {
+  if (slot.line === DEFAULT_LINE || slot.isps.length !== 1) return { stats: hostStats, scope: 'all' }
+  const own = hostStats?.byIsp?.[slot.isps[0]]
+  if (Number(own?.visitors) >= minVisitors) return { stats: own, scope: 'isp' }
+  return { stats: hostStats, scope: 'all' }
+}
+
 /** 同一份三网体检结果，按槽位只看它负责的运营商重新判。 */
 export function withSlotVerdict(candidate, slot) {
   return { ...candidate, verdict: judgeCandidate(candidate, slot.isps) }
@@ -455,8 +470,9 @@ export function loadConfig(env = process.env) {
   positiveInt('CNAME_OPT_PROBE_TIMEOUT_MS', cfg.probeTimeoutMs, { min: 100, max: 120_000 })
   if (!Object.keys(cfg.ecsSubnets).length || Object.keys(cfg.ecsSubnets).some((isp) => !cfg.ecsSubnets[isp])) throw new Error('必须配置至少一个运营商 ECS 子网')
   if (cfg.candidateListUrl && new URL(cfg.candidateListUrl).protocol !== 'https:') throw new Error('CNAME_OPT_LIST_URL 必须使用 HTTPS')
-  if (!cfg.dohUrls.length || cfg.dohUrls.some((u) => { try { return new URL(u).protocol !== 'https:' } catch { return true } })) {
-    throw new Error('CNAME_OPT_DOH_URLS 必须是非空的 HTTPS 地址列表')
+  if (!cfg.dohUrls.length || cfg.dohUrls.some((u) => !(/^udp:\/\/\d{1,3}(\.\d{1,3}){3}$/.test(u) && isIPv4(u.slice(6))) &&
+    (() => { try { return new URL(u).protocol !== 'https:' } catch { return true } })())) {
+    throw new Error('CNAME_OPT_DOH_URLS 必须是非空的 HTTPS（DoH JSON）或 udp://IPv4 地址列表')
   }
   if (!['cloudflare', 'dnspod', 'tencentcloud'].includes(cfg.dnsProvider)) throw new Error('CNAME_OPT_DNS_PROVIDER 只能是 cloudflare、dnspod 或 tencentcloud')
   if (!(cfg.qualitySwitchRatio >= 1.1 && cfg.qualitySwitchRatio <= 100)) throw new Error('CNAME_OPT_QUALITY_RATIO 必须在 1.1–100 之间')
@@ -478,14 +494,106 @@ function getJson(url, { timeoutMs = 8000, headers = {} } = {}) {
   })
 }
 
+/** 拼一个带 EDNS Client Subnet 的 A 记录查询（RFC 1035 + RFC 7871）。只支持 IPv4 子网。 */
+export function buildEcsQuery(name, subnet, id = crypto.randomInt(0, 0x10000)) {
+  const [addr, prefixRaw] = String(subnet).split('/')
+  const prefix = Math.min(32, Math.max(0, Number(prefixRaw ?? 24) | 0))
+  const octets = addr.split('.').map((x) => Number(x) & 255)
+  const addrBytes = octets.slice(0, Math.ceil(prefix / 8))
+  const labels = String(name).replace(/\.$/, '').split('.').map((l) => Buffer.concat([Buffer.from([l.length]), Buffer.from(l, 'ascii')]))
+  const header = Buffer.alloc(12)
+  header.writeUInt16BE(id, 0)
+  header.writeUInt16BE(0x0100, 2) // RD
+  header.writeUInt16BE(1, 4) // QDCOUNT
+  header.writeUInt16BE(1, 10) // ARCOUNT（OPT）
+  const question = Buffer.concat([...labels, Buffer.from([0, 0, 1, 0, 1])]) // QTYPE A, QCLASS IN
+  const ecs = Buffer.concat([Buffer.from([0, 1, prefix, 0]), Buffer.from(addrBytes)]) // FAMILY=1, SOURCE, SCOPE=0
+  const option = Buffer.alloc(4)
+  option.writeUInt16BE(8, 0) // OPTION-CODE ECS
+  option.writeUInt16BE(ecs.length, 2)
+  const opt = Buffer.alloc(11)
+  opt.writeUInt8(0, 0) // root
+  opt.writeUInt16BE(41, 1) // TYPE OPT
+  opt.writeUInt16BE(1232, 3) // UDP payload size
+  opt.writeUInt32BE(0, 5) // extended RCODE / flags
+  opt.writeUInt16BE(option.length + ecs.length, 9)
+  return Buffer.concat([header, question, opt, option, ecs])
+}
+
+/** 解析应答：返回 { rcode, ips }。处理名字压缩指针；只取 A 记录。 */
+export function parseDnsAnswer(buf, expectId) {
+  if (buf.length < 12) throw new Error('DNS 应答过短')
+  if (expectId !== undefined && buf.readUInt16BE(0) !== expectId) throw new Error('DNS 应答 ID 不匹配')
+  const flags = buf.readUInt16BE(2)
+  if (!(flags & 0x8000)) throw new Error('不是 DNS 应答')
+  if (flags & 0x0200) throw new Error('DNS 应答被截断')
+  const rcode = flags & 0x000f
+  const qd = buf.readUInt16BE(4)
+  const an = buf.readUInt16BE(6)
+  let off = 12
+  const skipName = () => {
+    for (let guard = 0; guard < 128; guard++) {
+      if (off >= buf.length) throw new Error('DNS 名字越界')
+      const len = buf[off]
+      if (len === 0) { off += 1; return }
+      if ((len & 0xc0) === 0xc0) { off += 2; return }
+      off += 1 + len
+    }
+    throw new Error('DNS 名字过长')
+  }
+  for (let i = 0; i < qd; i++) { skipName(); off += 4 }
+  const ips = []
+  for (let i = 0; i < an; i++) {
+    skipName()
+    if (off + 10 > buf.length) throw new Error('DNS 记录越界')
+    const type = buf.readUInt16BE(off)
+    const rdlen = buf.readUInt16BE(off + 8)
+    off += 10
+    if (off + rdlen > buf.length) throw new Error('DNS 记录越界')
+    if (type === 1 && rdlen === 4) ips.push(`${buf[off]}.${buf[off + 1]}.${buf[off + 2]}.${buf[off + 3]}`)
+    off += rdlen
+  }
+  return { rcode, ips }
+}
+
+function udpEcsQuery(server, name, subnet, timeoutMs = 3000) {
+  return new Promise((resolve, reject) => {
+    const query = buildEcsQuery(name, subnet)
+    const id = query.readUInt16BE(0)
+    const sock = dgram.createSocket('udp4')
+    const done = (fn, v) => { clearTimeout(timer); try { sock.close() } catch { /* 已关 */ } fn(v) }
+    const timer = setTimeout(() => done(reject, new Error('UDP DNS 超时')), timeoutMs)
+    sock.on('error', (e) => done(reject, e))
+    sock.on('message', (msg, rinfo) => {
+      if (rinfo.address !== server || rinfo.port !== 53) return
+      try { done(resolve, parseDnsAnswer(msg, id)) } catch (e) { done(reject, e) }
+    })
+    sock.send(query, 53, server, (e) => { if (e) done(reject, e) })
+  })
+}
+
 /** 本轮 DoH 用量：主解析器失败几次、是否靠备用解析器拿到了答案（用于告警「少了一层保险」）。 */
 export const dohStats = { primaryFailures: 0, fallbackUsed: false, lastError: '' }
 
 /** 按 cfg.dohUrls 顺序问，第一个给出明确答案（NOERROR / NXDOMAIN）的为准；全都失败才算这个运营商「未知」。 */
-export async function resolveViaDoh(cfg, name, subnet, fetchJson = getJson, stats = dohStats) {
+export async function resolveViaDoh(cfg, name, subnet, fetchJson = getJson, stats = dohStats, udpQuery = udpEcsQuery) {
   const errors = []
   for (const [index, base] of cfg.dohUrls.entries()) {
     if (index > 0 && errors.length) stats.fallbackUsed = true
+    if (base.startsWith('udp://')) {
+      const server = base.slice(6)
+      try {
+        const { rcode, ips } = await udpQuery(server, name, subnet)
+        if (rcode === 3) return []
+        if (rcode !== 0) throw new Error(`DNS RCODE ${rcode}`)
+        return ips.filter(isIPv4)
+      } catch (error) {
+        if (index === 0) stats.primaryFailures++
+        stats.lastError = `${server}: ${error.message}`
+        errors.push(stats.lastError)
+        continue
+      }
+    }
     const u = `${base}?name=${encodeURIComponent(name)}&type=1&edns_client_subnet=${encodeURIComponent(subnet)}`
     try {
       const j = await fetchJson(u, { headers: { accept: 'application/dns-json' } })
@@ -1033,9 +1141,13 @@ async function main(argv = process.argv.slice(2)) {
     const hs = state.hosts[slot.key] || {}
     const since = reportSince(hs, records[slot.key].target, nowMs, cfg.reportGraceMs)
     const reports = since < nowMs ? await readReports(since) : null
-    users[slot.key] = reports
-      ? judgeUserReports(reports.hosts?.[slot.host], { minVisitors: cfg.reportMinVisitors, badShare: cfg.reportBadShare, goodShare: cfg.reportGoodShare })
-      : { verdict: 'unknown', reason: since >= nowMs ? '目标刚生效，等宽限期过了再看大陆回报' : '没有大陆回报' }
+    if (reports) {
+      const { stats, scope } = slotReportStats(reports.hosts?.[slot.host], slot, cfg.reportMinVisitors)
+      const judged = judgeUserReports(stats, { minVisitors: cfg.reportMinVisitors, badShare: cfg.reportBadShare, goodShare: cfg.reportGoodShare })
+      users[slot.key] = { ...judged, scope, reason: scope === 'isp' ? `${slot.line}${judged.reason}` : judged.reason }
+    } else {
+      users[slot.key] = { verdict: 'unknown', scope: 'all', reason: since >= nowMs ? '目标刚生效，等宽限期过了再看大陆回报' : '没有大陆回报' }
+    }
   }
   if (active.length && active.every((s) => current[s.key].verdict.indeterminate && /运营商 DNS 探测不完整/.test(current[s.key].verdict.reason))) {
     issues.push({ key: 'doh', title: '三网 DoH 解析全部失败', text: `所有 DoH 解析器都失败，体检无法判断，自动换线暂停。\n解析器：${cfg.dohUrls.join('、')}\n最近错误：${dohStats.lastError || '无'}` })
@@ -1049,22 +1161,38 @@ async function main(argv = process.argv.slice(2)) {
       Number.isFinite(quality?.medianBytesPerMs) && quality.medianBytesPerMs > 0 &&
       Number.isFinite(at) && nowMs - at >= 0 && nowMs - at < cfg.reportQualityTtlMs
   }))
-  for (const slot of active.filter((s) => s.line === DEFAULT_LINE)) {
-    // 回报是按域名收的、不分运营商：只用默认槽记一次，免得同一份数据被每个运营商槽重复写
+  const freshQuality = (map) => Object.fromEntries(Object.entries(map || {}).filter(([name, quality]) => {
+    const at = Date.parse(quality?.observedAt || '')
+    return isValidHostname(name) && Number(quality?.visitors) >= cfg.reportQualityMinVisitors &&
+      Number.isFinite(quality?.medianBytesPerMs) && quality.medianBytesPerMs > 0 &&
+      Number.isFinite(at) && nowMs - at >= 0 && nowMs - at < cfg.reportQualityTtlMs
+  }))
+  const routeQualityIsp = Object.fromEntries(Object.keys(cfg.ecsSubnets).map((isp) => [isp, freshQuality(state.routeQualityIsp?.[isp])]))
+  for (const slot of active) {
+    // 全部大陆回报只由默认槽记一次（各运营商槽退回全量口径时是同一份数据）；运营商自己的数据记到对应运营商下
     const quality = users[slot.key].quality
     if (!quality) continue
+    const map = slot.line === DEFAULT_LINE ? routeQuality : users[slot.key].scope === 'isp' ? routeQualityIsp[slot.isps[0]] : null
+    if (!map) continue
     const name = records[slot.key].target
-    const previous = routeQuality[name]
-    if (!previous || quality.visitors >= previous.visitors) routeQuality[name] = { ...quality, observedAt: now }
+    const previous = map[name]
+    if (!previous || quality.visitors >= previous.visitors) map[name] = { ...quality, observedAt: now }
   }
-  state.routeQuality = Object.fromEntries(Object.entries(routeQuality)
-    .sort((a, b) => Date.parse(b[1].observedAt) - Date.parse(a[1].observedAt)).slice(0, 100))
+  const newest = (map) => Object.fromEntries(Object.entries(map).sort((a, b) => Date.parse(b[1].observedAt) - Date.parse(a[1].observedAt)).slice(0, 100))
+  state.routeQuality = newest(routeQuality)
+  state.routeQualityIsp = Object.fromEntries(Object.entries(routeQualityIsp).map(([isp, map]) => [isp, newest(map)]))
+  // 运营商槽位优先比较本运营商的实测速度；本运营商没有当前目标的数据时才用全部大陆回报
+  const qualityFor = (slot) => {
+    const own = slot.line !== DEFAULT_LINE ? routeQualityIsp[slot.isps[0]] : null
+    return own && own[records[slot.key].target] ? own : routeQuality
+  }
   // 玩家回报是按「我们的域名」收的，坏的却是「CNAME 目标」：指向同一目标的槽位一个被判坏，其余一样坏。
-  const userByTarget = targetUserVerdicts(active.map((s) => ({ host: s.key, target: records[s.key].target, user: users[s.key] })))
+  // 只在同一线路内传播：移动玩家把某个目标判坏，不代表电信线路上的同一个目标也坏。
+  const userByTarget = targetUserVerdicts(active.map((s) => ({ host: s.key, target: `${s.line}|${records[s.key].target}`, user: users[s.key] })))
   const combined = {}
   for (const slot of active) {
     combined[slot.key] = combineVerdicts(current[slot.key].verdict, userByTarget[slot.key])
-    const quality = freshRouteQuality(routeQuality, records[slot.key].target, nowMs, cfg.reportQualityTtlMs, cfg.reportQualityMinVisitors)
+    const quality = freshRouteQuality(qualityFor(slot), records[slot.key].target, nowMs, cfg.reportQualityTtlMs, cfg.reportQualityMinVisitors)
     const rateText = quality ? `；大陆实测中位吞吐约 ${(quality.medianBytesPerMs * 0.008).toFixed(2)} Mbps / ${quality.visitors} 人` : ''
     log(`[回报] ${slot.label} → ${userByTarget[slot.key].reason}${rateText}；本轮判定：${combined[slot.key].healthy ? '健康' : '不健康'}`)
   }
@@ -1084,7 +1212,7 @@ async function main(argv = process.argv.slice(2)) {
     const target = records[slot.key].target
     if (failures[slot.key] >= cfg.failThreshold && !combined[slot.key].indeterminate) { reason[slot.key] = { kind: 'failure' }; continue }
     if (!combined[slot.key].healthy) continue
-    const faster = fasterCandidate(target, routeQuality, { exclude: [...Object.keys(userBad), ...sameLineElsewhere(slot)], ratio: cfg.qualitySwitchRatio })
+    const faster = fasterCandidate(target, qualityFor(slot), { exclude: [...Object.keys(userBad), ...sameLineElsewhere(slot)], ratio: cfg.qualitySwitchRatio })
     slowRounds[slot.key] = faster && hs.target === target ? (Number(hs.slowRounds) || 0) + 1 : faster ? 1 : 0
     const perfCooling = Date.parse(hs.perfSwitchedAt || '') > nowMs - cfg.qualitySwitchCooldownMs
     if (faster && slowRounds[slot.key] >= cfg.qualitySwitchRounds && !perfCooling) { reason[slot.key] = { kind: 'slower', prefer: faster }; continue }
@@ -1192,7 +1320,8 @@ async function main(argv = process.argv.slice(2)) {
     if (why.kind === 'failure' && !canSwitchWithCandidate(searchBlocked, judgedBySlot[slot.key] || [])) continue
     const pick = pickReplacement(judgedBySlot[slot.key] || [], {
       exclude: [rec.target, ...Object.keys(userBad)], inUseElsewhere: sameLineElsewhere(slot),
-      routeQuality: state.routeQuality, nowMs, qualityTtlMs: cfg.reportQualityTtlMs, minQualityVisitors: cfg.reportQualityMinVisitors,
+      routeQuality: slot.line === DEFAULT_LINE ? state.routeQuality : { ...state.routeQuality, ...state.routeQualityIsp?.[slot.isps[0]] },
+      nowMs, qualityTtlMs: cfg.reportQualityTtlMs, minQualityVisitors: cfg.reportQualityMinVisitors,
     })
     if (!pick || (why.kind === 'shared' && sameLineElsewhere(slot).includes(pick.name))) {
       if (why.kind === 'failure') {

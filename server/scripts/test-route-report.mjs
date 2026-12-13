@@ -53,7 +53,7 @@ await check('汇总：一人一票，只失败的访客单独计数', () => {
   store.record('rom.8bitgo.com', 'a', { ok: 0, fail: 5 }, t + 1)
   store.record('rom.8bitgo.com', 'b', { ok: 1, fail: 3 }, t)
   store.record('rom.8bitgo.com', 'c', { ok: 2, fail: 0 }, t)
-  const s = store.summary(0, t + 10).hosts['rom.8bitgo.com']
+  const { byIsp: _byIsp, ...s } = store.summary(0, t + 10).hosts['rom.8bitgo.com']
   assert.deepEqual(s, { visitors: 3, okVisitors: 2, failOnlyVisitors: 1, okEvents: 3, failEvents: 13, rateVisitors: 0, medianBytesPerMs: null })
 })
 
@@ -108,18 +108,18 @@ await check('HTTP：大陆访客计入、海外丢弃、内部接口只给本机
   const app = express()
   app.set('trust proxy', 'loopback')
   app.use(express.json())
-  app.use('/api', createRouteReportRouter({ store, hosts: ['rom.8bitgo.com'], countryOf: (req) => req.headers['x-test-country'] }))
+  app.use('/api', createRouteReportRouter({ store, hosts: ['rom.8bitgo.com'], countryOf: (req) => req.headers['x-test-country'], ispOf: (req) => req.headers['x-test-isp'] || null }))
   const server = http.createServer(app)
   await new Promise((r) => server.listen(0, '127.0.0.1', r))
   const base = `http://127.0.0.1:${server.address().port}`
   try {
-    const post = (country, ip, body) => fetch(`${base}/api/route-health`, {
+    const post = (country, ip, body, isp = '') => fetch(`${base}/api/route-health`, {
       method: 'POST',
-      headers: { 'content-type': 'text/plain', 'x-test-country': country, 'x-forwarded-for': ip },
+      headers: { 'content-type': 'text/plain', 'x-test-country': country, 'x-forwarded-for': ip, ...(isp ? { 'x-test-isp': isp } : {}) },
       body,
     })
     const body = JSON.stringify({ r: [{ h: 'rom.8bitgo.com', ok: 0, fail: 2 }] })
-    assert.equal((await post('CN', '1.1.1.1', body)).status, 204)
+    assert.equal((await post('CN', '1.1.1.1', body, 'cm')).status, 204)
     assert.equal((await post('CN', '1.1.1.2', JSON.stringify({ r: [{ h: 'rom.8bitgo.com', ok: 1 }] }))).status, 204)
     assert.equal((await post('US', '1.1.1.3', body)).status, 204)
     assert.equal((await post('CN', '1.1.1.4', 'garbage')).status, 400)
@@ -127,10 +127,41 @@ await check('HTTP：大陆访客计入、海外丢弃、内部接口只给本机
     const viaProxy = await fetch(`${base}/api/internal/route-health`, { headers: { 'x-forwarded-for': '9.9.9.9' } })
     assert.equal(viaProxy.status, 404, '经反代来的读不到')
     const direct = await (await fetch(`${base}/api/internal/route-health`)).json()
-    assert.deepEqual(direct.hosts['rom.8bitgo.com'], { visitors: 2, okVisitors: 1, failOnlyVisitors: 1, okEvents: 1, failEvents: 2, rateVisitors: 0, medianBytesPerMs: null })
+    const { byIsp, ...total } = direct.hosts['rom.8bitgo.com']
+    assert.equal(byIsp.cm.failOnlyVisitors, 1, '运营商标签随上报记下')
+    assert.equal(byIsp.ct.visitors, 0)
+    assert.deepEqual(total, { visitors: 2, okVisitors: 1, failOnlyVisitors: 1, okEvents: 1, failEvents: 2, rateVisitors: 0, medianBytesPerMs: null })
   } finally {
     server.close()
   }
+})
+
+await check('按运营商拆分：移动全失败不影响电信；认不出运营商只进总数；后台测速算连上', () => {
+  const store = createRouteReportStore()
+  const t = 2_000_000
+  for (const v of ['m1', 'm2', 'm3']) store.record('rom.8bitgo.com', v, { ok: 0, fail: 3 }, t, 'cm')
+  for (const v of ['t1', 't2']) store.record('rom.8bitgo.com', v, { ok: 2, fail: 0 }, t, 'ct')
+  store.record('rom.8bitgo.com', 'u1', { ok: 0, fail: 0, bytes: 65536, elapsedMs: 200, samples: 1 }, t, 'cu')
+  store.record('rom.8bitgo.com', 'x1', { ok: 1, fail: 0 }, t, null)
+  store.record('rom.8bitgo.com', 'bogus', { ok: 1, fail: 0 }, t, 'evil')
+  const h = store.summary(0, t + 10).hosts['rom.8bitgo.com']
+  assert.equal(h.visitors, 8)
+  assert.deepEqual([h.byIsp.cm.visitors, h.byIsp.cm.failOnlyVisitors], [3, 3])
+  assert.deepEqual([h.byIsp.ct.visitors, h.byIsp.ct.okVisitors, h.byIsp.ct.failOnlyVisitors], [2, 2, 0])
+  assert.deepEqual([h.byIsp.cu.visitors, h.byIsp.cu.okVisitors, h.byIsp.cu.rateVisitors], [1, 1, 1], '只测速的访客算连上并计入速率')
+  assert.equal(Object.keys(h.byIsp).join(), 'ct,cu,cm', '未知标签不新增分组')
+})
+
+await check('ASN → 运营商：骨干号与组织名兜底，认不出返回 null', async () => {
+  const { ispFromAsnRecord } = await import('../src/route-isp.js')
+  assert.equal(ispFromAsnRecord({ autonomous_system_number: 4134 }), 'ct')
+  assert.equal(ispFromAsnRecord({ autonomous_system_number: 4837 }), 'cu')
+  assert.equal(ispFromAsnRecord({ autonomous_system_number: 56040 }), 'cm')
+  assert.equal(ispFromAsnRecord({ autonomous_system_number: 999999, autonomous_system_organization: 'CMNET-SHANXI-AP China Mobile' }), 'cm')
+  assert.equal(ispFromAsnRecord({ autonomous_system_number: 999998, autonomous_system_organization: 'CHINA169-XX China Unicom' }), 'cu')
+  assert.equal(ispFromAsnRecord({ autonomous_system_number: 999997, autonomous_system_organization: 'CHINANET-XX province network' }), 'ct')
+  assert.equal(ispFromAsnRecord({ autonomous_system_number: 15169, autonomous_system_organization: 'GOOGLE' }), null)
+  assert.equal(ispFromAsnRecord(null), null)
 })
 
 if (failed) {

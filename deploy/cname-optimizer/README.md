@@ -9,7 +9,8 @@
 
 1. 基线：先直连 `assets.8bitgo.com` 取 64KB 探针 `roms/_route-probe/v1.bin`，拿到 ETag。基线都失败说明是我们自己或源站网络的问题，本轮不动 DNS。
 2. 解析：用 DoH 带大陆三网 ECS（电信 / 联通 / 移动）解析候选域名 —— 优选域名按运营商分线，源站直接解析拿到的是海外答案。
-   解析器按 `CNAME_OPT_DOH_URLS` 依次尝试（默认 AliDNS → Google DoH）。2026-12-13 起香港生产机连 AliDNS DoH 一律被 TLS 重置，
+   解析器按 `CNAME_OPT_DOH_URLS` 依次尝试（默认 AliDNS DoH → Google DoH → DNSPod 公共 DNS 的普通 UDP `udp://119.29.29.29`，自己拼 EDNS Client Subnet）。
+   UDP 那一路 2026-12-13 在香港实测三网答案与 Google DoH 一致；阿里的 UDP 223.5.5.5 / 223.6.6.6 也收 ECS，但不同子网会拿到彼此缓存的答案，不用。2026-12-13 起香港生产机连 AliDNS DoH 一律被 TLS 重置，
    三网全「未知」、体检永远 0 个健康、计数停在 0/3；Google DoH 在香港可用，并把 ECS 转给权威（`cf.0sm.com` 对三网子网各回不同答案）。某运营商 DoH 请求失败时结果记为「未知」，本轮不会把剩余线路当成三网健康，也不会因此累加当前目标故障次数；明确 NXDOMAIN / 无 IPv4 答案才算目标故障。
 3. 体检：每个运营商取 2 个 IP，分别用即将被配置的 `rom.8bitgo.com` 或 `download.8bitgo.com` 作为 SNI / Host 取探针；长度和 ETag 都对才算通，超时 / 重置会重试一次。DNS 结果可以复用，但不同托管域名的 TLS / HTTP 结果必须分开测。
 4. 健康 = 三网 DoH 均有明确答案、没有非 Cloudflare IP、每个运营商至少一个 IP 能用、整体至少一半能用。
@@ -33,7 +34,11 @@
 - **分线**：DNS 服务商支持线路时（DNSPod / 腾讯云），每个托管域名管 4 条 CNAME：默认（境外与其它运营商兜底）+ 电信 / 联通 / 移动。
   运营商线路的记录不存在就自动新建，起步指向默认线路的同一个目标（对玩家没有变化）；之后各线路只看对应运营商的体检，
   某个运营商的 IP 全挂只换那条线路。出现本脚本不管的线路（境内、境外 …）或同线路多条记录时整轮 fail closed。`CNAME_OPT_ISP_LINES=0` 关掉。
-  大陆玩家回报不分运营商，所以按域名套到它的全部线路；运营商线路之间真正分开要等某条线路出故障。
+  大陆玩家回报由源站按访客 IP 的 ASN（离线库 `@ip-location-db/iptoasn-asn-mmdb`，PDDL）归成电信 / 联通 / 移动（`server/src/route-isp.js`）：
+  运营商线路优先看自己运营商的回报（够 `CNAME_OPT_REPORT_MIN_VISITORS` 人才用），不够就退回全部大陆回报；
+  「同一目标被一条线路判坏、其它槽位一起坏」也只在同一线路内传播。实测吞吐同样按运营商记（state 的 `routeQualityIsp`）。
+- **测速样本**：大陆访客的 ROM 正文大多走 cn-assets，两个优选域名平时只收到 HEAD，回报里没有吞吐。浏览器在页面 load 后空闲时
+  按 1/4 概率、每 6 小时最多一次，给两个域名各取一次 64KB 固定探针（`src/services/romRouteSampler.ts`），结果走原有回报通道。
 - **分散**：同一线路上两个托管域名指向同一个目标时，有近期验证过的健康备选就把排在后面的（rom）换开，冷却 1 小时；
   不为分散专门扫描整份清单。
 - **按实测提速**：当前目标健康，但另一个有 ≥5 名大陆访客实测数据的目标吞吐是它的 `CNAME_OPT_QUALITY_RATIO`（默认 1.5）倍以上，

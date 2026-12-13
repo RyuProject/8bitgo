@@ -1420,6 +1420,44 @@ await check('真实用户回报：托管优选域加大陆镜像对照，合并�
   }
 })
 
+await check('后台测速：只给大陆访客、省流量 / 2G / 后台 / 6 小时内不测，结果进记分板', async () => {
+  const sampler = await import('../src/services/romRouteSampler.ts')
+  const route = await import('../src/services/romRoute.ts')
+  assert.equal(sampler.SAMPLE_PROBE_PATH, route.ROM_ROUTE_PROBE_PATH, '与选线探针是同一个对象')
+  const base = { hint: 'cn', hidden: false, lastAt: 0, now: 100_000_000, random: 0.1 }
+  assert.equal(sampler.shouldSampleRoutes(base), true)
+  assert.equal(sampler.shouldSampleRoutes({ ...base, hint: 'main' }), false)
+  assert.equal(sampler.shouldSampleRoutes({ ...base, hint: '' }), false)
+  assert.equal(sampler.shouldSampleRoutes({ ...base, hidden: true }), false)
+  assert.equal(sampler.shouldSampleRoutes({ ...base, connection: { saveData: true } }), false)
+  assert.equal(sampler.shouldSampleRoutes({ ...base, connection: { effectiveType: 'slow-2g' } }), false)
+  assert.equal(sampler.shouldSampleRoutes({ ...base, connection: { effectiveType: '3g' } }), true)
+  assert.equal(sampler.shouldSampleRoutes({ ...base, lastAt: base.now - 60_000 }), false)
+  assert.equal(sampler.shouldSampleRoutes({ ...base, lastAt: base.now - sampler.SAMPLE_INTERVAL_MS }), true)
+  assert.equal(sampler.shouldSampleRoutes({ ...base, random: 0.9 }), false)
+
+  const seen = []
+  health.setRomRouteListener((origin, ok, kind, sample) => seen.push([origin, ok, kind, sample?.bytes ?? 0]))
+  try {
+    const body = (n) => new Response(new Uint8Array(n))
+    await sampler.__test.sampleOne('https://rom.8bitgo.com', async () => body(64 * 1024))
+    await sampler.__test.sampleOne('https://download.8bitgo.com', async () => body(1000))
+    await sampler.__test.sampleOne('https://rom.8bitgo.com', async () => new Response('x', { status: 502 }))
+    health.resetRomRouteHealth() // 刚记过 download 失败，5 秒内的第二次会被合并
+    await sampler.__test.sampleOne('https://download.8bitgo.com', async () => { throw new TypeError('Failed to fetch') })
+    assert.deepEqual(seen.map((x) => [x[0], x[1], x[2] ?? null]), [
+      ['https://rom.8bitgo.com', true, null],
+      ['https://download.8bitgo.com', false, 'network'],
+      ['https://rom.8bitgo.com', false, 'server'],
+      ['https://download.8bitgo.com', false, 'network'],
+    ])
+  } finally {
+    health.setRomRouteListener(null)
+  }
+  const entry = readFileSync(new URL('../src/entry-client.tsx', import.meta.url), 'utf8')
+  assert.match(entry, /import\('@\/services\/romRouteSampler'\)/, '测速模块按需加载，不进首屏')
+})
+
 if (failed) {
   console.error(`\n${failed} 项失败`)
   process.exit(1)

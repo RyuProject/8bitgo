@@ -22,6 +22,17 @@ installTranslatorDomGuard()
 consumeOriginAssetsParam()
 // ROM 服务和首页可能同时使用线路评分；提前安装观察器可共用该模块，避免进入游戏时多一次加载。
 installRouteReport()
+// 大陆访客偶尔在后台给两个优选域名各测一次 64KB 吞吐（romRouteSampler.ts）；页面 load 之后空闲再按需加载，不进首屏
+if (typeof window !== 'undefined') {
+  const sampleLater = () => {
+    const idle = (window as Window & { requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => number }).requestIdleCallback
+    const run = () => { void import('@/services/romRouteSampler').then((m) => m.runRouteSample()).catch(() => {}) }
+    if (idle) idle(run, { timeout: 10_000 })
+    else setTimeout(run, 5_000)
+  }
+  if (document.readyState === 'complete') sampleLater()
+  else window.addEventListener('load', sampleLater, { once: true })
+}
 // 上一份文档崩溃后自动刷新过：等这一页把同一个 chunk 加载上再补报「已恢复」，又崩了就并进那份报告（pageRecovery.ts）
 startPageRecoveryWatch()
 

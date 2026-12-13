@@ -397,13 +397,18 @@ const FACTS = [
       ['server/src/route-report.js', "DEFAULT_REPORT_HOSTS = ['rom.8bitgo.com', 'download.8bitgo.com', 'cn-assets.8bitgo.com']"],
       ['server/src/route-report.js', 'REPORT_WINDOW_MS = 30 * 60 * 1000'],
       ['src/services/romRouteReport.ts', '...(c.samples ? { b: c.bytes, ms: c.elapsedMs, n: c.samples } : {})'],
+      ['src/services/romRouteSampler.ts', 'SAMPLE_INTERVAL_MS = 6 * 60 * 60 * 1000'],
+      ['src/services/romRouteSampler.ts', 'SAMPLE_PROBE_BYTES = 64 * 1024'],
+      ['server/src/route-isp.js', "iptoasn-asn-mmdb/iptoasn-asn.mmdb"],
     ],
     say: {
       zh: [
         '下载线路回报|下載線路回報', 'cn-assets.8bitgo.com', '正文总字节数|正文總位元組數',
         '不参与 DNS 切换|不參與 DNS 切換', '不保存 IP', '30 分钟|30 分鐘',
+        '每 6 小时最多一次|每 6 小時最多一次', '64KB', 'ASN', '电信 / 联通 / 移动|電信 / 聯通 / 移動',
       ],
-      en: ['Download route reports', 'cn-assets.8bitgo.com', 'response-body bytes', 'does not take part in DNS changes', 'does not store the IP address', '30 minutes'],
+      en: ['Download route reports', 'cn-assets.8bitgo.com', 'response-body bytes', 'does not take part in DNS changes', 'does not store the IP address', '30 minutes',
+        'once every 6 hours', '64 KB', 'offline ASN database', 'China Mobile'],
     },
   },
   {
