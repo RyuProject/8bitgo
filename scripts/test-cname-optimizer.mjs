@@ -5,6 +5,7 @@ import {
   judgeUserReports, combineVerdicts, reportSince, findHealthy, targetUserVerdicts,
   loadConfig, resolveIsps, createRunContext, readLimitedText, MAX_CANDIDATE_LIST_BYTES,
   freshWarmCandidates, selectWarmBatch, updateWarmCandidates, canClearNoCandidateBackoff, canSwitchWithCandidate, freshRouteQuality,
+  resolveViaDoh, checkedRecord, dnspodRecordToCommon, dnspodSubdomain, dnsProviderFor,
 } from '../deploy/cname-optimizer/cname-optimizer.mjs'
 
 assert.equal(inCloudflare('104.18.35.15'), true)
@@ -277,6 +278,58 @@ assert.equal(reportSince({}, 'a', t0, grace), t0 + grace)
   assert.match(src, /const dryRun = .*argv\.includes\('--survey'\)/, '--survey 只能体检，不能改 DNS 或写状态')
   assert.match(src, /dnsRecordMatches\(latest,/, '写 DNS 前必须重新核对记录，避免覆盖并发人工修改')
   assert.match(src, /dnsRecordMatches\(updated,/, '写 DNS 后必须核对 Cloudflare 返回的新记录')
+}
+
+// DoH 依次回退：香港生产机连 AliDNS DoH 被 TLS 重置（2026-12-13），必须换 Google DoH，且 ECS 要原样带上。
+{
+  const cfg = { dohUrls: ['https://dns.alidns.com/resolve', 'https://dns.google/resolve'] }
+  const asked = []
+  const ips = await resolveViaDoh(cfg, 'cf.example', '202.96.134.0/24', async (url) => {
+    asked.push(url)
+    if (url.startsWith('https://dns.alidns.com/')) throw new Error('fetch failed')
+    return { Status: 0, Answer: [{ type: 5, data: 'x.cdn.cloudflare.net.' }, { type: 1, data: '104.16.1.1' }, { type: 1, data: 'not-an-ip' }] }
+  })
+  assert.deepEqual(ips, ['104.16.1.1'], '只取合法 IPv4 A 记录')
+  assert.equal(asked.length, 2)
+  assert.match(asked[1], /^https:\/\/dns\.google\/resolve\?/)
+  assert.match(asked[1], /edns_client_subnet=202\.96\.134\.0%2F24/, '回退解析器也必须带 ECS')
+  // NXDOMAIN 是明确答案，不再问下一个
+  const nx = []
+  assert.deepEqual(await resolveViaDoh(cfg, 'gone.example', 'net', async (url) => { nx.push(url); return { Status: 3 } }), [])
+  assert.equal(nx.length, 1)
+  // SERVFAIL 换下一个；全部失败才抛错（上层记为「未知」，不累计故障）
+  await assert.rejects(resolveViaDoh(cfg, 'x.example', 'net', async (url) => (url.includes('alidns') ? { Status: 2 } : Promise.reject(new Error('HTTP 503')))), /alidns.*Status 2.*dns\.google.*HTTP 503/)
+}
+
+// 写入目标：配了 DNSPOD_TOKEN 默认写 DNSPod；格式、域名边界校验
+{
+  const tok = '659010,' + 'a'.repeat(32)
+  assert.equal(loadConfig({}).dnsProvider, 'cloudflare')
+  assert.equal(loadConfig({ DNSPOD_TOKEN: tok }).dnsProvider, 'dnspod')
+  assert.equal(loadConfig({ DNSPOD_TOKEN: tok, CNAME_OPT_DNS_PROVIDER: 'cloudflare' }).dnsProvider, 'cloudflare')
+  assert.equal(dnsProviderFor(loadConfig({ DNSPOD_TOKEN: tok })).name, 'DNSPod')
+  assert.throws(() => loadConfig({ DNSPOD_TOKEN: 'bad-token' }), /ID,Token/)
+  assert.throws(() => loadConfig({ CNAME_OPT_DNS_PROVIDER: 'route53' }), /cloudflare 或 dnspod/)
+  assert.throws(() => loadConfig({ DNSPOD_TOKEN: tok, CNAME_OPT_HOSTS: 'rom.example.net' }), /不在 DNSPod 域名/)
+  assert.throws(() => loadConfig({ CNAME_OPT_DOH_URLS: 'http://dns.google/resolve' }), /HTTPS/)
+  assert.deepEqual(loadConfig({}).dohUrls, DEFAULTS.dohUrls)
+  assert.ok(DEFAULTS.dohUrls.length >= 2 && DEFAULTS.dohUrls.some((u) => u.includes('dns.google')), '默认必须带香港可用的回退解析器')
+}
+
+// DNSPod 记录两种形状（Record.List / Record.Info）统一后走同一套 fail-closed 核对
+{
+  const cfg = { dnspodDomain: '8bitgo.com' }
+  assert.equal(dnspodSubdomain(cfg, 'download.8bitgo.com'), 'download')
+  assert.equal(dnspodSubdomain(cfg, '8bitgo.com'), '@')
+  const fromList = dnspodRecordToCommon(cfg, { id: '2456497889', name: 'download', type: 'CNAME', line: '默认', value: 'bestcf.030101.xyz.', ttl: '600', enabled: '1' })
+  const fromInfo = dnspodRecordToCommon(cfg, { id: '2456497889', sub_domain: 'download', record_type: 'CNAME', record_line: '默认', value: 'bestcf.030101.xyz.', ttl: '600', enabled: '1' })
+  assert.deepEqual(fromList, fromInfo)
+  assert.deepEqual(checkedRecord('download.8bitgo.com', fromList), { id: '2456497889', target: 'bestcf.030101.xyz' })
+  assert.equal(dnsRecordMatches(fromInfo, { id: '2456497889', host: 'download.8bitgo.com', target: 'bestcf.030101.xyz' }), true)
+  assert.equal(dnsRecordMatches(fromInfo, { id: '2456497889', host: 'download.8bitgo.com', target: 'cf.0sm.com' }), false, '人工改过目标后不得覆盖')
+  const disabled = dnspodRecordToCommon(cfg, { id: '1', name: 'download', type: 'CNAME', line: '默认', value: 'x.example.net.', enabled: '0' })
+  assert.throws(() => checkedRecord('download.8bitgo.com', disabled), /DNS-only/, '停用的记录 fail closed')
+  assert.throws(() => checkedRecord('download.8bitgo.com', dnspodRecordToCommon(cfg, { id: '1', name: 'download', type: 'CNAME', line: '默认', value: 'cn.8bitgo.com.' })), /指回本站/)
 }
 
 console.log('cname-optimizer：全部通过')

@@ -8,7 +8,9 @@
 ## 怎么判
 
 1. 基线：先直连 `assets.8bitgo.com` 取 64KB 探针 `roms/_route-probe/v1.bin`，拿到 ETag。基线都失败说明是我们自己或源站网络的问题，本轮不动 DNS。
-2. 解析：用 AliDNS DoH 带大陆三网 ECS（电信 / 联通 / 移动）解析候选域名 —— 优选域名按运营商分线，源站直接解析拿到的是海外答案。某运营商 DoH 请求失败时结果记为「未知」，本轮不会把剩余线路当成三网健康，也不会因此累加当前目标故障次数；明确 NXDOMAIN / 无 IPv4 答案才算目标故障。
+2. 解析：用 DoH 带大陆三网 ECS（电信 / 联通 / 移动）解析候选域名 —— 优选域名按运营商分线，源站直接解析拿到的是海外答案。
+   解析器按 `CNAME_OPT_DOH_URLS` 依次尝试（默认 AliDNS → Google DoH）。2026-12-13 起香港生产机连 AliDNS DoH 一律被 TLS 重置，
+   三网全「未知」、体检永远 0 个健康、计数停在 0/3；Google DoH 在香港可用，并把 ECS 转给权威（`cf.0sm.com` 对三网子网各回不同答案）。某运营商 DoH 请求失败时结果记为「未知」，本轮不会把剩余线路当成三网健康，也不会因此累加当前目标故障次数；明确 NXDOMAIN / 无 IPv4 答案才算目标故障。
 3. 体检：每个运营商取 2 个 IP，分别用即将被配置的 `rom.8bitgo.com` 或 `download.8bitgo.com` 作为 SNI / Host 取探针；长度和 ETag 都对才算通，超时 / 重置会重试一次。DNS 结果可以复用，但不同托管域名的 TLS / HTTP 结果必须分开测。
 4. 健康 = 三网 DoH 均有明确答案、没有非 Cloudflare IP、每个运营商至少一个 IP 能用、整体至少一半能用。
 5. 当前目标**连续 3 次**（约 15 分钟）不健康才换线。新目标从「BestCF 列表 + 内置保底」里挑健康的，优先不和另一个托管域名共用同一个目标；两个候选都有至少 5 名大陆访客的近期实测速率时，优先快 15% 以上的一条，否则才用源站耗时打破平局。
@@ -22,7 +24,7 @@
 - 找过一次一个健康候选都没有，30 分钟内不再全量扫描；预热池仍按轮次检查，发现健康目标就解除冷却。冷却状态不会在下一轮被误清。
 - 每个探测有整体硬时限，慢连接拖不住整轮；systemd 单元低优先级运行并限 CPU / 内存。
 - `--dry-run` 不写状态文件，手动试跑不会影响定时器的失败计数；默认状态路径和单元一致。
-- 改 DNS 前重新读取 CNAME，若人工或其他任务已改动就跳过；并核对 Cloudflare 更新响应。改 DNS 失败只影响那一个域名，状态照常保存。
+- 改 DNS 前重新读取 CNAME，若人工或其他任务已改动就跳过；并核对 DNS 服务商的更新响应。改 DNS 失败只影响那一个域名，状态照常保存。
 - 环境变量的域名、探针大小、并发和超时在启动时校验；Cloudflare API 查询必须精确返回一条预期的 DNS-only CNAME，否则 fail closed，不改 DNS。
 - 外部 BestCF 候选列表按 UTF-8 字节流最多读取 256 KiB；超限或流中断就取消正文并退回内置候选，不把整份异常响应读入内存，也不使用截断域名。
 
@@ -46,13 +48,21 @@
 
 浏览器端本来就会在优选线路失败时回退到 `assets.8bitgo.com`，这个任务只是把「整条线路坏掉」的时间缩短。
 
+## 写到哪个 DNS（2026-12-12 起是 DNSPod）
+
+8bitgo.com 的权威 DNS 2026-12-12 迁到 DNSPod（见 `deploy/saas/dnspod-migration.md`），写 Cloudflare 记录已经不生效。
+`/etc/8bitgo/cname-optimizer.env` 里配了 `DNSPOD_TOKEN`（DNSPod 控制台 → API 密钥 → DNSPod Token，格式 `ID,Token`）就写 DNSPod，
+否则沿用 Cloudflare（`CF_ZONE_ID` + `CF_DNS_API_TOKEN`）；`CNAME_OPT_DNS_PROVIDER=cloudflare|dnspod` 可显式指定。
+DNSPod 侧同样 fail closed：托管域名必须恰好一条启用的「默认」线路 CNAME（有分线路记录就不动），写前重读、写后核对，备注写失败不影响换线。
+每轮日志开头的 `[DNS] 写入目标：…` 说明本轮写的是哪家。
+
 ## 装（生产机）
 
 ```bash
-# 1. Cloudflare 控制台建一个 API 令牌：权限 Zone → DNS → Edit，只限 8bitgo.com
+# 1. DNSPod Token（或回到 Cloudflare 时用只限 8bitgo.com 的 DNS:Edit 令牌）
 sudo install -d -m 755 /etc/8bitgo
 sudo install -m 600 deploy/cname-optimizer/cname-optimizer.env.example /etc/8bitgo/cname-optimizer.env
-sudo editor /etc/8bitgo/cname-optimizer.env          # 填 CF_DNS_API_TOKEN
+sudo editor /etc/8bitgo/cname-optimizer.env          # 填 DNSPOD_TOKEN
 
 # 2. 先手动看一遍
 set -a; . /etc/8bitgo/cname-optimizer.env; set +a

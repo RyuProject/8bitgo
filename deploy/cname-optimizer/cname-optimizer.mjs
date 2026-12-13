@@ -48,7 +48,11 @@ export const DEFAULTS = {
   blocklist: ['53.fs1.hubspotusercontent-na1.net', 'login.rockwellautomation.com'],
   // 大陆三网的代表子网（广东电信 / 联通 / 移动的 DNS 所在段），用作 DoH 的 edns_client_subnet。
   ecsSubnets: { ct: '202.96.134.0/24', cu: '210.21.196.0/24', cm: '211.136.192.0/24' },
-  dohUrl: 'https://dns.alidns.com/resolve',
+  // 依次尝试的 DoH（JSON API，必须支持 edns_client_subnet）。2026-12-13 起香港生产机连 AliDNS DoH 一律 TLS 重置
+  // （dns.alidns.com 与 223.5.5.5 都是），三网解析全部「未知」、体检永远 0 个健康；Google DoH 在香港可用且会把 ECS
+  // 转给权威（实测 cf.0sm.com 对电信 / 联通 / 移动子网各回不同答案），作为第二个解析器。只有网络 / HTTP / 非 0/3
+  // 的 Status 才换下一个；明确的 NXDOMAIN 是答案，不再问别家。
+  dohUrls: ['https://dns.alidns.com/resolve', 'https://dns.google/resolve'],
   ipsPerIsp: 2,
   probeTimeoutMs: 12000,
   failThreshold: 3,
@@ -369,9 +373,15 @@ export function loadConfig(env = process.env) {
     probeConcurrency: number('CNAME_OPT_PROBE_CONCURRENCY', env.CNAME_OPT_PROBE_CONCURRENCY, DEFAULTS.probeConcurrency),
     probeTimeoutMs: number('CNAME_OPT_PROBE_TIMEOUT_MS', env.CNAME_OPT_PROBE_TIMEOUT_MS, DEFAULTS.probeTimeoutMs),
     stateFile: env.CNAME_OPT_STATE_FILE || DEFAULTS.stateFile,
+    dohUrls: env.CNAME_OPT_DOH_URLS === undefined ? DEFAULTS.dohUrls
+      : env.CNAME_OPT_DOH_URLS.split(/[\s,]+/).map((x) => x.trim()).filter(Boolean),
     zoneId: env.CF_ZONE_ID || '',
     token: env.CF_DNS_API_TOKEN || '',
+    dnspodToken: String(env.DNSPOD_TOKEN || '').trim(),
+    dnspodDomain: String(env.CNAME_OPT_DNSPOD_DOMAIN || '8bitgo.com').trim().toLowerCase().replace(/\.$/, ''),
   }
+  // 权威 DNS 2026-12-12 从 Cloudflare 迁到 DNSPod：配了 DNSPOD_TOKEN 默认写 DNSPod，否则沿用 Cloudflare。
+  cfg.dnsProvider = String(env.CNAME_OPT_DNS_PROVIDER || (cfg.dnspodToken ? 'dnspod' : 'cloudflare')).trim().toLowerCase()
   const positiveInt = (key, value, { min = 1, max = Number.MAX_SAFE_INTEGER } = {}) => {
     if (!Number.isSafeInteger(value) || value < min || value > max) throw new Error(`${key} 必须是 ${min}–${max} 的整数`)
   }
@@ -387,6 +397,16 @@ export function loadConfig(env = process.env) {
   positiveInt('CNAME_OPT_PROBE_TIMEOUT_MS', cfg.probeTimeoutMs, { min: 100, max: 120_000 })
   if (!Object.keys(cfg.ecsSubnets).length || Object.keys(cfg.ecsSubnets).some((isp) => !cfg.ecsSubnets[isp])) throw new Error('必须配置至少一个运营商 ECS 子网')
   if (cfg.candidateListUrl && new URL(cfg.candidateListUrl).protocol !== 'https:') throw new Error('CNAME_OPT_LIST_URL 必须使用 HTTPS')
+  if (!cfg.dohUrls.length || cfg.dohUrls.some((u) => { try { return new URL(u).protocol !== 'https:' } catch { return true } })) {
+    throw new Error('CNAME_OPT_DOH_URLS 必须是非空的 HTTPS 地址列表')
+  }
+  if (!['cloudflare', 'dnspod'].includes(cfg.dnsProvider)) throw new Error('CNAME_OPT_DNS_PROVIDER 只能是 cloudflare 或 dnspod')
+  if (cfg.dnsProvider === 'dnspod') {
+    if (cfg.dnspodToken && !/^\d+,[0-9a-f]{32}$/i.test(cfg.dnspodToken)) throw new Error('DNSPOD_TOKEN 格式应为「ID,Token」')
+    if (!isValidHostname(cfg.dnspodDomain)) throw new Error('CNAME_OPT_DNSPOD_DOMAIN 不是有效域名')
+    const outside = cfg.hosts.find((h) => h !== cfg.dnspodDomain && !h.endsWith(`.${cfg.dnspodDomain}`))
+    if (outside) throw new Error(`${outside} 不在 DNSPod 域名 ${cfg.dnspodDomain} 下`)
+  }
   return cfg
 }
 
@@ -399,12 +419,21 @@ function getJson(url, { timeoutMs = 8000, headers = {} } = {}) {
   })
 }
 
-async function resolveViaDoh(cfg, name, subnet) {
-  const u = `${cfg.dohUrl}?name=${encodeURIComponent(name)}&type=1&edns_client_subnet=${encodeURIComponent(subnet)}`
-  const j = await getJson(u, { headers: { accept: 'application/dns-json' } })
-  if (j.Status === 3) return []
-  if (j.Status !== 0) throw new Error(`DoH Status ${j.Status}`)
-  return (j.Answer || []).filter((a) => a.type === 1).map((a) => a.data)
+/** 按 cfg.dohUrls 顺序问，第一个给出明确答案（NOERROR / NXDOMAIN）的为准；全都失败才算这个运营商「未知」。 */
+export async function resolveViaDoh(cfg, name, subnet, fetchJson = getJson) {
+  const errors = []
+  for (const base of cfg.dohUrls) {
+    const u = `${base}?name=${encodeURIComponent(name)}&type=1&edns_client_subnet=${encodeURIComponent(subnet)}`
+    try {
+      const j = await fetchJson(u, { headers: { accept: 'application/dns-json' } })
+      if (j.Status === 3) return []
+      if (j.Status !== 0) throw new Error(`DoH Status ${j.Status}`)
+      return (j.Answer || []).filter((a) => a.type === 1 && isIPv4(a.data)).map((a) => a.data)
+    } catch (error) {
+      errors.push(`${new URL(base).host}: ${error.message}`)
+    }
+  }
+  throw new Error(errors.join('；'))
 }
 
 export async function resolveIsps(cfg, name, resolve = resolveViaDoh) {
@@ -533,20 +562,108 @@ async function cfApi(cfg, method, p, body) {
   return j.result
 }
 
-async function readRecords(cfg) {
+/** 读到的记录统一成 { host, id, target }；托管域名的记录必须恰好一条、DNS-only、目标不指回本站。 */
+export function checkedRecord(host, record) {
+  const recordName = String(record?.name || '').toLowerCase().replace(/\.$/, '')
+  if (record?.type !== 'CNAME' || recordName !== host) throw new Error(`${host} 返回了不匹配的 DNS 记录；为安全起见不改 DNS`)
+  if (record.proxied !== false) throw new Error(`${host} 不是明确的 DNS-only 记录，不该由本脚本管理`)
+  const target = String(record.content || '').toLowerCase().replace(/\.$/, '')
+  if (!record.id || !isValidHostname(target) || target === '8bitgo.com' || target.endsWith('.8bitgo.com')) {
+    throw new Error(`${host} 的 CNAME 目标无效或指回本站：${target}`)
+  }
+  return { id: record.id, target }
+}
+
+const cloudflareProvider = {
+  name: 'Cloudflare',
+  canWrite: (cfg) => Boolean(cfg.zoneId && cfg.token),
+  missing: '缺 CF_ZONE_ID / CF_DNS_API_TOKEN（需要该区域 DNS:Edit 权限）',
+  async list(cfg, host) {
+    return cfApi(cfg, 'GET', `/zones/${cfg.zoneId}/dns_records?type=CNAME&name=${encodeURIComponent(host)}`)
+  },
+  get: (cfg, host, id) => cfApi(cfg, 'GET', `/zones/${cfg.zoneId}/dns_records/${id}`),
+  update: (cfg, host, id, target, comment) => cfApi(cfg, 'PATCH', `/zones/${cfg.zoneId}/dns_records/${id}`, {
+    content: target,
+    // 免费套餐 DNS 记录备注上限 100 字符，超了整个 PATCH 会被拒
+    comment: comment.slice(0, 100),
+  }),
+}
+
+/**
+ * DNSPod 旧版 API（dnsapi.cn，login_token = 「ID,Token」）。记录统一成和 Cloudflare 一样的形状再交给同一套核对：
+ * DNSPod 没有代理开关，天然是 DNS-only，所以 proxied 恒为 false；name 拼回完整域名。
+ * 托管域名只允许一条「默认」线路的 CNAME：分线路的记录由人维护，自动换线会抹平线路，fail closed。
+ */
+export function dnspodRecordToCommon(cfg, record) {
+  // Record.List 用 name / type / line，Record.Info 用 sub_domain / record_type / record_line，两种都认。
+  const sub = String(record?.name ?? record?.sub_domain ?? '')
+  return {
+    id: String(record?.id || ''),
+    type: record?.type ?? record?.record_type,
+    name: sub === '@' ? cfg.dnspodDomain : `${sub}.${cfg.dnspodDomain}`,
+    content: record?.value,
+    // 停用的记录不归本脚本管：proxied 留空，后面的核对会 fail closed
+    proxied: String(record?.enabled ?? '1') === '1' ? false : undefined,
+    line: record?.line ?? record?.record_line,
+    ttl: record?.ttl,
+  }
+}
+
+export function dnspodSubdomain(cfg, host) {
+  return host === cfg.dnspodDomain ? '@' : host.slice(0, -(cfg.dnspodDomain.length + 1))
+}
+
+async function dnspodApi(cfg, action, params) {
+  const body = new URLSearchParams({ login_token: cfg.dnspodToken, format: 'json', lang: 'cn', error_on_empty: 'no', domain: cfg.dnspodDomain, ...params })
+  const r = await fetch(`https://dnsapi.cn/${action}`, {
+    method: 'POST',
+    // DNSPod 要求带 UA；不带联系人信息，免得把个人邮箱发出去
+    headers: { 'content-type': 'application/x-www-form-urlencoded', 'user-agent': '8bitgo-cname-optimizer/2' },
+    body,
+    signal: AbortSignal.timeout(15000),
+  })
+  const j = await r.json().catch(() => ({}))
+  if (!r.ok || String(j?.status?.code) !== '1') throw new Error(`DNSPod ${action}: ${r.status} ${j?.status?.code || ''} ${j?.status?.message || ''}`.trim())
+  return j
+}
+
+const dnspodProvider = {
+  name: 'DNSPod',
+  canWrite: (cfg) => Boolean(cfg.dnspodToken),
+  missing: '缺 DNSPOD_TOKEN（DNSPod 控制台 → API 密钥 → DNSPod Token，格式「ID,Token」）',
+  async list(cfg, host) {
+    const j = await dnspodApi(cfg, 'Record.List', { sub_domain: dnspodSubdomain(cfg, host), length: '100' })
+    const records = (j.records || []).map((r) => dnspodRecordToCommon(cfg, r)).filter((r) => r.name === host && r.type === 'CNAME')
+    if (records.some((r) => r.line !== '默认')) throw new Error(`${host} 在 DNSPod 上有分线路的 CNAME，自动换线会抹平线路；为安全起见不改 DNS`)
+    return records
+  },
+  async get(cfg, host, id) {
+    const j = await dnspodApi(cfg, 'Record.Info', { record_id: id })
+    return dnspodRecordToCommon(cfg, j.record || null)
+  },
+  async update(cfg, host, id, target, comment) {
+    const latest = await this.get(cfg, host, id)
+    if (latest.line !== '默认') throw new Error(`${host} 的 DNSPod 记录已不是默认线路，不改`)
+    await dnspodApi(cfg, 'Record.Modify', {
+      record_id: id, sub_domain: dnspodSubdomain(cfg, host), record_type: 'CNAME', record_line: '默认',
+      value: `${target}.`, ttl: String(latest.ttl || 600),
+    })
+    // 备注失败不影响换线本身（核对看的是记录内容）
+    await dnspodApi(cfg, 'Record.Remark', { record_id: id, remark: comment.slice(0, 200) }).catch((e) => log(`[提示] ${host} 写 DNSPod 备注失败：${e.message}`))
+    return this.get(cfg, host, id)
+  },
+}
+
+export function dnsProviderFor(cfg) {
+  return cfg.dnsProvider === 'dnspod' ? dnspodProvider : cloudflareProvider
+}
+
+async function readRecords(cfg, provider) {
   const out = {}
   for (const host of cfg.hosts) {
-    const recs = await cfApi(cfg, 'GET', `/zones/${cfg.zoneId}/dns_records?type=CNAME&name=${encodeURIComponent(host)}`)
+    const recs = await provider.list(cfg, host)
     if (recs.length !== 1) throw new Error(`${host} 应恰好有一条 CNAME 记录，实际 ${recs.length} 条；为安全起见不改 DNS`)
-    const [record] = recs
-    const recordName = String(record.name || '').toLowerCase().replace(/\.$/, '')
-    if (record.type !== 'CNAME' || recordName !== host) throw new Error(`${host} 返回了不匹配的 DNS 记录；为安全起见不改 DNS`)
-    if (record.proxied !== false) throw new Error(`${host} 不是明确的 DNS-only 记录，不该由本脚本管理`)
-    const target = String(record.content || '').toLowerCase().replace(/\.$/, '')
-    if (!record.id || !isValidHostname(target) || target === '8bitgo.com' || target.endsWith('.8bitgo.com')) {
-      throw new Error(`${host} 的 CNAME 目标无效或指回本站：${target}`)
-    }
-    out[host] = { id: record.id, target }
+    out[host] = checkedRecord(host, recs[0])
   }
   return out
 }
@@ -616,11 +733,13 @@ async function main(argv = process.argv.slice(2)) {
   const dryRun = argv.includes('--dry-run') || statusOnly || argv.includes('--survey')
   const survey = argv.includes('--survey') || statusOnly
   const cfg = loadConfig()
-  const canWrite = Boolean(cfg.zoneId && cfg.token)
-  if (!statusOnly && !canWrite) throw new Error('缺 CF_ZONE_ID / CF_DNS_API_TOKEN（需要该区域 DNS:Edit 权限）')
+  const provider = dnsProviderFor(cfg)
+  const canWrite = provider.canWrite(cfg)
+  if (!statusOnly && !canWrite) throw new Error(provider.missing)
 
   const expectEtag = await baseline(cfg)
-  const records = canWrite ? await readRecords(cfg) : await readCurrentViaDns(cfg)
+  const records = canWrite ? await readRecords(cfg, provider) : await readCurrentViaDns(cfg)
+  log(`[DNS] 写入目标：${provider.name}${canWrite ? '' : '（只读，未配置写入凭据）'}`)
   const state = await loadState(cfg.stateFile)
   state.hosts ||= {}
   const run = createRunContext(cfg, expectEtag)
@@ -801,8 +920,7 @@ async function main(argv = process.argv.slice(2)) {
     log(`[换线] ${host}: ${records[host].target} → ${pick.name}（${pick.verdict.reason}，源站中位 ${pick.verdict.medianMs}ms${pickedRate}）${dryRun ? '［dry-run，未改 DNS］' : ''}`)
     if (dryRun) continue
     try {
-      const recordPath = `/zones/${cfg.zoneId}/dns_records/${records[host].id}`
-      const latest = await cfApi(cfg, 'GET', recordPath)
+      const latest = await provider.get(cfg, host, records[host].id)
       if (!dnsRecordMatches(latest, { ...records[host], host })) {
         const latestTarget = String(latest?.content || '').toLowerCase().replace(/\.$/, '')
         log(`[跳过] ${host} 的 DNS 记录在体检期间已变化（当前 ${latestTarget || '记录无效'}），不覆盖人工或其他任务的修改`)
@@ -816,13 +934,9 @@ async function main(argv = process.argv.slice(2)) {
         hs.lastVerdict = 'DNS 记录在体检期间已变化，跳过自动换线'
         continue
       }
-      const updated = await cfApi(cfg, 'PATCH', recordPath, {
-        content: pick.name,
-        // 免费套餐 DNS 记录备注上限 100 字符，超了整个 PATCH 会被拒
-        comment: `优选CNAME 自动切换 ${now.slice(0, 16)} 原${records[host].target}`.slice(0, 100),
-      })
+      const updated = await provider.update(cfg, host, records[host].id, pick.name, `优选CNAME 自动切换 ${now.slice(0, 16)} 原${records[host].target}`)
       if (!dnsRecordMatches(updated, { ...records[host], host, target: pick.name })) {
-        throw new Error('Cloudflare API 未确认目标已更新；下轮会重新读取记录，不信任本地旧状态')
+        throw new Error(`${provider.name} API 未确认目标已更新；下轮会重新读取记录，不信任本地旧状态`)
       }
     } catch (e) {
       log(`[错误] ${host} 改 DNS 失败：${e.message}`)
