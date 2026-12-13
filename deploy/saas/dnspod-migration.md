@@ -98,9 +98,9 @@ Cloudflare 和 EdgeOne 都要给 **`8bitgo.com`、`www.8bitgo.com`** 签证书�
 | 主机记录 | 类型 | 线路 | 记录值 | 说明 |
 |---|---|---|---|---|
 | `@` | CNAME | 默认 | `cname.8bitgo.top` | 海外 → Cloudflare SaaS |
-| `@` | CNAME | 境内 | `<EO:8bitgo.com>` | 大陆 → EdgeOne |
+| `@` | CNAME | 境内 | `8bitgo.com.eo.dnse3.com` | 大陆 → EdgeOne（2026-12-09 EdgeOne 控制台给出） |
 | `www` | CNAME | 默认 | `cname.8bitgo.top` | |
-| `www` | CNAME | 境内 | `<EO:www.8bitgo.com>` | 只是 301 到主域；不想在 EdgeOne 加 www 就只留默认线路，大陆访客多一次慢跳转 |
+| `www` | CNAME | 境内 | `www.8bitgo.com.eo.dnse3.com` | 2026-12-12 已在 EdgeOne 加好并验证回源 |
 | `tv` | CNAME | 默认 | `cname.8bitgo.top` | |
 | `assets` | CNAME | 默认 | `cname.8bitgo.top` | Worker 路由在 8bitgo.top 上 |
 | `image` | CNAME | 默认 | `cname.8bitgo.top` | 原来是 `AAAA 100::`（Worker 自定义域占位），换掉 |
@@ -113,15 +113,15 @@ Cloudflare 和 EdgeOne 都要给 **`8bitgo.com`、`www.8bitgo.com`** 签证书�
 
 | 主机记录 | 类型 | 记录值 |
 |---|---|---|
-| `_cf-custom-hostname` | TXT | `f6c47a28-fbf9-46b7-8aba-e8777fc6e74a` |
-| `_cf-custom-hostname.www` | TXT | `deca2cad-4e12-43ba-8ed5-18929b1794ee` |
-| `_cf-custom-hostname.tv` | TXT | `c89eee1d-bde7-481b-9358-6098924a4dc2` |
-| `_cf-custom-hostname.assets` | TXT | `0000d2c7-cbf8-4b00-9bf1-b013e7a146b7` |
-| `_cf-custom-hostname.image` | TXT | `346f6480-8f82-4245-a3f3-bea5831daa1a` |
-| `_cf-custom-hostname.rom` | TXT | `e2c4fd24-b6a6-41bb-90a3-2222ef6aa4ba` |
-| `_cf-custom-hostname.download` | TXT | `3958f5da-54f1-4f6a-ad8e-0dbf6c1595fc` |
-| `_cf-custom-hostname.roms` | TXT | `4c90a6b3-f6ab-4bd9-97cd-e8e6d0a5088a` |
-| `_cf-custom-hostname.html5` | TXT | `1680b339-d799-4372-9911-50fd7a0eaafb` |
+| `_cf-custom-hostname` | TXT | `2f4bf325-5236-465f-bc16-5348e0cfd467` |
+| `_cf-custom-hostname.www` | TXT | `53951c43-676a-4530-93f8-b37e7be7648b` |
+| `_cf-custom-hostname.tv` | TXT | `24ee2eac-9872-4a7e-a980-dc5d907dbeab` |
+| `_cf-custom-hostname.assets` | TXT | `c6b0f4ee-fce9-4122-abe4-7a0d6af3e764` |
+| `_cf-custom-hostname.image` | TXT | `44e6b2cd-dc29-4074-9f7e-faca51d8662b` |
+| `_cf-custom-hostname.rom` | TXT | `a20c9dc9-1a1d-4be4-94b8-84bf5638c7b6` |
+| `_cf-custom-hostname.download` | TXT | `cef45a74-6c91-4939-8908-cf131eb343f3` |
+| `_cf-custom-hostname.roms` | TXT | `4985e748-11ab-4417-a3e9-5579e959ad5f` |
+| `_cf-custom-hostname.html5` | TXT | `7de6388f-68b1-430d-9205-98200154d836` |
 | `_acme-challenge.tv` | CNAME | `tv.8bitgo.com.7336034047451951.dcv.cloudflare.com` |
 | `_acme-challenge.assets` | CNAME | `assets.8bitgo.com.7336034047451951.dcv.cloudflare.com` |
 | `_acme-challenge.image` | CNAME | `image.8bitgo.com.7336034047451951.dcv.cloudflare.com` |
@@ -129,10 +129,12 @@ Cloudflare 和 EdgeOne 都要给 **`8bitgo.com`、`www.8bitgo.com`** 签证书�
 | `_acme-challenge.download` | CNAME | `download.8bitgo.com.7336034047451951.dcv.cloudflare.com` |
 | `_acme-challenge.roms` | CNAME | `roms.8bitgo.com.7336034047451951.dcv.cloudflare.com` |
 | `_acme-challenge.html5` | CNAME | `html5.8bitgo.com.7336034047451951.dcv.cloudflare.com` |
-| `_acme-challenge` | CNAME | `<EdgeOne 给 8bitgo.com 的证书委派目标>` |
-| `_acme-challenge.www` | CNAME | `<EdgeOne 给 www.8bitgo.com 的证书委派目标>` |
 
 `image`、`roms` 在 Cloudflare 上现在是 TXT 验证，迁过去**不要照抄那两条 TXT**，用上表的 CNAME 委派，否则 90 天后续不了期。
+
+2026-12-12：9 个主机名因 pending 超过 7 天被删，已删掉重建（新 ID 与上表 `_cf-custom-hostname` 新值），证书全部 active（2027-03 前续期）。
+`8bitgo.com` / `www` 暂不放 `_acme-challenge`：EdgeOne 现在用的是腾讯云 SSL 上传的 TrustAsia 证书（到 2027-03-12，不需要 DNS 委派），
+Cloudflare 这两张证书已于迁移后改成 HTTP 验证（2026-12-12 完成）。EdgeOne 证书到期前换成它的免费证书（那时 `@` 境内已 CNAME 到 EdgeOne，可直接签）。
 所有 `_cf-custom-hostname` / `_acme-challenge` 只放「默认」线路即可（线路只影响查询来源，验证方在海外）。
 
 ### 原样搬的记录
