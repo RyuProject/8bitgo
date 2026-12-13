@@ -8,7 +8,7 @@
  */
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, readdirSync, existsSync } from 'node:fs'
+import { mkdtempSync, readFileSync, readdirSync, existsSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { createRequire } from 'node:module'
@@ -148,17 +148,41 @@ for (const f of files) {
   assert.ok(v <= FLOOR, `${f} 需要 ES${v}，超过了 browserSupport.ts 的下限 ES${FLOOR}`)
   if (f === 'public/gbajs2/gbajs2.js') assert.ok(v <= 2015, `gbajs2-fix 必须保留 legacy 语法，实际需要 ES${v}`)
 }
-// 核心胶水封在 7z 里：有 bsdtar（macOS 自带）就抽一个核心核对，没有就跳过
-let checkedCore = false
-try {
-  const dir = mkdtempSync(path.join(tmpdir(), 'ejs-core-'))
-  execFileSync('bsdtar', ['-xf', path.join(root, 'public/emulatorjs/cores/fceumm-legacy-wasm.data'), '-C', dir], { stdio: 'ignore' })
-  const glue = readdirSync(dir).find((n) => n.endsWith('.js'))
-  const v = minEs(readFileSync(path.join(dir, glue), 'utf8'))
-  assert.ok(v <= FLOOR, `核心胶水 ${glue} 需要 ES${v}，超过了下限 ES${FLOOR}`)
-  checkedCore = true
-} catch (error) {
-  if (error instanceof assert.AssertionError) throw error
+// 核心胶水封在 7z 里：提取代表性 NES 与 melonDS DS 核心，防止只改探针却没发现核心升级又引入新语法。
+const coreExtractors = [
+  { command: 'bsdtar', args: (archive, dir) => ['-xf', archive, '-C', dir] },
+  { command: '7zz', args: (archive, dir) => ['x', archive, `-o${dir}`, '-y'] },
+  { command: '7z', args: (archive, dir) => ['x', archive, `-o${dir}`, '-y'] },
+  { command: '7za', args: (archive, dir) => ['x', archive, `-o${dir}`, '-y'] },
+]
+const coreExtractor = coreExtractors.find(({ command }) => {
+  try {
+    execFileSync(command, ['--version'], { stdio: 'ignore' })
+    return true
+  } catch {
+    return false
+  }
+})
+let checkedCoreCount = 0
+if (coreExtractor) {
+  for (const archiveName of ['fceumm-legacy-wasm.data', 'melondsds-wasm.data']) {
+    const archive = path.join(root, `public/emulatorjs/cores/${archiveName}`)
+    const dir = mkdtempSync(path.join(tmpdir(), 'ejs-core-'))
+    try {
+      execFileSync(coreExtractor.command, coreExtractor.args(archive, dir), { stdio: 'ignore' })
+      const glue = readdirSync(dir).find((name) => name.endsWith('.js'))
+      assert.ok(glue, `${archiveName} 内必须有核心胶水`)
+      const source = readFileSync(path.join(dir, glue), 'utf8')
+      const v = minEs(source)
+      assert.ok(v <= FLOOR, `核心胶水 ${glue} 需要 ES${v}，超过了下限 ES${FLOOR}`)
+      if (archiveName === 'melondsds-wasm.data') {
+        assert.match(source, /\?\?=|\|\|=|&&=/, 'melonDS DS 胶水使用逻辑赋值，浏览器预检必须覆盖这类语法')
+      }
+      checkedCoreCount++
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }
 }
 
-console.log(`test:browser-support 通过${checkedCore ? '' : '（没有 bsdtar，跳过核心胶水取证）'}`)
+console.log(`test:browser-support 通过${checkedCoreCount ? `（取证 ${checkedCoreCount} 份核心胶水）` : '（缺少 7z 解包工具，跳过核心胶水取证）'}`)
