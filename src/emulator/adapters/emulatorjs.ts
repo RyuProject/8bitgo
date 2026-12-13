@@ -46,6 +46,7 @@ import { onCnSite } from '@/services/cnHost'
 import { alternateRomUrls, reachableRomAssetUrl } from '@/services/romHosts'
 import { rankRomRoutes, recordRomRouteFailure, recordRomRouteTransfer, ROUTE_MIN_SAMPLE_BYTES } from '@/services/romRouteHealth'
 import { isMatchingContinuation, isMatchingFullReplacement, keepAbortLinkedUntilBodySettles, rescueSlowBody } from '../slowBodyRescue'
+import { ROM_RANGE_MAX_BYTES, streamRomRangeContinuation } from '../romRangeContinuation'
 import { fetchRomRouteAttempt, formatRomRouteDiagnostics, isRetryableRomFetchFailure, type RomRouteDiagnostic } from '../romFetchRetry'
 import { classifyRomRoute } from '@/services/romHostConfig'
 import { romCacheStatusFromHeaders } from '@/services/romCacheStatus'
@@ -2040,11 +2041,14 @@ function installNetTap(
           if (!ctx.live() || signal.aborted || (init?.signal?.aborted && !engineTimeoutRecovered)) return null
           const controller = new AbortController()
           const stop = () => controller.abort()
-          signal.addEventListener('abort', stop, { once: true })
-          if (!engineTimeoutRecovered) init?.signal?.addEventListener('abort', stop, { once: true })
-          const timer = setTimeout(stop, 6_000)
+          if (signal.aborted || (!engineTimeoutRecovered && init?.signal?.aborted)) controller.abort()
+          else {
+            signal.addEventListener('abort', stop, { once: true })
+            if (!engineTimeoutRecovered) init?.signal?.addEventListener('abort', stop, { once: true })
+          }
           const cleanup = () => {
-            clearTimeout(timer)
+            // 取消 / 读完整条合成流时同时停掉当前 Range 请求，避免播放器已离开仍在后台拉下一段。
+            controller.abort()
             signal.removeEventListener('abort', stop)
             if (!engineTimeoutRecovered) init?.signal?.removeEventListener('abort', stop)
           }
@@ -2052,30 +2056,64 @@ function installNetTap(
           try {
             const knownTotal = expected?.total ?? total
             const knownEtag = expected?.etag ?? res.headers.get('etag')
-            const headers = knownTotal > 0 ? { Range: `bytes=${offset}-`, ...(knownEtag ? { 'If-Range': knownEtag } : {}) } : undefined
-            const response = await origFetch!.call(win, candidate, {
-              cache: init?.cache,
-              credentials: init?.credentials,
-              mode: init?.mode,
-              headers,
-              signal: controller.signal,
-            })
-            // 只把超时用于等响应头；玩家离页或本局取消的信号继续绑定到备用正文读完。
-            clearTimeout(timer)
-            const alt = keepAbortLinkedUntilBodySettles(response, cleanup, ReadableStreamCtor, W.Response!)
+            const fetchRange = async (start: number, end: number, rangeEtag = knownEtag) => {
+              const timer = setTimeout(stop, 6_000)
+              try {
+                const headers = knownTotal > 0
+                  ? { Range: `bytes=${start}-${end}`, ...(rangeEtag ? { 'If-Range': rangeEtag } : {}) }
+                  : undefined
+                const response = await origFetch!.call(win, candidate, {
+                  cache: init?.cache,
+                  credentials: init?.credentials,
+                  mode: init?.mode,
+                  headers,
+                  signal: controller.signal,
+                })
+                const note = knownTotal > 0 ? `Range ${start}-${end}` : '整份替代'
+                routeAttempts.push({ url: candidate, status: response.status, note })
+                if (response.status === 408 || response.status === 425 || response.status === 429 || response.status >= 500) {
+                  try { recordRomRouteFailure(candidate, 'server') } catch { /* 记分板只影响后续排序 */ }
+                }
+                return response
+              } catch (error) {
+                routeAttempts.push({ url: candidate, error, note: knownTotal > 0 ? `Range ${start}-${end}` : '整份替代' })
+                throw error
+              } finally {
+                // 每段只给响应头设时限；正文时限和取消由流消费者管理。
+                clearTimeout(timer)
+              }
+            }
+
+            const firstEnd = knownTotal > 0
+              ? Math.min(knownTotal - 1, offset + ROM_RANGE_MAX_BYTES - 1)
+              : 0
+            const response = await fetchRange(offset, firstEnd)
+            if (knownTotal > 0 && response.status !== 206) {
+              void response.body?.cancel().catch(() => {})
+              continue
+            }
+            const stitched = knownTotal > 0
+              ? streamRomRangeContinuation(
+                response,
+                offset,
+                knownTotal,
+                knownEtag,
+                fetchRange,
+                ReadableStreamCtor,
+                W.Response!,
+              )
+              : response
+            // 只把超时用于等每段响应头；玩家离页或本局取消的信号继续绑定到整条备用正文读完。
+            const alt = keepAbortLinkedUntilBodySettles(stitched, cleanup, ReadableStreamCtor, W.Response!)
             linked = true
             const matches = knownTotal > 0
               ? isMatchingContinuation(alt, offset, knownTotal, knownEtag)
               : offset === 0 && isMatchingFullReplacement(alt, knownEtag)
             if (matches) {
               switchedRoute = candidate
-              routeAttempts.push({ url: candidate, status: alt.status, note: 'Range 接续成功' })
               return alt
             }
             routeAttempts.push({ url: candidate, status: alt.status, note: alt.status === 206 ? 'Content-Range / ETag 不匹配' : 'Range 接续要求 HTTP 206' })
-            if (alt.status === 408 || alt.status === 425 || alt.status === 429 || alt.status >= 500) {
-              try { recordRomRouteFailure(candidate, 'server') } catch { /* 同上 */ }
-            }
             void alt.body?.cancel().catch(() => {})
           } catch (error) {
             routeAttempts.push({ url: candidate, error })

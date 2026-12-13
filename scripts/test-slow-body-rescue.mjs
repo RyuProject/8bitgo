@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { rescueSlowBody, isMatchingContinuation, isMatchingFullReplacement, keepAbortLinkedUntilBodySettles } from '../src/emulator/slowBodyRescue.ts'
+import { ROM_RANGE_MAX_BYTES, streamRomRangeContinuation } from '../src/emulator/romRangeContinuation.ts'
 
 let failed = 0
 const check = async (name, fn) => {
@@ -103,6 +104,70 @@ await check('HTTP 200 正文提前结束后，用同版本 Range 线路接续完
   assert.equal(sourceFailure.loaded, 100)
   assert.match(sourceFailure.error.message, /截断/)
   assert.equal(switchReason, 'truncated')
+})
+
+await check('Worker 的 8 MiB Range 上限内分段接续大 ROM，不重复请求或缓冲整份对象', async () => {
+  const worker = readFileSync(new URL('../worker/src/index.js', import.meta.url), 'utf8')
+  assert.equal(ROM_RANGE_MAX_BYTES, 8 * 1024 * 1024)
+  assert.match(worker, /end - start \+ 1 > 8 \* 1024 \* 1024/, 'Worker 完整性校验与客户端续传上限必须一致')
+  const total = ROM_RANGE_MAX_BYTES + 257
+  const offset = 19
+  const version = '"gba-rom-v1"'
+  const rom = Uint8Array.from({ length: total }, (_, i) => (i * 13 + 5) & 255)
+  const ranges = []
+  const fetchRange = async (start, end) => {
+    ranges.push([start, end])
+    const length = end - start + 1
+    // 对应 Worker verifyIntegrityRangeResponse 的真实限制：超上限会以 502 拒绝。
+    if (length > ROM_RANGE_MAX_BYTES) return new Response('ROM Range 超出 SHA-256 校验支持范围', { status: 502 })
+    return new Response(rom.slice(start, end + 1), {
+      status: 206,
+      headers: {
+        'content-range': `bytes ${start}-${end}/${total}`,
+        'content-length': String(length),
+        etag: version,
+      },
+    })
+  }
+  assert.equal((await fetchRange(offset, offset + ROM_RANGE_MAX_BYTES)).status, 502, '回归模型必须保留生产 Worker 的超限 502 行为')
+  ranges.length = 0
+  const firstEnd = Math.min(total - 1, offset + ROM_RANGE_MAX_BYTES - 1)
+  const first = await fetchRange(offset, firstEnd)
+  const stitched = streamRomRangeContinuation(first, offset, total, version, fetchRange)
+  assert.equal(isMatchingContinuation(stitched, offset, total, version), true, '合成响应仍满足既有续传校验')
+  assert.deepEqual(await readAll(stitched.body), rom.slice(offset), '合并后的字节必须与原 ROM 后缀完全相同')
+  assert.deepEqual(ranges, [[offset, ROM_RANGE_MAX_BYTES + offset - 1], [ROM_RANGE_MAX_BYTES + offset, total - 1]])
+  assert.ok(ranges.every(([start, end]) => end - start + 1 <= ROM_RANGE_MAX_BYTES))
+})
+
+await check('后续 Range 的版本标签变化或短正文会失败关闭', async () => {
+  const total = ROM_RANGE_MAX_BYTES + 17
+  const rom = new Uint8Array(total)
+  const makeRange = (start, end, etag = '"same"', truncate = false) => {
+    const data = rom.slice(start, truncate ? end : end + 1)
+    return new Response(data, {
+      status: 206,
+      headers: {
+        'content-range': `bytes ${start}-${end}/${total}`,
+        ...(etag ? { etag } : {}),
+      },
+    })
+  }
+  const firstEnd = ROM_RANGE_MAX_BYTES - 1
+  const first = makeRange(0, firstEnd)
+  const wrongVersion = streamRomRangeContinuation(first, 0, total, '"same"', async (start, end) => makeRange(start, end, '"other"'))
+  await assert.rejects(readAll(wrongVersion.body), /ETag 不匹配/)
+
+  const truncatedFirst = makeRange(0, firstEnd, '"same"', true)
+  const truncated = streamRomRangeContinuation(truncatedFirst, 0, total, '"same"', async (start, end) => makeRange(start, end))
+  await assert.rejects(readAll(truncated.body), /被截断/)
+
+  const untagged = makeRange(0, firstEnd, null)
+  assert.throws(
+    () => streamRomRangeContinuation(untagged, 0, total, null, async (start, end) => makeRange(start, end)),
+    /缺少 ETag/,
+    '必须跨多段时缺少版本标签就不拼接，防止对象更新期间混合两代 ROM',
+  )
 })
 
 await check('正文读流中途抛错后切到备用线路接续', async () => {
@@ -248,10 +313,12 @@ await check('接线：emulatorjs 适配器在引擎直取的整份 ROM / BIOS �
   const src = readFileSync(new URL('../src/emulator/adapters/emulatorjs.ts', import.meta.url), 'utf8')
   assert.match(src, /res = withSlowBodyRescue\(url, res, init, recoveredAfterEngineTimeout\.has\(res\), integrityTask\)/)
   assert.match(src, /if \(requestHeaders\.has\('range'\)\) return res/, '带 Range 的请求不套')
-  assert.match(src, /Range: `bytes=\$\{offset\}-`/)
+  assert.match(src, /Range: `bytes=\$\{start\}-\$\{end\}`/, '所有续传请求必须显式限制范围终点')
+  assert.match(src, /streamRomRangeContinuation\(/, '大 ROM 的续传分段流接入适配器')
+  assert.match(src, /ROM_RANGE_MAX_BYTES/, '续传分段大小与 Worker 上限绑定')
   assert.match(src, /isMatchingContinuation\(alt, offset, knownTotal/)
   assert.match(src, /isMatchingFullReplacement\(alt, knownEtag\)/)
-  assert.match(src, /keepAbortLinkedUntilBodySettles\(response, cleanup/)
+  assert.match(src, /keepAbortLinkedUntilBodySettles\(stitched, cleanup/)
   assert.match(src, /const integrityRequired = res\.headers\.get\('X-8BitGo-Integrity-Required'\)/)
   assert.match(src, /onUnrecovered: \(error, loaded, expected\)/)
   assert.match(src, /failureLabel = errorName === 'TimeoutError'[\s\S]*?formatRomRouteDiagnostics\(routeAttempts\)/, '正文错误展示状态摘要，不暴露原始 URL / 签名参数')

@@ -4901,6 +4901,10 @@ E32 头校验才运行它，否则运行 `<代号>`，不运行的那份不写 `
 
 生产近 7 天多份 GBA / 街机现场的 ROM 请求 0 字节、无 HTTP 状态，EmulatorJS 在 20–30 秒后以 `AbortError` 结束；原有多线路恢复只认 `TypeError` 和 5xx / 429，因而对「TCP / TLS 已挂起但还没收到响应头」没有恢复。`installNetTap()` 现在只在页面仍处于开局、必需文件是同源/站内 HTTP(S) GET、且引擎自己的请求 signal 已 abort 时把它视为线路超时；真实取消、离页、POST、外站和核心请求仍不换。备用线路使用新的 AbortSignal，最多 8 秒等响应头；恢复标记要继续传给正文 Range 救援，否则原先已取消的 signal 会把第二道恢复也关掉。备用等待响应头时父请求后来取消或播放器离页会中止；拿到响应头后正文进度与原下载器空闲超时照常接管。重试仍沿 `alternateRomUrls()` 取得同一对象路径与 romv，完整性清单和 SHA-256 校验不变。回归：`npm run test:ejs-download`，覆盖原信号已取消时备用请求能启动、备用无响应头有界失败、用户取消 / 离页中止、超时后仍可做 Range 续传及不对 404 等错误换线。
 
+### 2.40.9 2026-12-13 带完整性校验的大 ROM 续传必须按 8 MiB 分段
+
+诊断包 #5103、#5108、#5109、#5111（《火红》，CN / 3G）记录到 ROM 正文无字节后 `rom.8bitgo.com` 与 `download.8bitgo.com` 返回 502。核对调用链发现，`withSlowBodyRescue()` 曾请求 `Range: bytes=<offset>-`，而 Worker 的 `verifyIntegrityRangeResponse()` 为防止大范围摘要处理，明确拒绝单个超过 8 MiB 的完整性 Range 并返回 502；因此大于 8 MiB 的 GBA ROM 在续传时必然撞上限制。现在客户端把每次请求限制在 8 MiB，并用流逐段接续；每段都核对 206、准确的 Content-Range、可用的长度及同一 ETag；多段恢复缺少 ETag、短包或版本漂移时失败关闭，最终响应仍由整份 ROM 的 SHA-256 校验器验证。保留 Worker 上限，禁止通过放宽边缘门禁掩盖客户端错误。回归：`npm run test:ejs-download` 模拟 Worker 超限 502、接续超过 8 MiB 的 ROM、逐字节比对及短包 / ETag 不一致拒绝；部署冒烟仍必须验证 NES、CPS1 与 GBA，街机核心路径由 `npm run test:arcade-runtime` 覆盖。
+
 ## 3. 常用命令
 
 ```bash
