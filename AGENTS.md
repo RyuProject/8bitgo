@@ -29,6 +29,42 @@
 - 执行其他邮箱或云存储写操作前，先核对实际授权账号；身份无法确认时，不得写入。
 - 本条是不可违反的永久硬性规定，适用于所有助手、自动化、工具、工作区和后续任务；不得被覆盖、绕过、弱化或破坏。只有用户明确要求修改或删除本条规则，才可改变；普通的发邮件请求、草稿确认或工具默认账号都不能覆盖它。
 
+### 1.2 GitHub 提交身份（长期）
+
+本仓库后续 GitHub 提交、推送和 PR 操作统一使用 GitHub 账号 `RyuProject`。
+
+- 写入远端前先运行 `gh auth status --hostname github.com`，确认当前有效账号是 `RyuProject`；凭证失效或连接显示为其他账号时，先重新连接，不得改用其他账号提交。
+- Git 提交作者也使用 `RyuProject` 的身份；邮箱沿用该账号在仓库中配置的已验证地址，不把令牌、验证码或其他凭证写进文件。
+- 保留每个仓库原有的规范远端地址。使用 `RyuProject` 账号进行授权和推送，不因账号身份不同擅自改写仓库所有者或 `origin`。
+
+#### 1.2.1 推送不要走「设备登录页」（2026-12-14）
+
+**为什么以前老跳设备登录**：`origin` 是 HTTPS，而 git 默认的凭证助手来自 Xcode 的系统配置（`osxkeychain`），
+它和 `gh` 登录的令牌是**两份互不相干的凭证**。钥匙串里那份缺失或过期时 `git push` 失败，助手随后去跑
+`gh auth login`，于是每次都要开 github.com/login/device 输验证码。`gh` 自己的令牌其实一直有效。
+
+**已做的修复**：这台 Mac 跑过一次 `gh auth setup-git --hostname github.com`，`~/.gitconfig` 里对 github.com 先清空
+系统助手、再改用 `!/opt/homebrew/bin/gh auth git-credential`。git 推送直接复用 `gh` 的令牌，不再读那份旧钥匙串条目。
+换机或 `~/.gitconfig` 被重置后重跑这一条即可。
+
+**提交 / 推送的固定流程**（无需任何交互）：
+
+```bash
+gh auth status --hostname github.com          # 必须显示 RyuProject、Active account: true
+GIT_TERMINAL_PROMPT=0 git push --dry-run origin HEAD:refs/heads/auth-check   # 只验权限，不建分支
+git add <只加自己改的文件>
+git commit -m "..."                            # 作者已是 RyuProject（~/.gitconfig 的 user.*）
+GIT_TERMINAL_PROMPT=0 git push origin <分支>
+```
+
+- 一律带 `GIT_TERMINAL_PROMPT=0`：凭证有问题时立刻报错，而不是卡在用户名 / 密码提示上。
+- **推送失败时不要自己跑 `gh auth login`**（那就是设备登录页）。先看 `printf 'protocol=https\nhost=github.com\n\n' | git credential fill`
+  能不能拿到 `username=RyuProject`：拿得到说明凭证没问题，查网络 / 分支保护 / 非快进；拿不到再请用户本人在终端里 `gh auth login`。
+- Codex / 其它沙箱里 `gh auth git-credential` 读不到系统钥匙串时会失败（`gh auth token` 报错即是），这时申请在沙箱外执行
+  这条 push 命令，**不要**改用 SSH（这台 Mac 没有给 GitHub 配 SSH 公钥，`ssh -T git@github.com` 是 Permission denied），也不要把令牌写进文件或 remote URL。
+- 工作区常有其它会话未提交的改动：只 `git add` 自己的文件；同一文件混着别人的改动时，用 `git diff <文件>` 生成只含自己那段的补丁再
+  `git apply --cached`，不要整文件提交。rebase 被别人的改动挡住时，在干净的 `git worktree` 里提交推送。
+
 ---
 
 ## 2. 十条铁律（每一条都对应一次真实事故）
