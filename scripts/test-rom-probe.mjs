@@ -712,6 +712,16 @@ assert.equal(isolatedEmbedFor('diablo'), undefined, 'Diablo 不需要 COOP/COEP�
   const game = { roms: { en: 'g.en.zip', 'zh-Hans': 'g.zh.zip', ko: 'g.ko.zip', 'pt-BR': 'g.pt.zip' } }
   assert.deepEqual(romLangsOf(game), ['zh-Hans', 'en', 'ko', 'pt-BR'], '内置语言保留顺序，自定义槽稳定追加')
   assert.deepEqual(romLangsOf({ slug: 'plants-vs-zombies', roms: {} }), ['zh-Hans', 'en', 'fr', 'de', 'es', 'it'], 'PvZ 语言菜单只列出已接入的语言版本')
+  const stoneAge = { slug: 'stone-age-online', platform: 'html5',
+    rom: 'https://stoneage.8bitgo.com/?server=wss%3A%2F%2Fapi.8bitgo.com',
+    roms: { en: 'https://stoneage.8bitgo.com/?server=wss%3A%2F%2Fapi.8bitgo.com' } }
+  assert.deepEqual(playbackRomCandidatesForSelection(stoneAge, 'zh-Hans'), [{
+    key: 'https://8bitgo-stone-age.pages.dev/?server=wss%3A%2F%2Fapi.8bitgo.com', lang: 'en',
+  }], '石器时代必须固定走稳定 Pages.dev 地址，并保留统一 API WebSocket')
+  assert.deepEqual(romLangsOf(stoneAge), ['en'], '石器时代只有英语版本时不显示语言选择器')
+  assert.deepEqual(playbackRomCandidatesForSelection(stoneAge, 'zh-Hans', 'zh-Hans'), [{
+    key: 'https://8bitgo-stone-age.pages.dev/?server=wss%3A%2F%2Fapi.8bitgo.com', lang: 'en',
+  }], '旧页面残留的简体中文首选应回落到石器时代唯一英语版本')
   assert.deepEqual(romCandidates(game, 'zh-Hans', 'ko').map((candidate) => candidate.lang), ['ko', 'en', 'zh-Hans', 'pt-BR'], '玩家可选自定义槽，未显式切换时自定义 ROM 仍在回退链')
   assert.deepEqual(playbackRomCandidatesForSelection({ platform: 'psx', ...game }, 'zh-Hans', 'pt-BR').map((candidate) => candidate.lang), ['pt-BR'], '手选自定义语言不会静默回退到其它版本')
 

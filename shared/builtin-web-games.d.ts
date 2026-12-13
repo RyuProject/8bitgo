@@ -1,6 +1,8 @@
 export interface BuiltinWebGame {
   entry: string
   languageEntries?: Readonly<Record<string, string>>
+  defaultLanguage?: string
+  preferLanguageEntries?: boolean
   title: string
   isolated: boolean
   /** 游戏详情页 ROM 语言下拉框可选的专用启动入口。 */

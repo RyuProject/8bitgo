@@ -611,7 +611,11 @@ export function romCandidates(game: Pick<Game, 'rom' | 'roms' | 'romBackups'>, l
  * 真正用于播放探测的候选。明文原件优先，旧 8BG 仍是后备；完整外链不擅自改 URL，
  * 流式光盘 / HTML5 也明确不走浏览器解包。
  */
-export function playbackRomCandidates(game: Pick<Game, 'platform' | 'rom' | 'roms' | 'romBackups' | 'runtime'>, lang: Lang, prefer?: RomSlotLang | null): RomCandidate[] {
+export function playbackRomCandidates(
+  game: Pick<Game, 'platform' | 'rom' | 'roms' | 'romBackups' | 'runtime'> & Partial<Pick<Game, 'slug'>>,
+  lang: Lang,
+  prefer?: RomSlotLang | null,
+): RomCandidate[] {
   const raw = romCandidates(game, lang, prefer)
   // Play! 的 System 2x6 包必须保持普通 ZIP；加密成 8BG 后 libchdr 无法按随机访问读取 CHD。
   if (game.platform === 'arcade' && game.runtime === 'play') return raw
@@ -638,6 +642,15 @@ export function playbackRomCandidates(game: Pick<Game, 'platform' | 'rom' | 'rom
     return out
   }
   if (game.platform === 'html5') {
+    const builtin = builtinWebGameFor(game.slug)
+    if (builtin?.preferLanguageEntries && builtin.languageEntries) {
+      const requested = prefer ?? romLangFor(lang)
+      const selected = Object.prototype.hasOwnProperty.call(builtin.languageEntries, requested)
+        ? requested
+        : builtin.defaultLanguage
+      const entry = builtinWebGameEntryFor(game.slug, selected)
+      if (entry && selected) return [{ key: entry, lang: selected }]
+    }
     // 旧数据里可能只填了裸域名；规范成网页地址后直接交给 iframe，避免被拼成 download.8bitgo.com 的 ROM key。
     return raw
       .map((candidate) => ({ ...candidate, key: normalizeHtml5Entry(candidate.key) }))
@@ -670,11 +683,17 @@ export function playbackRomCandidates(game: Pick<Game, 'platform' | 'rom' | 'rom
  * 播放器却提示“已换成日本語版本”—— 对 PSP 这种地区版状态不兼容的平台尤其危险。
  */
 export function playbackRomCandidatesForSelection(
-  game: Pick<Game, 'platform' | 'rom' | 'roms' | 'romBackups' | 'runtime'>,
+  game: Pick<Game, 'platform' | 'rom' | 'roms' | 'romBackups' | 'runtime'> & Partial<Pick<Game, 'slug'>>,
   lang: Lang,
   prefer?: RomSlotLang | null,
 ): RomCandidate[] {
   const candidates = playbackRomCandidates(game, lang, prefer)
+  if (prefer && game.platform === 'html5') {
+    const builtin = builtinWebGameFor(game.slug)
+    // 旧页面 / 旧存档可能保留已不存在的语言选择；内置游戏应回到它实际提供的默认版本。
+    if (builtin?.preferLanguageEntries && builtin.languageEntries &&
+      !Object.prototype.hasOwnProperty.call(builtin.languageEntries, prefer)) return candidates
+  }
   return prefer ? candidates.filter((candidate) => candidate.lang === prefer) : candidates
 }
 

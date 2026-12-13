@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { html5SaveBridgeOrigin, isManagedSubwayLiveEntry, versionHtml5Entry } from '../src/emulator/adapters/html5.ts'
+import { html5SaveBridgeOrigin, isManagedStoneAgeEntry, isManagedSubwayLiveEntry, versionHtml5Entry } from '../src/emulator/adapters/html5.ts'
 
 const main = 'https://8bitgo.com/games/pvz'
 assert.equal(html5SaveBridgeOrigin('/web/PvZ/cn', main), 'https://8bitgo.com')
@@ -45,6 +45,17 @@ for (const entry of [
   assert.equal(isManagedSubwayLiveEntry(entry, main), false, `${entry} 不应获得跨源 SDK 直播采集权限`)
 }
 
+assert.equal(isManagedStoneAgeEntry('https://8bitgo-stone-age.pages.dev/?server=wss%3A%2F%2Fapi.8bitgo.com', main), true,
+  '石器时代固定 Pages.dev 根入口应允许使用统一登录 SDK')
+for (const entry of [
+  'http://8bitgo-stone-age.pages.dev/',
+  'https://8bitgo-stone-age.pages.dev.evil.example/',
+  'https://8bitgo-stone-age.pages.dev/other-app/',
+  'https://stoneage.8bitgo.com/',
+]) {
+  assert.equal(isManagedStoneAgeEntry(entry, main), false, `${entry} 不应借用石器时代登录 SDK`)
+}
+
 const versioned = new URL(versionHtml5Entry('https://pvz.8bitgo.com/web/PvZ/cn/', main))
 const versionedGerman = new URL(versionHtml5Entry('https://pvz.8bitgo.com/web/PvZ/de/', main))
 const adapterSource = readFileSync(new URL('../src/emulator/adapters/html5.ts', import.meta.url), 'utf8')
@@ -52,6 +63,10 @@ assert.match(adapterSource, /const isManagedSubwayEntry = \(\) => isManagedSubwa
   'Subway Surfers 的当前入口必须经过精确来源校验')
 assert.match(adapterSource, /isManagedGamblersTableEntry\(\) \|\| isManagedSubwayEntry\(\)/,
   'Subway Surfers 必须进入受信任的 SDK 采集白名单')
+assert.match(adapterSource, /const isManagedStoneAgeGameEntry = \(\) => options\.gameSlug === 'stone-age-online' && isManagedStoneAgeEntry\(frameEntry \?\? ''\)/,
+  '石器时代统一登录 SDK 必须绑定到游戏 slug 与固定 Pages.dev 根入口')
+assert.match(adapterSource, /isManagedBrotatoGameEntry\(\) \|\| isManagedRa2VmEntryPoint\(\) \|\| isManagedStoneAgeGameEntry\(\)/,
+  '石器时代 Pages.dev 入口必须进入受信任的 SDK 白名单')
 assert.match(adapterSource, /if \(!isManagedGameSdkEntry\(\)\) return false/,
   '跨源 SDK 直播采集必须保留受信任入口限制')
 const shellVersion = adapterSource.match(/const PVZ_SHELL_VERSION = '([^']+)'/)?.[1]

@@ -34,6 +34,7 @@ const FIRST_PARTY_SITE_HOSTS = new Set(['8bitgo.com', 'www.8bitgo.com', 'cn.8bit
 const BROTATO_PAGES_HOST = '8bitgo-brotato.pages.dev'
 const SUBWAY_SURFERS_PAGES_HOST = '8bitgo-subway-surfers.pages.dev'
 const SUBWAY_SURFERS_CUSTOM_HOST = 'subway-surfers.8bitgo.com'
+const STONE_AGE_PAGES_HOST = '8bitgo-stone-age.pages.dev'
 const SUBWAY_SURFERS_PATHS = new Set(['/web/subway-surfers', '/web/subway-surfers/index.html'])
 const LEGACY_PAGES_ENTRIES = [
   ['/web/PvZ', 'https://pvz.8bitgo.com'],
@@ -82,6 +83,17 @@ export function isManagedSubwayLiveEntry(entry: string, baseUrl = 'https://8bitg
       return path === '/' || isSubwayPath
     }
     return FIRST_PARTY_SITE_HOSTS.has(host) && isSubwayPath
+  } catch {
+    return false
+  }
+}
+
+/** 石器时代的统一登录 SDK 仅在固定 Pages 项目的根入口开启，避免其它 pages.dev 页面借用登录桥。 */
+export function isManagedStoneAgeEntry(entry: string, baseUrl = 'https://8bitgo.com/'): boolean {
+  try {
+    const url = new URL(entry, baseUrl)
+    return url.protocol === 'https:' && url.hostname.toLowerCase() === STONE_AGE_PAGES_HOST &&
+      (url.pathname === '/' || url.pathname === '/index.html')
   } catch {
     return false
   }
@@ -746,12 +758,13 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
   }
 
   const isManagedSubwayEntry = () => isManagedSubwayLiveEntry(frameEntry ?? '')
+  const isManagedStoneAgeGameEntry = () => options.gameSlug === 'stone-age-online' && isManagedStoneAgeEntry(frameEntry ?? '')
 
   const isManagedRa2VmEntryPoint = () => isManagedRa2VmEntry(frameEntry ?? '', options.gameSlug)
 
   const isManagedGameSdkEntry = () =>
     isManagedPvzEntry() || isManagedMinecraftEntry() || isManagedCs16Entry() || isManagedGamblersTableEntry() || isManagedSubwayEntry() ||
-    isManagedBrotatoGameEntry() || isManagedRa2VmEntryPoint()
+    isManagedBrotatoGameEntry() || isManagedRa2VmEntryPoint() || isManagedStoneAgeGameEntry()
 
   const clearRemoteLiveCanvas = () => {
     remoteLiveSession = ''

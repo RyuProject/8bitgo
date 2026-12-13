@@ -77,6 +77,17 @@ export const BUILTIN_WEB_GAMES = Object.freeze({
     // PvZ Portable 是单线程 WASM；独立项目仍可在普通播放器 iframe 内运行和交换云存档。
     isolated: false,
   }),
+  'stone-age-online': Object.freeze({
+    // 固定使用 Pages 项目的稳定主机名，游戏 WebSocket 则走统一 API 域名，不依赖可变的自定义二级域名。
+    entry: 'https://8bitgo-stone-age.pages.dev/?server=wss%3A%2F%2Fapi.8bitgo.com',
+    languageEntries: Object.freeze({
+      en: 'https://8bitgo-stone-age.pages.dev/?server=wss%3A%2F%2Fapi.8bitgo.com',
+    }),
+    defaultLanguage: 'en',
+    preferLanguageEntries: true,
+    title: 'Stone Age Online',
+    isolated: false,
+  }),
   // 只有登录必须在顶层完成或站点明确拒绝 iframe 的页面才配置 externalLaunchUrl。
   pokecatch: Object.freeze({
     entry: 'https://pokecatch-online.netlify.app/#',
