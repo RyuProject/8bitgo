@@ -32,6 +32,8 @@ export const BUILTIN_WEB_GAMES = Object.freeze({
       es: 'https://undertale.8bitgo.com/web/undertale/?lang=es',
       // 法语数据由固定 Pages.dev 页面按授权分发清单下载，避免依赖自定义域名切换。
       fr: 'https://8bitgo-undertale.pages.dev/web/undertale/?lang=fr',
+      // 德语使用同一固定 Pages.dev 项目，游戏页语言入口不会受自定义域名调整影响。
+      de: 'https://8bitgo-undertale.pages.dev/web/undertale/?lang=de',
     }),
     title: 'UNDERTALE · Auto-launch runner',
     isolated: false,

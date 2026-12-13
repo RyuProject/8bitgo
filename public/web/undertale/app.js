@@ -1,4 +1,4 @@
-const APP_VERSION = '2026.12.14.3'
+const APP_VERSION = '2026.12.14.4'
 const OPFS_ROOT = '8bitgo-undertale'
 // 旧版固定写 library-v1；新版每次导入写独立目录，成功后才切换，失败或取消时旧副本照常可玩。
 const LIBRARY_DIR = 'library-v1'
@@ -21,8 +21,8 @@ const LEGACY_METADATA_KEY = '8bitgo.undertale.library.v1'
 const METADATA_KEY_PREFIX = '8bitgo.undertale.library.v2.'
 const WAD_NAMES = new Set(['data.win', 'game.unx', 'game.ios', 'game.droid'])
 const REQUIRED_HEADROOM = 128 * 1024 * 1024
-// 授权分发清单包含英语、西班牙语、法语和简体中文；未知代码必须回退英语。
-const SUPPORTED_GAME_LANGUAGES = new Set(['en', 'es', 'fr', 'zh-Hans'])
+// 授权分发清单包含英语、西班牙语、法语、德语和简体中文；未知代码必须回退英语。
+const SUPPORTED_GAME_LANGUAGES = new Set(['en', 'es', 'fr', 'de', 'zh-Hans'])
 const SELECTED_GAME_LANGUAGE = SUPPORTED_GAME_LANGUAGES.has(new URL(location.href).searchParams.get('lang'))
   ? new URL(location.href).searchParams.get('lang')
   : 'en'
@@ -523,7 +523,9 @@ async function loadDistributionManifest() {
       }
       if (manifest.variants.en.path !== 'data.win' ||
           !/^data\.zh-hans-[a-f0-9]{16}\.win$/.test(manifest.variants['zh-Hans'].path.toLowerCase()) ||
-          !/^data\.es-[a-f0-9]{16}\.win$/.test(manifest.variants.es.path.toLowerCase())) {
+          !/^data\.es-[a-f0-9]{16}\.win$/.test(manifest.variants.es.path.toLowerCase()) ||
+          !/^data\.fr-[a-f0-9]{16}\.win$/.test(manifest.variants.fr.path.toLowerCase()) ||
+          !/^data\.de-[a-f0-9]{16}\.win$/.test(manifest.variants.de.path.toLowerCase())) {
         throw new Error('授权语言变体必须与共享资源保存在同一目录，避免重复保存音频资源。')
       }
       return manifest

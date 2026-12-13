@@ -5,8 +5,8 @@ import { fileURLToPath } from 'node:url'
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const [language, sourcePath] = process.argv.slice(2)
-if (!['zh-Hans', 'es', 'fr'].includes(language) || !sourcePath) {
-  throw new Error('用法：node scripts/create-undertale-language-manifest.mjs <zh-Hans|es|fr> <data.win>')
+if (!['zh-Hans', 'es', 'fr', 'de'].includes(language) || !sourcePath) {
+  throw new Error('用法：node scripts/create-undertale-language-manifest.mjs <zh-Hans|es|fr|de> <data.win>')
 }
 
 const source = resolve(sourcePath)

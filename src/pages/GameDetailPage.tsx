@@ -260,14 +260,15 @@ export function GameDetailPage() {
   const undertaleRomLangs: RomSlotLang[] = undertaleLanguageUrls
     ? Object.keys(undertaleLanguageUrls)
     : []
-  // 中文、西班牙语和法语站点优先对应游戏文本；其它站点默认英文，玩家仍可在语言菜单切换。
+  // 中文、西班牙语、法语和德语站点优先对应游戏文本；其它站点默认英文，玩家仍可在语言菜单切换。
   const undertaleRomLang = undertaleLanguageUrls
     ? (romLang && undertaleLanguageUrls[romLang]
         ? romLang
         : lang.startsWith('zh') && undertaleLanguageUrls['zh-Hans']
           ? 'zh-Hans'
           : lang === 'es' && undertaleLanguageUrls.es ? 'es'
-          : lang === 'fr' && undertaleLanguageUrls.fr ? 'fr' : 'en')
+          : lang === 'fr' && undertaleLanguageUrls.fr ? 'fr'
+          : lang === 'de' && undertaleLanguageUrls.de ? 'de' : 'en')
     : undefined
   const undertaleHtml5Url = undertaleRomLang ? undertaleLanguageUrls?.[undertaleRomLang] : undefined
   const translatedDescription =

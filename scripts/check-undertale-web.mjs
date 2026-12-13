@@ -52,6 +52,7 @@ const index = readFileSync(resolve(root, 'index.html'), 'utf8')
 const app = readFileSync(resolve(root, 'app.js'), 'utf8')
 const saveBridge = readFileSync(resolve(root, '8bitgo-save-bridge.js'), 'utf8')
 const serviceWorker = readFileSync(resolve(root, 'sw.js'), 'utf8')
+const detailPage = readFileSync(resolve(repo, 'src/pages/GameDetailPage.tsx'), 'utf8')
 const distribution = JSON.parse(readFileSync(resolve(root, 'distribution-manifest.json'), 'utf8'))
 const distributionV2 = JSON.parse(readFileSync(resolve(root, 'distribution-manifest.v2.json'), 'utf8'))
 const apiRoot = resolve(repo, dist ? 'dist/client/html5-api' : 'public/html5-api')
@@ -72,7 +73,7 @@ assert.ok(serviceWorker.includes('cache.put(request, response.clone())'),
   'Service Worker 必须在联网访问成功后缓存游戏脚本和存档桥')
 const appScript = index.match(/<script type="module" src="\/web\/undertale\/app\.js\?v=([0-9-]+)"><\/script>/)
 assert.ok(appScript, '游戏启动脚本必须带换代参数，避免旧 Service Worker 缓存旧语言清单校验逻辑')
-assert.equal(appScript[1], '2026-12-14-3', '游戏启动脚本缓存版本必须与当前发布一致')
+assert.equal(appScript[1], '2026-12-14-4', '游戏启动脚本缓存版本必须与当前发布一致')
 assert.match(app, /updateViaCache: 'none'/, '旧浏览器启动时必须跳过 service worker 脚本的 HTTP 缓存')
 assert.match(app, /registration\.update\(\)/, '每次打开页面都要主动检查 service worker 更新')
 assert.match(serviceWorker, /event\.waitUntil\(self\.skipWaiting\(\)\)/, '新 Service Worker 必须立即接管旧页面')
@@ -86,8 +87,8 @@ assert.ok(existsSync(resolve(root, 'LICENSE.butterscotch.txt')), '缺少 Butters
 assert.ok(existsSync(resolve(root, 'UPSTREAM.md')), '缺少来源、版权边界与更新说明')
 
 assert.match(app, /navigator\.storage\.getDirectory/)
-assert.match(app, /SUPPORTED_GAME_LANGUAGES = new Set\(\['en', 'es', 'fr', 'zh-Hans'\]\)/,
-  '运行端必须识别英语、西班牙语、法语和简体中文，不能让所选语言静默回落成英文')
+assert.match(app, /SUPPORTED_GAME_LANGUAGES = new Set\(\['en', 'es', 'fr', 'de', 'zh-Hans'\]\)/,
+  '运行端必须识别英语、西班牙语、法语、德语和简体中文，不能让所选语言静默回落成英文')
 assert.match(app, /new URL\(location\.href\)\.searchParams\.get\('lang'\)/,
   '运行端必须从嵌入地址读取已选语言')
 assert.match(app, /downloadDistribution\(manifest, SELECTED_GAME_LANGUAGE, controller\.signal\)/,
@@ -139,20 +140,26 @@ for (const item of distribution.files) {
   assert.match(item.crc32, /^[0-9a-f]{8}$/, `授权清单缺少 ZIP CRC-32：${item.path}`)
 }
 assert.equal(distributionV2.format, '8bitgo.undertale.distribution.v2')
-assert.deepEqual(Object.keys(distributionV2.variants).sort(), ['en', 'es', 'fr', 'zh-Hans'],
+assert.deepEqual(Object.keys(distributionV2.variants).sort(), ['de', 'en', 'es', 'fr', 'zh-Hans'],
   '语言选择器和授权分发清单必须拥有相同的语言版本')
 const gameLanguageEntries = builtinWebGameFor('undertale')?.romLanguages ?? {}
-assert.deepEqual(Object.keys(gameLanguageEntries).sort(), ['en', 'es', 'fr', 'zh-Hans'],
-  '8BitGo 游戏页语言选择器必须展示 Undertale 的全部四种 ROM 版本')
+assert.deepEqual(Object.keys(gameLanguageEntries).sort(), ['de', 'en', 'es', 'fr', 'zh-Hans'],
+  '8BitGo 游戏页语言选择器必须展示 Undertale 的全部五种 ROM 版本')
 assert.equal(gameLanguageEntries.fr, 'https://8bitgo-undertale.pages.dev/web/undertale/?lang=fr',
   '法语 ROM 必须从固定 Pages.dev 项目启动')
-for (const language of ['es', 'fr', 'zh-Hans']) {
+assert.equal(gameLanguageEntries.de, 'https://8bitgo-undertale.pages.dev/web/undertale/?lang=de',
+  '德语 ROM 必须从固定 Pages.dev 项目启动')
+assert.match(detailPage, /lang === 'de' && undertaleLanguageUrls\.de \? 'de'/,
+  '德语站点访问 UNDERTALE 时必须默认选择德语游戏资源')
+for (const language of ['es', 'fr', 'de', 'zh-Hans']) {
   const variant = distributionV2.variants[language]
   assert.match(variant.sha256, /^[0-9a-f]{64}$/, `${language} data.win 必须有 SHA-256 内容标识`)
   assert.equal(variant.path, `data.${language}-${variant.sha256.slice(0, 16)}.win`,
     `${language} 本地数据文件名必须与内容哈希对应`)
   assert.equal(variant.remotePath, `variants/${language}/${variant.sha256}/data.win`,
     `${language} 数据必须从独立语言目录按内容哈希读取`)
+  assert.equal(variant.path, `data.${language}-${variant.sha256.slice(0, 16)}.win`,
+    `${language} 数据的本地文件名必须与内容哈希对应`)
   assert.ok(Number.isSafeInteger(variant.bytes) && variant.bytes > 0,
     `${language} 授权资源必须记录有效文件大小`)
   assert.match(variant.crc32, /^[0-9a-f]{8}$/, `${language} 授权资源必须记录 CRC-32`)

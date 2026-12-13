@@ -714,8 +714,9 @@ assert.equal(isolatedEmbedFor('diablo'), undefined, 'Diablo 不需要 COOP/COEP�
   assert.deepEqual(romLangsOf(game), ['zh-Hans', 'en', 'ko', 'pt-BR'], '内置语言保留顺序，自定义槽稳定追加')
   assert.deepEqual(romLangsOf({ slug: 'plants-vs-zombies', roms: {} }), ['zh-Hans', 'en', 'fr', 'de', 'es', 'it'], 'PvZ 语言菜单只列出已接入的语言版本')
   const undertaleLanguages = builtinWebGameFor('undertale').romLanguages
-  assert.deepEqual(Object.keys(undertaleLanguages), ['zh-Hans', 'en', 'es', 'fr'], 'Undertale 语言选择器应包含四种已接入版本')
+  assert.deepEqual(Object.keys(undertaleLanguages), ['zh-Hans', 'en', 'es', 'fr', 'de'], 'Undertale 语言选择器应包含五种已接入版本')
   assert.equal(undertaleLanguages.fr, 'https://8bitgo-undertale.pages.dev/web/undertale/?lang=fr', '法语版本必须使用稳定 Pages.dev 启动器')
+  assert.equal(undertaleLanguages.de, 'https://8bitgo-undertale.pages.dev/web/undertale/?lang=de', '德语版本必须使用稳定 Pages.dev 启动器')
   const stoneAge = { slug: 'stone-age-online', platform: 'html5',
     rom: 'https://stoneage.8bitgo.com/?server=wss%3A%2F%2Fapi.8bitgo.com',
     roms: { en: 'https://stoneage.8bitgo.com/?server=wss%3A%2F%2Fapi.8bitgo.com' } }

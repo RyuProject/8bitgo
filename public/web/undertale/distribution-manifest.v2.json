@@ -1322,6 +1322,13 @@
       "bytes": 62201478,
       "crc32": "1655bf6c",
       "sha256": "4cb9837366083f895fd831be9ed6eced8b7ab7bfbdfd3f310b6e7f6119eddcec"
+    },
+    "de": {
+      "path": "data.de-c6e90a53add5fdcd.win",
+      "remotePath": "variants/de/c6e90a53add5fdcd8d8451f698e18ad4336cf75c158c716365d734da4917bafe/data.win",
+      "bytes": 69193906,
+      "crc32": "492e6675",
+      "sha256": "c6e90a53add5fdcd8d8451f698e18ad4336cf75c158c716365d734da4917bafe"
     }
   }
 }
