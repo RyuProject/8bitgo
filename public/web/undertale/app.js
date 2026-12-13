@@ -1,4 +1,4 @@
-const APP_VERSION = '2026.12.14.1'
+const APP_VERSION = '2026.12.14.3'
 const OPFS_ROOT = '8bitgo-undertale'
 // 旧版固定写 library-v1；新版每次导入写独立目录，成功后才切换，失败或取消时旧副本照常可玩。
 const LIBRARY_DIR = 'library-v1'
@@ -7,8 +7,8 @@ const STALE_IMPORT_MS = 6 * 60 * 60 * 1000
 const MAX_IMPORT_FILES = 20000
 // 资源直连授权分发主机；仅本站 HTTPS 主域与子域能启动远端分发。
 const DISTRIBUTION_MANIFEST_URL = '/web/undertale/distribution-manifest.v2.json'
-const DISTRIBUTION_RESOURCE_BASE = 'https://html5.8bitgo.com/undertale/'
-const DISTRIBUTION_ALLOWED_PAGE_ORIGINS = ['https://8bitgo.com', 'https://*.8bitgo.com']
+const DISTRIBUTION_RESOURCE_BASE = 'https://download.8bitgo.com/undertale/'
+const DISTRIBUTION_ALLOWED_PAGE_ORIGINS = ['https://8bitgo.com', 'https://*.8bitgo.com', 'https://8bitgo-undertale.pages.dev']
 // 每段 close() 后都会真正落进 OPFS；中断时下一次从已提交的文件长度继续取 Range。
 const DISTRIBUTION_CHUNK_BYTES = 8 * 1024 * 1024
 const DISTRIBUTION_CONCURRENCY = 4
@@ -21,7 +21,8 @@ const LEGACY_METADATA_KEY = '8bitgo.undertale.library.v1'
 const METADATA_KEY_PREFIX = '8bitgo.undertale.library.v2.'
 const WAD_NAMES = new Set(['data.win', 'game.unx', 'game.ios', 'game.droid'])
 const REQUIRED_HEADROOM = 128 * 1024 * 1024
-const SUPPORTED_GAME_LANGUAGES = new Set(['en', 'zh-Hans', 'es'])
+// 授权分发清单包含英语、西班牙语、法语和简体中文；未知代码必须回退英语。
+const SUPPORTED_GAME_LANGUAGES = new Set(['en', 'es', 'fr', 'zh-Hans'])
 const SELECTED_GAME_LANGUAGE = SUPPORTED_GAME_LANGUAGES.has(new URL(location.href).searchParams.get('lang'))
   ? new URL(location.href).searchParams.get('lang')
   : 'en'
@@ -45,6 +46,7 @@ const stateDot = $('#state-dot')
 const runtimeState = $('#runtime-state')
 const cancelImportButton = $('#cancel-import')
 const importCard = $('#import-card')
+
 let modulePromise
 let moduleInstance
 let runtimeOpfsMounted = false
@@ -83,7 +85,7 @@ function isDistributionOriginAllowed() {
     const pageOrigin = new URL(location.origin)
     const host = pageOrigin.hostname.toLowerCase()
     return pageOrigin.protocol === 'https:' && !pageOrigin.port &&
-      (host === '8bitgo.com' || host.endsWith('.8bitgo.com'))
+      (host === '8bitgo.com' || host.endsWith('.8bitgo.com') || host === '8bitgo-undertale.pages.dev')
   } catch {
     return false
   }
@@ -476,7 +478,7 @@ async function crc32OfFile(file) {
 
 async function loadDistributionManifest() {
   if (!isDistributionOriginAllowed()) {
-    throw new Error('授权分发资源只允许从 https://8bitgo.com 或其 HTTPS 子域读取。')
+    throw new Error('授权分发资源只允许从 8bitgo.com、其 HTTPS 子域或官方 UNDERTALE Pages 项目读取。')
   }
   if (!distributionManifestPromise) {
     distributionManifestPromise = (async () => {
@@ -519,13 +521,9 @@ async function loadDistributionManifest() {
         }
         validateEntry(variant, `${language} data.win`, variant.path)
       }
-      const localizedVariantPaths = {
-        'zh-Hans': /^data\.zh-hans-[a-f0-9]{16}\.win$/i,
-        es: /^data\.es-[a-f0-9]{16}\.win$/i,
-      }
       if (manifest.variants.en.path !== 'data.win' ||
-          [...SUPPORTED_GAME_LANGUAGES].some((language) => language !== 'en' &&
-            !localizedVariantPaths[language]?.test(manifest.variants[language].path))) {
+          !/^data\.zh-hans-[a-f0-9]{16}\.win$/.test(manifest.variants['zh-Hans'].path.toLowerCase()) ||
+          !/^data\.es-[a-f0-9]{16}\.win$/.test(manifest.variants.es.path.toLowerCase())) {
         throw new Error('授权语言变体必须与共享资源保存在同一目录，避免重复保存音频资源。')
       }
       return manifest
@@ -561,6 +559,20 @@ async function readExistingDistributionFile(library, path) {
     if (error?.name === 'NotFoundError') return null
     throw error
   }
+}
+
+async function isCachedDistributionFileValid(entry, file) {
+  if (file.size !== entry.bytes) return false
+  // 只校验主数据包，避免每次开局都重新扫描数百个小型音频文件。
+  if (!isSupportedWadPath(entry.path)) return true
+  return finishCrc32(await crc32OfFile(file)) === entry.crc32
+}
+
+async function removeCachedDistributionFile(library, path) {
+  const parts = safePath(path).split('/')
+  const name = parts.pop()
+  const directory = await directoryForPath(library, parts, false)
+  await removeEntryIfPresent(directory, name)
 }
 
 async function fetchDistributionResponse(entry, signal, offset = null) {
@@ -647,7 +659,13 @@ async function downloadDistributionFile(library, entry, signal, onBytes) {
   const { directory, name } = await distributionFileHandle(library, entry.path)
   let handle = await directory.getFileHandle(name)
   let file = await handle.getFile()
-  if (file.size === entry.bytes) return
+  if (file.size === entry.bytes) {
+    if (await isCachedDistributionFileValid(entry, file)) return
+    // 文件名和大小都可能因旧缓存或损坏而看似正确；校验失败就只重取这份 ROM。
+    await removeCachedDistributionFile(library, entry.path)
+    handle = await directory.getFileHandle(name, { create: true })
+    file = await handle.getFile()
+  }
   if (file.size > entry.bytes) {
     await removeEntryIfPresent(directory, name)
     handle = await directory.getFileHandle(name, { create: true })
@@ -693,7 +711,12 @@ async function downloadDistribution(manifest, language, signal) {
   let alreadyAvailable = 0
   let totalRemaining = 0
   for (const entry of filesForLanguage) {
-    const file = await readExistingDistributionFile(library, entry.path)
+    let file = await readExistingDistributionFile(library, entry.path)
+    if (file?.size === entry.bytes && !(await isCachedDistributionFileValid(entry, file))) {
+      // 旧版本可能把另一语言或损坏的数据留在同一路径；先删坏副本再统计进度，避免假报 100%。
+      await removeCachedDistributionFile(library, entry.path)
+      file = null
+    }
     const size = file && file.size <= entry.bytes ? file.size : 0
     alreadyAvailable += size
     if (file?.size === entry.bytes) continue
@@ -1130,7 +1153,11 @@ async function initialize() {
     })
 
   if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('/web/undertale/sw.js', { scope: '/web/undertale/' }).catch(() => {})
+    navigator.serviceWorker.register('/web/undertale/sw.js', {
+      scope: '/web/undertale/',
+      // 首次发版后旧入口也会运行到这里；禁用 HTTP 缓存并主动检查，尽快接管旧游戏页。
+      updateViaCache: 'none',
+    }).then((registration) => registration.update().catch(() => {})).catch(() => {})
   }
 
   await startAuthorizedGame()

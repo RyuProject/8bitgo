@@ -2,10 +2,11 @@
   "format": "8bitgo.undertale.distribution.v2",
   "packageVersion": "authorized-v1.08-2026-11-16",
   "sourceArchiveSha256": "3a1c3d10773016a4100d571e378ebaeef6d70156bc824599ef0939cad1b38639",
-  "resourceBase": "https://html5.8bitgo.com/undertale/",
+  "resourceBase": "https://download.8bitgo.com/undertale/",
   "allowedPageOrigins": [
     "https://8bitgo.com",
-    "https://*.8bitgo.com"
+    "https://*.8bitgo.com",
+    "https://8bitgo-undertale.pages.dev"
   ],
   "sharedTotalBytes": 93822152,
   "sharedFiles": [
@@ -1301,6 +1302,13 @@
       "bytes": 62921978,
       "crc32": "d3d27c56"
     },
+    "es": {
+      "path": "data.es-9ddea87c0612725e.win",
+      "remotePath": "variants/es/9ddea87c0612725ec7357916e35636a658a9e26d498ba2f1f8acd6070299be47/data.win",
+      "bytes": 64913054,
+      "crc32": "7c88d46a",
+      "sha256": "9ddea87c0612725ec7357916e35636a658a9e26d498ba2f1f8acd6070299be47"
+    },
     "zh-Hans": {
       "path": "data.zh-Hans-a5851421d15c9bc6.win",
       "remotePath": "variants/zh-Hans/a5851421d15c9bc64a4471e5afbae44f9b1d7b35708d308cba1811124298aeb1/data.win",
@@ -1308,12 +1316,12 @@
       "crc32": "c0efbdfe",
       "sha256": "a5851421d15c9bc64a4471e5afbae44f9b1d7b35708d308cba1811124298aeb1"
     },
-    "es": {
-      "path": "data.es-9ddea87c0612725e.win",
-      "remotePath": "variants/es/9ddea87c0612725ec7357916e35636a658a9e26d498ba2f1f8acd6070299be47/data.win",
-      "bytes": 64913054,
-      "crc32": "7c88d46a",
-      "sha256": "9ddea87c0612725ec7357916e35636a658a9e26d498ba2f1f8acd6070299be47"
+    "fr": {
+      "path": "data.fr-4cb9837366083f89.win",
+      "remotePath": "variants/fr/4cb9837366083f895fd831be9ed6eced8b7ab7bfbdfd3f310b6e7f6119eddcec/data.win",
+      "bytes": 62201478,
+      "crc32": "1655bf6c",
+      "sha256": "4cb9837366083f895fd831be9ed6eced8b7ab7bfbdfd3f310b6e7f6119eddcec"
     }
   }
 }

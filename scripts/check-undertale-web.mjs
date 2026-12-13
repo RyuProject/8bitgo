@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto'
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import { dirname, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { builtinWebGameFor } from '../shared/builtin-web-games.js'
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const dist = process.argv.includes('--dist')
@@ -67,8 +68,16 @@ assert.ok(index.includes('/html5-api/8bitgo-media-bridge.js?v=' + mediaVersion),
 assert.ok(index.includes('/html5-api/8bitgo-game-sdk.min.js?v=' + sdkVersion), '游戏画布必须通过当前版本 8BitGo SDK 提供直播采集')
 assert.match(index, /data-canvas-selector="#canvas"/, '游戏 SDK 必须绑定 Undertale 主画布')
 assert.ok(index.includes('8bitgo-save-bridge.js?v=' + saveBridgeVersion), '必须加载当前版本 Undertale OPFS 云存档桥')
-assert.ok(serviceWorker.includes('8bitgo-save-bridge.js?v=' + saveBridgeVersion), '离线缓存必须引用当前版本的 OPFS 云存档桥')
-const appScriptPosition = index.indexOf('src="/web/undertale/app.js')
+assert.ok(serviceWorker.includes('cache.put(request, response.clone())'),
+  'Service Worker 必须在联网访问成功后缓存游戏脚本和存档桥')
+const appScript = index.match(/<script type="module" src="\/web\/undertale\/app\.js\?v=([0-9-]+)"><\/script>/)
+assert.ok(appScript, '游戏启动脚本必须带换代参数，避免旧 Service Worker 缓存旧语言清单校验逻辑')
+assert.equal(appScript[1], '2026-12-14-3', '游戏启动脚本缓存版本必须与当前发布一致')
+assert.match(app, /updateViaCache: 'none'/, '旧浏览器启动时必须跳过 service worker 脚本的 HTTP 缓存')
+assert.match(app, /registration\.update\(\)/, '每次打开页面都要主动检查 service worker 更新')
+assert.match(serviceWorker, /event\.waitUntil\(self\.skipWaiting\(\)\)/, '新 Service Worker 必须立即接管旧页面')
+assert.doesNotMatch(serviceWorker, /cache\.addAll\(/, '离线预缓存不能阻塞新语言入口接管')
+const appScriptPosition = index.indexOf(appScript[0])
 for (const script of ['/html5-api/8bitgo-media-bridge.js', '/html5-api/8bitgo-game-sdk.min.js', '8bitgo-save-bridge.js']) {
   assert.ok(index.indexOf(script) >= 0 && index.indexOf(script) < appScriptPosition,
     script + ' 必须在 Butterscotch 初始化前加载')
@@ -77,6 +86,18 @@ assert.ok(existsSync(resolve(root, 'LICENSE.butterscotch.txt')), '缺少 Butters
 assert.ok(existsSync(resolve(root, 'UPSTREAM.md')), '缺少来源、版权边界与更新说明')
 
 assert.match(app, /navigator\.storage\.getDirectory/)
+assert.match(app, /SUPPORTED_GAME_LANGUAGES = new Set\(\['en', 'es', 'fr', 'zh-Hans'\]\)/,
+  '运行端必须识别英语、西班牙语、法语和简体中文，不能让所选语言静默回落成英文')
+assert.match(app, /new URL\(location\.href\)\.searchParams\.get\('lang'\)/,
+  '运行端必须从嵌入地址读取已选语言')
+assert.match(app, /downloadDistribution\(manifest, SELECTED_GAME_LANGUAGE, controller\.signal\)/,
+  '授权资源下载必须按页面语言选择对应游戏数据')
+assert.match(app, /finishCrc32\(await crc32OfFile\(file\)\) === entry\.crc32/,
+  '复用本地游戏数据包前必须按语言清单校验 CRC，避免错误旧包绕过重新下载')
+assert.match(app, /if \(await isCachedDistributionFileValid\(entry, file\)\) return/,
+  '下载流程不能复用 CRC 校验失败的同尺寸游戏包')
+assert.match(app, /file\?\.size === entry\.bytes && !\(await isCachedDistributionFileValid\(entry, file\)\)/,
+  '缓存校验失败时必须先移除错误游戏包，再计算下载进度')
 assert.match(app, /file\.stream\(\)\.getReader\(\)/, '大文件必须流式写入 OPFS')
 assert.match(app, /createWritable\(\{ keepExistingData: false \}\)/)
 assert.match(app, /magic !== 'FORM'/, '必须先验证 GameMaker 文件头')
@@ -102,8 +123,8 @@ assert.match(keydownHandler, /event\.key === 'Escape' \|\| event\.keyCode === 27
 assert.match(keydownHandler, /runtime\._onKeyDown\(keyCode\)/,
   '映射后的确认键必须传给游戏运行端')
 assert.equal(distribution.format, '8bitgo.undertale.distribution.v1')
-assert.equal(distribution.resourceBase, 'https://html5.8bitgo.com/undertale/')
-assert.deepEqual(distribution.allowedPageOrigins, ['https://8bitgo.com', 'https://*.8bitgo.com'])
+assert.equal(distribution.resourceBase, 'https://download.8bitgo.com/undertale/')
+assert.deepEqual(distribution.allowedPageOrigins, ['https://8bitgo.com', 'https://*.8bitgo.com', 'https://8bitgo-undertale.pages.dev'])
 assert.match(distribution.sourceArchiveSha256, /^[0-9a-f]{64}$/)
 assert.ok(distribution.excludedFiles?.some((item) => item.path === 'splash.png'), '未说明分发包中不需要的桌面启动图')
 for (const name of ['D3DX9_43.dll', 'steam_api.dll', 'UNDERTALE.exe']) {
@@ -112,36 +133,35 @@ for (const name of ['D3DX9_43.dll', 'steam_api.dll', 'UNDERTALE.exe']) {
 assert.ok(distribution.files.length > 0)
 assert.equal(distribution.files.reduce((sum, item) => sum + item.bytes, 0), distribution.totalBytes)
 assert.ok(distribution.files.some((item) => item.path === 'data.win'))
-assert.equal(distributionV2.format, '8bitgo.undertale.distribution.v2')
-assert.deepEqual(Object.keys(distributionV2.variants), ['en', 'zh-Hans', 'es'])
-const spanishVariant = distributionV2.variants.es
-assert.match(spanishVariant.path, /^data\.es-[a-f0-9]{16}\.win$/)
-assert.equal(spanishVariant.remotePath, `variants/es/${spanishVariant.sha256}/data.win`)
-assert.equal(spanishVariant.path, `data.es-${spanishVariant.sha256.slice(0, 16)}.win`)
-assert.match(spanishVariant.sha256, /^[0-9a-f]{64}$/, '西班牙语 data.win 必须有 SHA-256 内容标识')
-assert.ok(Number.isSafeInteger(spanishVariant.bytes) && spanishVariant.bytes > 0,
-  '西班牙语授权资源必须记录有效文件大小')
-assert.match(spanishVariant.crc32, /^[0-9a-f]{8}$/, '西班牙语授权资源必须记录 ZIP CRC-32')
-assert.match(app, /SUPPORTED_GAME_LANGUAGES = new Set\(\['en', 'zh-Hans', 'es'\]\)/,
-  '运行端必须接受西班牙语游戏数据')
-assert.match(app, /new URL\(location\.href\)\.searchParams\.get\('lang'\)/,
-  '运行端必须从嵌入地址读取已选语言')
-assert.match(app, /downloadDistribution\(manifest, SELECTED_GAME_LANGUAGE, controller\.signal\)/,
-  '授权资源下载必须按页面语言选择对应游戏数据')
-const versionedAppUrl = index.match(/src="\/web\/undertale\/app\.js\?v=([^"]+)"/)?.[1]
-assert.ok(versionedAppUrl, '启动器脚本必须使用版本化 URL，避免旧页面缓存继续运行英文版')
-assert.ok(serviceWorker.includes(`app.js?v=${versionedAppUrl}`),
-  'Service Worker 与启动页必须使用相同的新版本启动器 URL')
-assert.match(serviceWorker, /8bitgo-undertale-shell-2026-12-14-1/,
-  '发布新语言启动器与云存档桥时必须换代 Service Worker 缓存')
 for (const item of distribution.files) {
   assert.ok(!item.path.startsWith('/') && !item.path.split('/').includes('..'), `授权清单存在不安全路径：${item.path}`)
   assert.ok(Number.isSafeInteger(item.bytes) && item.bytes >= 0, `授权清单文件大小无效：${item.path}`)
   assert.match(item.crc32, /^[0-9a-f]{8}$/, `授权清单缺少 ZIP CRC-32：${item.path}`)
 }
-assert.match(app, /DISTRIBUTION_RESOURCE_BASE = 'https:\/\/html5\.8bitgo\.com\/undertale\//)
-assert.match(app, /DISTRIBUTION_ALLOWED_PAGE_ORIGINS = \['https:\/\/8bitgo\.com', 'https:\/\/\*\.8bitgo\.com'\]/)
-assert.match(app, /host === '8bitgo\.com' \|\| host\.endsWith\('\.8bitgo\.com'\)/, '只允许主站与 HTTPS 子域启动远端授权包')
+assert.equal(distributionV2.format, '8bitgo.undertale.distribution.v2')
+assert.deepEqual(Object.keys(distributionV2.variants).sort(), ['en', 'es', 'fr', 'zh-Hans'],
+  '语言选择器和授权分发清单必须拥有相同的语言版本')
+const gameLanguageEntries = builtinWebGameFor('undertale')?.romLanguages ?? {}
+assert.deepEqual(Object.keys(gameLanguageEntries).sort(), ['en', 'es', 'fr', 'zh-Hans'],
+  '8BitGo 游戏页语言选择器必须展示 Undertale 的全部四种 ROM 版本')
+assert.equal(gameLanguageEntries.fr, 'https://8bitgo-undertale.pages.dev/web/undertale/?lang=fr',
+  '法语 ROM 必须从固定 Pages.dev 项目启动')
+for (const language of ['es', 'fr', 'zh-Hans']) {
+  const variant = distributionV2.variants[language]
+  assert.match(variant.sha256, /^[0-9a-f]{64}$/, `${language} data.win 必须有 SHA-256 内容标识`)
+  assert.equal(variant.path, `data.${language}-${variant.sha256.slice(0, 16)}.win`,
+    `${language} 本地数据文件名必须与内容哈希对应`)
+  assert.equal(variant.remotePath, `variants/${language}/${variant.sha256}/data.win`,
+    `${language} 数据必须从独立语言目录按内容哈希读取`)
+  assert.ok(Number.isSafeInteger(variant.bytes) && variant.bytes > 0,
+    `${language} 授权资源必须记录有效文件大小`)
+  assert.match(variant.crc32, /^[0-9a-f]{8}$/, `${language} 授权资源必须记录 CRC-32`)
+}
+assert.equal(distributionV2.resourceBase, 'https://download.8bitgo.com/undertale/')
+assert.match(app, /DISTRIBUTION_RESOURCE_BASE = 'https:\/\/download\.8bitgo\.com\/undertale\//)
+assert.match(app, /DISTRIBUTION_ALLOWED_PAGE_ORIGINS = \['https:\/\/8bitgo\.com', 'https:\/\/\*\.8bitgo\.com', 'https:\/\/8bitgo-undertale\.pages\.dev'\]/)
+assert.match(app, /host === '8bitgo\.com' \|\| host\.endsWith\('\.8bitgo\.com'\) \|\| host === '8bitgo-undertale\.pages\.dev'/,
+  '只允许主站、本站 HTTPS 子域和固定 UNDERTALE Pages 项目启动远端授权包')
 assert.match(app, /mode: 'cors'/)
 assert.match(app, /credentials: 'omit'/, '远端游戏资源请求不得携带站点 Cookie')
 assert.match(app, /DISTRIBUTION_CHUNK_BYTES = 8 \* 1024 \* 1024/, '大文件必须分段下载，便于断点续传')
@@ -158,14 +178,13 @@ assert.match(app, /installFogUniformPrecisionCompat\(\)\s*initialize\(\)\.catch\
   'WebGL 精度兼容层必须在页面初始化与运行端预热之前安装')
 assert.doesNotMatch(app, /https?:\/\/(?:steamrip|dos\.zone|github\.com\/ThePenguin-developer)/i,
   '本地运行端不得含第三方游戏数据或未授权仓库地址')
-assert.doesNotMatch(app, /https?:\/\/(?!html5\.8bitgo\.com\/undertale\/)[^'"\s]*undertale/i,
-  '授权游戏数据只能从指定分发主机读取')
+assert.doesNotMatch(app, /https?:\/\/(?!(?:download\.8bitgo\.com\/undertale\/|html5\.8bitgo\.com\/undertale\/|8bitgo-undertale\.pages\.dev(?:\/|')))[^'"\s]*undertale/i,
+  '授权游戏数据只能从下载优选域或固定 UNDERTALE Pages 项目读取')
 
 assert.match(serviceWorker, /distribution-manifest\.json/, 'Service Worker 应缓存小型资源清单，离线时仍可启动本机副本')
 assert.ok(serviceWorker.includes("if (url.pathname === `${BASE}distribution-manifest.json`)") &&
   serviceWorker.indexOf('fetch(request)') < serviceWorker.indexOf('caches.match(request)'),
   '授权包版本清单联网时必须先取最新版，断网时才使用缓存')
 assert.doesNotMatch(serviceWorker, /html5\.8bitgo\.com|data\.win|game\.unx|\.ogg/i, 'Service Worker 不得代理或缓存商业游戏数据')
-assert.match(serviceWorker, /runtime\/butterscotch\.wasm/)
 
 console.log(`UNDERTALE ${dist ? 'dist' : 'source'} 本地运行端完整：${relativeFiles.length} 个文件，未包含游戏数据`)

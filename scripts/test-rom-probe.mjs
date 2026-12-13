@@ -50,6 +50,7 @@ const { romCacheKey } = await import(fileURLToPath(new URL('../src/emulator/romC
 const { chooseFasterRomRoute, chooseRomHost, clearRomHostChoice, clearRomRouteSpeedCache, ROM_ROUTE_PROBE_PATH } = await import(fileURLToPath(new URL('../src/services/romRoute.ts', import.meta.url)))
 const { recordRomRouteTransfer, resetRomRouteHealth } = await import(fileURLToPath(new URL('../src/services/romRouteHealth.ts', import.meta.url)))
 const { isolatedEmbedFor } = await import(fileURLToPath(new URL('../shared/isolated-embeds.js', import.meta.url)))
+const { builtinWebGameFor } = await import(fileURLToPath(new URL('../shared/builtin-web-games.js', import.meta.url)))
 const { gameRowToApi, dosExecutableOf, dosStartupCommandsOf, relationsInPatch, romRelationRows } = await import(fileURLToPath(new URL('../server/src/mappers.js', import.meta.url)))
 // ts-loader 为了让 ROM 探测测试保持轻量，会把平台表换成空桩；补齐流式光盘真正用到的格式。
 const { platformMap: testPlatformMap } = await import('@/data/platforms')
@@ -712,6 +713,9 @@ assert.equal(isolatedEmbedFor('diablo'), undefined, 'Diablo 不需要 COOP/COEP�
   const game = { roms: { en: 'g.en.zip', 'zh-Hans': 'g.zh.zip', ko: 'g.ko.zip', 'pt-BR': 'g.pt.zip' } }
   assert.deepEqual(romLangsOf(game), ['zh-Hans', 'en', 'ko', 'pt-BR'], '内置语言保留顺序，自定义槽稳定追加')
   assert.deepEqual(romLangsOf({ slug: 'plants-vs-zombies', roms: {} }), ['zh-Hans', 'en', 'fr', 'de', 'es', 'it'], 'PvZ 语言菜单只列出已接入的语言版本')
+  const undertaleLanguages = builtinWebGameFor('undertale').romLanguages
+  assert.deepEqual(Object.keys(undertaleLanguages), ['zh-Hans', 'en', 'es', 'fr'], 'Undertale 语言选择器应包含四种已接入版本')
+  assert.equal(undertaleLanguages.fr, 'https://8bitgo-undertale.pages.dev/web/undertale/?lang=fr', '法语版本必须使用稳定 Pages.dev 启动器')
   const stoneAge = { slug: 'stone-age-online', platform: 'html5',
     rom: 'https://stoneage.8bitgo.com/?server=wss%3A%2F%2Fapi.8bitgo.com',
     roms: { en: 'https://stoneage.8bitgo.com/?server=wss%3A%2F%2Fapi.8bitgo.com' } }
