@@ -6,6 +6,8 @@ import {
   loadConfig, resolveIsps, createRunContext, readLimitedText, MAX_CANDIDATE_LIST_BYTES,
   freshWarmCandidates, selectWarmBatch, updateWarmCandidates, canClearNoCandidateBackoff, canSwitchWithCandidate, freshRouteQuality,
   resolveViaDoh, checkedRecord, dnspodRecordToCommon, dnspodSubdomain, dnsProviderFor,
+  DEFAULT_LINE, buildSlots, withSlotVerdict, fasterCandidate, shouldDiversify, assignRecordsToSlots,
+  chooseCandidateListText, planAlerts, tc3Authorization,
 } from '../deploy/cname-optimizer/cname-optimizer.mjs'
 
 assert.equal(inCloudflare('104.18.35.15'), true)
@@ -309,7 +311,7 @@ assert.equal(reportSince({}, 'a', t0, grace), t0 + grace)
   assert.equal(loadConfig({ DNSPOD_TOKEN: tok, CNAME_OPT_DNS_PROVIDER: 'cloudflare' }).dnsProvider, 'cloudflare')
   assert.equal(dnsProviderFor(loadConfig({ DNSPOD_TOKEN: tok })).name, 'DNSPod')
   assert.throws(() => loadConfig({ DNSPOD_TOKEN: 'bad-token' }), /ID,Token/)
-  assert.throws(() => loadConfig({ CNAME_OPT_DNS_PROVIDER: 'route53' }), /cloudflare 或 dnspod/)
+  assert.throws(() => loadConfig({ CNAME_OPT_DNS_PROVIDER: 'route53' }), /cloudflare、dnspod 或 tencentcloud/)
   assert.throws(() => loadConfig({ DNSPOD_TOKEN: tok, CNAME_OPT_HOSTS: 'rom.example.net' }), /不在 DNSPod 域名/)
   assert.throws(() => loadConfig({ CNAME_OPT_DOH_URLS: 'http://dns.google/resolve' }), /HTTPS/)
   assert.deepEqual(loadConfig({}).dohUrls, DEFAULTS.dohUrls)
@@ -330,6 +332,112 @@ assert.equal(reportSince({}, 'a', t0, grace), t0 + grace)
   const disabled = dnspodRecordToCommon(cfg, { id: '1', name: 'download', type: 'CNAME', line: '默认', value: 'x.example.net.', enabled: '0' })
   assert.throws(() => checkedRecord('download.8bitgo.com', disabled), /DNS-only/, '停用的记录 fail closed')
   assert.throws(() => checkedRecord('download.8bitgo.com', dnspodRecordToCommon(cfg, { id: '1', name: 'download', type: 'CNAME', line: '默认', value: 'cn.8bitgo.com.' })), /指回本站/)
+}
+
+// 槽位：DNSPod 支持线路时每个域名 = 默认 + 电信 / 联通 / 移动；Cloudflare 只有默认
+{
+  const cfg = loadConfig({ DNSPOD_TOKEN: '1,' + 'b'.repeat(32) })
+  const slots = buildSlots(cfg, true)
+  assert.deepEqual(slots.map((s) => s.key), ['download.8bitgo.com', 'download.8bitgo.com#ct', 'download.8bitgo.com#cu', 'download.8bitgo.com#cm', 'rom.8bitgo.com', 'rom.8bitgo.com#ct', 'rom.8bitgo.com#cu', 'rom.8bitgo.com#cm'])
+  assert.deepEqual(slots[1], { key: 'download.8bitgo.com#ct', host: 'download.8bitgo.com', line: '电信', isps: ['ct'], label: 'download.8bitgo.com（电信）' })
+  assert.equal(buildSlots(cfg, false).length, 2, 'Cloudflare 不分线')
+  assert.equal(buildSlots(loadConfig({ DNSPOD_TOKEN: '1,' + 'b'.repeat(32), CNAME_OPT_ISP_LINES: '0' }), true).length, 2, '可关掉分线')
+  // 运营商槽只看自己的运营商：移动全挂不影响电信槽
+  const c = { name: 'x.example', isps: {
+    ct: { probes: [{ ok: true, ms: 10 }], nonCloudflare: [], resolutionStatus: 'ok' },
+    cu: { probes: [{ ok: true, ms: 20 }], nonCloudflare: [], resolutionStatus: 'ok' },
+    cm: { probes: [{ ok: false, why: '超时' }], nonCloudflare: [], resolutionStatus: 'ok' },
+  } }
+  assert.equal(withSlotVerdict(c, slots[0]).verdict.healthy, false, '默认槽要求三网都通')
+  assert.equal(withSlotVerdict(c, slots[1]).verdict.healthy, true, '电信槽只看电信')
+  assert.equal(withSlotVerdict(c, slots[3]).verdict.healthy, false, '移动槽看移动')
+}
+
+// 记录按线路分配：fail closed + 运营商线路缺失标 missing（起步用默认线路目标）
+{
+  const slots = buildSlots(loadConfig({ DNSPOD_TOKEN: '1,' + 'b'.repeat(32) }), true).filter((s) => s.host === 'download.8bitgo.com')
+  const rec = (id, line, value) => ({ id, type: 'CNAME', name: 'download.8bitgo.com', content: value, proxied: false, line, ttl: 600 })
+  const out = assignRecordsToSlots('download.8bitgo.com', [rec('1', DEFAULT_LINE, 'a.example.net'), rec('2', '电信', 'b.example.net')], slots)
+  assert.deepEqual(out['download.8bitgo.com'], { id: '1', target: 'a.example.net', ttl: 600 })
+  assert.deepEqual(out['download.8bitgo.com#ct'], { id: '2', target: 'b.example.net', ttl: 600 })
+  assert.deepEqual(out['download.8bitgo.com#cu'], { id: null, target: 'a.example.net', ttl: 600, missing: true })
+  assert.throws(() => assignRecordsToSlots('download.8bitgo.com', [rec('1', DEFAULT_LINE, 'a.example.net'), rec('3', '境内', 'c.example.net')], slots), /不管理的「境内」/)
+  assert.throws(() => assignRecordsToSlots('download.8bitgo.com', [rec('1', DEFAULT_LINE, 'a.example.net'), rec('2', '电信', 'b.example.net'), rec('4', '电信', 'd.example.net')], slots), /2 条/)
+  assert.throws(() => assignRecordsToSlots('download.8bitgo.com', [rec('2', '电信', 'b.example.net')], slots), /默认线路/)
+}
+
+// 按玩家实测换得更快：只认有数据、够快的；当前目标没数据不比
+{
+  const q = { 'cur.example': { medianBytesPerMs: 60 }, 'fast.example': { medianBytesPerMs: 480 }, 'meh.example': { medianBytesPerMs: 80 }, 'busy.example': { medianBytesPerMs: 900 } }
+  assert.equal(fasterCandidate('cur.example', q, { ratio: 1.5, exclude: ['busy.example'] }), 'fast.example')
+  assert.equal(fasterCandidate('cur.example', q, { ratio: 1.5 }), 'busy.example')
+  assert.equal(fasterCandidate('fast.example', q, { ratio: 1.5, exclude: ['busy.example'] }), null, '已经最快就不动')
+  assert.equal(fasterCandidate('unknown.example', q, { ratio: 1.5 }), null, '没有实测数据不比')
+}
+
+// 分散：同一线路共用目标时只换排在后面的域名
+{
+  const hosts = ['download.8bitgo.com', 'rom.8bitgo.com']
+  const slots = buildSlots(loadConfig({ DNSPOD_TOKEN: '1,' + 'b'.repeat(32) }), true)
+  const records = Object.fromEntries(slots.map((s) => [s.key, { target: 'same.example' }]))
+  records['download.8bitgo.com#cm'] = { target: 'other.example' }
+  const by = (k) => slots.find((s) => s.key === k)
+  assert.equal(shouldDiversify(by('rom.8bitgo.com'), slots, records, hosts), true)
+  assert.equal(shouldDiversify(by('download.8bitgo.com'), slots, records, hosts), false, '排在前面的不动')
+  assert.equal(shouldDiversify(by('rom.8bitgo.com#cm'), slots, records, hosts), false, '移动线路本来就不同')
+}
+
+// 候选清单缓存：新清单够用就用并更新缓存；拉不到用 7 天内缓存；坏响应不顶掉好缓存
+{
+  const good = Array.from({ length: 6 }, (_, i) => `c${i}.example.net`).join('\n')
+  const now = Date.parse('2026-12-13T00:00:00Z')
+  const fresh = chooseCandidateListText(good, null, now)
+  assert.equal(fresh.source, 'fresh')
+  assert.equal(chooseCandidateListText('', fresh.cache, now + 3600e3).source, 'cache')
+  assert.equal(chooseCandidateListText('<html>rate limited</html>', fresh.cache, now + 3600e3).text, good, '坏响应用缓存')
+  assert.equal(chooseCandidateListText('', fresh.cache, now + 8 * 86400e3).source, 'seeds', '缓存过期')
+}
+
+// 告警：冷却期内不重发；问题消失补「已恢复」；事件（换线）每次都发且不留状态
+{
+  const t0 = Date.parse('2026-12-13T00:00:00Z')
+  const p1 = planAlerts([{ key: 'doh', title: 'DoH 挂了', text: 'x' }], {}, t0)
+  assert.deepEqual(p1.send.map((m) => m.kind), ['alert'])
+  const p2 = planAlerts([{ key: 'doh', title: 'DoH 挂了', text: 'x' }], p1.state, t0 + 30 * 60e3)
+  assert.equal(p2.send.length, 0, '冷却期内不重发')
+  assert.equal(p2.state.doh.since, p1.state.doh.since)
+  const p3 = planAlerts([{ key: 'doh', title: 'DoH 挂了', text: 'x' }], p2.state, t0 + 3 * 3600e3)
+  assert.equal(p3.send.length, 1, '冷却过后再提醒')
+  const p4 = planAlerts([], p3.state, t0 + 4 * 3600e3)
+  assert.deepEqual(p4.send.map((m) => m.kind), ['recovered'])
+  assert.deepEqual(p4.state, {})
+  const p5 = planAlerts([{ key: 'switch:a:1', event: true, title: '已换线', text: 'a→b' }], {}, t0)
+  assert.deepEqual([p5.send.map((m) => m.kind), p5.state], [['event'], {}])
+}
+
+// DoH 回退要记下来（用于「主解析器不可用」提醒）
+{
+  const stats = { primaryFailures: 0, fallbackUsed: false, lastError: '' }
+  const cfg = { dohUrls: ['https://dns.alidns.com/resolve', 'https://dns.google/resolve'] }
+  await resolveViaDoh(cfg, 'a.example', 'net', async (url) => (url.includes('alidns') ? Promise.reject(new Error('reset')) : { Status: 0, Answer: [] }), stats)
+  assert.deepEqual([stats.primaryFailures, stats.fallbackUsed], [1, true])
+}
+
+// 腾讯云 API 3.0：TC3-HMAC-SHA256 签名结构与可复现性；三种凭据的选择顺序
+{
+  const args = { secretId: 'AKIDtest', secretKey: 'secret', action: 'DescribeRecordList', payload: '{"Domain":"8bitgo.com"}', timestamp: 1765584000 }
+  const a = tc3Authorization(args)
+  assert.match(a, /^TC3-HMAC-SHA256 Credential=AKIDtest\/2025-12-13\/dnspod\/tc3_request, SignedHeaders=content-type;host, Signature=[0-9a-f]{64}$/)
+  assert.equal(tc3Authorization(args), a, '同样输入同样签名')
+  assert.notEqual(tc3Authorization({ ...args, payload: '{}' }), a, '请求体参与签名')
+  assert.equal(loadConfig({ TENCENTCLOUD_SECRET_ID: 'x', TENCENTCLOUD_SECRET_KEY: 'y', DNSPOD_TOKEN: '1,' + 'b'.repeat(32) }).dnsProvider, 'tencentcloud', '子账号密钥优先')
+  assert.equal(dnsProviderFor(loadConfig({ TENCENTCLOUD_SECRET_ID: 'x', TENCENTCLOUD_SECRET_KEY: 'y' })).supportsLines, true)
+  // 腾讯云 3.0 的两种记录形状也走同一套归一
+  const cfg = { dnspodDomain: '8bitgo.com' }
+  const fromList = dnspodRecordToCommon(cfg, { RecordId: 9, Name: 'rom', Type: 'CNAME', Line: '电信', Value: 'x.example.net.', TTL: 600, Status: 'ENABLE' })
+  const fromInfo = dnspodRecordToCommon(cfg, { Id: 9, SubDomain: 'rom', RecordType: 'CNAME', RecordLine: '电信', Value: 'x.example.net.', TTL: 600, Enabled: 1 })
+  assert.deepEqual(fromList, fromInfo)
+  assert.equal(dnspodRecordToCommon(cfg, { RecordId: 9, Name: 'rom', Type: 'CNAME', Line: '电信', Value: 'x.example.net.', Status: 'DISABLE' }).proxied, undefined)
 }
 
 console.log('cname-optimizer：全部通过')

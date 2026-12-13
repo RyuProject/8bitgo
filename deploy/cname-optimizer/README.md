@@ -28,6 +28,35 @@
 - 环境变量的域名、探针大小、并发和超时在启动时校验；Cloudflare API 查询必须精确返回一条预期的 DNS-only CNAME，否则 fail closed，不改 DNS。
 - 外部 BestCF 候选列表按 UTF-8 字节流最多读取 256 KiB；超限或流中断就取消正文并退回内置候选，不把整份异常响应读入内存，也不使用截断域名。
 
+## 按运营商分线、分散、按实测提速（2026-12-13）
+
+- **分线**：DNS 服务商支持线路时（DNSPod / 腾讯云），每个托管域名管 4 条 CNAME：默认（境外与其它运营商兜底）+ 电信 / 联通 / 移动。
+  运营商线路的记录不存在就自动新建，起步指向默认线路的同一个目标（对玩家没有变化）；之后各线路只看对应运营商的体检，
+  某个运营商的 IP 全挂只换那条线路。出现本脚本不管的线路（境内、境外 …）或同线路多条记录时整轮 fail closed。`CNAME_OPT_ISP_LINES=0` 关掉。
+  大陆玩家回报不分运营商，所以按域名套到它的全部线路；运营商线路之间真正分开要等某条线路出故障。
+- **分散**：同一线路上两个托管域名指向同一个目标时，有近期验证过的健康备选就把排在后面的（rom）换开，冷却 1 小时；
+  不为分散专门扫描整份清单。
+- **按实测提速**：当前目标健康，但另一个有 ≥5 名大陆访客实测数据的目标吞吐是它的 `CNAME_OPT_QUALITY_RATIO`（默认 1.5）倍以上，
+  连续 3 轮才换，重新体检通过才写 DNS，换过后 6 小时内不再因为速度换。没有实测数据的目标不参与比较（源站在香港，测速不代表大陆）。
+- **候选清单缓存**：GitHub raw 拉不到或返回坏内容时，用 7 天内上一次成功的清单（存在状态文件），不再只剩 9 个保底候选。
+
+## 告警（2026-12-13）
+
+2026-12-07～13 运营商 DNS 探测坏了 6 天（日志里 3146 次「探测不完整」），自动换线全程失效却没人知道。现在每轮把问题汇总发飞书
+（复用 `server/src/lark-notify.js`，webhook 只从 `server/.env` 读 `ALERT_LARK_WEBHOOK` / `ALERT_LARK_SECRET` 两项），同一问题 2 小时内不重复，
+问题消失补一条「已恢复」；去重状态存在本任务的 state.json 里（单元的 ProtectSystem=strict 写不了 /var/lib/8bitgo/alerts）：
+
+| 情况 | 说明 |
+|---|---|
+| 三网 DoH 全部失败 | 体检无法判断，换线暂停 |
+| 主 DoH 不可用、靠备用在跑 | 少了一层保险，7 天提醒一次 |
+| 线路坏了但没有可换的候选 | 连续到阈值、清单里没有健康替换 |
+| 新建分线记录 / 改 DNS 失败 | 写入 API 报错或写后核对不一致 |
+| 基线探针取不到 / 进程报错退出 | 我们自己或源站的问题 |
+| 已换线 | 每次换线都通知（不去重） |
+
+`--dry-run` / `--status` 不发告警。
+
 ## 大陆玩家的真实回报（2026-11-22）
 
 源站在香港，体检只能发现「死了 / 不是 CF / 对我们的 Host 报错」，看不到「香港通、大陆不通」。所以浏览器的线路记分板
@@ -52,7 +81,13 @@
 
 8bitgo.com 的权威 DNS 2026-12-12 迁到 DNSPod（见 `deploy/saas/dnspod-migration.md`），写 Cloudflare 记录已经不生效。
 `/etc/8bitgo/cname-optimizer.env` 里配了 `DNSPOD_TOKEN`（DNSPod 控制台 → API 密钥 → DNSPod Token，格式 `ID,Token`）就写 DNSPod，
-否则沿用 Cloudflare（`CF_ZONE_ID` + `CF_DNS_API_TOKEN`）；`CNAME_OPT_DNS_PROVIDER=cloudflare|dnspod` 可显式指定。
+否则沿用 Cloudflare（`CF_ZONE_ID` + `CF_DNS_API_TOKEN`）；`CNAME_OPT_DNS_PROVIDER=cloudflare|dnspod|tencentcloud` 可显式指定。
+
+**更安全的凭据：腾讯云子账号密钥（API 3.0）。** DNSPod Token 是整个账号的权限；配了 `TENCENTCLOUD_SECRET_ID` / `TENCENTCLOUD_SECRET_KEY`
+就优先用它（`dnspod.tencentcloudapi.com`，TC3-HMAC-SHA256 签名，和官方 SDK 逐字节一致，`test:cname-optimizer` 守着）。建法：
+腾讯云控制台 → 访问管理 → 用户 → 新建「编程访问」子用户 → 授权自定义策略，只给 `dnspod:DescribeRecordList`、`DescribeRecord`、
+`ModifyRecord`、`CreateRecord`、`ModifyRecordRemark`，资源限定 `qcs::dnspod:::domain/*`（能按域名 ID 限定就限定到 8bitgo.com）。
+换好后删掉 env 里的 `DNSPOD_TOKEN`，并在 DNSPod 控制台作废那个 Token。
 DNSPod 侧同样 fail closed：托管域名必须恰好一条启用的「默认」线路 CNAME（有分线路记录就不动），写前重读、写后核对，备注写失败不影响换线。
 每轮日志开头的 `[DNS] 写入目标：…` 说明本轮写的是哪家。
 

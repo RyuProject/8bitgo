@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // 8BitGo 优选 CNAME 自动维护：download.8bitgo.com / rom.8bitgo.com 是 DNS-only CNAME 到第三方
 // Cloudflare 优选域名（BestCF 汇总的那批）。这些域名是别人的，随时可能失效、改指向或不再指向 Cloudflare。
-// 这个脚本定时体检当前目标，连续失败才换成另一个健康的优选域名，然后改 Cloudflare DNS 记录。
+// 这个脚本定时体检当前目标，连续失败才换成另一个健康的优选域名，然后改 DNS 记录（2026-12-12 起权威 DNS 在 DNSPod，
+// 可按电信 / 联通 / 移动分线，各线路独立选目标；也兼容 Cloudflare）。
 //
 // 为什么这样判：
 // - 解析走 AliDNS DoH 并带大陆三网的 ECS 子网：优选域名是按运营商分线解析的，源站（香港）直接解析
@@ -20,6 +21,7 @@
 //   --dry-run 照常判断，但不调用 Cloudflare 改记录
 // 配置走环境变量（systemd 用 EnvironmentFile=/etc/8bitgo/cname-optimizer.env），见 .env.example。
 
+import crypto from 'node:crypto'
 import https from 'node:https'
 import dns from 'node:dns/promises'
 import fs from 'node:fs/promises'
@@ -82,7 +84,18 @@ export const DEFAULTS = {
   candidateWarmBatchSize: 1,
   // 避免候选源过长且大面积超时时顶满 systemd 的 5 分钟任务时限；轮换预热会继续覆盖后续候选。
   maxDueCandidatesPerHost: 8,
+  // 按运营商分线（只对支持线路的 DNS 服务商生效）：各运营商线路各自体检、各自换线，默认线路兜底境外和其它运营商。
+  ispLineNames: { ct: '电信', cu: '联通', cm: '移动' },
+  ispLines: true,
+  // 当前目标健康但大陆实测吞吐被另一个有足够样本的候选甩开这么多倍，连续这么多轮才换；换过后冷却一段时间。
+  qualitySwitchRatio: 1.5,
+  qualitySwitchRounds: 3,
+  qualitySwitchCooldownMs: 6 * 60 * 60 * 1000,
+  // 两个托管域名同一线路共用一个目标时，有健康备选就把后一个换开（一个坏了不会两个一起坏）。
+  diversifyCooldownMs: 60 * 60 * 1000,
 }
+
+export const DEFAULT_LINE = '默认'
 /** 外部候选列表只需几十 KB；不可先完整读入再截断，避免坏源响应耗尽定时任务内存。 */
 export const MAX_CANDIDATE_LIST_BYTES = 256 * 1024
 
@@ -348,6 +361,46 @@ export function nextTargetFailureCount(hostState, target, healthy, indeterminate
   return nextFailureCount(prev, healthy, indeterminate)
 }
 
+/** 托管槽位：每个域名一个默认线路槽；DNS 服务商支持线路时再加电信 / 联通 / 移动各一个，只看对应运营商的体检。 */
+export function buildSlots(cfg, supportsLines) {
+  const allIsps = Object.keys(cfg.ecsSubnets)
+  const slots = []
+  for (const host of cfg.hosts) {
+    slots.push({ key: host, host, line: DEFAULT_LINE, isps: allIsps, label: host })
+    if (!supportsLines || !cfg.ispLines) continue
+    for (const isp of allIsps) {
+      const line = cfg.ispLineNames?.[isp]
+      if (line) slots.push({ key: `${host}#${isp}`, host, line, isps: [isp], label: `${host}（${line}）` })
+    }
+  }
+  return slots
+}
+
+/** 同一份三网体检结果，按槽位只看它负责的运营商重新判。 */
+export function withSlotVerdict(candidate, slot) {
+  return { ...candidate, verdict: judgeCandidate(candidate, slot.isps) }
+}
+
+/** 有足够大陆实测样本、吞吐至少是当前目标 ratio 倍的候选里最快的那个；当前目标没有实测数据就不比。 */
+export function fasterCandidate(target, routeQuality, { exclude = [], ratio = 1.5 } = {}) {
+  const cur = routeQuality?.[target]?.medianBytesPerMs
+  if (!(cur > 0)) return null
+  const deny = new Set([target, ...exclude])
+  let best = null
+  for (const [name, q] of Object.entries(routeQuality || {})) {
+    if (deny.has(name) || !(q?.medianBytesPerMs >= cur * ratio)) continue
+    if (!best || q.medianBytesPerMs > routeQuality[best].medianBytesPerMs) best = name
+  }
+  return best
+}
+
+/** 同一线路上另一个（排在前面的）托管域名用的是同一个目标：本槽位该换开。只动排在后面的那个，免得两个一起换。 */
+export function shouldDiversify(slot, slots, records, hosts) {
+  const mine = records[slot.key]?.target
+  return slots.some((o) => o.line === slot.line && o.host !== slot.host && records[o.key]?.target === mine &&
+    hosts.indexOf(o.host) < hosts.indexOf(slot.host))
+}
+
 // ---------- 以下是有副作用的部分 ----------
 
 export function loadConfig(env = process.env) {
@@ -378,10 +431,15 @@ export function loadConfig(env = process.env) {
     zoneId: env.CF_ZONE_ID || '',
     token: env.CF_DNS_API_TOKEN || '',
     dnspodToken: String(env.DNSPOD_TOKEN || '').trim(),
+    tcSecretId: String(env.TENCENTCLOUD_SECRET_ID || '').trim(),
+    tcSecretKey: String(env.TENCENTCLOUD_SECRET_KEY || '').trim(),
+    ispLines: !/^(0|false|no|off)$/i.test(String(env.CNAME_OPT_ISP_LINES ?? '1').trim()),
+    qualitySwitchRatio: number('CNAME_OPT_QUALITY_RATIO', env.CNAME_OPT_QUALITY_RATIO, DEFAULTS.qualitySwitchRatio),
     dnspodDomain: String(env.CNAME_OPT_DNSPOD_DOMAIN || '8bitgo.com').trim().toLowerCase().replace(/\.$/, ''),
   }
   // 权威 DNS 2026-12-12 从 Cloudflare 迁到 DNSPod：配了 DNSPOD_TOKEN 默认写 DNSPod，否则沿用 Cloudflare。
-  cfg.dnsProvider = String(env.CNAME_OPT_DNS_PROVIDER || (cfg.dnspodToken ? 'dnspod' : 'cloudflare')).trim().toLowerCase()
+  // 腾讯云子账号密钥优先（可只授权这个域名），其次 DNSPod Token（整个账号的权限），都没有才是 Cloudflare。
+  cfg.dnsProvider = String(env.CNAME_OPT_DNS_PROVIDER || (cfg.tcSecretId && cfg.tcSecretKey ? 'tencentcloud' : cfg.dnspodToken ? 'dnspod' : 'cloudflare')).trim().toLowerCase()
   const positiveInt = (key, value, { min = 1, max = Number.MAX_SAFE_INTEGER } = {}) => {
     if (!Number.isSafeInteger(value) || value < min || value > max) throw new Error(`${key} 必须是 ${min}–${max} 的整数`)
   }
@@ -400,8 +458,9 @@ export function loadConfig(env = process.env) {
   if (!cfg.dohUrls.length || cfg.dohUrls.some((u) => { try { return new URL(u).protocol !== 'https:' } catch { return true } })) {
     throw new Error('CNAME_OPT_DOH_URLS 必须是非空的 HTTPS 地址列表')
   }
-  if (!['cloudflare', 'dnspod'].includes(cfg.dnsProvider)) throw new Error('CNAME_OPT_DNS_PROVIDER 只能是 cloudflare 或 dnspod')
-  if (cfg.dnsProvider === 'dnspod') {
+  if (!['cloudflare', 'dnspod', 'tencentcloud'].includes(cfg.dnsProvider)) throw new Error('CNAME_OPT_DNS_PROVIDER 只能是 cloudflare、dnspod 或 tencentcloud')
+  if (!(cfg.qualitySwitchRatio >= 1.1 && cfg.qualitySwitchRatio <= 100)) throw new Error('CNAME_OPT_QUALITY_RATIO 必须在 1.1–100 之间')
+  if (cfg.dnsProvider !== 'cloudflare') {
     if (cfg.dnspodToken && !/^\d+,[0-9a-f]{32}$/i.test(cfg.dnspodToken)) throw new Error('DNSPOD_TOKEN 格式应为「ID,Token」')
     if (!isValidHostname(cfg.dnspodDomain)) throw new Error('CNAME_OPT_DNSPOD_DOMAIN 不是有效域名')
     const outside = cfg.hosts.find((h) => h !== cfg.dnspodDomain && !h.endsWith(`.${cfg.dnspodDomain}`))
@@ -419,10 +478,14 @@ function getJson(url, { timeoutMs = 8000, headers = {} } = {}) {
   })
 }
 
+/** 本轮 DoH 用量：主解析器失败几次、是否靠备用解析器拿到了答案（用于告警「少了一层保险」）。 */
+export const dohStats = { primaryFailures: 0, fallbackUsed: false, lastError: '' }
+
 /** 按 cfg.dohUrls 顺序问，第一个给出明确答案（NOERROR / NXDOMAIN）的为准；全都失败才算这个运营商「未知」。 */
-export async function resolveViaDoh(cfg, name, subnet, fetchJson = getJson) {
+export async function resolveViaDoh(cfg, name, subnet, fetchJson = getJson, stats = dohStats) {
   const errors = []
-  for (const base of cfg.dohUrls) {
+  for (const [index, base] of cfg.dohUrls.entries()) {
+    if (index > 0 && errors.length) stats.fallbackUsed = true
     const u = `${base}?name=${encodeURIComponent(name)}&type=1&edns_client_subnet=${encodeURIComponent(subnet)}`
     try {
       const j = await fetchJson(u, { headers: { accept: 'application/dns-json' } })
@@ -430,7 +493,9 @@ export async function resolveViaDoh(cfg, name, subnet, fetchJson = getJson) {
       if (j.Status !== 0) throw new Error(`DoH Status ${j.Status}`)
       return (j.Answer || []).filter((a) => a.type === 1 && isIPv4(a.data)).map((a) => a.data)
     } catch (error) {
-      errors.push(`${new URL(base).host}: ${error.message}`)
+      if (index === 0) stats.primaryFailures++
+      stats.lastError = `${new URL(base).host}: ${error.message}`
+      errors.push(stats.lastError)
     }
   }
   throw new Error(errors.join('；'))
@@ -562,7 +627,7 @@ async function cfApi(cfg, method, p, body) {
   return j.result
 }
 
-/** 读到的记录统一成 { host, id, target }；托管域名的记录必须恰好一条、DNS-only、目标不指回本站。 */
+/** 读到的记录统一成 { id, target }；托管记录必须是 DNS-only、目标不指回本站。 */
 export function checkedRecord(host, record) {
   const recordName = String(record?.name || '').toLowerCase().replace(/\.$/, '')
   if (record?.type !== 'CNAME' || recordName !== host) throw new Error(`${host} 返回了不匹配的 DNS 记录；为安全起见不改 DNS`)
@@ -576,36 +641,42 @@ export function checkedRecord(host, record) {
 
 const cloudflareProvider = {
   name: 'Cloudflare',
+  supportsLines: false,
   canWrite: (cfg) => Boolean(cfg.zoneId && cfg.token),
   missing: '缺 CF_ZONE_ID / CF_DNS_API_TOKEN（需要该区域 DNS:Edit 权限）',
   async list(cfg, host) {
-    return cfApi(cfg, 'GET', `/zones/${cfg.zoneId}/dns_records?type=CNAME&name=${encodeURIComponent(host)}`)
+    const recs = await cfApi(cfg, 'GET', `/zones/${cfg.zoneId}/dns_records?type=CNAME&name=${encodeURIComponent(host)}`)
+    return recs.map((r) => ({ ...r, line: DEFAULT_LINE }))
   },
-  get: (cfg, host, id) => cfApi(cfg, 'GET', `/zones/${cfg.zoneId}/dns_records/${id}`),
-  update: (cfg, host, id, target, comment) => cfApi(cfg, 'PATCH', `/zones/${cfg.zoneId}/dns_records/${id}`, {
-    content: target,
-    // 免费套餐 DNS 记录备注上限 100 字符，超了整个 PATCH 会被拒
-    comment: comment.slice(0, 100),
-  }),
+  async get(cfg, slot, id) { return { ...(await cfApi(cfg, 'GET', `/zones/${cfg.zoneId}/dns_records/${id}`)), line: DEFAULT_LINE } },
+  async update(cfg, slot, id, target, comment) {
+    const r = await cfApi(cfg, 'PATCH', `/zones/${cfg.zoneId}/dns_records/${id}`, {
+      content: target,
+      // 免费套餐 DNS 记录备注上限 100 字符，超了整个 PATCH 会被拒
+      comment: comment.slice(0, 100),
+    })
+    return { ...r, line: DEFAULT_LINE }
+  },
+  async create() { throw new Error('Cloudflare 不支持按运营商分线') },
 }
 
 /**
- * DNSPod 旧版 API（dnsapi.cn，login_token = 「ID,Token」）。记录统一成和 Cloudflare 一样的形状再交给同一套核对：
- * DNSPod 没有代理开关，天然是 DNS-only，所以 proxied 恒为 false；name 拼回完整域名。
- * 托管域名只允许一条「默认」线路的 CNAME：分线路的记录由人维护，自动换线会抹平线路，fail closed。
+ * DNSPod 记录统一成和 Cloudflare 一样的形状再交给同一套核对：没有代理开关，天然 DNS-only（proxied=false），
+ * name 拼回完整域名；停用的记录 proxied 留空，后面的核对会 fail closed。
+ * 旧版 API（Record.List 用 name/type/line，Record.Info 用 sub_domain/record_type/record_line）和
+ * 腾讯云 API 3.0（Name/Type/Line/Value/Status 或 SubDomain/RecordType/RecordLine/Enabled）都认。
  */
 export function dnspodRecordToCommon(cfg, record) {
-  // Record.List 用 name / type / line，Record.Info 用 sub_domain / record_type / record_line，两种都认。
-  const sub = String(record?.name ?? record?.sub_domain ?? '')
+  const sub = String(record?.name ?? record?.sub_domain ?? record?.Name ?? record?.SubDomain ?? '')
+  const enabled = record?.enabled ?? record?.Enabled ?? (record?.Status === undefined ? '1' : record.Status === 'ENABLE' ? '1' : '0')
   return {
-    id: String(record?.id || ''),
-    type: record?.type ?? record?.record_type,
+    id: String(record?.id ?? record?.RecordId ?? record?.Id ?? ''),
+    type: record?.type ?? record?.record_type ?? record?.Type ?? record?.RecordType,
     name: sub === '@' ? cfg.dnspodDomain : `${sub}.${cfg.dnspodDomain}`,
-    content: record?.value,
-    // 停用的记录不归本脚本管：proxied 留空，后面的核对会 fail closed
-    proxied: String(record?.enabled ?? '1') === '1' ? false : undefined,
-    line: record?.line ?? record?.record_line,
-    ttl: record?.ttl,
+    content: record?.value ?? record?.Value,
+    proxied: String(enabled) === '1' ? false : undefined,
+    line: record?.line ?? record?.record_line ?? record?.Line ?? record?.RecordLine,
+    ttl: Number(record?.ttl ?? record?.TTL) || undefined,
   }
 }
 
@@ -618,7 +689,7 @@ async function dnspodApi(cfg, action, params) {
   const r = await fetch(`https://dnsapi.cn/${action}`, {
     method: 'POST',
     // DNSPod 要求带 UA；不带联系人信息，免得把个人邮箱发出去
-    headers: { 'content-type': 'application/x-www-form-urlencoded', 'user-agent': '8bitgo-cname-optimizer/2' },
+    headers: { 'content-type': 'application/x-www-form-urlencoded', 'user-agent': '8bitgo-cname-optimizer/3' },
     body,
     signal: AbortSignal.timeout(15000),
   })
@@ -629,51 +700,148 @@ async function dnspodApi(cfg, action, params) {
 
 const dnspodProvider = {
   name: 'DNSPod',
+  supportsLines: true,
   canWrite: (cfg) => Boolean(cfg.dnspodToken),
   missing: '缺 DNSPOD_TOKEN（DNSPod 控制台 → API 密钥 → DNSPod Token，格式「ID,Token」）',
   async list(cfg, host) {
     const j = await dnspodApi(cfg, 'Record.List', { sub_domain: dnspodSubdomain(cfg, host), length: '100' })
-    const records = (j.records || []).map((r) => dnspodRecordToCommon(cfg, r)).filter((r) => r.name === host && r.type === 'CNAME')
-    if (records.some((r) => r.line !== '默认')) throw new Error(`${host} 在 DNSPod 上有分线路的 CNAME，自动换线会抹平线路；为安全起见不改 DNS`)
-    return records
+    return (j.records || []).map((r) => dnspodRecordToCommon(cfg, r)).filter((r) => r.name === host && r.type === 'CNAME')
   },
-  async get(cfg, host, id) {
-    const j = await dnspodApi(cfg, 'Record.Info', { record_id: id })
-    return dnspodRecordToCommon(cfg, j.record || null)
-  },
-  async update(cfg, host, id, target, comment) {
-    const latest = await this.get(cfg, host, id)
-    if (latest.line !== '默认') throw new Error(`${host} 的 DNSPod 记录已不是默认线路，不改`)
+  async get(cfg, slot, id) { return dnspodRecordToCommon(cfg, (await dnspodApi(cfg, 'Record.Info', { record_id: id })).record || null) },
+  async update(cfg, slot, id, target, comment) {
+    const latest = await this.get(cfg, slot, id)
+    if (latest.line !== slot.line) throw new Error(`${slot.label} 的 DNSPod 记录线路已变（${latest.line}），不改`)
     await dnspodApi(cfg, 'Record.Modify', {
-      record_id: id, sub_domain: dnspodSubdomain(cfg, host), record_type: 'CNAME', record_line: '默认',
+      record_id: id, sub_domain: dnspodSubdomain(cfg, slot.host), record_type: 'CNAME', record_line: slot.line,
       value: `${target}.`, ttl: String(latest.ttl || 600),
     })
     // 备注失败不影响换线本身（核对看的是记录内容）
-    await dnspodApi(cfg, 'Record.Remark', { record_id: id, remark: comment.slice(0, 200) }).catch((e) => log(`[提示] ${host} 写 DNSPod 备注失败：${e.message}`))
-    return this.get(cfg, host, id)
+    await dnspodApi(cfg, 'Record.Remark', { record_id: id, remark: comment.slice(0, 200) }).catch((e) => log(`[提示] ${slot.label} 写 DNSPod 备注失败：${e.message}`))
+    return this.get(cfg, slot, id)
+  },
+  async create(cfg, slot, target, ttl) {
+    const j = await dnspodApi(cfg, 'Record.Create', {
+      sub_domain: dnspodSubdomain(cfg, slot.host), record_type: 'CNAME', record_line: slot.line, value: `${target}.`, ttl: String(ttl || 600),
+    })
+    return this.get(cfg, slot, String(j.record?.id || ''))
+  },
+}
+
+// ---------- 腾讯云 API 3.0（子账号密钥，可只授权 DNSPod 的这个域名） ----------
+
+const TC_HOST = 'dnspod.tencentcloudapi.com'
+const TC_VERSION = '2021-03-23'
+
+const sha256Hex = (s) => crypto.createHash('sha256').update(s, 'utf8').digest('hex')
+const hmac = (key, s) => crypto.createHmac('sha256', key).update(s, 'utf8').digest()
+
+/** TC3-HMAC-SHA256 签名（腾讯云 API 3.0 文档「签名方法 v3」）。纯函数，便于测试。 */
+export function tc3Authorization({ secretId, secretKey, payload, timestamp, service = 'dnspod', host = TC_HOST }) {
+  const date = new Date(timestamp * 1000).toISOString().slice(0, 10)
+  // 与官方 tencentcloud-sdk-nodejs-common 的 sign.js 一致：只签 content-type 与 host（action 由请求头 X-TC-Action 携带）
+  const canonicalHeaders = `content-type:application/json; charset=utf-8\nhost:${host}\n`
+  const signedHeaders = 'content-type;host'
+  const canonicalRequest = ['POST', '/', '', canonicalHeaders, signedHeaders, sha256Hex(payload)].join('\n')
+  const scope = `${date}/${service}/tc3_request`
+  const stringToSign = ['TC3-HMAC-SHA256', String(timestamp), scope, sha256Hex(canonicalRequest)].join('\n')
+  const signingKey = hmac(hmac(hmac(`TC3${secretKey}`, date), service), 'tc3_request')
+  const signature = crypto.createHmac('sha256', signingKey).update(stringToSign, 'utf8').digest('hex')
+  return `TC3-HMAC-SHA256 Credential=${secretId}/${scope}, SignedHeaders=${signedHeaders}, Signature=${signature}`
+}
+
+async function tcApi(cfg, action, params) {
+  const payload = JSON.stringify({ Domain: cfg.dnspodDomain, ...params })
+  const timestamp = Math.floor(Date.now() / 1000)
+  const r = await fetch(`https://${TC_HOST}/`, {
+    method: 'POST',
+    headers: {
+      authorization: tc3Authorization({ secretId: cfg.tcSecretId, secretKey: cfg.tcSecretKey, payload, timestamp }),
+      'content-type': 'application/json; charset=utf-8',
+      host: TC_HOST,
+      'x-tc-action': action,
+      'x-tc-timestamp': String(timestamp),
+      'x-tc-version': TC_VERSION,
+    },
+    body: payload,
+    signal: AbortSignal.timeout(15000),
+  })
+  const j = await r.json().catch(() => ({}))
+  const err = j?.Response?.Error
+  if (!r.ok || err) throw new Error(`腾讯云 ${action}: ${r.status} ${err?.Code || ''} ${err?.Message || ''}`.trim())
+  return j.Response
+}
+
+const tencentProvider = {
+  name: '腾讯云 DNSPod（API 3.0）',
+  supportsLines: true,
+  canWrite: (cfg) => Boolean(cfg.tcSecretId && cfg.tcSecretKey),
+  missing: '缺 TENCENTCLOUD_SECRET_ID / TENCENTCLOUD_SECRET_KEY',
+  async list(cfg, host) {
+    const res = await tcApi(cfg, 'DescribeRecordList', { Subdomain: dnspodSubdomain(cfg, host), RecordType: 'CNAME', Limit: 100 })
+      .catch((e) => { if (/ResourceNotFound\.NoDataOfRecord/.test(e.message)) return { RecordList: [] }; throw e })
+    return (res.RecordList || []).map((r) => dnspodRecordToCommon(cfg, r)).filter((r) => r.name === host && r.type === 'CNAME')
+  },
+  async get(cfg, slot, id) { return dnspodRecordToCommon(cfg, (await tcApi(cfg, 'DescribeRecord', { RecordId: Number(id) })).RecordInfo || null) },
+  async update(cfg, slot, id, target, comment) {
+    const latest = await this.get(cfg, slot, id)
+    if (latest.line !== slot.line) throw new Error(`${slot.label} 的记录线路已变（${latest.line}），不改`)
+    await tcApi(cfg, 'ModifyRecord', {
+      RecordId: Number(id), SubDomain: dnspodSubdomain(cfg, slot.host), RecordType: 'CNAME', RecordLine: slot.line,
+      Value: `${target}.`, TTL: latest.ttl || 600,
+    })
+    await tcApi(cfg, 'ModifyRecordRemark', { RecordId: Number(id), Remark: comment.slice(0, 200) }).catch((e) => log(`[提示] ${slot.label} 写备注失败：${e.message}`))
+    return this.get(cfg, slot, id)
+  },
+  async create(cfg, slot, target, ttl) {
+    const res = await tcApi(cfg, 'CreateRecord', {
+      SubDomain: dnspodSubdomain(cfg, slot.host), RecordType: 'CNAME', RecordLine: slot.line, Value: `${target}.`, TTL: ttl || 600,
+    })
+    return this.get(cfg, slot, String(res.RecordId || ''))
   },
 }
 
 export function dnsProviderFor(cfg) {
+  if (cfg.dnsProvider === 'tencentcloud') return tencentProvider
   return cfg.dnsProvider === 'dnspod' ? dnspodProvider : cloudflareProvider
 }
 
-async function readRecords(cfg, provider) {
+/**
+ * 把一个域名的全部 CNAME 记录按线路分给槽位。fail closed：出现本脚本不管的线路（境内 / 境外 …）、
+ * 同一线路多条、默认线路缺失都直接报错；运营商线路缺失时标成 missing，由调用方决定是否新建（默认线路的目标起步）。
+ */
+export function assignRecordsToSlots(host, recs, slots) {
+  const lines = new Set(slots.map((s) => s.line))
+  const foreign = recs.find((r) => !lines.has(r.line))
+  if (foreign) throw new Error(`${host} 有本脚本不管理的「${foreign.line}」线路 CNAME；为安全起见不改 DNS`)
   const out = {}
-  for (const host of cfg.hosts) {
-    const recs = await provider.list(cfg, host)
-    if (recs.length !== 1) throw new Error(`${host} 应恰好有一条 CNAME 记录，实际 ${recs.length} 条；为安全起见不改 DNS`)
-    out[host] = checkedRecord(host, recs[0])
+  for (const slot of slots) {
+    const mine = recs.filter((r) => r.line === slot.line)
+    if (mine.length > 1) throw new Error(`${slot.label} 有 ${mine.length} 条 CNAME 记录；为安全起见不改 DNS`)
+    if (mine.length === 1) out[slot.key] = { ...checkedRecord(host, mine[0]), ttl: mine[0].ttl }
+    else if (slot.line === DEFAULT_LINE) throw new Error(`${host} 应恰好有一条默认线路 CNAME 记录，实际 0 条；为安全起见不改 DNS`)
+  }
+  const def = out[slots.find((s) => s.line === DEFAULT_LINE).key]
+  for (const slot of slots) {
+    if (!out[slot.key]) out[slot.key] = { id: null, target: def.target, ttl: def.ttl, missing: true }
   }
   return out
 }
 
-async function readCurrentViaDns(cfg) {
-  // 没配 API 令牌时（--status 场景）退回公网 DNS 读当前 CNAME。
+async function readRecords(cfg, provider, slots) {
+  const out = {}
+  for (const host of cfg.hosts) {
+    const mine = slots.filter((s) => s.host === host)
+    Object.assign(out, assignRecordsToSlots(host, await provider.list(cfg, host), mine))
+  }
+  return out
+}
+
+async function readCurrentViaDns(cfg, slots) {
+  // 没配写入凭据时（--status 场景）退回公网 DNS 读当前 CNAME；运营商线路读不到，按默认线路的目标展示。
   const out = {}
   for (const host of cfg.hosts) {
     const c = await dns.resolveCname(host).catch(() => [])
-    out[host] = { id: null, target: (c[0] || '').toLowerCase() }
+    for (const slot of slots.filter((s) => s.host === host)) out[slot.key] = { id: null, target: (c[0] || '').toLowerCase() }
   }
   return out
 }
@@ -707,25 +875,101 @@ function createReportReader(cfg) {
   }
 }
 
-function describe(c) {
-  const parts = Object.entries(c.isps).map(([isp, r]) => `${isp}:${r.probes.map((p) => (p.ok ? `${p.ip}✓${p.ms}ms` : `${p.ip}✗${p.why}`)).join(' ') || '无'}`)
+function describe(c, slot) {
+  const parts = Object.entries(c.isps).filter(([isp]) => !slot || slot.isps.includes(isp)).map(([isp, r]) => `${isp}:${r.probes.map((p) => (p.ok ? `${p.ip}✓${p.ms}ms` : `${p.ip}✗${p.why}`)).join(' ') || '无'}`)
   return `${c.name} ${c.verdict.healthy ? '健康' : '不健康'}（${c.verdict.reason}） ${parts.join(' | ')}`
 }
 
-async function loadCandidateNames(cfg, records) {
-  let listText = ''
+/**
+ * 候选清单：GitHub raw 拉不到时用上一次成功的副本（最多 CANDIDATE_LIST_CACHE_MS），只剩内置保底时候选太少，
+ * 正好在优选域名大面积失效时找不到替换。只缓存解析出足够多域名的清单，坏响应不会顶掉好副本。
+ */
+export function chooseCandidateListText(fetched, cache, nowMs, { maxAgeMs = 7 * 24 * 60 * 60 * 1000, minNames = 5 } = {}) {
+  const count = (text) => buildCandidates({ listText: text || '' }).length
+  if (fetched && count(fetched) >= minNames) return { text: fetched, source: 'fresh', cache: { text: fetched, fetchedAt: new Date(nowMs).toISOString() } }
+  const at = Date.parse(cache?.fetchedAt || '')
+  if (cache?.text && Number.isFinite(at) && nowMs - at >= 0 && nowMs - at < maxAgeMs && count(cache.text) >= minNames) {
+    return { text: cache.text, source: 'cache', cache }
+  }
+  return { text: '', source: 'seeds', cache }
+}
+
+async function loadCandidateNames(cfg, records, state, nowMs) {
+  let fetched = ''
   if (cfg.candidateListUrl) {
     try {
       const r = await fetch(cfg.candidateListUrl, { signal: AbortSignal.timeout(10000) })
-      if (r.ok) listText = await readLimitedText(r, MAX_CANDIDATE_LIST_BYTES)
-      else log(`[候选] 列表 HTTP ${r.status}，只用保底候选`)
-    } catch (e) { log(`[候选] 列表拉取失败（${e.message}），只用保底候选`) }
+      if (r.ok) fetched = await readLimitedText(r, MAX_CANDIDATE_LIST_BYTES)
+      else log(`[候选] 列表 HTTP ${r.status}`)
+    } catch (e) { log(`[候选] 列表拉取失败（${e.message}）`) }
   }
+  const chosen = chooseCandidateListText(fetched, state.candidateList, nowMs)
+  if (chosen.source === 'cache') log(`[候选] 用 ${chosen.cache.fetchedAt} 缓存的候选清单`)
+  else if (chosen.source === 'seeds') log('[候选] 没有可用清单，只用保底候选')
+  state.candidateList = chosen.cache
   return buildCandidates({
-    listText, seeds: cfg.seedCandidates, extra: cfg.extraCandidates,
-    current: cfg.hosts.map((h) => records[h].target), blocklist: cfg.blocklist,
+    listText: chosen.text, seeds: cfg.seedCandidates, extra: cfg.extraCandidates,
+    current: Object.values(records).map((r) => r.target), blocklist: cfg.blocklist,
   })
 }
+
+// ---------- 告警 ----------
+
+/**
+ * 每轮把发现的问题交给 planAlerts：同一个 key 冷却期内不重复发，问题消失时补一条「已恢复」。
+ * 2026-12-07～13 运营商 DNS 探测坏了 6 天（3146 次「探测不完整」），自动换线全程失效却没人知道 —— 这里就是为它补的。
+ */
+export function planAlerts(issues, previous, nowMs, { cooldownMs = 2 * 60 * 60 * 1000 } = {}) {
+  const send = []
+  const next = {}
+  const seen = new Set()
+  for (const issue of issues) {
+    if (seen.has(issue.key)) continue
+    seen.add(issue.key)
+    const prev = previous?.[issue.key]
+    const lastSent = Date.parse(prev?.sentAt || '')
+    const cooldown = issue.cooldownMs ?? cooldownMs
+    const due = !Number.isFinite(lastSent) || nowMs - lastSent >= cooldown
+    if (due && !issue.event) send.push({ ...issue, kind: 'alert' })
+    if (issue.event) send.push({ ...issue, kind: 'event' })
+    if (!issue.event) next[issue.key] = { title: issue.title, since: prev?.since || new Date(nowMs).toISOString(), sentAt: due ? new Date(nowMs).toISOString() : prev?.sentAt }
+  }
+  for (const [key, prev] of Object.entries(previous || {})) {
+    if (!seen.has(key) && prev?.sentAt) send.push({ key, kind: 'recovered', title: `已恢复：${prev.title}`, text: `自 ${prev.since} 起的问题已不再出现。` })
+  }
+  return { send, state: next }
+}
+
+async function larkSender() {
+  // 只从 server/.env 取告警通道这两项，不把网站的其它机密带进这个进程
+  const env = { ALERT_LARK_WEBHOOK: process.env.ALERT_LARK_WEBHOOK, ALERT_LARK_SECRET: process.env.ALERT_LARK_SECRET }
+  if (!env.ALERT_LARK_WEBHOOK) {
+    try {
+      const text = await fs.readFile(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'server', '.env'), 'utf8')
+      for (const line of text.split('\n')) {
+        const m = line.match(/^\s*(ALERT_LARK_WEBHOOK|ALERT_LARK_SECRET)\s*=\s*(.*)\s*$/)
+        if (m) env[m[1]] = m[2].replace(/^(['"])(.*)\1$/, '$2')
+      }
+    } catch { /* 没有 .env 就当没配置告警 */ }
+  }
+  const { larkConfig, sendLark } = await import('../../server/src/lark-notify.js')
+  const config = larkConfig(env)
+  return config.webhook ? (msg) => sendLark(msg, { config }) : null
+}
+
+async function deliverAlerts(plan) {
+  if (!plan.send.length) return true
+  let send = null
+  try { send = await larkSender() } catch (e) { log(`[告警] 加载告警通道失败：${e.message}`) }
+  if (!send) { log(`[告警] 没配飞书机器人，${plan.send.length} 条告警只记日志`); for (const m of plan.send) log(`[告警] ${m.title}`); return false }
+  let ok = true
+  for (const m of plan.send) {
+    try { await send({ title: `优选线路：${m.title}`, text: m.text }); log(`[告警] 已发送：${m.title}`) } catch (e) { ok = false; log(`[告警] 发送失败：${e.message}`) }
+  }
+  return ok
+}
+
+// ---------- 主流程 ----------
 
 async function main(argv = process.argv.slice(2)) {
   const statusOnly = argv.includes('--status')
@@ -736,227 +980,291 @@ async function main(argv = process.argv.slice(2)) {
   const provider = dnsProviderFor(cfg)
   const canWrite = provider.canWrite(cfg)
   if (!statusOnly && !canWrite) throw new Error(provider.missing)
-
-  const expectEtag = await baseline(cfg)
-  const records = canWrite ? await readRecords(cfg, provider) : await readCurrentViaDns(cfg)
-  log(`[DNS] 写入目标：${provider.name}${canWrite ? '' : '（只读，未配置写入凭据）'}`)
-  const state = await loadState(cfg.stateFile)
-  state.hosts ||= {}
-  const run = createRunContext(cfg, expectEtag)
-  const readReports = createReportReader(cfg)
+  const slots = buildSlots(cfg, provider.supportsLines)
+  const issues = []
   const nowMs = Date.now()
   const now = new Date(nowMs).toISOString()
+  const state = await loadState(cfg.stateFile)
+  state.hosts ||= {}
 
-  // 1. 当前目标体检（同一个目标只测一次）+ 玩家回报
+  let expectEtag
+  try {
+    expectEtag = await baseline(cfg)
+  } catch (e) {
+    // 基线失败是我们自己 / 源站网络的问题：不动 DNS，但持续失败要有人知道
+    if (!dryRun) {
+      const plan = planAlerts([{ key: 'baseline', title: '基线探针取不到', text: `${e.message}\n本轮不动 DNS。` }], { baseline: state.alerts?.baseline }, nowMs)
+      await deliverAlerts(plan)
+      state.alerts = { ...(state.alerts || {}), ...plan.state }
+      await saveState(cfg.stateFile, state)
+    }
+    throw e
+  }
+  const records = canWrite ? await readRecords(cfg, provider, slots) : await readCurrentViaDns(cfg, slots)
+  log(`[DNS] 写入目标：${provider.name}${canWrite ? '' : '（只读，未配置写入凭据）'}；托管 ${slots.map((s) => s.label).join('、')}`)
+
+  // 0. 运营商线路缺记录就新建（起步指向默认线路的同一个目标，对玩家没有变化），之后各自独立换线。
+  for (const slot of slots) {
+    const rec = records[slot.key]
+    if (!rec.missing) continue
+    if (dryRun || !canWrite) { log(`[分线] ${slot.label} 还没有记录${dryRun ? '［dry-run，不新建］' : ''}`); continue }
+    try {
+      const created = await provider.create(cfg, slot, rec.target, rec.ttl)
+      Object.assign(rec, checkedRecord(slot.host, created), { missing: false })
+      log(`[分线] 新建 ${slot.label} → ${rec.target}`)
+    } catch (e) {
+      log(`[错误] 新建 ${slot.label} 失败：${e.message}`)
+      issues.push({ key: `create:${slot.key}`, title: `新建 ${slot.label} 记录失败`, text: e.message })
+      process.exitCode = 1
+    }
+  }
+  const active = slots.filter((s) => !records[s.key].missing || dryRun || !canWrite)
+
+  const run = createRunContext(cfg, expectEtag)
+  const examineSlot = async (name, slot) => withSlotVerdict(await run.examine(name, slot.host), slot)
+  const readReports = createReportReader(cfg)
+
+  // 1. 当前目标体检（同一个「目标 + 域名」只测一次，运营商槽位复用结果）+ 玩家回报（按域名收，套到该域名的全部槽位）
   const current = {}
   const users = {}
-  for (const host of cfg.hosts) {
-    current[host] = await run.examine(records[host].target, host)
-    log(`[当前] ${host} → ${describe(current[host])}`)
-    const hs = state.hosts[host] || {}
-    const since = reportSince(hs, records[host].target, nowMs, cfg.reportGraceMs)
+  for (const slot of active) {
+    current[slot.key] = await examineSlot(records[slot.key].target, slot)
+    log(`[当前] ${slot.label} → ${describe(current[slot.key], slot)}`)
+    const hs = state.hosts[slot.key] || {}
+    const since = reportSince(hs, records[slot.key].target, nowMs, cfg.reportGraceMs)
     const reports = since < nowMs ? await readReports(since) : null
-    const user = reports
-      ? judgeUserReports(reports.hosts?.[host], { minVisitors: cfg.reportMinVisitors, badShare: cfg.reportBadShare, goodShare: cfg.reportGoodShare })
+    users[slot.key] = reports
+      ? judgeUserReports(reports.hosts?.[slot.host], { minVisitors: cfg.reportMinVisitors, badShare: cfg.reportBadShare, goodShare: cfg.reportGoodShare })
       : { verdict: 'unknown', reason: since >= nowMs ? '目标刚生效，等宽限期过了再看大陆回报' : '没有大陆回报' }
-    users[host] = user
   }
+  if (active.length && active.every((s) => current[s.key].verdict.indeterminate && /运营商 DNS 探测不完整/.test(current[s.key].verdict.reason))) {
+    issues.push({ key: 'doh', title: '三网 DoH 解析全部失败', text: `所有 DoH 解析器都失败，体检无法判断，自动换线暂停。\n解析器：${cfg.dohUrls.join('、')}\n最近错误：${dohStats.lastError || '无'}` })
+  } else if (dohStats.fallbackUsed) {
+    issues.push({ key: 'doh-fallback', title: '主 DoH 解析器不可用，正在用备用解析器', text: `${cfg.dohUrls[0]} 失败 ${dohStats.primaryFailures} 次，已改用后面的解析器。少了一层保险，请留意。\n最近错误：${dohStats.lastError || '无'}`, cooldownMs: 7 * 24 * 60 * 60 * 1000 })
+  }
+
   const routeQuality = Object.fromEntries(Object.entries(state.routeQuality || {}).filter(([name, quality]) => {
     const at = Date.parse(quality?.observedAt || '')
     return isValidHostname(name) && Number(quality?.visitors) >= cfg.reportQualityMinVisitors &&
       Number.isFinite(quality?.medianBytesPerMs) && quality.medianBytesPerMs > 0 &&
       Number.isFinite(at) && nowMs - at >= 0 && nowMs - at < cfg.reportQualityTtlMs
   }))
-  for (const host of cfg.hosts) {
-    const quality = users[host].quality
+  for (const slot of active.filter((s) => s.line === DEFAULT_LINE)) {
+    // 回报是按域名收的、不分运营商：只用默认槽记一次，免得同一份数据被每个运营商槽重复写
+    const quality = users[slot.key].quality
     if (!quality) continue
-    const name = records[host].target
+    const name = records[slot.key].target
     const previous = routeQuality[name]
-    if (!previous || quality.visitors >= previous.visitors) {
-      routeQuality[name] = { ...quality, observedAt: now }
-    }
+    if (!previous || quality.visitors >= previous.visitors) routeQuality[name] = { ...quality, observedAt: now }
   }
   state.routeQuality = Object.fromEntries(Object.entries(routeQuality)
     .sort((a, b) => Date.parse(b[1].observedAt) - Date.parse(a[1].observedAt)).slice(0, 100))
-  // 玩家回报是按「我们的域名」收的，坏的却是「CNAME 目标」：两个域名指向同一个目标时，
-  // 一个被大陆玩家判坏，另一个也一样坏（只是用的人少、凑不够票）。
-  const userByTarget = targetUserVerdicts(cfg.hosts.map((h) => ({ host: h, target: records[h].target, user: users[h] })))
+  // 玩家回报是按「我们的域名」收的，坏的却是「CNAME 目标」：指向同一目标的槽位一个被判坏，其余一样坏。
+  const userByTarget = targetUserVerdicts(active.map((s) => ({ host: s.key, target: records[s.key].target, user: users[s.key] })))
   const combined = {}
-  for (const host of cfg.hosts) {
-    const user = userByTarget[host]
-    combined[host] = combineVerdicts(current[host].verdict, user)
-    const quality = freshRouteQuality(routeQuality, records[host].target, nowMs, cfg.reportQualityTtlMs, cfg.reportQualityMinVisitors)
+  for (const slot of active) {
+    combined[slot.key] = combineVerdicts(current[slot.key].verdict, userByTarget[slot.key])
+    const quality = freshRouteQuality(routeQuality, records[slot.key].target, nowMs, cfg.reportQualityTtlMs, cfg.reportQualityMinVisitors)
     const rateText = quality ? `；大陆实测中位吞吐约 ${(quality.medianBytesPerMs * 0.008).toFixed(2)} Mbps / ${quality.visitors} 人` : ''
-    log(`[回报] ${host} → ${user.reason}${rateText}；本轮判定：${combined[host].healthy ? '健康' : '不健康'}`)
+    log(`[回报] ${slot.label} → ${userByTarget[slot.key].reason}${rateText}；本轮判定：${combined[slot.key].healthy ? '健康' : '不健康'}`)
   }
 
-  // 被玩家判坏过、还在冷却期的目标不再选回来
   const userBad = Object.fromEntries(Object.entries(state.userBad || {}).filter(([, until]) => Date.parse(until) > nowMs))
   state.userBad = userBad
+  const sameLineElsewhere = (slot) => active.filter((o) => o.line === slot.line && o.host !== slot.host).map((o) => records[o.key].target)
 
-  // 2. 要不要找替换候选：只有这一轮就会到阈值的域名才值得（以前第一次不健康就把全部候选测一遍，
-  //    而换线要等第三次 —— 前两轮的几百个连接全白测）。找过一次一个健康的都没有，冷却一段时间再找。
-  const failures = Object.fromEntries(cfg.hosts.map((h) => [h, nextTargetFailureCount(
-    state.hosts[h], records[h].target, combined[h].healthy, combined[h].indeterminate,
+  // 2. 哪些槽位这一轮要换线：故障（连续阈值）、明显更慢（玩家实测）、与另一个托管域名共用目标（分散）。
+  const failures = Object.fromEntries(active.map((s) => [s.key, nextTargetFailureCount(
+    state.hosts[s.key], records[s.key].target, combined[s.key].healthy, combined[s.key].indeterminate,
   )]))
-  const due = cfg.hosts.filter((h) => failures[h] >= cfg.failThreshold && !combined[h].indeterminate)
+  const reason = {}
+  const slowRounds = {}
+  for (const slot of active) {
+    const hs = state.hosts[slot.key] || {}
+    const target = records[slot.key].target
+    if (failures[slot.key] >= cfg.failThreshold && !combined[slot.key].indeterminate) { reason[slot.key] = { kind: 'failure' }; continue }
+    if (!combined[slot.key].healthy) continue
+    const faster = fasterCandidate(target, routeQuality, { exclude: [...Object.keys(userBad), ...sameLineElsewhere(slot)], ratio: cfg.qualitySwitchRatio })
+    slowRounds[slot.key] = faster && hs.target === target ? (Number(hs.slowRounds) || 0) + 1 : faster ? 1 : 0
+    const perfCooling = Date.parse(hs.perfSwitchedAt || '') > nowMs - cfg.qualitySwitchCooldownMs
+    if (faster && slowRounds[slot.key] >= cfg.qualitySwitchRounds && !perfCooling) { reason[slot.key] = { kind: 'slower', prefer: faster }; continue }
+    const diversifyCooling = Date.parse(hs.diversifiedAt || '') > nowMs - cfg.diversifyCooldownMs
+    if (!diversifyCooling && shouldDiversify(slot, active, records, cfg.hosts)) reason[slot.key] = { kind: 'shared' }
+  }
+  const due = active.filter((s) => reason[s.key])
   const searchBlocked = !survey && Date.parse(state.noCandidateUntil || '') > nowMs
-  const judgedByHost = {}
+  const judgedBySlot = {}
   const shouldWarm = !dryRun && !survey
-  const shouldSearchDue = due.length > 0 && !searchBlocked
-  const allNames = survey || shouldWarm || shouldSearchDue ? await loadCandidateNames(cfg, records) : []
+  const allNames = survey || shouldWarm || due.length ? await loadCandidateNames(cfg, records, state, nowMs) : []
   let warmedHealthy = false
   if (!survey) state.candidateWarm ||= {}
 
-  // 每轮只轮换预热少量新候选，故障时优先复测这批已验证过的目标，避免临时扫描整份清单。
-  // 预热结果会过期；真正写 DNS 前仍必须用当前三网答案重新验证。
+  // 每轮按域名轮换预热少量候选（默认线路口径：三网都健康），故障时优先复测这批，避免临时扫描整份清单。
   if (shouldWarm && allNames.length) {
-    state.candidateWarm ||= {}
     state.candidateWarmCursor ||= {}
     for (const host of cfg.hosts) {
+      const def = slots.find((s) => s.host === host && s.line === DEFAULT_LINE)
       const warm = freshWarmCandidates(state.candidateWarm[host], nowMs, cfg.candidateWarmTtlMs, cfg.candidateWarmPoolSize)
-      const excluded = [records[host].target, ...Object.keys(userBad)]
+      const excluded = [...new Set(active.filter((s) => s.host === host).map((s) => records[s.key].target)), ...Object.keys(userBad)]
       const batch = selectWarmBatch(allNames, state.candidateWarmCursor[host], excluded, warm, cfg.candidateWarmBatchSize)
       state.candidateWarmCursor[host] = batch.cursor
       if (!batch.names.length) continue
-      const judged = await findHealthy(batch.names, (name) => run.examine(name, host), {
-        concurrency: 1, want: Infinity,
-      })
+      const judged = await findHealthy(batch.names, (name) => examineSlot(name, def), { concurrency: 1, want: Infinity })
       state.candidateWarm[host] = updateWarmCandidates(warm, judged, nowMs, cfg.candidateWarmTtlMs, cfg.candidateWarmPoolSize)
-      if (judged.some((candidate) => candidate.verdict.healthy)) warmedHealthy = true
-      log(`[预热] ${host}：体检 ${judged.length} 个候选，${judged.filter((candidate) => candidate.verdict.healthy).length} 个健康`)
+      if (judged.some((c) => c.verdict.healthy)) warmedHealthy = true
+      log(`[预热] ${host}：体检 ${judged.length} 个候选，${judged.filter((c) => c.verdict.healthy).length} 个健康`)
     }
   }
 
   if (survey || due.length) {
-    for (const host of (survey ? cfg.hosts : due)) {
-      const excluded = new Set([...(survey ? [] : [records[host].target]), ...Object.keys(userBad)])
+    for (const slot of (survey ? active.filter((s) => s.line === DEFAULT_LINE) : due)) {
+      const why = reason[slot.key]
+      const excluded = new Set([...(survey ? [] : [records[slot.key].target]), ...Object.keys(userBad)])
       const names = allNames.filter((name) => survey || !excluded.has(name))
       if (!survey) {
-        const elsewhere = cfg.hosts.filter((other) => other !== host).map((other) => records[other].target)
-        const warm = freshWarmCandidates(state.candidateWarm?.[host], nowMs, cfg.candidateWarmTtlMs, cfg.candidateWarmPoolSize)
+        const elsewhere = sameLineElsewhere(slot)
+        // 换得更快：只认那个有实测数据的更快目标，重新体检通过才换
+        if (why.kind === 'slower') {
+          judgedBySlot[slot.key] = await findHealthy([why.prefer], (name) => examineSlot(name, slot), { concurrency: 1, want: 1 })
+          continue
+        }
+        const warm = freshWarmCandidates(state.candidateWarm?.[slot.host], nowMs, cfg.candidateWarmTtlMs, cfg.candidateWarmPoolSize)
           .filter((entry) => !excluded.has(entry.name))
           .sort((a, b) => (elsewhere.includes(a.name) - elsewhere.includes(b.name)) || (Number(a.medianMs) - Number(b.medianMs)))
-        const warmJudged = await findHealthy(warm.map((entry) => entry.name), (name) => run.examine(name, host), {
+        const warmJudged = await findHealthy(warm.map((entry) => entry.name), (name) => examineSlot(name, slot), {
           concurrency: 1, want: 1, stopOnIndeterminate: 1,
         })
-        judgedByHost[host] = warmJudged
-        if (warmJudged.length) {
-          state.candidateWarm[host] = updateWarmCandidates(warm, warmJudged, nowMs, cfg.candidateWarmTtlMs, cfg.candidateWarmPoolSize)
-        }
-        const warmPick = pickReplacement(warmJudged, { exclude: [records[host].target, ...Object.keys(userBad)], inUseElsewhere: elsewhere })
-        if (warmPick) {
-          judgedByHost[host] = warmJudged
+        judgedBySlot[slot.key] = warmJudged
+        if (pickReplacement(warmJudged, { exclude: [records[slot.key].target, ...Object.keys(userBad)], inUseElsewhere: elsewhere })) {
           warmedHealthy = true
-          log(`[候选] ${host}：最近预热目标复测通过，直接作为本轮替换候选`)
+          log(`[候选] ${slot.label}：最近预热目标复测通过，直接作为本轮替换候选`)
           continue
         }
+        // 分散只在已有健康备选时顺手做，不为它扫描清单
+        if (why.kind === 'shared') continue
         if (searchBlocked) {
-          log(`[候选] ${host}：无近期预热目标可用，保留至 ${state.noCandidateUntil} 的全量扫描冷却`)
+          log(`[候选] ${slot.label}：无近期预热目标可用，保留至 ${state.noCandidateUntil} 的全量扫描冷却`)
           continue
         }
       }
-      const alreadyChecked = new Set((judgedByHost[host] || []).map((candidate) => candidate.name))
+      const alreadyChecked = new Set((judgedBySlot[slot.key] || []).map((c) => c.name))
       let searchNames = survey ? names : names.filter((name) => !alreadyChecked.has(name))
       if (!survey && searchNames.length > cfg.maxDueCandidatesPerHost) {
-        const batch = selectWarmBatch(
-          searchNames, state.candidateWarmCursor?.[host], [],
-          freshWarmCandidates(state.candidateWarm?.[host], nowMs, cfg.candidateWarmTtlMs, cfg.candidateWarmPoolSize),
-          cfg.maxDueCandidatesPerHost,
-        )
+        const batch = selectWarmBatch(searchNames, state.candidateWarmCursor?.[slot.host], [],
+          freshWarmCandidates(state.candidateWarm?.[slot.host], nowMs, cfg.candidateWarmTtlMs, cfg.candidateWarmPoolSize), cfg.maxDueCandidatesPerHost)
         searchNames = batch.names
         state.candidateWarmCursor ||= {}
-        state.candidateWarmCursor[host] = batch.cursor
+        state.candidateWarmCursor[slot.host] = batch.cursor
       }
-      const judged = await findHealthy(searchNames, (name) => run.examine(name, host), {
+      const judged = await findHealthy(searchNames, (name) => examineSlot(name, slot), {
         concurrency: cfg.probeConcurrency,
         want: survey ? Infinity : 1 + cfg.spareCandidates,
         stopOnIndeterminate: survey ? Infinity : 3,
       })
-      judgedByHost[host] = [...(judgedByHost[host] || []), ...judged]
-      if (!survey) {
-        state.candidateWarm[host] = updateWarmCandidates(state.candidateWarm?.[host], judged, nowMs, cfg.candidateWarmTtlMs, cfg.candidateWarmPoolSize)
-        if (judged.some((candidate) => candidate.verdict.healthy)) warmedHealthy = true
-      }
-      log(`[候选] ${host}：体检了 ${judged.length}/${searchNames.length} 个候选，${judged.filter((c) => c.verdict.healthy).length} 个健康`)
+      judgedBySlot[slot.key] = [...(judgedBySlot[slot.key] || []), ...judged]
+      if (!survey && judged.some((c) => c.verdict.healthy)) warmedHealthy = true
+      log(`[候选] ${slot.label}：体检了 ${judged.length}/${searchNames.length} 个候选，${judged.filter((c) => c.verdict.healthy).length} 个健康`)
       if (survey) {
         for (const c of [...judged].sort((a, b) => (b.verdict.healthy - a.verdict.healthy) || ((a.verdict.medianMs ?? 1e9) - (b.verdict.medianMs ?? 1e9)))) log(`[候选] ${describe(c)}`)
       }
     }
     log(`[候选] 本轮共探测 ${run.probeCount()} 个「域名 + IP」线路组合`)
-  } else if (due.length && searchBlocked) {
-    log(`[候选] 上次没找到健康候选，${state.noCandidateUntil} 之前只尝试预热池`)
   }
   if (statusOnly) return
 
-  // 3. 记账 + 换线。每个域名单独 try：一个改 DNS 失败不能让另一个的计数和整份状态都丢掉。
+  // 3. 记账 + 换线。每个槽位单独 try：一个改 DNS 失败不能让别的槽位的计数和整份状态都丢掉。
   let noCandidate = false
-  for (const host of cfg.hosts) {
-    const hs = state.hosts[host] || {}
-    state.hosts[host] = hs
-    if (hs.target !== records[host].target || !hs.switchedAt) hs.switchedAt = now
-    hs.target = records[host].target
-    hs.failures = failures[host]
+  for (const slot of active) {
+    const hs = state.hosts[slot.key] || {}
+    state.hosts[slot.key] = hs
+    const rec = records[slot.key]
+    if (hs.target !== rec.target || !hs.switchedAt) hs.switchedAt = now
+    hs.target = rec.target
+    hs.failures = failures[slot.key]
+    hs.slowRounds = slowRounds[slot.key] || 0
     hs.lastCheck = now
-    hs.lastVerdict = combined[host].reason
-    if (combined[host].healthy || hs.failures < cfg.failThreshold) {
-      if (!combined[host].healthy) log(`[判定] ${host} 第 ${hs.failures}/${cfg.failThreshold} 次不健康，暂不换线`)
+    hs.lastVerdict = combined[slot.key].reason
+    const why = reason[slot.key]
+    if (!why) {
+      if (!combined[slot.key].healthy) log(`[判定] ${slot.label} 第 ${hs.failures}/${cfg.failThreshold} 次不健康，暂不换线`)
       continue
     }
-    if (!canSwitchWithCandidate(searchBlocked, judgedByHost[host] || [])) continue
-    const inUseElsewhere = cfg.hosts.filter((h) => h !== host).map((h) => records[h].target)
-    const pick = pickReplacement(judgedByHost[host] || [], {
-      exclude: [records[host].target, ...Object.keys(userBad)], inUseElsewhere,
-      routeQuality: state.routeQuality, nowMs,
-      qualityTtlMs: cfg.reportQualityTtlMs, minQualityVisitors: cfg.reportQualityMinVisitors,
+    if (why.kind === 'failure' && !canSwitchWithCandidate(searchBlocked, judgedBySlot[slot.key] || [])) continue
+    const pick = pickReplacement(judgedBySlot[slot.key] || [], {
+      exclude: [rec.target, ...Object.keys(userBad)], inUseElsewhere: sameLineElsewhere(slot),
+      routeQuality: state.routeQuality, nowMs, qualityTtlMs: cfg.reportQualityTtlMs, minQualityVisitors: cfg.reportQualityMinVisitors,
     })
-    if (!pick) {
-      if (!(judgedByHost[host] || []).some((c) => c.verdict.indeterminate)) noCandidate = true
-      log(`[判定] ${host} 连续 ${hs.failures} 次不健康，但没有健康的候选，保持不动`)
+    if (!pick || (why.kind === 'shared' && sameLineElsewhere(slot).includes(pick.name))) {
+      if (why.kind === 'failure') {
+        if (!(judgedBySlot[slot.key] || []).some((c) => c.verdict.indeterminate)) noCandidate = true
+        log(`[判定] ${slot.label} 连续 ${hs.failures} 次不健康，但没有健康的候选，保持不动`)
+        issues.push({ key: `stuck:${slot.key}`, title: `${slot.label} 坏了但没有可换的候选`, text: `当前目标 ${rec.target}：${combined[slot.key].reason}\n连续 ${hs.failures} 轮不健康，候选清单里没找到健康的替换。浏览器会回退到其它线路，但这条线路一直坏着。` })
+      }
       continue
     }
+    const whyText = why.kind === 'failure' ? combined[slot.key].reason : why.kind === 'slower' ? `大陆实测明显更慢（连续 ${hs.slowRounds} 轮）` : '与另一个托管域名共用同一目标，分散风险'
     const pickedQuality = freshRouteQuality(state.routeQuality, pick.name, nowMs, cfg.reportQualityTtlMs, cfg.reportQualityMinVisitors)
     const pickedRate = pickedQuality ? `，大陆实测 ${(pickedQuality.medianBytesPerMs * 0.008).toFixed(2)} Mbps / ${pickedQuality.visitors} 人` : ''
-    log(`[换线] ${host}: ${records[host].target} → ${pick.name}（${pick.verdict.reason}，源站中位 ${pick.verdict.medianMs}ms${pickedRate}）${dryRun ? '［dry-run，未改 DNS］' : ''}`)
+    log(`[换线] ${slot.label}: ${rec.target} → ${pick.name}（${whyText}；新目标 ${pick.verdict.reason}，源站中位 ${pick.verdict.medianMs}ms${pickedRate}）${dryRun ? '［dry-run，未改 DNS］' : ''}`)
     if (dryRun) continue
     try {
-      const latest = await provider.get(cfg, host, records[host].id)
-      if (!dnsRecordMatches(latest, { ...records[host], host })) {
+      const latest = await provider.get(cfg, slot, rec.id)
+      if (!dnsRecordMatches(latest, { ...rec, host: slot.host }) || latest.line !== slot.line) {
         const latestTarget = String(latest?.content || '').toLowerCase().replace(/\.$/, '')
-        log(`[跳过] ${host} 的 DNS 记录在体检期间已变化（当前 ${latestTarget || '记录无效'}），不覆盖人工或其他任务的修改`)
+        log(`[跳过] ${slot.label} 的 DNS 记录在体检期间已变化（当前 ${latestTarget || '记录无效'}），不覆盖人工或其他任务的修改`)
         if (isValidHostname(latestTarget) && latestTarget !== '8bitgo.com' && !latestTarget.endsWith('.8bitgo.com')) {
-          records[host].target = latestTarget
+          rec.target = latestTarget
           hs.target = latestTarget
           hs.switchedAt = now
           hs.failures = 0
         }
-        hs.lastCheck = now
         hs.lastVerdict = 'DNS 记录在体检期间已变化，跳过自动换线'
         continue
       }
-      const updated = await provider.update(cfg, host, records[host].id, pick.name, `优选CNAME 自动切换 ${now.slice(0, 16)} 原${records[host].target}`)
-      if (!dnsRecordMatches(updated, { ...records[host], host, target: pick.name })) {
+      const updated = await provider.update(cfg, slot, rec.id, pick.name, `优选CNAME 自动切换 ${now.slice(0, 16)} 原${rec.target}`)
+      if (!dnsRecordMatches(updated, { ...rec, host: slot.host, target: pick.name })) {
         throw new Error(`${provider.name} API 未确认目标已更新；下轮会重新读取记录，不信任本地旧状态`)
       }
     } catch (e) {
-      log(`[错误] ${host} 改 DNS 失败：${e.message}`)
+      log(`[错误] ${slot.label} 改 DNS 失败：${e.message}`)
+      issues.push({ key: `write:${slot.key}`, title: `${slot.label} 改 DNS 失败`, text: `${rec.target} → ${pick.name}\n${e.message}` })
       process.exitCode = 1
       continue
     }
-    state.history = [...(state.history || []), { at: now, host, from: records[host].target, to: pick.name, reason: combined[host].reason }].slice(-50)
-    if (combined[host].byUsers) userBad[records[host].target] = new Date(nowMs + cfg.userBadTtlMs).toISOString()
-    records[host].target = pick.name
+    state.history = [...(state.history || []), { at: now, host: slot.key, from: rec.target, to: pick.name, reason: whyText }].slice(-50)
+    if (why.kind === 'failure' && combined[slot.key].byUsers) userBad[rec.target] = new Date(nowMs + cfg.userBadTtlMs).toISOString()
+    if (why.kind === 'slower') hs.perfSwitchedAt = now
+    if (why.kind === 'shared') hs.diversifiedAt = now
+    issues.push({ key: `switch:${slot.key}:${nowMs}`, event: true, title: `${slot.label} 已换线`, text: `${rec.target} → ${pick.name}\n原因：${whyText}` })
+    rec.target = pick.name
     hs.target = pick.name
     hs.switchedAt = now
     hs.failures = 0
+    hs.slowRounds = 0
   }
-  // dry-run 不落状态：否则手动试跑一次就给定时器的失败计数 +1，可能让它提前换线
+  // dry-run 不落状态、不发告警：否则手动试跑一次就给定时器的失败计数 +1，可能让它提前换线
   if (dryRun) return
   if (noCandidate) state.noCandidateUntil = new Date(nowMs + cfg.noCandidateBackoffMs).toISOString()
   else if (canClearNoCandidateBackoff(searchBlocked, warmedHealthy)) delete state.noCandidateUntil
+  const plan = planAlerts(issues, state.alerts, nowMs)
+  await deliverAlerts(plan)
+  state.alerts = plan.state
   await saveState(cfg.stateFile, state)
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  main().catch((e) => { log('[错误]', e.message); process.exitCode = 1 })
+  main().catch(async (e) => {
+    log('[错误]', e.message)
+    process.exitCode = 1
+    // 进程级失败（配置错、读不到记录、API 拒绝）也要报；用独立的状态键，冷却同样 2 小时
+    try {
+      const cfg = loadConfig()
+      const state = await loadState(cfg.stateFile)
+      const plan = planAlerts([{ key: 'crash', title: '优选任务运行失败', text: e.message }], { crash: state.alerts?.crash }, Date.now())
+      plan.send = plan.send.filter((m) => m.kind !== 'recovered')
+      if (plan.send.length) await deliverAlerts(plan)
+      state.alerts = { ...(state.alerts || {}), crash: plan.state.crash }
+      await saveState(cfg.stateFile, state)
+    } catch { /* 告警自身失败不再追加 */ }
+  })
 }
