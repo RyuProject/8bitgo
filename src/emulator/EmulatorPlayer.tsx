@@ -23,6 +23,7 @@ import { failoverSockdriveUrl, pinnedSockdriveUrl, routeRomAssetUrl } from '@/se
 import { coverCdnHint } from '@/services/cnHost'
 import { isRomPackBytes, unpackRomPackBlob } from '@/services/romPack'
 import { isRomPackUrl } from '../../shared/rom-pack-format.js'
+import { SCORE_PLATFORMS, type ScorePlatform } from '../../shared/score-profile.js'
 import type { Capability, Runtime, RuntimeHandle, RuntimeId, ScreenLayoutState, StageMode } from './types'
 import {
   loadProgressPlan,
@@ -424,7 +425,7 @@ interface Props {
   /** 联机玩家右栏的挂载点；观众仍只用 livePanelSlot。 */
   matchPanelSlot?: HTMLElement | null
   onMatchPlayerChange?: (active: boolean) => void
-  /** NES 分数识别页读取当前 EmulatorJS 运行时句柄；其他页面不订阅时没有额外工作。 */
+  /** 后台分数识别工作台读取当前运行时句柄（能读分数内存时才给）；其他页面不订阅时没有额外工作。 */
   onRuntimeHandleChange?: (handle: RuntimeHandle | null) => void
   /** 空闲态背景（例如封面） */
   backdrop?: ReactNode
@@ -838,15 +839,6 @@ export function EmulatorPlayer({
   const t = useT()
   const awayflChoice = useAwayflChoice(platform.id, gameSlug)
   const { immersive, setImmersive, toggleImmersive, available: shellAvailable } = useShell()
-  const nesRamTraceMode = typeof window !== 'undefined' &&
-    new URLSearchParams(window.location.search).get('nesRamTrace') === '1' &&
-    platform.id === 'nes'
-
-  useEffect(() => {
-    // 采样要同时看见模拟器和候选列表；退出上次记住的沉浸布局。
-    if (nesRamTraceMode && immersive) setImmersive(false)
-  }, [nesRamTraceMode, immersive, setImmersive])
-
   /** 明文只在浏览器生成，继续让云端 ROM 对象保持 8BG 加密，不新增公开明文接口。 */
   const downloadCurrentRom = useCallback(async () => {
     cancelSpeculativePrewarm()
@@ -993,7 +985,8 @@ export function EmulatorPlayer({
   const debugRef = useRef(debug)
   debugRef.current = debug
   useEffect(() => {
-    const observableHandle = session?.platform === 'nes' && session.runtime.id === 'emulatorjs' ? handle : null
+    // 只有后台分数识别工作台订阅；它需要能读内存的句柄（任何运行时），其余时候给 null。
+    const observableHandle = handle?.scoreMemory ? handle : null
     onRuntimeHandleChange?.(observableHandle)
     return () => onRuntimeHandleChange?.(null)
   }, [handle, onRuntimeHandleChange, session])
@@ -2603,8 +2596,6 @@ export function EmulatorPlayer({
       // 存档按 slug 归档。玩家自己拖进来的 ROM 不能用页面的 slug ——
       // 那会把他那份存档写到本页官方 ROM 的档位上（见 saveSlugOf）
       gameSlug: saveSlugOf(session),
-      // 分数配置按目录游戏 slug 查找；存档 slug 可能因语言 / 核心隔离而带后缀，不能拿来认游戏。
-      catalogSlug: session.platform === 'nes' && typeof session.game === 'string' ? gameSlugRef.current : undefined,
       netplay: session.netplay,
       cloud: session.cloud,
       live: session.live,
@@ -5284,17 +5275,6 @@ export function EmulatorPlayer({
   // 动态运行时模块加载失败必须交给外层 AppErrorBoundary：它会核对依赖图并执行有上限的缓存修复 / 刷新。
   if (runtimeModuleError) throw runtimeModuleError
 
-  const nesRamTraceSplitLayout = Boolean(
-    nesRamTraceMode &&
-    status === 'running' &&
-    session?.platform === 'nes' &&
-    session.runtime.id === 'emulatorjs' &&
-    handle?.readSystemRam &&
-    !fullscreen &&
-    !playMode &&
-    !embedFill,
-  )
-
   return (
     <>
     <div
@@ -5303,10 +5283,8 @@ export function EmulatorPlayer({
         'overflow-hidden rounded-2xl border border-line bg-black',
         // 详情页：下面紧贴着弹幕栏，两块拼成一张卡 —— 画面只留上圆角（设计稿 rounded-t-16）
         pagePresentation && chatBarVisible && 'rounded-b-none',
-        nesRamTraceSplitLayout && 'nes-ram-trace-player',
         className,
       )}
-      data-nes-ram-trace-layout={nesRamTraceSplitLayout ? 'true' : undefined}
     >
       {/*
         桌面端：播放器整体固定 16:9，工具栏是框里的最后一行 —— 它在普通模式和全屏模式里
@@ -6420,10 +6398,9 @@ export function EmulatorPlayer({
               onDroppedSaveFileHandled={finishDropSaveRequest}
               gameName={gameName}
               gameSlug={saveSlug}
-              catalogSlug={session?.platform === 'nes' && typeof session.game === 'string' ? gameSlugRef.current : undefined}
+              catalogSlug={session && SCORE_PLATFORMS.includes(session.platform as ScorePlatform) && typeof session.game === 'string' ? gameSlugRef.current : undefined}
               runtimeId={session?.runtime.id ?? activeRuntime?.id}
               platform={session?.platform}
-              nesRamTrace={Boolean(nesRamTraceMode && session?.platform === 'nes' && session.runtime.id === 'emulatorjs')}
               dosSaveHint={dosSaveHint}
               screenLayout={screenLayout}
               saveRequest={saveRequest}
@@ -6624,7 +6601,7 @@ export function EmulatorPlayer({
           {engineReady && supported && (
             <>
               {/* 嵌入页没有 ShellProvider，toggleImmersive 是空函数 —— 别画一颗点了没反应的按钮 */}
-              {!nesRamTraceMode && shellAvailable && (
+              {shellAvailable && (
               <Button
                 variant={immersive ? 'primary' : 'secondary'}
                 size="sm"
@@ -6642,7 +6619,7 @@ export function EmulatorPlayer({
               </Button>
               )}
               {/* 没有 Fullscreen API 的浏览器（iPhone Safari）不画：点了什么都不发生的按钮比没有更糟 */}
-              {!nesRamTraceMode && fullscreenApi && (
+              {fullscreenApi && (
                 <Button
                   variant="secondary"
                   size="sm"

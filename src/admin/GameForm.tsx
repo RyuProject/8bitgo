@@ -99,8 +99,8 @@ import {
   type ParsedGameMetadata,
 } from './gameMetadataSpec'
 import { Field, btnClass, inputClass } from './ui'
-import { nesScoreTraceUnavailableReason } from './nesScoreTraceEntry'
-import { NesScoreProfileAssistant } from './NesScoreProfileAssistant'
+import { isScorePlatform, scoreWorkbenchUnavailableReason } from './scoreProfileFormat'
+import { ScoreRecognitionSection } from './ScoreRecognitionSection'
 import { RomOpenLink } from './RomOpenLink'
 import { fetchAdminGames, patchGame } from '@/services/store'
 import { api, apiEnabled } from '@/services/api'
@@ -467,13 +467,13 @@ export function GameForm({
 
   const hasUnsavedChanges = () => JSON.stringify({ form, tagsText }) !== initialSnapshot.current
   const currentGameSlug = slugify(form.slug || form.title)
-  const nesScoreTraceReason = nesScoreTraceUnavailableReason({
+  const scoreWorkbenchReason = scoreWorkbenchUnavailableReason({
     savedGame: initial,
     currentGame: form,
     currentSlug: currentGameSlug,
     personalLibrary,
   })
-  const nesScoreRomChoices = useMemo(() => {
+  const scoreRomChoices = useMemo(() => {
     const choices: Array<{ key: string; label: string; url: string }> = []
     const seen = new Set<string>()
     const addChoice = (rawKey: string | undefined, label: string) => {
@@ -1496,7 +1496,7 @@ export function GameForm({
         {[
           ['game-basic', '基础信息'],
           ['game-runtime', '平台与运行'],
-          ...(form.platform === 'nes' ? [['game-nes-score', 'NES 分数识别']] : []),
+          ...(isScorePlatform(form.platform) ? [['game-score', '分数识别']] : []),
           ['game-roms', '游戏文件'],
           ['game-media', '展示与简介'],
           ['game-publish', '发布设置'],
@@ -2211,12 +2211,12 @@ export function GameForm({
       </div>
       </section>
 
-      {form.platform === 'nes' && (
-        <NesScoreProfileAssistant
+      {isScorePlatform(form.platform) && (
+        <ScoreRecognitionSection
+          game={initial}
           gameName={form.titleZh?.trim() || form.title.trim() || currentGameSlug}
-          gameSlug={currentGameSlug}
-          romChoices={nesScoreRomChoices}
-          samplingReason={nesScoreTraceReason}
+          romChoices={scoreRomChoices}
+          unavailableReason={scoreWorkbenchReason}
         />
       )}
 

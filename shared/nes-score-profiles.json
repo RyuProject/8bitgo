@@ -1,9 +1,0 @@
-[
-  {
-    "gameSlug": "super-mario-bros",
-    "romSha256": null,
-    "version": "根据用户提供的 9 个分数样本手动选择",
-    "byteOffsets": [2008, 2009, 2010, 2011, 2012, 2013],
-    "encoding": { "kind": "decimal-digits", "byteOrder": "big" }
-  }
-]

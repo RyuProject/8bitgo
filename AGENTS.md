@@ -4979,6 +4979,23 @@ E32 头校验才运行它，否则运行 `<代号>`，不运行的那份不写 `
 
 **不能归为代码已修复的现场**：外部 `puter.site` 游戏页没有返回文档；东方传说特别版开局缺少 PGM BIOS 成员 `pgm_t01s.rom`（需核实游戏包与 BIOS 包，不能无凭据补造）；PSP 约 694MB CHD、NDS 游戏和旧安卓 MAME 现场在设备内存分配阶段崩溃或 OOM；这类问题需要外部站点恢复、完整合法资源或能承载该核心的设备 / 运行时。部署和后续诊断不能把它们报告成已解决。生产冒烟只证明 NES、CPS1、GBA 基线可开局，不代表每台手机都能运行任意大核心。
 
+### 2.41 分数识别：NES / SNES / GBA / 街机共用一套布局，后台智能识别生成（2026-12-14）
+
+旧 NES 分数榜从来没生效过：内置的超级马力欧兄弟配置 `romSha256` 为 null，服务端白名单要求 64 位哈希，永远匹配不上；
+地址还写成了 `$07D8–$07DD`（跨在最高分与当前分之间）、漏了画面末尾固定的 0（×10）。jsnes 运行时也没有读分接口，
+而本站红白机默认走 jsnes。现在整套换成通用实现，说明在 `docs/score-profiles.md`：
+
+- 布局格式与解码在 `shared/score-profile.js`（前后端共用）；读内存在 `src/emulator/scoreMemory.ts`：NES 读 FCEUmm / jsnes 的
+  2 KiB RAM，SNES（snes9x）、GBA（mGBA）、街机（FBNeo / FBA / MAME 系）每次取即时存档再切出 WRAM / IWRAM / EWRAM / 整份存档。
+  别的核心存档格式没核对过，`stateScoreCoreSupported` 不开放，加核心前先核对格式再放。
+- 布局优先级：数据库 `game_score_profiles`（ROM 专属 → 通用）高于仓库内置 `shared/score-profiles.json`（同顺序），见 `pickProfile`。
+  内置表只放经源码 / 实机核对过的游戏。成绩表沿用 `nes_score_entries`（名字是历史遗留，四个平台共用）。
+- 后台「分数识别」工作台在浏览器里边玩边采样，后台线程 `scoreScanWorker.ts` 跑 `scoreScan.ts`。扫描器的几个坑都有场景测试：
+  当前分与最高分同步变化（近似孪生，先变的是当前分）、只确认过 200 / 300 时 BCD 与每字节一位分不开、开机整片清内存不能算「变化」、
+  画面末尾固定 0 与相邻变量（马力欧的 $07E3 是路易吉分数）别读进来。改启发式先跑 `scripts/test-score-scan.mjs`。
+- 部署要 `cd server && npm run migrate`（新表 `game_score_profiles`）；缺表时分数榜按「未配置」处理，后台保存报错。
+  旧接口 `/api/nes-scores` 与后台 `/admin/nes-score` 已删除（后者重定向到游戏列表）。回归：`npm run test:score`（已挂 prebuild）。
+
 ## 3. 常用命令
 
 ```bash

@@ -35,8 +35,8 @@ import { cx } from '@/lib/format'
 import { DOS_MOUSE_SENSITIVITY_DEFAULT, dosMouseSpeedMultiplier } from './dosMouse'
 import { decodeSaveArchiveBlob, encodeSaveArchive, encodeSaveArchiveBlob } from './saveEnvelope'
 import { saveStateArrayBuffer } from './saveBuffer'
-import { analyzeNesRamTrace, nesRamTraceCandidateKey, type NesRamTraceAnalysis, type NesRamTraceCandidate } from './nesRamTraceAnalysis'
-import { fetchNesLeaderboard, nesLeaderboardAvailable as nesLeaderboardApiAvailable, submitNesScore, type NesLeaderboardResult } from '@/services/nesLeaderboard'
+import { fetchScoreBoard, fetchScoreBoardConfigured, scoreBoardAvailable, submitScore, type ScoreBoardResult } from '@/services/scoreBoard'
+import { decodeScore, normalizeScoreProfile, SCORE_PLATFORMS, type DecodedScore, type ScorePlatform } from '../../shared/score-profile.js'
 import { ApiError, getToken } from '@/services/api'
 import { openAuthModal } from '@/services/authModal'
 
@@ -49,13 +49,11 @@ interface Props {
   gameName: string
   /** 存档按它归档。没有 slug（玩家自己传的 ROM）就只能导出成文件 */
   gameSlug?: string
-  /** 官方目录 slug；本地 ROM 没有时允许采样者在面板中补填。 */
+  /** 官方目录 slug；只有目录里的游戏才有分数排行榜。 */
   catalogSlug?: string
   /** 哪个引擎 —— 内存快照和 DOS 变更包不通用，必须分开存 */
   runtimeId?: RuntimeId
   platform?: PlatformId
-  /** 只有用户显式添加 ?nesRamTrace=1 且当前运行 NES/FCEUmm 时才打开 RAM 采样工具。 */
-  nesRamTrace?: boolean
   /**
    * 双屏机型的屏幕布局，由运行时从**核心自报的选项表**里读出来后经 onScreenLayout 报上来
    * （见 dualScreen.ts）。null / 取值不足两个 = 这一局没有布局可切，整块 UI 不画。
@@ -111,59 +109,9 @@ function timeAgo(ts: number, lang: string): string {
  */
 const BTN = 'inline-flex h-11 min-w-11 items-center justify-center gap-1 rounded-md border border-line px-2 text-muted transition-colors hover:border-brand hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand focus-visible:ring-offset-2 focus-visible:ring-offset-surface disabled:opacity-40 sm:h-8 sm:min-w-8 sm:px-1.5'
 const BTN_ON = 'border-brand bg-brand-soft text-brand-hover'
-const NES_RAM_TRACE_DURATION_MS = 120_000
-const NES_RAM_TRACE_INTERVAL_MS = 250
-// 单锚点自动预筛较重，每 16 秒更新一次；手动标记分数仍会立即刷新。
-const NES_RAM_TRACE_ANALYSIS_INTERVAL = 64
-const NES_RAM_TRACE_MAX_BYTES = 8 * 1024
-const NES_RAM_TRACE_MAX_LABELS = 64
-const NES_RAM_TRACE_MAX_CAPTURE_BYTES = 7 * 1024 * 1024
 const EKA2L1_SAVE_MAX_BYTES = 64 * 1024 * 1024
 const SAVE_HEADER_MAX_BYTES = 64 * 1024 + 12
 
-interface NesRamTraceSample {
-  atMs: number
-  ramHex: string
-}
-
-interface NesRamTraceLabel {
-  atMs: number
-  score: string
-  sampleIndex: number
-}
-
-function nesRamCandidateAddress(offsets: readonly number[]): string {
-  const hex = (offset: number) => `$${offset.toString(16).toUpperCase().padStart(4, '0')}`
-  const contiguous = offsets.every((offset, index) => offset === offsets[0] + index)
-  return contiguous && offsets.length > 1
-    ? `${hex(offsets[0])}–${hex(offsets[offsets.length - 1])}`
-    : offsets.map(hex).join(', ')
-}
-
-function nesRamEncodingLabel(candidate: NesRamTraceCandidate): string {
-  const { encoding } = candidate
-  const multiplier = (candidate.scoreMultiplier ?? 1) > 1 ? ` · ×${candidate.scoreMultiplier}` : ''
-  if (encoding.kind === 'binary') return `二进制 · ${encoding.byteOrder === 'little' ? '低位在前' : '高位在前'}${multiplier}`
-  if (encoding.kind === 'packed-bcd') {
-    return `BCD · ${encoding.byteOrder === 'little' ? '低位在前' : '高位在前'} · ${encoding.nibbleOrder === 'high-first' ? '高位数字在前' : '低位数字在前'}${multiplier}`
-  }
-  if (encoding.kind === 'decimal-digits') return `数字字节 · ${encoding.byteOrder === 'big' ? '正序' : '倒序'}${multiplier}`
-  return `ASCII 数字${multiplier}`
-}
-
-interface NesRamTraceCapture {
-  startedAt: number
-  romSha256: string | null
-  samples: NesRamTraceSample[]
-  labels: NesRamTraceLabel[]
-  durationMs: number
-}
-
-function bytesToHex(bytes: Uint8Array): string {
-  let hex = ''
-  for (const byte of bytes) hex += byte.toString(16).padStart(2, '0')
-  return hex
-}
 
 /**
  * 图标字体由浏览器直接从 jsDelivr 获取，避免把字体文件放进本站发布包；
@@ -303,7 +251,7 @@ export function EmulatorTools(props: Props) {
 type ReadyProps = Omit<Props, 'handle'> & { handle: RuntimeHandle }
 
 function ReadyEmulatorTools({ handle, caps, droppedSaveRequest, onDroppedSaveFileHandled, gameName, gameSlug, catalogSlug,
-  runtimeId, platform, nesRamTrace, dosSaveHint, screenLayout, stageRef, onRestart, saveRequest = 0,
+  runtimeId, platform, dosSaveHint, screenLayout, stageRef, onRestart, saveRequest = 0,
   manualStateLoadBlocked = false, className }: ReadyProps) {
   const t = useT()
   const lang = useLang()
@@ -373,7 +321,7 @@ function ReadyEmulatorTools({ handle, caps, droppedSaveRequest, onDroppedSaveFil
   const [paused, setPaused] = useState(false)
   const [volume, setVolume] = useState(handle?.volume ?? 1)
   const [muted, setMuted] = useState(false)
-  const [panel, setPanel] = useState<'volume' | 'gamepad' | 'gbaVideo' | 'fsSave' | 'fsLoad' | 'nesRamTrace' | 'nesLeaderboard' | null>(null)
+  const [panel, setPanel] = useState<'volume' | 'gamepad' | 'gbaVideo' | 'fsSave' | 'fsLoad' | 'scoreBoard' | null>(null)
   /**
    * handle 走 ref 给快捷键那个 effect 用。
    *
@@ -435,30 +383,18 @@ function ReadyEmulatorTools({ handle, caps, droppedSaveRequest, onDroppedSaveFil
    * 而这恰恰是玩家最需要盯着看的一句。
    */
   const [fsSaveFailed, setFsSaveFailed] = useState(false)
-  const [nesRamTraceActive, setNesRamTraceActive] = useState(false)
-  const [nesRamTraceStarting, setNesRamTraceStarting] = useState(false)
-  const [nesRamTraceScore, setNesRamTraceScore] = useState('')
-  const [nesRamTraceSlug, setNesRamTraceSlug] = useState(catalogSlug ?? '')
-  const [nesRamTraceCounts, setNesRamTraceCounts] = useState({ samples: 0, labels: 0 })
-  const [nesRamTraceDownloaded, setNesRamTraceDownloaded] = useState(false)
-  const [nesRamTraceAnalysis, setNesRamTraceAnalysis] = useState<NesRamTraceAnalysis | null>(null)
-  const [nesRamTraceSelectedCandidateKey, setNesRamTraceSelectedCandidateKey] = useState('')
-  const nesRamTraceRef = useRef<NesRamTraceCapture | null>(null)
-  const nesRamTraceTimerRef = useRef<number | null>(null)
-  const nesRamTraceAvailable = Boolean(nesRamTrace && runtimeId === 'emulatorjs' && handle.readSystemRam)
-  const nesRamTraceAvailableRef = useRef(nesRamTraceAvailable)
-  nesRamTraceAvailableRef.current = nesRamTraceAvailable
-  const nesLeaderboardEnabled = Boolean(
-    platform === 'nes' && runtimeId === 'emulatorjs' && catalogSlug &&
-    handle.readNesScore && handle.readNesRomSha256,
-  )
-  const [nesLeaderboardRomHash, setNesLeaderboardRomHash] = useState<string | null>(null)
-  const [nesLeaderboardScore, setNesLeaderboardScore] = useState<string | null>(null)
-  const [nesLeaderboardData, setNesLeaderboardData] = useState<NesLeaderboardResult | null>(null)
-  const [nesLeaderboardLoading, setNesLeaderboardLoading] = useState(false)
-  const [nesLeaderboardSubmitting, setNesLeaderboardSubmitting] = useState(false)
-  const [nesLeaderboardError, setNesLeaderboardError] = useState('')
-  const [nesLeaderboardNotice, setNesLeaderboardNotice] = useState('')
+  const scoreMemory = handle.scoreMemory
+  const scoreBoardPlatform = platform && (SCORE_PLATFORMS as readonly string[]).includes(platform) ? platform as ScorePlatform : null
+  // 只有后台配好了分数布局的游戏才画奖杯；询问不带 ROM 指纹，不会在开局时去哈希大 ROM。
+  const [scoreBoardConfigured, setScoreBoardConfigured] = useState(false)
+  const scoreBoardEnabled = Boolean(scoreMemory && scoreBoardPlatform && catalogSlug && scoreBoardConfigured)
+  const [scoreBoardRomHash, setScoreBoardRomHash] = useState<string | null>(null)
+  const [scoreBoardScore, setScoreBoardScore] = useState<DecodedScore | null>(null)
+  const [scoreBoardData, setScoreBoardData] = useState<ScoreBoardResult | null>(null)
+  const [scoreBoardLoading, setScoreBoardLoading] = useState(false)
+  const [scoreBoardSubmitting, setScoreBoardSubmitting] = useState(false)
+  const [scoreBoardError, setScoreBoardError] = useState('')
+  const [scoreBoardNotice, setScoreBoardNotice] = useState('')
 
   // 存档归档需要「哪个引擎 + 哪个游戏」两个坐标；缺一个就只能走文件导入导出。
   // ⚠️ 必须过 asSaveRuntime 白名单，不能直接把 RuntimeId 断言成 SaveRuntime ——
@@ -492,222 +428,93 @@ function ReadyEmulatorTools({ handle, caps, droppedSaveRequest, onDroppedSaveFil
     msgTimer.current = window.setTimeout(() => setMsg(''), 4000)
   }, [])
 
-  const clearNesRamTraceTimer = () => {
-    if (nesRamTraceTimerRef.current !== null) window.clearInterval(nesRamTraceTimerRef.current)
-    nesRamTraceTimerRef.current = null
-  }
+  useEffect(() => {
+    setScoreBoardConfigured(false)
+    if (!scoreMemory || !scoreBoardPlatform || !catalogSlug || !scoreBoardAvailable()) return
+    let active = true
+    void fetchScoreBoardConfigured(catalogSlug).then((configured) => {
+      if (active) setScoreBoardConfigured(configured)
+    })
+    return () => { active = false }
+  }, [scoreMemory, scoreBoardPlatform, catalogSlug])
 
-  const captureNesRamSnapshot = (): number | null => {
-    const capture = nesRamTraceRef.current
-    const ram = handle.readSystemRam?.()
-    if (!capture || !ram || ram.length < 1 || ram.length > NES_RAM_TRACE_MAX_BYTES) return null
-    const atMs = Math.max(0, Math.round(performance.now() - capture.startedAt))
-    capture.samples.push({ atMs, ramHex: bytesToHex(ram) })
-    return capture.samples.length - 1
-  }
-
-  const refreshNesRamTraceAnalysis = (capture: NesRamTraceCapture) => {
-    const result = analyzeNesRamTrace(capture.labels, capture.samples)
-    const exactCandidates = result.candidates.filter((candidate) => candidate.matchedLabels === candidate.totalLabels)
-    setNesRamTraceAnalysis(result)
-    setNesRamTraceSelectedCandidateKey((current) => (
-      exactCandidates.some((candidate) => nesRamTraceCandidateKey(candidate) === current)
-        ? current
-        : exactCandidates[0] ? nesRamTraceCandidateKey(exactCandidates[0]) : ''
-    ))
-  }
-
-  const finishNesRamTrace = (automatic = false) => {
-    clearNesRamTraceTimer()
-    setNesRamTraceActive(false)
-    const capture = nesRamTraceRef.current
-    if (capture) {
-      capture.durationMs = Math.min(NES_RAM_TRACE_DURATION_MS, Math.max(0, Math.round(performance.now() - capture.startedAt)))
-      setNesRamTraceCounts({ samples: capture.samples.length, labels: capture.labels.length })
-      if (capture.labels.length) refreshNesRamTraceAnalysis(capture)
-    }
-    if (automatic) say(tt.nesRamTraceDone)
-  }
-
-  const startNesRamTrace = async () => {
-    if (!nesRamTraceAvailable || nesRamTraceStarting || nesRamTraceActive ||
-        (nesRamTraceRef.current?.samples.length && !nesRamTraceDownloaded)) return
-    setNesRamTraceStarting(true)
-    try {
-      // ROM 指纹只在用户显式启动采样时计算，不给普通玩家增加开局读盘或哈希开销。
-      const romSha256 = await handle.readNesRomSha256?.(true).catch(() => null) ?? null
-      if (handleRef.current !== handle || !nesRamTraceAvailableRef.current) return
-      const capture: NesRamTraceCapture = {
-        startedAt: performance.now(),
-        romSha256,
-        samples: [],
-        labels: [],
-        durationMs: 0,
-      }
-      nesRamTraceRef.current = capture
-      setNesRamTraceDownloaded(false)
-      setNesRamTraceAnalysis(null)
-      setNesRamTraceSelectedCandidateKey('')
-      if (captureNesRamSnapshot() === null) {
-        nesRamTraceRef.current = null
-        say(tt.nesRamTraceReadFail)
-        return
-      }
-      const initialScore = nesRamTraceScore.trim()
-      if (initialScore) capture.labels.push({ atMs: capture.samples[0].atMs, score: initialScore, sampleIndex: 0 })
-      refreshNesRamTraceAnalysis(capture)
-      setNesRamTraceCounts({ samples: 1, labels: capture.labels.length })
-      setNesRamTraceActive(true)
-      nesRamTraceTimerRef.current = window.setInterval(() => {
-        const current = nesRamTraceRef.current
-        if (!current) return finishNesRamTrace()
-        const elapsed = performance.now() - current.startedAt
-        const ramBytes = (current.samples[0]?.ramHex.length ?? 0) / 2
-        const capturedBytes = current.samples.length * ramBytes
-        if (elapsed >= NES_RAM_TRACE_DURATION_MS || capturedBytes >= NES_RAM_TRACE_MAX_CAPTURE_BYTES) {
-          return finishNesRamTrace(true)
-        }
-        if (captureNesRamSnapshot() !== null) {
-          if (current.samples.length % 4 === 0) {
-            setNesRamTraceCounts({ samples: current.samples.length, labels: current.labels.length })
-          }
-          const scoreAnchors = new Set(current.labels.map((label) =>
-            label.score.trim().replace(/[\s,._]/g, '').replace(/^0+(?=\d)/, ''),
-          ))
-          if (scoreAnchors.size === 1 && current.samples.length % NES_RAM_TRACE_ANALYSIS_INTERVAL === 0) {
-            refreshNesRamTraceAnalysis(current)
-          }
-        }
-      }, NES_RAM_TRACE_INTERVAL_MS)
-    } catch {
-      say(tt.nesRamTraceReadFail)
-    } finally {
-      setNesRamTraceStarting(false)
-    }
-  }
-
-  const markNesRamTraceScore = () => {
-    const capture = nesRamTraceRef.current
-    const score = nesRamTraceScore.trim()
-    if (!capture || !score) return
-    if (capture.labels.length >= NES_RAM_TRACE_MAX_LABELS) {
-      say(tt.nesRamTraceLabelLimit)
-      return
-    }
-    const sampleIndex = captureNesRamSnapshot()
-    if (sampleIndex === null) {
-      say(tt.nesRamTraceReadFail)
-      return
-    }
-    capture.labels.push({ atMs: capture.samples[sampleIndex].atMs, score, sampleIndex })
-    capture.durationMs = Math.max(capture.durationMs, capture.samples[sampleIndex].atMs)
-    setNesRamTraceDownloaded(false)
-    refreshNesRamTraceAnalysis(capture)
-    setNesRamTraceCounts({ samples: capture.samples.length, labels: capture.labels.length })
-    setNesRamTraceScore('')
-  }
-
-  const downloadNesRamTrace = () => {
-    const capture = nesRamTraceRef.current
-    if (!capture || !capture.samples.length) return
-    const selectedCandidate = nesRamTraceAnalysis?.candidates.find((candidate) => (
-      candidate.matchedLabels === candidate.totalLabels && nesRamTraceCandidateKey(candidate) === nesRamTraceSelectedCandidateKey
-    ))
-    const payload = {
-      schema: '8bitgo.nes-ram-trace.v1',
-      createdAt: new Date().toISOString(),
-      gameName,
-      catalogSlug: nesRamTraceSlug.trim() || null,
-      runtime: 'emulatorjs',
-      platform: 'nes',
-      core: 'fceumm',
-      romSha256: capture.romSha256,
-      ramBytes: capture.samples[0].ramHex.length / 2,
-      sampleIntervalMs: NES_RAM_TRACE_INTERVAL_MS,
-      durationMs: capture.durationMs,
-      labels: capture.labels,
-      samples: capture.samples,
-      candidateScan: nesRamTraceAnalysis ?? analyzeNesRamTrace(capture.labels, capture.samples),
-      selectedCandidateKey: selectedCandidate ? nesRamTraceCandidateKey(selectedCandidate) : null,
-    }
-    downloadBlob(new Blob([JSON.stringify(payload)], { type: 'application/json' }), mediaFileName(gameName, 'nes-ram-trace.json'))
-    // 下载后保留快照以便补记；只有再次下载最新版本，才能开始新一轮覆盖它。
-    setNesRamTraceDownloaded(true)
-  }
-
-  const submitCurrentNesScore = async () => {
-    if (!catalogSlug || !nesLeaderboardRomHash || !nesLeaderboardScore || !nesLeaderboardData?.supported || nesLeaderboardSubmitting) return
+  const submitCurrentScore = async () => {
+    if (!catalogSlug || !scoreBoardRomHash || !scoreBoardScore || !scoreBoardData?.supported || scoreBoardSubmitting) return
     if (!getToken()) {
-      setNesLeaderboardError(tt.nesLeaderboardLogin)
+      setScoreBoardError(tt.scoreBoardLogin)
       openAuthModal()
       return
     }
-    setNesLeaderboardError('')
-    setNesLeaderboardNotice('')
-    setNesLeaderboardSubmitting(true)
+    setScoreBoardError('')
+    setScoreBoardNotice('')
+    setScoreBoardSubmitting(true)
     try {
-      const result = await submitNesScore(catalogSlug, nesLeaderboardRomHash, nesLeaderboardScore)
-      setNesLeaderboardData(result)
-      setNesLeaderboardNotice(tt.nesLeaderboardSubmitted)
+      const result = await submitScore(catalogSlug, scoreBoardRomHash, scoreBoardScore.display)
+      setScoreBoardData(result)
+      setScoreBoardNotice(tt.scoreBoardSubmitted)
     } catch (error) {
       if (error instanceof ApiError && (error.status === 401 || error.status === 403)) {
-        setNesLeaderboardError(tt.nesLeaderboardLogin)
+        setScoreBoardError(tt.scoreBoardLogin)
         openAuthModal()
       } else {
-        setNesLeaderboardError(error instanceof ApiError && error.status === 429
-          ? tt.nesLeaderboardRateLimited
+        setScoreBoardError(error instanceof ApiError && error.status === 429
+          ? tt.scoreBoardRateLimited
           : error instanceof ApiError && error.status === 409
-            ? tt.nesLeaderboardUnsupported
-            : tt.nesLeaderboardUnavailable)
+            ? tt.scoreBoardUnsupported
+            : tt.scoreBoardUnavailable)
       }
     } finally {
-      setNesLeaderboardSubmitting(false)
+      setScoreBoardSubmitting(false)
     }
   }
 
   useEffect(() => {
-    if (panel !== 'nesLeaderboard' || !nesLeaderboardEnabled || !catalogSlug) return
+    if (panel !== 'scoreBoard' || !scoreBoardEnabled || !catalogSlug || !scoreMemory) return
     const controller = new AbortController()
     let active = true
-    setNesLeaderboardRomHash(null)
-    setNesLeaderboardData(null)
-    setNesLeaderboardError('')
-    setNesLeaderboardNotice('')
-    setNesLeaderboardLoading(true)
-    const refreshScore = () => setNesLeaderboardScore(handle.readNesScore?.() ?? null)
-    refreshScore()
-    const timer = window.setInterval(refreshScore, 1000)
+    let timer = 0
+    setScoreBoardRomHash(null)
+    setScoreBoardData(null)
+    setScoreBoardScore(null)
+    setScoreBoardError('')
+    setScoreBoardNotice('')
+    setScoreBoardLoading(true)
     void (async () => {
-      const hash = await handle.readNesRomSha256?.() ?? null
+      // ROM 指纹只在玩家打开分数榜时才算，不给普通开局加哈希开销。
+      const hash = await scoreMemory.romSha256().catch(() => null)
       if (!active) return
-      setNesLeaderboardRomHash(hash)
+      setScoreBoardRomHash(hash)
       if (!hash) {
-        setNesLeaderboardError(tt.nesLeaderboardUnsupported)
-        setNesLeaderboardLoading(false)
+        setScoreBoardError(tt.scoreBoardUnsupported)
         return
       }
-      if (!nesLeaderboardApiAvailable()) {
-        setNesLeaderboardError(tt.nesLeaderboardUnavailable)
-        setNesLeaderboardLoading(false)
-        return
+      const result = await fetchScoreBoard(catalogSlug, hash, controller.signal)
+      if (!active) return
+      setScoreBoardData(result)
+      // 布局跟榜单一起由服务端下发：后台改了地址，玩家下一次打开就用新的，不必重新发版。
+      const profile = result.supported ? normalizeScoreProfile(result.layout) : null
+      if (!profile) return
+      const refreshScore = () => {
+        const regions = scoreMemory.snapshot()
+        setScoreBoardScore(decodeScore(regions?.[profile.region], profile))
       }
-      const result = await fetchNesLeaderboard(catalogSlug, hash, controller.signal)
-      if (active) setNesLeaderboardData(result)
+      refreshScore()
+      timer = window.setInterval(refreshScore, 1000)
     })().catch((error) => {
       if (active && !controller.signal.aborted) {
-        setNesLeaderboardError(error instanceof ApiError && error.status === 429
-          ? tt.nesLeaderboardRateLimited
-          : tt.nesLeaderboardUnavailable)
+        setScoreBoardError(error instanceof ApiError && error.status === 429
+          ? tt.scoreBoardRateLimited
+          : tt.scoreBoardUnavailable)
       }
     }).finally(() => {
-      if (active) setNesLeaderboardLoading(false)
+      if (active) setScoreBoardLoading(false)
     })
     return () => {
       active = false
       controller.abort()
       window.clearInterval(timer)
     }
-  }, [panel, handle, catalogSlug, nesLeaderboardEnabled, tt.nesLeaderboardUnavailable, tt.nesLeaderboardUnsupported, tt.nesLeaderboardRateLimited])
+  }, [panel, scoreMemory, catalogSlug, scoreBoardEnabled, tt.scoreBoardUnavailable, tt.scoreBoardUnsupported, tt.scoreBoardRateLimited])
 
   // 换游戏 / 卸载时把状态清干净，别让上一局的「暂停中」留在界面上
   useEffect(() => {
@@ -721,15 +528,7 @@ function ReadyEmulatorTools({ handle, caps, droppedSaveRequest, onDroppedSaveFil
     setMouseInv(Boolean(handle?.mouseInverted))
     setMouseSensitivity(handle.mouseSensitivity ?? DOS_MOUSE_SENSITIVITY_DEFAULT)
     setGbaVideoMode(handle.gbaVideoMode ?? 'pixel')
-    setNesRamTraceActive(false)
-    setNesRamTraceStarting(false)
-    setNesRamTraceDownloaded(false)
-    setNesRamTraceAnalysis(null)
-    setNesRamTraceSelectedCandidateKey('')
-    setNesRamTraceCounts({ samples: 0, labels: 0 })
     return () => {
-      clearNesRamTraceTimer()
-      nesRamTraceRef.current = null
       recRef.current?.cancel()
       recRef.current = null
       if (remoteRecordingRef.current) {
@@ -742,27 +541,6 @@ function ReadyEmulatorTools({ handle, caps, droppedSaveRequest, onDroppedSaveFil
       window.clearTimeout(msgTimer.current)
     }
   }, [handle])
-
-  useEffect(() => {
-    setNesRamTraceSlug(catalogSlug ?? '')
-  }, [catalogSlug])
-
-  useEffect(() => {
-    if (nesRamTraceAvailable) return
-    clearNesRamTraceTimer()
-    nesRamTraceRef.current = null
-    setNesRamTraceActive(false)
-    setNesRamTraceStarting(false)
-    setNesRamTraceDownloaded(false)
-    setNesRamTraceAnalysis(null)
-    setNesRamTraceSelectedCandidateKey('')
-    setNesRamTraceCounts({ samples: 0, labels: 0 })
-  }, [nesRamTraceAvailable])
-
-  useEffect(() => {
-    // 采样页主工作区在右侧；开局后自动展开，免得还要从工具栏找入口。
-    if (nesRamTraceAvailable) setPanel('nesRamTrace')
-  }, [nesRamTraceAvailable, handle])
 
   // 进游戏时问一次「这个游戏有没有存档」，读档按钮上要显示
   useEffect(() => {
@@ -1476,13 +1254,6 @@ function ReadyEmulatorTools({ handle, caps, droppedSaveRequest, onDroppedSaveFil
   }
 
   const seconds = Math.min(60, Math.floor(elapsed / 1000))
-  const nesRamTraceExactCandidates = nesRamTraceAnalysis?.candidates.filter((candidate) => (
-    candidate.matchedLabels === candidate.totalLabels
-  )) ?? []
-  const selectedNesRamTraceCandidate = nesRamTraceExactCandidates.find((candidate) => (
-    nesRamTraceCandidateKey(candidate) === nesRamTraceSelectedCandidateKey
-  ))
-
   /**
    * 这一局到底有没有「次要按钮」。
    * 全都不支持时（比如 html5 的第三方游戏页）就别画那个「⋯」—— 点开是空的。
@@ -1492,8 +1263,7 @@ function ReadyEmulatorTools({ handle, caps, droppedSaveRequest, onDroppedSaveFil
     caps.has('gamepad') ||
     caps.has('screenshot') ||
     caps.has('record') ||
-    nesRamTraceAvailable ||
-    nesLeaderboardEnabled ||
+    scoreBoardEnabled ||
     Boolean(handle.setMouseInvert) ||
     Boolean(handle.setMouseSensitivity) ||
     Boolean(handle.setGbaVideoMode)
@@ -1682,33 +1452,17 @@ function ReadyEmulatorTools({ handle, caps, droppedSaveRequest, onDroppedSaveFil
           </button>
         )}
 
-        {nesRamTraceAvailable && (
+        {scoreBoardEnabled && (
           <button
             type="button"
-            className={cx(BTN, panel === 'nesRamTrace' && BTN_ON, nesRamTraceActive && 'border-live text-live')}
+            className={cx(BTN, panel === 'scoreBoard' && BTN_ON)}
             onClick={() => {
-              setPanel('nesRamTrace')
+              setPanel(panel === 'scoreBoard' ? null : 'scoreBoard')
               setMore(false)
             }}
-            title={tt.nesRamTrace}
-            aria-label={tt.nesRamTrace}
-            aria-expanded="true"
-          >
-            <span aria-hidden="true">RAM</span>
-          </button>
-        )}
-
-        {nesLeaderboardEnabled && (
-          <button
-            type="button"
-            className={cx(BTN, panel === 'nesLeaderboard' && BTN_ON)}
-            onClick={() => {
-              setPanel(panel === 'nesLeaderboard' ? null : 'nesLeaderboard')
-              setMore(false)
-            }}
-            title={tt.nesLeaderboard}
-            aria-label={tt.nesLeaderboard}
-            aria-expanded={panel === 'nesLeaderboard'}
+            title={tt.scoreBoard}
+            aria-label={tt.scoreBoard}
+            aria-expanded={panel === 'scoreBoard'}
           >
             <PlayerIcon name="trophy" fallback="🏆" loaded={fontAwesomeLoaded} />
           </button>
@@ -1767,216 +1521,29 @@ function ReadyEmulatorTools({ handle, caps, droppedSaveRequest, onDroppedSaveFil
         </div>
       )}
 
-      {panel === 'nesRamTrace' && nesRamTraceAvailable && (
-        <div className={cx(
-          'grid content-start gap-3 rounded-lg border border-line bg-surface p-3 text-sm shadow-lg',
-          nesRamTrace
-            ? 'max-lg:static max-lg:order-last max-lg:mt-2 max-lg:basis-full max-lg:w-full max-lg:max-w-none max-lg:max-h-[70dvh] max-lg:overflow-y-auto lg:fixed lg:top-20 lg:bottom-4 lg:right-4 lg:z-[70] lg:w-[min(26rem,32vw)] lg:overflow-y-auto'
-            : 'absolute bottom-full left-0 z-20 mb-2 w-80 max-w-[calc(100vw-2rem)]',
-        )}>
-          <div>
-            <p className="font-semibold text-fg">{tt.nesRamTraceTitle}</p>
-            <p className="mt-1 text-muted">{tt.nesRamTraceHint}</p>
-          </div>
-          {!catalogSlug && (
-            <label className="grid gap-1 text-muted">
-              <span>{tt.nesRamTraceSlug}</span>
-              <input
-                value={nesRamTraceSlug}
-                onChange={(event) => setNesRamTraceSlug(event.target.value)}
-                disabled={nesRamTraceActive || nesRamTraceStarting}
-                className="h-9 rounded border border-line bg-surface px-2 text-fg"
-                autoComplete="off"
-                spellCheck={false}
-              />
-            </label>
-          )}
-          <label className="grid gap-1 text-muted">
-            <span>{tt.nesRamTraceScore}</span>
-            <input
-              value={nesRamTraceScore}
-              onChange={(event) => setNesRamTraceScore(event.target.value)}
-              disabled={nesRamTraceStarting}
-              inputMode="numeric"
-              placeholder="001600"
-              aria-label={tt.nesRamTraceScore}
-              className="h-9 rounded border border-line bg-surface px-2 text-fg"
-              autoComplete="off"
-              spellCheck={false}
-            />
-          </label>
-          <div className="grid grid-cols-2 gap-2">
-            {nesRamTraceActive ? (
-              <button type="button" className={cx(BTN, 'w-full justify-center text-live')} onClick={() => finishNesRamTrace()}>
-                {tt.nesRamTraceStop}
-              </button>
-            ) : (
-              <button
-                type="button"
-                className={cx(BTN, 'w-full justify-center')}
-                disabled={nesRamTraceStarting || Boolean(nesRamTraceRef.current?.samples.length && !nesRamTraceDownloaded)}
-                onClick={() => void startNesRamTrace()}
-              >
-                {nesRamTraceStarting
-                  ? tt.nesRamTraceStarting
-                  : nesRamTraceRef.current?.samples.length && !nesRamTraceDownloaded
-                    ? tt.nesRamTraceDownloadBeforeRestart
-                    : tt.nesRamTraceStart}
-              </button>
-            )}
-            <button
-              type="button"
-              className={cx(BTN, 'w-full justify-center')}
-              disabled={!nesRamTraceRef.current || !nesRamTraceScore.trim()}
-              onClick={markNesRamTraceScore}
-            >
-              {tt.nesRamTraceMark}
-            </button>
-            <button
-              type="button"
-              className={BTN}
-              disabled={nesRamTraceActive || !nesRamTraceCounts.samples}
-              onClick={downloadNesRamTrace}
-            >
-              {tt.nesRamTraceDownload}
-            </button>
-          </div>
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="text-xs text-muted">
-              {nesRamTraceActive ? tt.nesRamTraceActive : tt.nesRamTraceStopped}
-            </span>
-            <p className="break-all text-xs text-muted">
-              {fmt(tt.nesRamTraceProgress, {
-              samples: String(nesRamTraceCounts.samples),
-              labels: String(nesRamTraceCounts.labels),
-            })}
-            {nesRamTraceRef.current?.romSha256 && (
-              <span title={nesRamTraceRef.current.romSha256}>
-                {' · '}{tt.nesRamTraceRom}: {nesRamTraceRef.current.romSha256.slice(0, 12)}…
-              </span>
-            )}
-            </p>
-          </div>
-          <section className="min-h-32 rounded-lg border border-line bg-surface-2 p-3" aria-live="polite">
-            <div className="flex items-start justify-between gap-2">
-              <div>
-                <p className="font-semibold text-fg">{tt.nesRamTraceCandidateHeading}</p>
-                <p className="mt-1 text-xs leading-5 text-muted">
-                  {nesRamTraceAnalysis?.provisional
-                    ? fmt(tt.nesRamTraceCandidateAutoSummary, {
-                        candidates: String(nesRamTraceAnalysis.exactCandidateCount),
-                        frames: String(nesRamTraceAnalysis.observationFrames ?? 0),
-                      })
-                    : fmt(tt.nesRamTraceCandidateSummary, {
-                        candidates: String(nesRamTraceAnalysis?.exactCandidateCount ?? 0),
-                        labels: String(nesRamTraceCounts.labels),
-                        scores: String(nesRamTraceAnalysis?.distinctScores ?? 0),
-                      })}
-                </p>
-              </div>
-              {selectedNesRamTraceCandidate && (
-                <span className="shrink-0 rounded-full bg-brand/10 px-2 py-1 font-mono text-[11px] text-brand-hover">
-                  {nesRamCandidateAddress(selectedNesRamTraceCandidate.byteOffsets)}
-                </span>
-              )}
-            </div>
-            {!nesRamTraceRef.current?.labels.length ? (
-              <p className="mt-3 text-xs leading-5 text-muted">{tt.nesRamTraceCandidateStart}</p>
-            ) : nesRamTraceAnalysis?.status === 'insufficient-labels' ? (
-              <p className="mt-3 rounded-md bg-amber-500/10 p-2 text-xs leading-5 text-amber-200">
-                {fmt(tt.nesRamTraceCandidateNeedMore, { scores: String(nesRamTraceAnalysis.distinctScores) })}
-              </p>
-            ) : nesRamTraceAnalysis?.status !== 'scanned' ? (
-              <p className="mt-3 rounded-md bg-amber-500/10 p-2 text-xs leading-5 text-amber-200">{tt.nesRamTraceCandidateNone}</p>
-            ) : nesRamTraceExactCandidates.length === 0 ? (
-              <p className="mt-3 rounded-md bg-amber-500/10 p-2 text-xs leading-5 text-amber-200">{tt.nesRamTraceCandidateNone}</p>
-            ) : (
-              <>
-                {nesRamTraceAnalysis.provisional ? (
-                  <p className="mt-2 rounded-md bg-amber-500/10 p-2 text-xs leading-5 text-amber-200">
-                    {tt.nesRamTraceCandidateAutoHint}
-                    {nesRamTraceExactCandidates.some((candidate) => candidate.multiplierAmbiguous) && ` ${tt.nesRamTraceCandidateAutoZero}`}
-                  </p>
-                ) : (
-                  <p className="mt-2 text-xs leading-5 text-muted">
-                    {nesRamTraceAnalysis.exactCandidateCount === 1
-                      ? tt.nesRamTraceCandidateUniqueHint
-                      : tt.nesRamTraceCandidateManyHint}
-                  </p>
-                )}
-                <div className="mt-2 grid gap-2">
-                  {nesRamTraceExactCandidates.map((candidate) => {
-                    const key = nesRamTraceCandidateKey(candidate)
-                    const selected = key === nesRamTraceSelectedCandidateKey
-                    return (
-                      <label key={key} className={cx(
-                        'cursor-pointer rounded-lg border p-2.5 transition',
-                        selected ? 'border-brand bg-brand/10' : 'border-line bg-surface hover:border-line-strong',
-                      )}>
-                        <span className="flex items-start gap-2">
-                          <input
-                            type="radio"
-                            name="nes-ram-trace-candidate"
-                            checked={selected}
-                            onChange={() => setNesRamTraceSelectedCandidateKey(key)}
-                            className="mt-1 accent-brand"
-                          />
-                          <span className="min-w-0 flex-1">
-                            <span className="flex flex-wrap items-center justify-between gap-1">
-                              <span className="font-mono font-semibold text-fg">{nesRamCandidateAddress(candidate.byteOffsets)}</span>
-                              <span className="text-[10px] text-muted">{nesRamEncodingLabel(candidate)}</span>
-                            </span>
-                            <span className="mt-1 block break-words font-mono text-[10px] leading-4 text-dim">
-                              {candidate.rawBytesByLabel.map((bytes, index) => (
-                                `${nesRamTraceRef.current?.labels[index]?.score ?? '?'} → [${bytes}] → ${candidate.decodedScores[index] ?? '?'}`
-                              )).join(' · ')}
-                            </span>
-                            {candidate.trend && (
-                              <span className="mt-1 block text-[10px] leading-4 text-muted">
-                                {tt.nesRamTraceCandidateTrend.replace('{score}', String(candidate.trend.score)).replace('{increases}', String(candidate.trend.increases)).replace('{stable}', String(Math.round(candidate.trend.stableRatio * 100)))}
-                                {candidate.equivalentLayouts && candidate.equivalentLayouts > 1
-                                  ? ` · ${tt.nesRamTraceCandidateEquivalent.replace('{count}', String(candidate.equivalentLayouts))}`
-                                  : ''}
-                              </span>
-                            )}
-                          </span>
-                        </span>
-                      </label>
-                    )
-                  })}
-                </div>
-                {nesRamTraceAnalysis.exactCandidatesTruncated && (
-                  <p className="mt-2 text-[11px] leading-4 text-dim">{tt.nesRamTraceCandidateTruncated}</p>
-                )}
-              </>
-            )}
-          </section>
-        </div>
-      )}
-
-      {panel === 'nesLeaderboard' && nesLeaderboardEnabled && (
+      {panel === 'scoreBoard' && scoreBoardEnabled && (
         <section
           className="absolute bottom-full left-0 z-20 mb-2 grid w-80 max-w-[calc(100vw-2rem)] gap-2 rounded-lg border border-line bg-surface p-3 text-sm shadow-lg"
-          aria-label={tt.nesLeaderboardTitle}
+          aria-label={tt.scoreBoardTitle}
         >
           <div>
-            <p className="font-semibold text-fg">{tt.nesLeaderboardTitle}</p>
-            <p className="mt-1 text-xs text-muted">{tt.nesLeaderboardHint}</p>
+            <p className="font-semibold text-fg">{tt.scoreBoardTitle}</p>
+            <p className="mt-1 text-xs text-muted">{tt.scoreBoardHint}</p>
           </div>
           <div className="flex items-center justify-between rounded-md bg-surface-2 px-2.5 py-2">
-            <span className="text-muted">{tt.nesLeaderboardCurrent}</span>
-            <strong className="tabular-nums text-fg">{nesLeaderboardScore ?? '—'}</strong>
+            <span className="text-muted">{tt.scoreBoardCurrent}</span>
+            <strong className="tabular-nums text-fg">{scoreBoardScore?.display ?? '—'}</strong>
           </div>
-          {nesLeaderboardLoading && <p className="text-muted" aria-live="polite">{tt.nesLeaderboardLoading}</p>}
-          {nesLeaderboardError && <p className="text-red-400" role="status">{nesLeaderboardError}</p>}
-          {!nesLeaderboardLoading && !nesLeaderboardError && nesLeaderboardData && !nesLeaderboardData.supported && (
-            <p className="text-muted">{tt.nesLeaderboardUnsupported}</p>
+          {scoreBoardLoading && <p className="text-muted" aria-live="polite">{tt.scoreBoardLoading}</p>}
+          {scoreBoardError && <p className="text-red-400" role="status">{scoreBoardError}</p>}
+          {!scoreBoardLoading && !scoreBoardError && scoreBoardData && !scoreBoardData.supported && (
+            <p className="text-muted">{tt.scoreBoardUnsupported}</p>
           )}
-          {nesLeaderboardData?.supported && (
+          {scoreBoardData?.supported && (
             <>
-              {!nesLeaderboardScore && <p className="text-muted">{tt.nesLeaderboardNoScore}</p>}
-              <ol className="grid max-h-56 gap-1 overflow-y-auto" aria-label={tt.nesLeaderboardTitle}>
-                {nesLeaderboardData.entries.map((entry) => (
+              {!scoreBoardScore && <p className="text-muted">{tt.scoreBoardNoScore}</p>}
+              <ol className="grid max-h-56 gap-1 overflow-y-auto" aria-label={tt.scoreBoardTitle}>
+                {scoreBoardData.entries.map((entry) => (
                   <li key={`${entry.place}-${entry.nickname}`} className={cx('flex items-center gap-2 rounded px-2 py-1.5', entry.mine && 'bg-brand-soft')}>
                     <span className="w-7 shrink-0 text-right tabular-nums text-muted">{entry.place}.</span>
                     <span className="min-w-0 flex-1 truncate text-fg">{entry.nickname}</span>
@@ -1984,26 +1551,26 @@ function ReadyEmulatorTools({ handle, caps, droppedSaveRequest, onDroppedSaveFil
                   </li>
                 ))}
               </ol>
-              {!nesLeaderboardData.entries.length && <p className="text-muted">{tt.nesLeaderboardEmpty}</p>}
-              {nesLeaderboardData.mine && !nesLeaderboardData.entries.some((entry) => entry.mine) && (
+              {!scoreBoardData.entries.length && <p className="text-muted">{tt.scoreBoardEmpty}</p>}
+              {scoreBoardData.mine && !scoreBoardData.entries.some((entry) => entry.mine) && (
                 <p className="rounded bg-brand-soft px-2 py-1.5 text-fg">
-                  {tt.nesLeaderboardMine}: #{nesLeaderboardData.mine.place} · {nesLeaderboardData.mine.score}
+                  {tt.scoreBoardMine}: #{scoreBoardData.mine.place} · {scoreBoardData.mine.score}
                 </p>
               )}
-              {nesLeaderboardNotice && <p className="text-live" role="status">{nesLeaderboardNotice}</p>}
+              {scoreBoardNotice && <p className="text-live" role="status">{scoreBoardNotice}</p>}
               <button
                 type="button"
                 className={BTN}
-                disabled={!nesLeaderboardScore || nesLeaderboardLoading || nesLeaderboardSubmitting}
-                onClick={() => void submitCurrentNesScore()}
+                disabled={!scoreBoardScore || scoreBoardLoading || scoreBoardSubmitting}
+                onClick={() => void submitCurrentScore()}
               >
-                {nesLeaderboardSubmitting ? tt.nesLeaderboardLoading : tt.nesLeaderboardSubmit}
+                {scoreBoardSubmitting ? tt.scoreBoardLoading : tt.scoreBoardSubmit}
               </button>
             </>
           )}
-          {nesLeaderboardRomHash && (
-            <p className="truncate text-[10px] text-muted" title={nesLeaderboardRomHash}>
-              SHA-256: {nesLeaderboardRomHash}
+          {scoreBoardRomHash && (
+            <p className="truncate text-[10px] text-muted" title={scoreBoardRomHash}>
+              SHA-256: {scoreBoardRomHash}
             </p>
           )}
         </section>

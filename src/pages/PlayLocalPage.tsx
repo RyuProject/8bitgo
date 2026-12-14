@@ -77,10 +77,6 @@ export function PlayLocalPage() {
   // 否则 NES 会显示成 EmulatorJS，但实际跑的是 jsnes。
   const defaultRuntime = runtimesFor(platformId)[0] ?? resolveRuntime(platformId)
   const runtime = (activeRuntimeId ? getRuntime(activeRuntimeId) : undefined) ?? defaultRuntime
-  // 本地 ROM 的明确采样模式固定选 EmulatorJS/FCEUmm，避免 mapper 恰好被轻量 jsnes 接管后没有 Libretro RAM 接口。
-  const nesRamTraceMode = typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('nesRamTrace') === '1'
-  const selectedRuntimeId = nesRamTraceMode && platformId === 'nes' ? 'emulatorjs' : activeRuntimeId
-  const selectedRuntime = (selectedRuntimeId ? getRuntime(selectedRuntimeId) : undefined) ?? runtime
 
   // 这两个回调会进 EmulatorPlayer 内部 start() 的依赖，用 useCallback 固定住引用，
   // 免得本页每次重渲染都让播放器里的回调重新创建一遍。
@@ -141,7 +137,7 @@ export function PlayLocalPage() {
           <h2 className="mb-3 text-base font-bold">
             {t.playLocal.sectionDrop}
             <span className="ml-2 text-xs font-normal text-muted">
-              {t.playLocal.autoPlatform} {fmt(t.playLocal.runtimeSuffix, { name: selectedRuntime?.name ?? '—' })}
+              {t.playLocal.autoPlatform} {fmt(t.playLocal.runtimeSuffix, { name: runtime?.name ?? '—' })}
             </span>
           </h2>
 
@@ -181,7 +177,7 @@ export function PlayLocalPage() {
 
           <EmulatorPlayer
             platform={platform}
-            runtime={selectedRuntime?.id}
+            runtime={runtime?.id}
             gameName={`${platformLabel(t, platform.id, platform.name)} ROM`}
             icon="🔍"
             onDetectMismatch="switch"
@@ -244,6 +240,3 @@ export function PlayLocalPage() {
     </div>
   )
 }
-
-// 复用本页已有的播放器懒加载入口，避免后台工具另开一个播放器入口后拆出全站共享请求。
-export { AdminNesScore } from '@/admin/AdminNesScore'

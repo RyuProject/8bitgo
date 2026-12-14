@@ -21,6 +21,7 @@ import type { PadAction, Seat } from '@/services/padKeys'
 import { JsnesNetplay, encodeInput, jsnesRomFingerprint, NETPLAY_ACTIONS, releaseNetplaySeatInputs } from '../jsnesNetplay'
 import type { JsnesNetplaySession } from '../types'
 import { JsnesStateRestoreError, restoreJsnesState } from '../jsnesState'
+import { hashBytes, memoizedRomHash } from '../scoreMemory'
 
 /**
  * 手柄键 → jsnes 的按键编号（node_modules/jsnes/src/controller.js 的静态常量）。
@@ -85,6 +86,8 @@ function toBinaryString(buf: ArrayBuffer): string {
  * 下划线开头的是它的实现细节，用之前都做了存在性判断。
  */
 interface JsnesNes {
+  /** CPU 地址空间；$0000–$07FF 是 2 KiB 工作内存（写镜像地址时 jsnes 会落到这里）。 */
+  cpu?: { mem?: Uint8Array }
   toJSON: () => unknown
   fromJSON: (state: unknown) => void
   /** 构造时传进去的选项。papu.reset() 会重新读 sampleRate，所以改这里才能长期生效 */
@@ -213,6 +216,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
   let netplayActive = false
   /** 内容指纹在 ROM 解包 / 校验之后计算，防止同名的不同版本静默失步。 */
   let netplayGameId = ''
+  let scoreRomBytes: Uint8Array | null = null
   const netplaySession: { current: JsnesNetplaySession | null } = { current: options.jsnesNetplay ?? null }
   /** 本地这一侧当前按下的键，按座位记（netplayActive 时 sendAction 只写这一份） */
   const localInput: Record<number, Record<string, boolean>> = { 0: {}, 1: {} }
@@ -815,6 +819,8 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
         return
       }
       netplayGameId = jsnesRomFingerprint(new Uint8Array(buf))
+      // 读分 / 排行榜按裸 ROM 指纹分版本；和 FCEUmm 那边哈希的是同一个 .nes 文件。
+      scoreRomBytes = new Uint8Array(buf)
 
       const romData = toBinaryString(buf)
       const startupError = probeJsnesStartup(NES, romData)
@@ -941,11 +947,22 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
   })()
 
   const canvas = () => browser?._screen?.canvas ?? (host.querySelector('canvas') as HTMLCanvasElement | null)
+  const scoreRomSha256 = memoizedRomHash(() => scoreRomBytes ? hashBytes(scoreRomBytes) : Promise.resolve(null))
 
   return {
     caps,
     volume,
     saveMetadata: { core: 'jsnes', build: '3.0.0', format: 'jsnes-state' },
+    // jsnes 的 2 KiB 工作内存与 FCEUmm 的 system RAM 是同一块 $0000–$07FF，分数配置两边通用。
+    scoreMemory: {
+      platform: 'nes',
+      regionIds: ['ram'],
+      snapshot() {
+        const mem = browser?.nes?.cpu?.mem
+        return mem && mem.length >= 0x800 ? { ram: mem.slice(0, 0x800) } : null
+      },
+      romSha256: scoreRomSha256,
+    },
     setPaused: (paused) => {
       // 暂停一端会让 lockstep 双方推进不同的帧；联机握手与游玩期间都不接受单机暂停。
       if (netplay || netplayActive) return
