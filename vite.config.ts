@@ -413,6 +413,15 @@ export default defineConfig(({ mode }) => {
             },
             {
               /*
+                侧栏的「稍后玩 / 最近游戏」移到空闲期加载后，GameCover 与详情页共用的
+                渐变、视频预览策略和最近游玩记录会各自变成一个请求。把这四个小模块合并：
+                首屏仍不下载侧栏区块，详情页并发请求数也不因重构超过弱网预算。
+              */
+              name: 'game-card-support',
+              test: /[\\/]src[\\/](?:components[\\/]game[\\/]GameCover\.tsx|lib[\\/]gradients\.ts|emulator[\\/]preloadPolicy\.ts|services[\\/]recents\.ts)$/,
+            },
+            {
+              /*
                 直播信令的 socket.io 客户端（src/services/live.ts 按需 import）。只为起个认得出的名字：
                 不分组时它叫 esm-<哈希>.js，诊断包里点名「esm-xxx.js 取不下来」没人知道是什么。
                 这几个包只经那一处动态 import 进来，分组不会让它变成首屏加载。

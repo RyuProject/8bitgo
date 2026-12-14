@@ -164,7 +164,7 @@ check('桌面端封面视频等页面加载完、空闲后才自动拉流，弱�
 })
 
 check('侧栏微型封面不在开局时下载和解码宣传视频', () => {
-  const src = read('src/components/layout/Sidebar.tsx')
+  const src = read('src/components/layout/SidebarGameBoxes.tsx')
   const compactCovers = src.match(/<GameCover[^>]+still \/>/g) ?? []
   assert.equal(compactCovers.length, 2, '稍后玩和曾经玩过的两种微型封面都必须固定为静态图')
   assert.ok(compactCovers.some((tag) => tag.includes('ratio="square"')), '稍后玩的方形微缩图仍会加载视频')
@@ -188,9 +188,12 @@ check('首页轮播只在可轮换时预热，并复用封面转码档与实际�
 
 check('移动端关闭的侧栏不请求稍后玩和最近游戏', () => {
   const src = read('src/components/layout/Sidebar.tsx')
-  assert.match(src, /return !immersive && \(desktop \|\| mobileOpen\)/, '只有可见的侧栏内容才需要游戏详情')
-  assert.match(src, /useGamesBySlugs\(sidebarContentVisible \? favoriteSlugs : EMPTY_GAME_SLUGS\)/)
-  assert.match(src, /useGamesBySlugs\(sidebarContentVisible \? recentSlugs : EMPTY_GAME_SLUGS\)/)
+  assert.match(src, /const visible = !immersive && \(desktop \|\| mobileOpen\)/, '隐藏时不挂载稍后玩和最近游戏组件')
+  assert.match(src, /enabled: visible,/, '隐藏时不下载游戏列表组件')
+  assert.match(src, /if \(!visible \|\| !mod\) return null/, '只有可见侧栏才挂载游戏列表并读取详情')
+  const boxes = read('src/components/layout/SidebarGameBoxes.tsx')
+  assert.match(boxes, /useGamesBySlugs\(favoriteSlugs\)/)
+  assert.match(boxes, /useGamesBySlugs\(recentSlugs\)/)
 })
 
 check('首页所有尺寸的轮换游戏名固定两行，避免长标题周期性推移正文', () => {

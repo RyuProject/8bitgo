@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { cx } from '@/lib/format'
 import { useCurrentUser } from '@/services/authSession'
@@ -6,38 +6,27 @@ import { openAuthModal } from '@/services/authModal'
 import { useShell } from './ShellContext'
 import { LanguageSwitcher } from './LanguageSwitcher'
 import { Logo } from './Logo'
-import { bottomNavFor, communityLinks, exploreNavFor, mainNavFor, type NavLinkItem } from './nav'
+import { bottomNavFor, exploreNavFor, exploreSubNavFor, mainNavFor, type NavIcon, type NavLinkItem } from './nav'
+import { SIDEBAR_SECTION_TITLE } from './sidebarStyles'
 import { useT, fmt } from '@/services/i18n'
-import { useLang } from '@/services/lang'
-import { SocialIcon } from './SocialIcon'
+import chevronDownIcon from '@/assets/ui/sidebar-icons/chevron-down.svg'
+import userIcon from '@/assets/ui/sidebar-icons/user.svg'
 import { FEATURES } from '@/config/features'
 import { useIdleImport } from '@/components/ui/useIdleImport'
 import { importWithRetry, lazyChunkFile } from '@/services/moduleLinkRecovery'
 import { api, apiEnabled } from '@/services/api'
-import { useCurrentUser as useUser } from '@/services/authSession'
-import { useGamesBySlugs } from '@/services/gameCache'
-import { useGuestRecents } from '@/services/recents'
-import { platformMap } from '@/data/platforms'
-import { gameTitle, platformLabel } from '@/services/i18nData'
-import { GameCover } from '@/components/game/GameCover'
 import { UserRoleRing } from '@/components/UserRole'
-import { gameListed, useNoWasmMode } from '@/services/noWasm'
 import { stripLang } from '@/config/languages'
 
 export const SIDEBAR_WIDTH = 240
-export const SIDEBAR_COLLAPSED_WIDTH = 72
-const EMPTY_GAME_SLUGS: string[] = []
-
-/** 隐藏的移动抽屉 / 沉浸游戏页不需要后台取侧栏游戏资料。 */
-function useSidebarContentVisible() {
-  const { desktop, mobileOpen, immersive } = useShell()
-  return !immersive && (desktop || mobileOpen)
-}
 
 /**
- * 左侧导航栏。
- *  - lg 及以上：固定在左侧，可折叠成图标栏
- *  - lg 以下：作为抽屉从左侧滑出，带遮罩
+ * 左侧导航栏，外观按 2026-12 Figma 新稿（Sidebar - 侧边导航，240×720）。
+ *  - lg 及以上：固定在左侧，始终展开（以前的折叠成图标栏已取消）
+ *  - lg 以下：作为抽屉从左侧滑出，带遮罩；内容与桌面一致，只多一个关闭按钮
+ *
+ * 间距都是照稿子量的：导航区上下 12、左右 8；条目 36 高、彼此隔 2；分组之间 12；
+ * 分组小标题到第一条 6。改动时先对一遍稿子，别凭感觉调成 Tailwind 的整档。
  */
 export function Sidebar() {
   const { mobileOpen, setMobileOpen, immersive, desktop } = useShell()
@@ -45,8 +34,6 @@ export function Sidebar() {
   const t = useT()
   const closeRef = useRef<HTMLButtonElement>(null)
   const previousFocusRef = useRef<HTMLElement | null>(null)
-  // 折叠功能已取消：侧边栏在桌面端始终展开
-  const collapsed = false
   const mobileModal = mobileOpen && !desktop
   const hiddenMobileDrawer = !mobileOpen && !desktop
 
@@ -107,15 +94,15 @@ export function Sidebar() {
         aria-hidden={hiddenMobileDrawer || undefined}
         inert={hiddenMobileDrawer}
         className={cx(
-          'fixed inset-y-0 left-0 z-50 flex w-60 flex-col border-r border-line bg-surface transition-transform duration-300 ease-out',
+          'fixed inset-y-0 left-0 z-50 flex w-60 flex-col border-r border-sidebar-line bg-sidebar transition-transform duration-300 ease-out',
           // 移动端：抽屉；桌面端：常驻；沉浸模式下整体移出
           mobileOpen ? 'translate-x-0' : cx('-translate-x-full', !immersive && 'lg:translate-x-0'),
         )}
       >
 
-        {/* 顶部：Logo（+ 折叠按钮）左，语言切换器右 */}
-        <div className={cx('flex h-16 shrink-0 items-center gap-1 px-3', collapsed ? 'lg:justify-center' : 'justify-between')}>
-          <Logo />
+        {/* 顶部：Logo 左，（手机抽屉的关闭按钮 +）语言切换器右 */}
+        <div className="flex h-16 shrink-0 items-center justify-between gap-1 px-3">
+          <Logo tall />
 
           <div className="flex items-center gap-1">
             <button
@@ -123,60 +110,53 @@ export function Sidebar() {
               type="button"
               onClick={() => setMobileOpen(false)}
               aria-label={t.sidebar.closeMenu}
-              className="grid h-10 w-10 place-items-center rounded-lg text-muted hover:bg-black/5 hover:text-fg lg:hidden"
+              className="grid h-10 w-10 place-items-center rounded-lg text-icon-muted hover:bg-black/5 hover:text-fg lg:hidden"
             >
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                 <path d="M6 6l12 12M18 6L6 18" />
               </svg>
             </button>
-            <LanguageSwitcher align="right" />
+            <LanguageSwitcher align="right" tone="text-icon-muted" />
           </div>
         </div>
 
-        {/* 可滚动导航区 */}
+        {/*
+          可滚动导航区。新稿去掉了「玩家社区」卡片（Figma 里那一层被隐藏），
+          X / Twitter 链接的数据仍留在 nav.ts 的 communityLinks。
+        */}
         <nav className="scrollbar-none flex-1 overflow-y-auto px-2 py-3">
-          <RandomGameButton collapsed={collapsed} />
-          <CommunityBox collapsed={collapsed} />
+          <RandomGameButton />
 
-          {/* 最上面两条不带分组标题 —— 只有两项，加个「导航」的小标题纯属噪声 */}
-          <NavGroup collapsed={collapsed}>
+          {/* 最上面几条不带分组标题 —— 加个「导航」的小标题纯属噪声 */}
+          <ul className="flex flex-col gap-0.5">
             {mainNavFor(t).map((item) => (
-              <NavItem key={item.to} item={item} collapsed={collapsed} trailing={item.to === '/rooms' ? <RoomCount /> : undefined} />
+              <NavItem key={item.to} item={item} trailing={item.to === '/rooms' ? <RoomCount /> : undefined} />
             ))}
-          </NavGroup>
+          </ul>
 
-          <LaterBox collapsed={collapsed} />
+          <DeferredSidebarGameBox kind="later" />
 
-          <NavGroup title={t.sidebar.groupLibrary} collapsed={collapsed}>
-            {exploreNavFor(t).map((item) => (
-              <NavItem
-                key={item.to}
-                item={item}
-                collapsed={collapsed}
-                trailing={item.to === '/games' ? <GamesCount /> : undefined}
-              />
-            ))}
-          </NavGroup>
+          <LibraryGroup />
 
-          <NavGroup collapsed={collapsed}>
+          <ul className="flex flex-col gap-0.5 pt-3">
             {bottomNavFor(t).map((item) => (
-              <NavItem key={item.to} item={item} collapsed={collapsed} />
+              <NavItem key={item.to} item={item} />
             ))}
-          </NavGroup>
+          </ul>
 
-          <PlayedBox collapsed={collapsed} />
+          <DeferredSidebarGameBox kind="played" />
         </nav>
 
-        {/* 底部：用户 */}
-        <div className="shrink-0 border-t border-line p-2">
+        {/*
+          底部：用户。副标题行固定 17px 高（稿子的文字框高度，行高仍是 16.5）：
+          整块正好 70px，上边线才和稿子一样落在整像素上。
+        */}
+        <div className="shrink-0 border-t border-sidebar-line p-2">
           {user ? (
             <Link
               to="/me"
               onClick={() => setMobileOpen(false)}
-              className={cx(
-                'flex items-center gap-3 rounded-xl px-2 py-2 transition hover:bg-black/5',
-                collapsed && 'lg:justify-center lg:px-0',
-              )}
+              className="flex items-center gap-3 rounded-xl p-2 transition hover:bg-black/5"
               title={t.sidebar.profile}
             >
               <UserRoleRing
@@ -187,9 +167,9 @@ export function Sidebar() {
                   {user.avatar}
                 </span>
               </UserRoleRing>
-              <span className={cx('min-w-0', collapsed && 'lg:hidden')}>
-                <span className="block truncate text-sm font-semibold">{user.nickname}</span>
-                <span className="block truncate text-[11px] text-muted">
+              <span className="min-w-0">
+                <span className="block truncate text-sm font-semibold tracking-[-0.15px]">{user.nickname}</span>
+                <span className="block h-[17px] truncate text-[11px] leading-[16.5px] tracking-[0.0645px] text-muted">
                   {FEATURES.coins ? fmt(t.common.coinAmount, { n: user.coins.toLocaleString() }) : t.sidebar.viewFavorites}
                 </span>
               </span>
@@ -201,18 +181,16 @@ export function Sidebar() {
                 setMobileOpen(false)
                 openAuthModal()
               }}
-              className={cx(
-                'flex w-full items-center gap-3 rounded-xl px-2 py-2 text-left transition hover:bg-black/5',
-                collapsed && 'lg:justify-center lg:px-0',
-              )}
+              className="flex w-full items-center gap-3 rounded-xl p-2 text-left transition hover:bg-black/5"
               title={t.common.loginOrRegister}
             >
-              <span className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-gradient-to-br from-surface-3 to-surface-2 text-sm" aria-hidden>
-                👤
+              {/* 未登录头像：新稿换成浅灰圆底 + 线性用户图标，不再用 emoji（各系统 emoji 长得不一样） */}
+              <span className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-sidebar-fill" aria-hidden>
+                <img src={userIcon} alt="" draggable={false} className="block h-[18px] w-[18px] max-w-none select-none" />
               </span>
-              <span className={cx('min-w-0', collapsed && 'lg:hidden')}>
-                <span className="block truncate text-sm font-semibold">{t.common.loginOrRegister}</span>
-                <span className="block truncate text-[11px] text-muted">
+              <span className="min-w-0">
+                <span className="block truncate text-sm font-semibold tracking-[-0.15px]">{t.common.loginOrRegister}</span>
+                <span className="block h-[17px] truncate text-[11px] leading-[16.5px] tracking-[0.0645px] text-muted">
                   {FEATURES.coins ? t.sidebar.coinsHint : t.sidebar.loginToFavorite}
                 </span>
               </span>
@@ -224,15 +202,7 @@ export function Sidebar() {
   )
 }
 
-/**
- * 侧边栏两个计数徽标的实现都在 ./SidebarCounts 里，这里只留一个「空闲时再要」的壳。
- *
- * 理由见那个文件的头注释：这两个数字要拖进整条联机链路和内置种子目录，
- * 而它们只是导航栏右边的一小块装饰，不该出现在首屏的关键路径上。
- *
- * 空档期徽标位置是空的（不是显示 0）：服务端和客户端首帧都渲染 null，水合不会错位，
- * 等 chunk 到货数字才出现。
- */
+/** 计数依赖较重，仍延后加载；弱网下失败时先就地重试，避免整个会话都没有房间数字。 */
 const importCounts = () => import('./SidebarCounts')
 const loadCounts = () => importWithRetry(importCounts, lazyChunkFile(importCounts), import.meta.url)
 
@@ -242,9 +212,12 @@ function RoomCountLoading() {
     <span
       role="status"
       aria-label={t.common.loadingMore}
-      className="inline-flex h-5 min-w-7 items-center justify-center rounded bg-black/5 text-muted"
+      className="inline-flex h-[18px] min-w-7 items-center justify-center rounded bg-black/5 text-nav-label"
     >
-      <span aria-hidden className="h-3 w-3 animate-spin rounded-full border-2 border-current border-r-transparent motion-reduce:animate-none" />
+      <span
+        aria-hidden
+        className="h-3 w-3 animate-spin rounded-full border-2 border-current border-r-transparent motion-reduce:animate-none"
+      />
     </span>
   )
 }
@@ -253,7 +226,7 @@ function RoomCountLoadFailure() {
   return (
     <span
       aria-hidden
-      className="inline-flex h-5 min-w-7 items-center justify-center rounded bg-black/5 px-1 text-[10px] font-bold text-muted"
+      className="inline-flex h-[18px] min-w-7 items-center justify-center rounded bg-black/5 px-1.5 text-[10px] font-bold text-nav-label"
     >
       ?
     </span>
@@ -273,7 +246,7 @@ function RoomCount() {
   const onLoadError = useCallback(() => setLoadFailed(true), [])
   // 这只是导航徽标；房间列表和两条轮询接口等首屏后再加载，移动端抽屉关闭或正在玩游戏时不加载。
   const mod = useIdleImport(loadCounts, { delayMs: 3000, enabled: countsEnabled, onError: onLoadError })
-  // SSR 与客户端首帧一致；水合后显示加载态，chunk 失败时留下可见占位而非空白。
+  // 服务端和客户端首帧仍输出相同结构；水合后，延后加载期间用转圈提示代替空白。
   return mod
     ? <mod.RoomCount />
     : countsEnabled && hydrated
@@ -294,131 +267,25 @@ function isGameplayRoute(route: string): boolean {
   return route.startsWith('/games/') || route.startsWith('/play/') || route === '/play-local'
 }
 
-/**
- * 「稍后玩」：玩家自己标记的游戏，最多显示 3 款，点标题右边的箭头看全部。
- *
- * 数据就是原来的「收藏」（favorites 表），只是全站文案改叫「稍后玩」——
- * 玩家收藏一款老游戏，本来想的也就是「等会儿来玩」。
- *
- * 没登录、或者一款都没加时整块不渲染，不占位置。
- */
-function LaterBox({ collapsed }: { collapsed: boolean }) {
-  const t = useT()
-  const lang = useLang()
-  const user = useUser()
-  const { setMobileOpen } = useShell()
-  const sidebarContentVisible = useSidebarContentVisible()
-  // 只要前 3 个 slug，多取无益 —— gameCache 会按需向后端批量拉并缓存
-  const favoriteSlugs = user?.favorites?.slice(0, 3) ?? EMPTY_GAME_SLUGS
-  const games = useGamesBySlugs(sidebarContentVisible ? favoriteSlugs : EMPTY_GAME_SLUGS)
-  if (!games.length) return null
-  return (
-    <div className={cx('mb-3', collapsed && 'lg:hidden')}>
-      <Link
-        to="/me"
-        onClick={() => setMobileOpen(false)}
-        className="text-pixel mb-1.5 flex items-center gap-1 px-3 text-[10px] uppercase tracking-wider text-dim transition hover:text-fg"
-      >
-        {t.sidebar.laterTitle}
-        <span aria-hidden>›</span>
-      </Link>
-      <ul className="space-y-0.5">
-        {games.map((g) => (
-          <li key={g.slug}>
-            <Link
-              to={`/games/${g.slug}`}
-              state={{ platformId: g.platform, adult: g.adult, runtime: g.runtime }}
-              onClick={() => setMobileOpen(false)}
-              className="flex h-9 items-center gap-2.5 rounded-lg px-3 text-sm text-muted transition hover:bg-black/5 hover:text-fg"
-            >
-              <span className="h-6 w-6 shrink-0 overflow-hidden rounded" aria-hidden>
-                {/*
-                  侧栏只有 24px，视频细节完全看不出来，却会在玩家开局时和 ROM / 核心抢带宽，
-                  还要额外占一路硬解码。这里固定用静态封面；真正的游戏卡片仍保留视频预览。
-                */}
-                <GameCover game={g} ratio="square" showTitle={false} iconSize="sm" still />
-              </span>
-              <span className="min-w-0 flex-1 truncate">{gameTitle(g, lang)}</span>
-            </Link>
-          </li>
-        ))}
-      </ul>
-    </div>
-  )
-}
+/** 只在侧栏内容可见时加载最近游戏区块；手机菜单关闭或进入沉浸游戏时不下载这段 UI。 */
+const loadSidebarGameBoxes = () => import('./SidebarGameBoxes')
 
-/**
- * 「曾经玩过」：最近打开过的游戏，最多 4 款。
- *
- * 两个来源二选一：登录了读账号上的 users.recent（换设备也在），
- * 没登录读这台浏览器的本地记录（services/recents.ts）。一款都没有时整块不渲染。
- * 卡片样式沿用原来侧边栏「联机玩」的房间卡：横版小封面 + 标题 + 一行副文字。
- */
-function PlayedBox({ collapsed }: { collapsed: boolean }) {
-  const t = useT()
-  const lang = useLang()
-  const user = useUser()
-  const guest = useGuestRecents()
-  const { setMobileOpen } = useShell()
-  const sidebarContentVisible = useSidebarContentVisible()
-  const noWasm = useNoWasmMode()
-  // 浏览器没有 WebAssembly 时只列能跑的平台（services/noWasm.ts）
-  const recentSlugs = (user ? user.recent : guest).slice(0, 4)
-  const games = useGamesBySlugs(sidebarContentVisible ? recentSlugs : EMPTY_GAME_SLUGS)
-    .filter((g) => gameListed(noWasm, g.platform, g.slug))
-  if (!games.length) return null
-
-  const title = <>{t.sidebar.playedTitle}</>
-  const titleClass = 'text-pixel mb-1.5 flex items-center gap-1 px-3 text-[10px] uppercase tracking-wider text-dim'
-
-  return (
-    <div className={cx('mb-3', collapsed && 'lg:hidden')}>
-      {/* 访客点 /me 只会被弹登录框，所以只有登录用户的标题才是链接 */}
-      {user ? (
-        <Link to="/me" onClick={() => setMobileOpen(false)} className={cx(titleClass, 'transition hover:text-fg')}>
-          {title}
-          <span aria-hidden>›</span>
-        </Link>
-      ) : (
-        <p className={titleClass}>{title}</p>
-      )}
-      <ul className="space-y-0.5">
-        {games.map((g) => (
-          <li key={g.slug}>
-            <Link
-              to={`/games/${g.slug}`}
-              state={{ platformId: g.platform, adult: g.adult, runtime: g.runtime }}
-              onClick={() => setMobileOpen(false)}
-              title={gameTitle(g, lang)}
-              className="flex items-center gap-2.5 rounded-lg px-2 py-1.5 transition hover:bg-black/5"
-            >
-              <span className="w-14 shrink-0 overflow-hidden rounded-md">
-                {/*
-                  56×42 的最近游玩缩略图没有播放视频的价值。尤其当前游戏会出现在这里，
-                  若继续预加载同一份 MP4，就会在 28MB 街机 ROM 开局时制造无关竞争。
-                */}
-                {/*
-                  这个位置固定是 56px 宽；不传尺寸提示时浏览器会按 100vw 选 160px 档，
-                  对侧栏小图多下不少字节。60 档在这里与普通列表卡一致，足够清晰。
-                */}
-                <GameCover game={g} ratio="landscape" showTitle={false} showBadge={false} iconSize="sm" sizes="56px" quality={60} still />
-              </span>
-              <span className="min-w-0 flex-1">
-                <span className="block truncate text-xs font-semibold">{gameTitle(g, lang)}</span>
-                <span className="block truncate text-[11px] text-muted">
-                  {platformLabel(t, g.platform, platformMap[g.platform]?.name ?? g.platform)}
-                </span>
-              </span>
-            </Link>
-          </li>
-        ))}
-      </ul>
-    </div>
-  )
+function DeferredSidebarGameBox({ kind }: { kind: 'later' | 'played' }) {
+  const { desktop, mobileOpen, immersive } = useShell()
+  const visible = !immersive && (desktop || mobileOpen)
+  const mod = useIdleImport(loadSidebarGameBoxes, {
+    enabled: visible,
+    // 桌面端让首屏先稳定下来；移动端点开菜单时立即取区块，避免用户看见空抽屉等太久。
+    delayMs: mobileOpen ? 0 : 1200,
+    timeout: 1800,
+    fallbackMs: 200,
+  })
+  if (!visible || !mod) return null
+  return kind === 'later' ? <mod.LaterBox /> : <mod.PlayedBox />
 }
 
 /** 随机跳转到一款可在线运行的游戏 */
-function RandomGameButton({ collapsed }: { collapsed: boolean }) {
+function RandomGameButton() {
   const t = useT()
   const navigate = useNavigate()
   const location = useLocation()
@@ -457,116 +324,87 @@ function RandomGameButton({ collapsed }: { collapsed: boolean }) {
   }
 
   return (
+    // 外观全在 index.css 的 .sidebar-random-button。下边距 15px：第一条导航离按钮顶正好 59px（稿子的值）。
     <button
       type="button"
       onClick={() => void play()}
       disabled={rolling}
       title={t.sidebar.randomGame}
-      className={cx(
-        'pixel-button pixel-button--random green-action group relative mb-3 h-11 w-full select-none whitespace-nowrap',
-        'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#528b84] focus-visible:ring-offset-2 focus-visible:ring-offset-bg',
-        'disabled:pointer-events-none disabled:opacity-55',
-        collapsed && 'lg:px-0',
-      )}
+      className="sidebar-random-button mb-[15px] disabled:pointer-events-none"
     >
-      <span className={cx(collapsed && 'lg:hidden')}>{t.sidebar.randomGame}</span>
-      {collapsed && (
-        <span
-          role="tooltip"
-          className="pointer-events-none absolute left-full top-1/2 z-50 ml-2 hidden -translate-y-1/2 whitespace-nowrap rounded-md border border-line bg-surface-3 px-2 py-1 text-xs font-normal text-fg opacity-0 shadow-xl transition group-hover:opacity-100 lg:block"
-        >
-          {t.sidebar.randomGame}
-        </span>
-      )}
+      {t.sidebar.randomGame}
     </button>
   )
 }
 
 /**
- * 玩家社区卡片：标题嵌在边框上，一行社交图标。
- * 桌面折叠态没有横向空间，改为竖排图标并带悬浮提示。
+ * 「探索」分组：「全部游戏」带总数和收起箭头，下面三条子分类没有图标、靠空槽缩进。
+ * 默认展开（和稿子、和服务端首帧一致）；收起只在本次浏览里记着，不写存储 ——
+ * 子分类是主要找游戏的路径，下次打开还藏着反而让人找不到。
  */
-function CommunityBox({ collapsed }: { collapsed: boolean }) {
+function LibraryGroup() {
   const t = useT()
+  const [open, setOpen] = useState(true)
+  const subId = useId()
   return (
-    <>
-      {/* 展开态 / 移动端抽屉 */}
-      <fieldset className={cx('mb-4 rounded-xl border border-line-strong px-3 pb-3 pt-2', collapsed && 'lg:hidden')}>
-        <legend className="px-1.5 text-xs font-semibold text-fg">{t.sidebar.community}</legend>
-        <div className="flex items-center gap-2">
-          {communityLinks.map((c) => (
-            <a
-              key={c.id}
-              href={c.href}
-              target="_blank"
-              rel="noreferrer"
-              aria-label={c.label}
-              title={c.label}
-              className="grid h-9 w-9 place-items-center rounded-lg text-muted transition hover:bg-black/5 hover:text-fg"
-            >
-              <SocialIcon id={c.id} />
-            </a>
-          ))}
-        </div>
-      </fieldset>
-
-      {/* 桌面折叠态：竖排图标 */}
-      <ul className={cx('mb-3 hidden space-y-0.5 border-b border-line pb-3', collapsed && 'lg:block')} aria-label={t.sidebar.community}>
-        {communityLinks.map((c) => (
-          <li key={c.id}>
-            <a
-              href={c.href}
-              target="_blank"
-              rel="noreferrer"
-              aria-label={c.label}
-              title={c.label}
-              className="group relative flex h-9 items-center justify-center rounded-lg text-muted transition hover:bg-black/5 hover:text-fg"
-            >
-              <SocialIcon id={c.id} size={20} />
-              <span
-                role="tooltip"
-                className="pointer-events-none absolute left-full top-1/2 z-50 ml-2 -translate-y-1/2 whitespace-nowrap rounded-md border border-line bg-surface-3 px-2 py-1 text-xs text-fg opacity-0 shadow-xl transition group-hover:opacity-100"
-              >
-                {c.label}
-              </span>
-            </a>
-          </li>
-        ))}
+    <div className="pt-3">
+      <p className={SIDEBAR_SECTION_TITLE}>{t.sidebar.groupLibrary}</p>
+      {/* flex + gap 而不是 space-y：收起时被 hidden 的那一项不会再留下 2px 间距 */}
+      <ul className="flex flex-col gap-0.5 pt-1.5">
+        <NavItem
+          item={exploreNavFor(t)}
+          trailing={<GamesCount />}
+          toggle={{ open, controls: subId, label: t.sidebar.libraryToggle, onToggle: () => setOpen((v) => !v) }}
+        />
+        <li id={subId} hidden={!open}>
+          <ul className="flex flex-col gap-0.5">
+            {exploreSubNavFor(t).map((item) => (
+              <NavItem key={item.to} item={item} />
+            ))}
+          </ul>
+        </li>
       </ul>
-    </>
-  )
-}
-
-/** title 可以不传：只有一两项的分组加标题反而更乱 */
-function NavGroup({ title, collapsed, children }: { title?: string; collapsed: boolean; children: ReactNode }) {
-  return (
-    <div className="mb-3">
-      {title && (
-        <p
-          className={cx(
-            'text-pixel mb-1.5 px-3 text-[10px] uppercase tracking-wider text-dim',
-            collapsed && 'lg:sr-only',
-          )}
-        >
-          {title}
-        </p>
-      )}
-      <div className={cx('mb-2 hidden h-px bg-line', collapsed && 'lg:block')} aria-hidden />
-      <ul className="space-y-0.5">{children}</ul>
     </div>
   )
 }
 
+/**
+ * 导航图标照 SVG 原尺寸放进 24px 槽里居中（见 nav.ts 的 NavIcon）。
+ * 图标颜色写在 SVG 文件里，悬停 / 当前页只改底色和字重，不换图标颜色 —— 稿子只给了这一种。
+ */
+function NavIconSlot({ icon }: { icon?: NavIcon }) {
+  return (
+    <span className="grid h-6 w-6 shrink-0 place-items-center" aria-hidden>
+      {icon && (
+        <img
+          src={icon.src}
+          alt=""
+          draggable={false}
+          className="block max-w-none select-none"
+          style={{ width: icon.width, height: icon.height }}
+        />
+      )}
+    </span>
+  )
+}
+
+interface NavToggle {
+  open: boolean
+  /** 被收起 / 展开那一块的 id，给 aria-controls */
+  controls: string
+  label: string
+  onToggle: () => void
+}
+
 function NavItem({
   item,
-  collapsed,
   trailing,
-  muted,
+  toggle,
 }: {
   item: NavLinkItem
-  collapsed: boolean
   trailing?: ReactNode
-  muted?: boolean
+  /** 行尾的收起箭头；它是独立按钮，不能塞进链接里（链接里嵌按钮是无效 HTML） */
+  toggle?: NavToggle
 }) {
   const t = useT()
   const location = useLocation()
@@ -580,65 +418,73 @@ function NavItem({
       ? location.pathname === path && (search ? location.search === `?${search}` : location.search === '') && !isHash
       : !isHash && location.pathname.startsWith(path) && path !== '/'
 
+  /*
+    悬停底色挂在整行（li 的 group）上：带收起箭头的那一行，指针移到箭头按钮上时链接本身不算 hover，
+    挂在链接上整行会闪一下。pr-7 给箭头让位：徽标停在离右缘 28px 处，和稿子一致。
+  */
   const className = cx(
-    'group relative flex h-9 items-center gap-3 rounded-lg px-3 text-sm transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-hover focus-visible:ring-offset-2 focus-visible:ring-offset-bg',
-    collapsed && 'lg:justify-center lg:px-0',
+    'relative flex h-9 items-center gap-3 rounded-lg px-2 text-sm tracking-[-0.15px] text-nav-fg transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-hover focus-visible:ring-offset-2 focus-visible:ring-offset-bg',
+    toggle && 'pr-7',
     item.disabled
-      ? 'cursor-not-allowed text-dim opacity-60'
+      ? 'cursor-not-allowed opacity-60'
       : active
-        ? 'bg-brand-soft font-semibold text-fg'
-        : muted
-          ? 'text-dim hover:bg-black/5 hover:text-muted'
-          : 'text-muted hover:bg-black/5 hover:text-fg',
+        ? 'bg-brand-soft font-semibold'
+        : 'group-hover/row:bg-black/5',
   )
 
   const content = (
     <>
       {active && <span className="absolute inset-y-1.5 left-0 w-0.5 rounded-full bg-brand" aria-hidden />}
-      <span className="relative grid h-6 w-6 shrink-0 place-items-center text-base leading-none" aria-hidden>
-        {item.icon}
-      </span>
-      <span className={cx('min-w-0 flex-1 truncate', collapsed && 'lg:hidden')}>{item.label}</span>
+      <NavIconSlot icon={item.icon} />
+      <span className="min-w-0 flex-1 truncate">{item.label}</span>
       {item.badge && (
         <span
           className={cx(
             'whitespace-nowrap rounded px-1 py-0.5 text-[9px] font-bold uppercase leading-none',
             item.disabled ? 'border border-line-strong text-dim' : 'bg-live text-white',
-            collapsed && 'lg:hidden',
           )}
         >
           {item.badge}
         </span>
       )}
-      {trailing && <span className={cx(collapsed && 'lg:hidden')}>{trailing}</span>}
-
-      {/* 折叠态悬浮提示 */}
-      {collapsed && (
-        <span
-          role="tooltip"
-          className="pointer-events-none absolute left-full top-1/2 z-50 ml-2 hidden -translate-y-1/2 whitespace-nowrap rounded-md border border-line bg-surface-3 px-2 py-1 text-xs text-fg opacity-0 shadow-xl transition group-hover:opacity-100 lg:block"
-        >
-          {item.label}
-          {item.disabled && <span className="ml-1 text-dim">{t.common.comingSoonSuffix}</span>}
-        </span>
-      )}
+      {trailing}
     </>
   )
 
   return (
-    <li>
+    <li className={cx('group/row', toggle && 'relative')}>
       {item.disabled ? (
-        <span className={className} aria-disabled="true" title={collapsed ? fmt(t.common.comingSoonParen, { label: item.label }) : t.common.comingSoon}>
+        <span className={className} aria-disabled="true" title={t.common.comingSoon}>
           {content}
         </span>
       ) : item.external ? (
-        <a href={item.to} target="_blank" rel="noreferrer" className={className} title={collapsed ? item.label : undefined}>
+        <a href={item.to} target="_blank" rel="noreferrer" className={className}>
           {content}
         </a>
       ) : (
-        <Link to={item.to} className={className} onClick={() => setMobileOpen(false)} title={collapsed ? item.label : undefined} aria-current={active ? 'page' : undefined}>
+        <Link to={item.to} className={className} onClick={() => setMobileOpen(false)} aria-current={active ? 'page' : undefined}>
           {content}
         </Link>
+      )}
+      {toggle && (
+        <button
+          type="button"
+          onClick={toggle.onToggle}
+          aria-expanded={toggle.open}
+          aria-controls={toggle.controls}
+          aria-label={toggle.label}
+          title={toggle.label}
+          // 24px 宽、贴右缘：箭头中心正好落在稿子的 x=211（行宽 223，右内边距 8，箭头宽 8）
+          className="absolute right-0 top-0 grid h-9 w-6 place-items-center rounded-r-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-hover"
+        >
+          <img
+            src={chevronDownIcon}
+            alt=""
+            draggable={false}
+            className={cx('block max-w-none select-none transition-transform duration-200 motion-reduce:transition-none', !toggle.open && '-rotate-90')}
+            style={{ width: 9.25, height: 5.25 }}
+          />
+        </button>
       )}
     </li>
   )

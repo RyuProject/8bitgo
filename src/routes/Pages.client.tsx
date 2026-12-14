@@ -9,6 +9,7 @@ import { onTvHost } from '@/services/tvHost'
  */
 const loadHomePage = () => import('@/pages/HomePage')
 const loadGamesPage = () => import('@/pages/GamesPage')
+const loadLeaderboardsPage = () => import('@/pages/LeaderboardsPage')
 const loadGameDetailPage = () => import('@/pages/GameDetailPage')
 const loadPlayLocalPage = () => import('@/pages/PlayLocalPage')
 const loadRoomsPage = () => import('@/pages/RoomsPage')
@@ -38,6 +39,7 @@ const loadPrivacyPage = () => Promise.all([import('@/pages/PrivacyPage'), loadLe
 
 export const HomePage = lazyNamed(loadHomePage, 'HomePage')
 export const GamesPage = lazyNamed(loadGamesPage, 'GamesPage')
+export const LeaderboardsPage = lazyNamed(loadLeaderboardsPage, 'LeaderboardsPage')
 export const GameDetailPage = lazyNamed(loadGameDetailPage, 'GameDetailPage')
 export const PlayLocalPage = lazyNamed(loadPlayLocalPage, 'PlayLocalPage')
 export const RoomsPage = lazyNamed(loadRoomsPage, 'RoomsPage')
@@ -75,6 +77,7 @@ export function preloadInitialPage(pathname: string): Promise<unknown> | undefin
   if (path === '/') return (onTvHost() ? loadTvPage() : loadHomePage())
   if (path === '/pokecatch-save-sync') return loadPokecatchSaveSyncPage()
   if (path === '/games') return loadGamesPage()
+  if (path === '/leaderboards') return loadLeaderboardsPage()
   if (/^\/games\/[^/]+$/.test(path)) return loadGameDetailPage()
   if (/^\/rom-language\/[^/]+$/.test(path)) return loadCollectionPages()
   if (path === '/platforms') return loadBrowsePages()

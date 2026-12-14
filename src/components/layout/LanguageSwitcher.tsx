@@ -18,7 +18,19 @@ function GlobeIcon({ className }: { className?: string }) {
  * 语言切换器（地球）。点击弹出语言列表，切换后持久化并同步到 <html lang>，
  * 同时驱动「按语言自动选 ROM」。界面文字暂未翻译。
  */
-export function LanguageSwitcher({ className, align = 'right' }: { className?: string; align?: 'left' | 'right' }) {
+export function LanguageSwitcher({
+  className,
+  align = 'right',
+  tone = 'text-muted',
+}: {
+  className?: string
+  align?: 'left' | 'right'
+  /**
+   * 地球按钮平时的文字色。单独成参数而不是拼进 className：两个 text-* 工具类同时出现时
+   * 谁生效取决于 CSS 产物顺序，不是 class 的先后，侧栏想换成新稿的灰色只能整段替换。
+   */
+  tone?: string
+}) {
   const t = useT()
   const lang = useLang()
   const [open, setOpen] = useState(false)
@@ -55,7 +67,7 @@ export function LanguageSwitcher({ className, align = 'right' }: { className?: s
         aria-haspopup="menu"
         aria-expanded={open}
         title={fmt(t.language.current, { label: currentLabel })}
-        className="grid h-8 w-8 place-items-center rounded-lg text-muted transition hover:bg-black/5 hover:text-fg"
+        className={cx('grid h-8 w-8 place-items-center rounded-lg transition hover:bg-black/5 hover:text-fg', tone)}
       >
         <GlobeIcon />
       </button>

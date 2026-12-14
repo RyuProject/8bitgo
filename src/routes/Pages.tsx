@@ -4,6 +4,7 @@
  */
 export { HomePage } from '@/pages/HomePage'
 export { GamesPage } from '@/pages/GamesPage'
+export { LeaderboardsPage } from '@/pages/LeaderboardsPage'
 export { GameDetailPage } from '@/pages/GameDetailPage'
 export { PlayLocalPage } from '@/pages/PlayLocalPage'
 export { RoomsPage } from '@/pages/RoomsPage'

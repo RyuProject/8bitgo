@@ -22,7 +22,7 @@ export const CONTACT_EMAIL = import.meta.env.VITE_CONTACT_EMAIL ?? 'yeahcore@yea
  * 因而可以安全使用一年缓存。WebP 不可用时仍回退到透明底 PNG。
  * img 上写死 width/height 是为了避免图片加载前后的布局抖动。
  */
-export function Logo({ className, compact }: { className?: string; compact?: boolean }) {
+export function Logo({ className, compact, tall }: { className?: string; compact?: boolean; tall?: boolean }) {
   const t = useT()
   return (
     <Link
@@ -47,7 +47,8 @@ export function Logo({ className, compact }: { className?: string; compact?: boo
         }}
         className={cx(
           'w-auto select-none transition duration-200 group-hover:-translate-y-0.5',
-          compact ? 'h-8' : 'h-9 lg:h-10',
+          // tall：侧栏顶栏在手机抽屉里也是 64px 高，按设计稿始终用 40px 的 Logo；顶栏仍在小屏缩到 36px。
+          compact ? 'h-8' : tall ? 'h-10' : 'h-9 lg:h-10',
         )}
         style={{ imageRendering: 'pixelated', padding: '5px', paddingLeft: 0 }}
       />

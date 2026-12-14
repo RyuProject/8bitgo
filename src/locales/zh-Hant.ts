@@ -62,6 +62,8 @@ const zhHant: Translation = {
     platforms: '遊戲平台',
     genres: '遊戲類型',
     developers: '開發公司',
+    /** 侧栏「排行榜」入口和 /leaderboards 页标题（2026-12 新稿加的入口） */
+    ranking: '排行榜',
     about: '關於我們',
     terms: '服務條款',
     privacy: '隱私權政策',
@@ -83,6 +85,8 @@ const zhHant: Translation = {
     loginToFavorite: '登入後可加入稍後玩',
     randomGame: '隨機玩一款遊戲',
     community: '玩家社群',
+    /** 「全部游戏」右侧收起 / 展开子分类的箭头按钮（配合 aria-expanded 读出状态） */
+    libraryToggle: '遊戲分類',
   },
 
   im: {
