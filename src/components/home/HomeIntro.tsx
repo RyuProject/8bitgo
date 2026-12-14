@@ -56,14 +56,17 @@ export function HomeIntro({ facets, loading = false }: { facets?: Facets; loadin
 
   return (
     <section className="container-x">
-      <nav className="flex flex-wrap items-center gap-x-2 gap-y-2.5" aria-label={t.home.browseByGenre}>
+      <nav
+        className="flex flex-nowrap items-center gap-2 overflow-x-auto overscroll-x-contain px-1 py-2 touch-pan-x"
+        aria-label={t.home.browseByGenre}
+      >
         {loading
           ? Array.from({ length: 9 }, (_, i) => (
               <span
                 key={i}
                 className={i % 3 === 0
-                  ? 'flex h-9 w-28 items-center gap-2 rounded-xl border border-line bg-surface-2 px-2.5'
-                  : 'flex h-9 w-24 items-center gap-2 rounded-xl border border-line bg-surface-2 px-2.5'}
+                  ? 'flex h-9 w-28 shrink-0 items-center gap-2 rounded-xl border border-line bg-surface-2 px-2.5'
+                  : 'flex h-9 w-24 shrink-0 items-center gap-2 rounded-xl border border-line bg-surface-2 px-2.5'}
                 aria-hidden
               >
                 <SkeletonBlock className="h-4 w-4 shrink-0 rounded-full" />
@@ -71,7 +74,7 @@ export function HomeIntro({ facets, loading = false }: { facets?: Facets; loadin
               </span>
             ))
           : shown.map((g) => (
-              <PixelButton key={g.id} to={`/genres/${g.id}`} compact>
+              <PixelButton key={g.id} to={`/genres/${g.id}`} compact className="shrink-0">
                 {CUSTOM_GENRE_ICONS[g.id] ? (
                   <img
                     src={CUSTOM_GENRE_ICONS[g.id]}
