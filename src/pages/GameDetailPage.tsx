@@ -859,7 +859,7 @@ export function GameDetailPage() {
               )}
             </section>
 
-            <ContributorsSection />
+            <ContributorsSection contributors={state.data?.contributors} />
             <GuidesSection gameSlug={game.slug} gameTitle={localizedTitle} />
             <RelatedGamesSection key={`related:${game.slug}`} related={related} />
             {/* 换一款游戏时整块重挂：滚动触发的取数要按新游戏重新等一次「滚到附近」 */}

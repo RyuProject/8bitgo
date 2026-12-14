@@ -134,6 +134,10 @@ CREATE TABLE IF NOT EXISTS games (
   -- 一款都没设时，首页那一栏退回按 plays 自动排（见 server/src/content.js 的 loadHome）
   home_rank     SMALLINT UNSIGNED NULL,
   -- 对外的「上线日期」。留空时后端用 created_at 兜底，不用人工编日期
+  -- 发布人：后台新建这款游戏的账号，或被导入的玩家投稿的投稿人（users.id）。
+  -- 不加外键：games 建在 users 之前（全新库按文件顺序建表）。账号删除后 JOIN 不到就不显示，
+  -- 详情页「贡献者」只展示昵称与头像，不下发 id。管理员口令登录没有账号 id，这列留空。
+  submitted_by  VARCHAR(40)   NULL,
   added_at      DATE          NULL,
   created_at    TIMESTAMP     NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at    TIMESTAMP     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
@@ -679,6 +683,37 @@ CREATE TABLE IF NOT EXISTS recents (
   KEY idx_recent_game (game_id),
   CONSTRAINT fk_recent_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
   CONSTRAINT fk_recent_game FOREIGN KEY (game_id) REFERENCES games(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ---------- 游戏贡献者：有账号的玩家（详情页「贡献者」） ----------
+-- game_plays 只存 HMAC 摘要，反查不出是谁 —— 那是刻意的（见 playcount.js），总人数仍以它为准。
+-- 这张表只记**登录玩家**对某款游戏的首玩 / 最近一次，用来在详情页画玩家头像
+-- （有分数排行时按排行，没有就按最近游玩）。recents 每人只留 12 条，不能拿来当名单。
+CREATE TABLE IF NOT EXISTS game_players (
+  game_id         BIGINT UNSIGNED NOT NULL,
+  user_id         VARCHAR(40)     NOT NULL,
+  first_played_at TIMESTAMP(3)    NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  last_played_at  TIMESTAMP(3)    NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (game_id, user_id),
+  KEY idx_game_players_recent (game_id, last_played_at DESC),
+  KEY idx_game_players_user (user_id),
+  CONSTRAINT fk_game_players_game FOREIGN KEY (game_id) REFERENCES games(id) ON DELETE CASCADE,
+  CONSTRAINT fk_game_players_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ---------- 游戏贡献者：多语言维护人 ----------
+-- 有账号的后台成员新增或更换了某个 ROM 语言槽时记一笔（games-repo.js 的 writeRelations）。
+-- 一人一语言一行；同一个人维护多种语言就有多行。槽位被删掉不回收记录：做过的维护仍算数。
+CREATE TABLE IF NOT EXISTS game_maintainers (
+  game_id    BIGINT UNSIGNED NOT NULL,
+  lang       VARCHAR(16)     NOT NULL,
+  user_id    VARCHAR(40)     NOT NULL,
+  created_at TIMESTAMP(3)    NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  updated_at TIMESTAMP(3)    NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (game_id, lang, user_id),
+  KEY idx_game_maintainers_user (user_id),
+  CONSTRAINT fk_game_maintainers_game FOREIGN KEY (game_id) REFERENCES games(id) ON DELETE CASCADE,
+  CONSTRAINT fk_game_maintainers_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- ============================================================

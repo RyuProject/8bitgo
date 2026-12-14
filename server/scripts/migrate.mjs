@@ -1621,9 +1621,42 @@ const patches = [
     needed: async () => !(await columnType('ai_game_import_jobs', 'status')).includes("'imported'"),
     run: () => conn.query("ALTER TABLE `ai_game_import_jobs` MODIFY COLUMN `status` ENUM('draft','uploading','validating','needs_review','ready','publishing','imported','published','rejected','failed','expired') NOT NULL DEFAULT 'draft'"),
   },
+  {
+    name: 'games.submitted_by（详情页「贡献者」的发布人）',
+    table: 'games',
+    skip: async () => (!(await hasTable('game_roms')) ? '不是 v2 数据库' : null),
+    needed: async () => !(await hasColumn('games', 'submitted_by')),
+    run: () => conn.query('ALTER TABLE `games` ADD COLUMN `submitted_by` VARCHAR(40) NULL'),
+  },
+  {
+    name: 'games.submitted_by 回填：已导入的玩家投稿记为投稿人',
+    table: 'game_rom_submissions',
+    skip: async () => (!(await hasColumn('games', 'submitted_by')) ? '缺 games.submitted_by 列' : null),
+    needed: async () => Number((await one(`SELECT COUNT(*) AS n FROM game_rom_submissions s
+      JOIN games g ON g.slug = s.imported_game_slug
+      WHERE s.status = 'imported' AND s.user_id IS NOT NULL AND g.submitted_by IS NULL`))?.n ?? 0) > 0,
+    // 同一款游戏有多份已导入投稿时取最早那份：先投稿的人才是发布人
+    run: () => conn.query(`UPDATE games g JOIN (
+        SELECT s.imported_game_slug AS slug, SUBSTRING_INDEX(GROUP_CONCAT(s.user_id ORDER BY s.created_at, s.id), ',', 1) AS user_id
+          FROM game_rom_submissions s
+         WHERE s.status = 'imported' AND s.user_id IS NOT NULL AND s.imported_game_slug IS NOT NULL
+         GROUP BY s.imported_game_slug
+      ) first_sub ON first_sub.slug = g.slug
+      SET g.submitted_by = first_sub.user_id
+      WHERE g.submitted_by IS NULL`),
+  },
+  {
+    name: 'game_players 回填：从 recents 带入已登录玩家的最近游玩',
+    table: 'game_players',
+    needed: async () => Number((await one(`SELECT COUNT(*) AS n FROM recents r
+      LEFT JOIN game_players p ON p.game_id = r.game_id AND p.user_id = r.user_id
+      WHERE p.user_id IS NULL`))?.n ?? 0) > 0,
+    run: () => conn.query(`INSERT IGNORE INTO game_players (game_id, user_id, first_played_at, last_played_at)
+      SELECT game_id, user_id, played_at, played_at FROM recents`),
+  },
 ]
 
-const TABLES = ['games', 'posts', 'users', 'volunteer_games', 'volunteer_posts', 'favorites', 'recents', 'saves', 'flash_save_slots', 'flash_save_kv', 'flash_save_seqs', 'login_codes', 'platform_bios', 'game_plays', 'game_startup_events', 'game_startup_diagnostics', 'ai_hotfixes', 'psp_conversion_jobs', 'sockdrive_conversion_jobs', 'developers', 'friend_links', 'friend_link_hits', 'game_comments', 'game_guides', 'game_guide_reviews', 'game_ratings', 'nes_score_entries', 'game_score_profiles', 'oauth_apps', 'open_rom_samples', 'oauth_save_daily_usage', 'game_rom_submissions', 'game_rom_submission_files', 'game_rom_submission_reviews', 'ai_game_import_tokens', 'ai_game_import_jobs', 'ai_game_import_assets', 'ai_game_import_reviews']
+const TABLES = ['games', 'posts', 'users', 'volunteer_games', 'volunteer_posts', 'favorites', 'recents', 'game_players', 'game_maintainers', 'saves', 'flash_save_slots', 'flash_save_kv', 'flash_save_seqs', 'login_codes', 'platform_bios', 'game_plays', 'game_startup_events', 'game_startup_diagnostics', 'ai_hotfixes', 'psp_conversion_jobs', 'sockdrive_conversion_jobs', 'developers', 'friend_links', 'friend_link_hits', 'game_comments', 'game_guides', 'game_guide_reviews', 'game_ratings', 'nes_score_entries', 'game_score_profiles', 'oauth_apps', 'open_rom_samples', 'oauth_save_daily_usage', 'game_rom_submissions', 'game_rom_submission_files', 'game_rom_submission_reviews', 'ai_game_import_tokens', 'ai_game_import_jobs', 'ai_game_import_assets', 'ai_game_import_reviews']
 
 try {
   /*

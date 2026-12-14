@@ -10,6 +10,7 @@
 import { jsonMemberPath, query, queryOne, withTransaction } from './db.js'
 import { syncNetplayDerived } from './netplay-auto.js'
 import { netplayModeFromInput } from '../../shared/netplay-players.js'
+import { changedRomLangs, recordMaintainers } from './game-contributors.js'
 import { gameRowToApi, gameApiToRow, dateTimeIso, readI18nMap, romRelationRows, flashBundleAssetPaths, GENERIC_ROM_LANG } from './mappers.js'
 import { boundedSearchLimit, buildGameTokens, queryTerms, tokenMatchSql, normalize, tokenize, escapeLike } from './search.js'
 import { BAYES_SCORE_SQL } from './ratings-repo.js'
@@ -845,7 +846,7 @@ export async function adminStats() {
 /* ---------------- 写 ---------------- */
 
 /** 关联表的写入：先全删再插，语义简单且天然幂等 */
-async function writeRelations(run, gameId, game, only) {
+async function writeRelations(run, gameId, game, only, actorId = null) {
   if (!only || only.genres) {
     await run('DELETE FROM game_genres WHERE game_id = ?', [gameId])
     // 数据库按 utf8mb4_unicode_ci 判重；类型 ID 是 ASCII 标识，先统一小写，避免 `RPG` / `rpg`
@@ -883,6 +884,11 @@ async function writeRelations(run, gameId, game, only) {
         `INSERT INTO game_roms (game_id, lang, object_key, backup_key, dos_executable, dos_startup_commands, dos_sockdrive, bundle_assets, bundle_entry) VALUES ${roms.map(() => '(?, ?, ?, ?, ?, ?, ?, ?, ?)').join(', ')}`,
         roms.flatMap((row) => [gameId, row.lang, row.key, row.backupKey, row.dosExecutable, row.dosStartupCommands, row.dosSockdrive, row.bundleAssets.length ? JSON.stringify(row.bundleAssets) : null, row.bundleEntry]),
       )
+    }
+    // 详情页「贡献者」：新增 / 换了对象的语言槽记到这个人名下。通用槽不是语言版本，不算。
+    if (actorId) {
+      const langs = changedRomLangs(previous, roms).filter((lang) => lang !== GENERIC_ROM_LANG)
+      await recordMaintainers(run, gameId, actorId, langs)
     }
   }
 }
@@ -933,7 +939,7 @@ async function reindexGame(run, gameId, game) {
  * 两边都可能先读到不存在，后到的那次就会静默覆盖先到者。让数据库唯一索引裁决 INSERT，
  * 才能把这类竞态稳定地变成 409，而不是数据丢失。
  */
-async function persistGameWithRun(run, slug, game, createOnly) {
+async function persistGameWithRun(run, slug, game, createOnly, actorId = null) {
   const row = gameApiToRow({ ...game, slug })
   const cols = Object.keys(row)
   const insert = `INSERT INTO games (${cols.map((c) => `\`${c}\``).join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`
@@ -948,20 +954,31 @@ async function persistGameWithRun(run, slug, game, createOnly) {
   // 整体覆盖：description / description_en 必然都重新写入了，按需缓存全部作废。
   // 不在这里清的话，玩家点过翻译的多语言版本会和新的基准对不上，但前端看不出来。
   await run('UPDATE games SET title_i18n = NULL, description_i18n = NULL WHERE id = ?', [id])
-  await writeRelations(run, id, game)
+  // 发布人只在新建时记一次，之后的整体覆盖不改它
+  if (createOnly && actorId) await recordSubmitter(run, id, actorId)
+  await writeRelations(run, id, game, undefined, actorId)
   // 联机人数在 ROM 绑定写完之后重算（auto 模式按 ROM 推断，见 netplay-auto.js）
   await syncNetplayDerived(run, id, { mode: netplayModeFromInput(game) })
   await reindexGame(run, id, { ...game, slug })
   return id
 }
 
-async function persistGame(slug, game, createOnly) {
-  return withTransaction((run) => persistGameWithRun(run, slug, game, createOnly))
+async function persistGame(slug, game, createOnly, actorId = null) {
+  return withTransaction((run) => persistGameWithRun(run, slug, game, createOnly, actorId))
+}
+
+/** 记发布人；缺列（没跑迁移）时跳过，新建游戏照常成功。只填空值，不覆盖已有发布人。 */
+export async function recordSubmitter(run, gameId, userId) {
+  try {
+    await run('UPDATE games SET submitted_by = ?, updated_at = updated_at WHERE id = ? AND submitted_by IS NULL', [String(userId), gameId])
+  } catch (error) {
+    if (error?.code !== 'ER_BAD_FIELD_ERROR') throw error
+  }
 }
 
 /** 原子新增：slug 已存在时由唯一索引拒绝，绝不覆盖旧游戏。 */
-export async function createGame(slug, game) {
-  return persistGame(slug, game, true)
+export async function createGame(slug, game, actorId = null) {
+  return persistGame(slug, game, true, actorId)
 }
 
 /** 在调用方事务里新增游戏；用于让“游戏记录”和入库任务的发布状态原子提交。 */
@@ -973,8 +990,8 @@ export async function createGameInTransaction(run, slug, game) {
  * 新增 / 整体覆盖一款游戏（批量导入与明确的编辑操作）。主表和三张关联表在同一个事务里，
  * 中途失败不会留下「主表写了、类型没写」这种半成品。
  */
-export async function upsertGame(slug, game) {
-  return persistGame(slug, game, false)
+export async function upsertGame(slug, game, actorId = null) {
+  return persistGame(slug, game, false, actorId)
 }
 
 /**
@@ -990,7 +1007,7 @@ export async function upsertGamesInTransaction(run, games) {
 }
 
 /** 局部更新（PATCH）。只动请求里带到的列和关联表。 */
-export async function patchGame(slug, patchRow, relations, game) {
+export async function patchGame(slug, patchRow, relations, game, actorId = null) {
   return withTransaction(async (run) => {
     const found = await run('SELECT id FROM games WHERE slug = ?', [slug])
     if (!found.length) return null
@@ -1010,7 +1027,7 @@ export async function patchGame(slug, patchRow, relations, game) {
       }
     }
     if (relations.genres || relations.tags || relations.roms) {
-      await writeRelations(run, id, game, relations)
+      await writeRelations(run, id, game, relations, actorId)
     }
     // 换了 ROM、平台或联机模式都可能改变生效人数；没变时这一步只是一次读
     await syncNetplayDerived(run, id, { mode: netplayModeFromInput(game) })

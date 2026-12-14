@@ -3,6 +3,7 @@ import { requireAbility, hasAbility, optionalUser, roleOfRequest } from '../auth
 import { invalidateContent } from '../content.js'
 import { publicApi } from '../cache.js'
 import { playIdentity } from '../playcount.js'
+import { recordGamePlayer } from '../game-contributors.js'
 import { gameApiToPartialRow, relationsInPatch, dateOnly, readI18nMap } from '../mappers.js'
 import { isAdultByBirthDate } from '../../../shared/age.js'
 import { gameSupportsNetplay, netplayModeFromInput } from '../../../shared/netplay-players.js'
@@ -424,7 +425,10 @@ gamesRouter.post('/:slug/play', optionalUser, async (req, res, next) => {
     const who = playIdentity(req)
     // 既没登录、又拿不到任何 IP：宁可不记，也不要把这类请求全塞进同一个身份里
     if (!who) return res.json({ ok: true, counted: false })
-    res.json({ ok: true, counted: await recordPlay(req.params.slug, who.kind, who.identity) })
+    const counted = await recordPlay(req.params.slug, who.kind, who.identity)
+    // 登录玩家另记进详情页「贡献者」的头像名单（去重计数仍以 game_plays 为准）
+    if (req.user?.id) await recordGamePlayer(req.params.slug, req.user.id)
+    res.json({ ok: true, counted })
   } catch (e) {
     next(e)
   }
@@ -699,8 +703,10 @@ gamesRouter.put('/:slug', requireAbility('games:edit'), async (req, res, next) =
       }
     }
     try {
-      if (createOnly) await createGame(slug, req.body)
-      else await upsertGame(slug, req.body)
+      // 有账号的后台成员才有 id（管理员口令登录没有）：新建记为发布人、改动的 ROM 语言槽记为维护人
+      const actorId = req.user?.id ? String(req.user.id) : null
+      if (createOnly) await createGame(slug, req.body, actorId)
+      else await upsertGame(slug, req.body, actorId)
     } catch (error) {
       if (createOnly && error?.code === 'ER_DUP_ENTRY') {
         const existing = await getGameBySlug(slug)
@@ -782,7 +788,7 @@ gamesRouter.patch('/:slug', requireAbility('games:edit'), async (req, res, next)
     if (!Object.keys(patchRow).length && !relations.genres && !relations.tags && !relations.roms && !netplayModeFromInput(req.body)) {
       return res.status(400).json({ error: '没有可更新的字段' })
     }
-    const id = await patchGame(slug, patchRow, relations, req.body)
+    const id = await patchGame(slug, patchRow, relations, req.body, req.user?.id ? String(req.user.id) : null)
     if (!id) return res.status(404).json({ error: '游戏不存在' })
     try {
       invalidateContent()

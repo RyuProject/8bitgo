@@ -105,6 +105,24 @@ export interface GameData {
   related?: Game[]
   /** 开发商名 → 后台「开发公司」页填的 logo 对象 key（只有填过的才有；见 content.js 的 loadDeveloperLogos） */
   developerLogos?: Record<string, string>
+  /** 详情页「贡献者」（见 server/src/game-contributors.js）；老服务端没有这个字段 */
+  contributors?: GameContributors
+}
+/** 公开的贡献者名片：只有昵称和 emoji 头像，不含 id / 邮箱 */
+export interface ContributorPerson {
+  nickname: string
+  avatar: string
+}
+export interface GameContributors {
+  submitter: ContributorPerson | null
+  maintainers: Array<ContributorPerson & { langs: string[] }>
+  players: {
+    /** 去重游玩人数（含游客） */
+    total: number
+    /** 头像是否按分数排行取的；false = 按最近游玩 */
+    ranked: boolean
+    top: ContributorPerson[]
+  }
 }
 export interface PlatformsData { route: 'platforms'; facets: Facets }
 export interface PlatformData { route: 'platform'; id: string; list: Paged<Game> }

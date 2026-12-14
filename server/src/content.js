@@ -20,6 +20,7 @@ import { loadVisibleNotice } from './site-notice.js'
 import { isolatedRuntimeRoute } from '../../shared/isolated-runtime-platforms.js'
 import { schedulePurge } from './edge-purge.js'
 import { clearGameRoomPolicyCache } from './netplay-game-policy.js'
+import { loadGameContributors } from './game-contributors.js'
 import { WASM_FREE_GAME_SLUGS, WASM_FREE_PLATFORM_IDS } from '../../shared/wasm-free-platforms.js'
 import { SITE_LANGUAGES } from '../../shared/site-languages.js'
 import { ENABLED_PLATFORM_IDS } from '../../shared/site-taxonomy.js'
@@ -273,11 +274,17 @@ function loadGamePage(slug, platforms, gameSlugs, cachePrefix = '') {
   return cached(`${cachePrefix}game:${slug}`, async () => {
     const game = await getGameBySlug(slug)
     if (!game || game.hidden) return { route: 'game', game: null }
-    const [related, developerLogos] = await Promise.all([
+    const [related, developerLogos, contributors] = await Promise.all([
       loadRelatedGames(game, platforms, gameSlugs),
       loadDeveloperLogos(game.developer),
+      // 公开数据（昵称 + 头像），和页面一起进缓存；按身份变的东西不能放进来
+      loadGameContributors(slug, game.plays),
     ])
-    return { route: 'game', game, related, ...(developerLogos ? { developerLogos } : {}) }
+    return {
+      route: 'game', game, related,
+      ...(developerLogos ? { developerLogos } : {}),
+      ...(contributors ? { contributors } : {}),
+    }
   })
 }
 

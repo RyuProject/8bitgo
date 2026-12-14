@@ -426,6 +426,10 @@ A rating also records a country or region marker. That marker is **not displayed
 
 **Collections are public without exception.** There is no "only me" switch. The title, description and game list, along with your nickname and avatar, are visible to anyone. If you do not want a list seen, do not make it a collection.
 
+### Contributors on game pages
+
+Each game page has a **public** "Contributors" block. If you play a game while signed in, your **nickname and avatar** may appear among its player avatars (games with a score leaderboard show the top-ranked players; others show the most recent players). The person who added the game, or whose submission it was imported from, is shown as its publisher, and staff who maintained one of its language versions are shown as localization maintainers. The block shows **only your nickname and avatar** — never your user ID, email address or score. Playing while signed out only adds to the player count and never shows an avatar. Closing your account deletes these records with it.
+
 ### Submitting a game
 
 When you submit, the file you upload and the notes you write, together with **your nickname, email address and user ID**, are sent to the operator's mailbox through an email provider (section 11). None of it enters the site's database — it exists only in that email. The reply-to address is set to yours so the operator can answer you directly.

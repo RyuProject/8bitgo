@@ -15,6 +15,7 @@
 import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import type { Collection, Game, Platform } from '@/types'
+import type { GameContributors } from '@/services/pageData'
 import { genreMap } from '@/data/genres'
 import { fmt, useT } from '@/services/i18n'
 import { genreLabel, platformLabel } from '@/services/i18nData'
@@ -258,21 +259,114 @@ function DeveloperLogo({ src }: { src: string }) {
 /* ---------------- 贡献者 ---------------- */
 
 /**
- * 贡献者：设计稿是「发布者 / 多语言 / 玩家」三组头像。后端目前没有任何贡献记录
- * （上传 ROM、写简介、翻译都没记是谁做的），所以只放标题和一句真实的空状态 ——
- * 不放示例头像，也不拿游玩数冒充「玩家贡献者」。
+ * 贡献者：设计稿是「发布者 / 多语言 / 玩家」三组头像（数据见 server/src/game-contributors.js）。
+ *
+ *   - 发布者、多语言维护人没有记录时各自整格不画（存量游戏多半没有发布人记录）；
+ *   - 玩家：有分数排行按排行取前 5，没有就按最近游玩；匿名游玩只计入人数不出头像；
+ *   - 三格全空时保留一句真实的空状态，不放示例头像。
+ *
+ * 数据随 /api/page 一起下发，SSR 首屏就有，不在水合后另发请求挤动布局。
+ * 头像只会是 shared/avatar.js 白名单里的 emoji，一律当文字画，从不当图片地址。
  */
-export function ContributorsSection() {
+export function ContributorsSection({ contributors }: { contributors?: GameContributors }) {
   const t = useT()
+  const submitter = contributors?.submitter ?? null
+  const maintainers = contributors?.maintainers ?? []
+  const players = contributors?.players
+  const playerTotal = players?.total ?? 0
+  const top = players?.top ?? []
+  const hasPeople = Boolean(submitter) || maintainers.length > 0
+  const empty = !hasPeople && playerTotal === 0
+  // 标题括号里是三格人数之和；发布人 / 维护人自己也玩过时会被多算一次，量级上无所谓
+  const total = (submitter ? 1 : 0) + maintainers.length + playerTotal
+  const morePlayers = Math.max(0, playerTotal - top.length)
+  const maintainerLangs = [...new Set(maintainers.flatMap((m) => m.langs))].map(romLanguageLabel).join(' / ')
   return (
     <section aria-labelledby="game-contributors">
       <div className="flex items-center justify-between">
         <h2 id="game-contributors" className="text-base font-semibold leading-[21px] tracking-[-0.31px] text-[#40485b]">
           {t.game.contributorsTitle}
+          {!empty && <span className="ml-1 text-sm font-semibold tracking-[-0.15px] text-[#8c92a4]">({formatCount(total)})</span>}
         </h2>
       </div>
-      <p className="mt-3 text-sm leading-5 tracking-[-0.15px] text-[#8c92a4]">{t.game.contributorsEmpty}</p>
+      {empty ? (
+        <p className="mt-3 text-sm leading-5 tracking-[-0.15px] text-[#8c92a4]">{t.game.contributorsEmpty}</p>
+      ) : (
+        <div className="mt-3 flex flex-wrap items-center gap-x-6 gap-y-3">
+          {submitter && (
+            <ContributorCell avatars={[submitter.avatar]} name={submitter.nickname} role={t.game.contributorPublisher} />
+          )}
+          {maintainers.length > 0 && (
+            <ContributorCell
+              avatars={maintainers.slice(0, 3).map((m) => m.avatar)}
+              name={maintainers[0]!.nickname}
+              suffix={maintainers.length > 1 ? fmt(t.game.contributorMoreMaintainers, { n: maintainers.length - 1 }) : undefined}
+              role={t.game.contributorMaintainers}
+              title={maintainerLangs ? fmt(t.game.contributorLangsTitle, { langs: maintainerLangs }) : undefined}
+            />
+          )}
+          {playerTotal > 0 && (
+            <>
+              {hasPeople && <span aria-hidden className="hidden h-3.5 w-px bg-[#e5e7eb] sm:block" />}
+              <div
+                className="flex min-w-0 items-center gap-2"
+                title={`${fmt(t.game.contributorPlayersTotal, { n: formatCount(playerTotal) })} · ${players?.ranked ? t.game.contributorPlayersRanked : t.game.contributorPlayersRecent}`}
+              >
+                {top.length > 0 && <AvatarStack avatars={top.map((p) => p.avatar)} names={top.map((p) => p.nickname)} />}
+                <div className="min-w-0">
+                  <p className="text-sm font-semibold leading-[19.6px] tracking-[-0.15px] text-[#40485b]">
+                    {top.length > 0 && morePlayers > 0 ? `+${formatCount(morePlayers)}` : formatCount(playerTotal)}
+                  </p>
+                  <p className="text-xs font-bold leading-4 text-[#6a6a6a]">{t.game.contributorPlayers}</p>
+                </div>
+              </div>
+            </>
+          )}
+        </div>
+      )}
     </section>
+  )
+}
+
+function ContributorAvatar({ value, className }: { value: string; className?: string }) {
+  return (
+    <span
+      aria-hidden
+      className={cx('grid size-8 shrink-0 place-items-center overflow-hidden rounded-full bg-[#f2f4f6] text-base leading-none ring-2 ring-white', className)}
+    >
+      {value}
+    </span>
+  )
+}
+
+function AvatarStack({ avatars, names }: { avatars: string[]; names?: string[] }) {
+  return (
+    <span className="flex shrink-0 items-center" role={names ? 'img' : undefined} aria-label={names?.join(', ')}>
+      {avatars.map((a, i) => (
+        <ContributorAvatar key={i} value={a} className={i > 0 ? '-ml-2' : undefined} />
+      ))}
+    </span>
+  )
+}
+
+function ContributorCell({ avatars, name, suffix, role, title }: {
+  avatars: string[]
+  name: string
+  suffix?: string
+  role: string
+  title?: string
+}) {
+  return (
+    <div className="flex min-w-0 items-center gap-[7px]" title={title}>
+      <AvatarStack avatars={avatars} />
+      <div className="min-w-0">
+        <p className="max-w-[160px] truncate text-sm font-semibold leading-[19.6px] tracking-[-0.15px] text-[#40485b]">
+          {name}
+          {suffix && <span className="ml-1 font-normal text-[#8c92a4]">{suffix}</span>}
+        </p>
+        <p className="text-xs font-bold leading-4 text-[#6a6a6a]">{role}</p>
+      </div>
+    </div>
   )
 }
 

@@ -547,6 +547,17 @@ const FACTS = [
     say: { zh: ['文件名|檔名'], en: ['filename'] },
   },
   {
+    id: 'game-contributors',
+    where: 'ugc',
+    doc: 'privacy',
+    what: '游戏详情页公开展示登录玩家 / 发布人 / 多语言维护人的昵称与头像（不含 id、邮箱、分数）；游客只计入人数',
+    probes: [
+      ['server/src/game-contributors.js', 'recordGamePlayer'],
+      ['server/src/game-contributors.js', "const person = (row) => ({ nickname: String(row.nickname || ''), avatar: avatarForShow(row.avatar) })"],
+    ],
+    say: { zh: ['贡献者|貢獻者', '昵称和头像|暱稱與頭像', '只计入总人数|只計入總人數'], en: ['Contributors', 'nickname and avatar', 'player count'] },
+  },
+  {
     id: 'submit-emails-you',
     where: 'ugc',
     doc: 'privacy',

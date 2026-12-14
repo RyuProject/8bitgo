@@ -1,4 +1,5 @@
 /** ROM 投稿审核。投稿文件始终处于私有前缀，批准不会自动把未经导入验证的文件发布到公开 ROM 路径。 */
+import { recordSubmitter } from '../games-repo.js'
 import { Router } from 'express'
 import { randomBytes } from 'node:crypto'
 import { Readable } from 'node:stream'
@@ -113,9 +114,14 @@ adminGameSubmissionsRouter.post('/:id/imported', reviewGuard, async (req, res, n
     const game = await queryOne('SELECT slug FROM games WHERE slug = ? LIMIT 1', [slug])
     if (!game) return bad(res, 404, '正式游戏库中找不到这款游戏')
     const result = await withTransaction(async (run) => {
-      const rows = await run('SELECT status FROM game_rom_submissions WHERE id = ? FOR UPDATE', [id])
+      const rows = await run('SELECT status, user_id FROM game_rom_submissions WHERE id = ? FOR UPDATE', [id])
       if (!rows.length) return 'missing'
       if (rows[0].status !== 'approved') return 'state'
+      // 详情页「贡献者」的发布人记成投稿玩家（游戏已有发布人时不覆盖）
+      if (rows[0].user_id) {
+        const [target] = await run('SELECT id FROM games WHERE slug = ?', [slug])
+        if (target) await recordSubmitter(run, target.id, rows[0].user_id)
+      }
       await run(`UPDATE game_rom_submissions SET status = 'imported', imported_game_slug = ?,
         expires_at = DATE_ADD(NOW(), INTERVAL 7 DAY) WHERE id = ?`, [slug, id])
       await run(`INSERT INTO game_rom_submission_reviews (submission_id, reviewer_id, action, note)
