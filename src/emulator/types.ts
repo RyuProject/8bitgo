@@ -28,6 +28,7 @@
 import type { ArcadeButtonCount, DosBackend, DosWindowsVersion, FlashControls, PlatformId } from '@/types'
 import type { RomRouteClass } from '@/services/romHostConfig'
 import type { RomCacheStatus } from '@/services/romCacheStatus'
+import type { ScoreMemoryAccess } from './scoreMemory'
 
 /** 已解析成 URL 的 MAME 游戏专属 CHD；对象 key 只该停在页面层，适配器不直接理解 R2 存储规则。 */
 export interface MameArcadeDiskSource {
@@ -191,8 +192,6 @@ export interface MountOptions {
    * 不传就没有存档能力。
    */
   gameSlug?: string
-  /** 官方游戏的稳定 slug；与可能带 ROM / 核心后缀的存档 slug 分开，用于逐游戏识别配置。 */
-  catalogSlug?: string
   /**
    * P2P 联机会话（EmulatorJS netplay）：游戏在房主自己的浏览器里跑，
    * 画面经 WebRTC 直推给其他玩家，不经过服务器。这是默认的联机方案（兜底）。
@@ -595,14 +594,10 @@ export interface RuntimeHandle {
   /** 当前可用的能力 */
   caps: Set<Capability>
   /**
-   * 读取 NES/FCEUmm 的 Libretro system RAM 快照。offset 是 RAM 区内的 0 起始偏移；
-   * 未就绪、当前核心不支持或范围越界时返回 null。返回值是复制后的字节，不是游戏分数。
+   * 读分用的内存快照（NES / SNES / GBA / 街机）。按 shared/score-profile.js 的区域命名，
+   * 每次都是复制品；运行时不支持或没就绪时为空 / 返回 null。分数怎么解由服务端下发的 profile 决定。
    */
-  readSystemRam?: (offset?: number, length?: number) => Uint8Array | null
-  /** 仅当官方游戏 slug 与当前裸 ROM SHA-256 命中已核实配置时返回分数；其余情况为 null。 */
-  readNesScore?: () => string | null
-  /** 排行榜或调试采样按需计算当前已加载 ROM 的 SHA-256；不会在普通开局时运行。 */
-  readNesRomSha256?: (retry?: boolean) => Promise<string | null>
+  scoreMemory?: ScoreMemoryAccess
   /** 暂停 / 继续 */
   setPaused?: (paused: boolean) => void
   /** 多盘游戏的站内换盘入口；只切换当前盘，不重启模拟器或游戏。 */

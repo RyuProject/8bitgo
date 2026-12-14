@@ -517,7 +517,7 @@ CREATE TABLE IF NOT EXISTS game_ratings (
   CONSTRAINT chk_rating_vote CHECK (vote IN (0, 1))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- NES 社区榜：按已核实的裸 ROM SHA-256 隔离版本，每个账号 / ROM 只保留个人最高分。
+-- 分数社区榜（NES / SNES / GBA / 街机共用）：按已核实的裸 ROM SHA-256 隔离版本，每个账号 / ROM 只保留个人最高分。
 -- 浏览器提交的 RAM 分数是玩家自报，不等于服务端认证的防作弊成绩。
 CREATE TABLE IF NOT EXISTS nes_score_entries (
   id            BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
@@ -533,6 +533,21 @@ CREATE TABLE IF NOT EXISTS nes_score_entries (
   CONSTRAINT fk_nse_game FOREIGN KEY (game_id) REFERENCES games(id) ON DELETE CASCADE,
   CONSTRAINT fk_nse_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
   CONSTRAINT chk_nse_score_nonnegative CHECK (score >= 0)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- 分数布局（NES / SNES / GBA / 街机）：后台「分数识别」工作台保存后立即生效，不用改代码发版。
+-- rom_sha256 = '' 表示对这款游戏的所有 ROM 版本生效；有确切指纹的行优先。成绩仍按玩家实际 ROM
+-- 指纹分榜（nes_score_entries，表名沿用旧的 NES 榜，结构本来就与平台无关）。
+CREATE TABLE IF NOT EXISTS game_score_profiles (
+  id          BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  game_id     BIGINT UNSIGNED NOT NULL,
+  rom_sha256  VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT '',
+  profile     JSON NOT NULL,
+  updated_by  VARCHAR(40) NULL,
+  created_at  TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  updated_at  TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  UNIQUE KEY uniq_score_profile_rom (game_id, rom_sha256),
+  CONSTRAINT fk_gsp_game FOREIGN KEY (game_id) REFERENCES games(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- ============================================================

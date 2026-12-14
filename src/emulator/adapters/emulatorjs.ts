@@ -71,8 +71,8 @@ import { ensureParentDir } from '../fsWrite'
 import { canonicalMameRomset } from '../mameRomset'
 import { fastForwardBoot, mameBootFastForwardFrames } from '../mameBootSkip'
 import { ejsInputDefaultOptions, nesVirtualPad, repairEjsSeats, restoredButtonIds } from '../ejsSeats'
-import { createNesScoreReader, hashNesRomInFs, type NesRomHashFailure } from '../nesScore'
-import { NES_SCORE_PROFILES } from '@/data/nesScoreProfiles'
+import { hashRomInFs, memoizedRomHash, regionsFromState, STATE_SCORE_REGIONS, stateScoreCoreSupported, type ScoreMemoryAccess } from '../scoreMemory'
+import type { ScorePlatform } from '../../../shared/score-profile.js'
 import { identifyKnownMameArcadeMedia, mameDiskSatisfies, readMameChdHeader, type MameArcadeDiskProfile } from '@/lib/mameArcadeMedia'
 import { identifyNamcoMameSet, type NamcoMameMatch } from '@/lib/namcoMameSets'
 import {
@@ -7060,82 +7060,102 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     window.setTimeout(tearDown, 1500)
   }
 
-  const nesScoreReaders = new WeakMap<EjsGameManager, {
-    fileName: string | undefined
-    reader: ReturnType<typeof createNesScoreReader>
-  }>()
-  const nesScoreReaderFor = (emu: EjsEmulator) => {
+  /*
+    读分内存：NES 走 FCEUmm 导出的 system RAM；SNES / GBA / 街机走即时存档里的 RAM 拷贝。
+    每个 gameManager 一份，读档 / 重开换了 manager 或 ROM 文件名就重建（ROM 指纹不能沿用上一局）。
+  */
+  const scoreAccess = new WeakMap<EjsGameManager, { fileName: string | undefined; access: ScoreMemoryAccess }>()
+  const scoreMemoryFor = (emu: EjsEmulator): ScoreMemoryAccess | null => {
     const manager = emu.gameManager
     if (!manager) return null
+    const platform = options.platform
+    const nesRam = platform === 'nes' && core === 'fceumm'
+    if (!nesRam && !stateScoreCoreSupported(platform, core)) return null
     const fileName = typeof emu.fileName === 'string' ? emu.fileName : undefined
-    const existing = nesScoreReaders.get(manager)
-    if (existing && existing.fileName === fileName) return existing.reader
-    const frameWindow = iframe.contentWindow as (Window & Record<string, unknown>) | null
-    const frameMemoryReader = frameWindow?.EmulatorJSGetMemoryData as ((region: string) => Uint8Array | undefined) | undefined
-    const moduleMemoryReader = manager.Module?.EmulatorJSGetMemoryData
-    const memoryReader = moduleMemoryReader?.bind(manager.Module) ?? frameMemoryReader?.bind(frameWindow)
-    const memoryModule = {
-      get HEAPU8() { return manager.Module?.HEAPU8 },
-      cwrap: manager.Module?.cwrap?.bind(manager.Module),
-      ...(memoryReader ? { EmulatorJSGetMemoryData: memoryReader } : {}),
-    }
-    const readSystemRam = createSystemRamReader(memoryModule)
+    const existing = scoreAccess.get(manager)
+    if (existing && existing.fileName === fileName) return existing.access
     let lastRomHashFailure: string | null = null
-    const reportRomHashFailure = (reason: NesRomHashFailure) => {
-      if (lastRomHashFailure === reason) return
-      // 不写文件名或 ROM 字节；一次原因变化一条，避免持续失败时刷屏。
-      console.warn(`[8bitgo] NES ROM 指纹读取失败：${reason}`)
-      lastRomHashFailure = reason
-    }
-    const reader = createNesScoreReader({
-      gameSlug: options.catalogSlug ?? '',
-      profiles: NES_SCORE_PROFILES,
-      readSystemRam: () => readSystemRam(),
-      readRomSha256: async () => {
-        const fs = manager.FS
-        if (!fs || typeof fs.readFile !== 'function') {
-          reportRomHashFailure('rom_fs_unavailable')
-          return null
-        }
-        // 引擎把选中的 ROM 名字放在 EJS_emulator 上；gameManager 只拥有 FS。
-        // 读错对象会把空名字拼成根目录 `/`，看起来像 ROM 下载失败但实际文件早已启动成功。
-        const romFileName = typeof emu.fileName === 'string' ? emu.fileName : ''
-        if (!romFileName.trim()) {
-          reportRomHashFailure('rom_file_name_missing')
-          return null
-        }
-        const digest = await hashNesRomInFs(
-          { readFile: fs.readFile.bind(fs) },
-          romFileName,
-          undefined,
-          reportRomHashFailure,
-        )
-        if (digest) lastRomHashFailure = null
-        return digest
-      },
+    const romSha256 = memoizedRomHash(async () => {
+      const fs = manager.FS
+      // 引擎把选中的 ROM 名字放在 EJS_emulator 上；gameManager 只拥有 FS。
+      const romFileName = typeof emu.fileName === 'string' ? emu.fileName : ''
+      if (!fs || typeof fs.readFile !== 'function' || !romFileName.trim()) return null
+      const digest = await hashRomInFs({ readFile: fs.readFile.bind(fs) }, romFileName, undefined, (reason) => {
+        if (lastRomHashFailure === reason) return
+        // 不写文件名或 ROM 字节；原因变化才记一条，避免持续失败时刷屏。
+        console.warn(`[8bitgo] ROM 指纹读取失败：${reason}`)
+        lastRomHashFailure = reason
+      })
+      if (digest) lastRomHashFailure = null
+      return digest
     })
-    nesScoreReaders.set(manager, { fileName, reader })
-    return reader
+    let access: ScoreMemoryAccess
+    if (nesRam) {
+      const frameWindow = iframe.contentWindow as (Window & Record<string, unknown>) | null
+      const frameMemoryReader = frameWindow?.EmulatorJSGetMemoryData as ((region: string) => Uint8Array | undefined) | undefined
+      const moduleMemoryReader = manager.Module?.EmulatorJSGetMemoryData
+      const memoryReader = moduleMemoryReader?.bind(manager.Module) ?? frameMemoryReader?.bind(frameWindow)
+      const readSystemRam = createSystemRamReader({
+        get HEAPU8() { return manager.Module?.HEAPU8 },
+        cwrap: manager.Module?.cwrap?.bind(manager.Module),
+        ...(memoryReader ? { EmulatorJSGetMemoryData: memoryReader } : {}),
+      })
+      access = {
+        platform: 'nes',
+        regionIds: ['ram'],
+        snapshot() {
+          const ram = readSystemRam()
+          return ram?.length === 0x800 ? { ram } : null
+        },
+        romSha256,
+      }
+    } else {
+      const statePlatform = platform as Exclude<ScorePlatform, 'nes'>
+      access = {
+        platform: statePlatform,
+        regionIds: STATE_SCORE_REGIONS[statePlatform],
+        snapshot() {
+          try {
+            // 读档 / 重启的瞬间核心可能拿不出存档；返回 null，下一次再读。
+            const state = manager.getState()
+            return ArrayBuffer.isView(state) ? regionsFromState(statePlatform, state) : null
+          } catch {
+            return null
+          }
+        },
+        romSha256,
+      }
+    }
+    scoreAccess.set(manager, { fileName, access })
+    return access
   }
+  const scoreMemorySupported = options.platform === 'nes'
+    ? core === 'fceumm'
+    : ['snes', 'gba', 'arcade'].includes(options.platform)
 
   return {
     caps,
     destroy,
-    ...(options.platform === 'nes' && core === 'fceumm'
+    ...(scoreMemorySupported
       ? {
-          readSystemRam(offset?: number, length?: number) {
-            const emu = emuOf()
-            const reader = emu ? nesScoreReaderFor(emu) : null
-            return reader?.readSystemRam(offset, length) ?? null
-          },
-          readNesScore() {
-            const emu = emuOf()
-            return emu ? nesScoreReaderFor(emu)?.read() ?? null : null
-          },
-          readNesRomSha256(retry?: boolean) {
-            const emu = emuOf()
-            return emu ? nesScoreReaderFor(emu)?.readRomSha256(retry) ?? Promise.resolve(null) : Promise.resolve(null)
-          },
+          // 核心可能在异步准备 ROM 后才最终确定（街机改版 / CHD），所以每次都按当时的核心现取。
+          scoreMemory: {
+            get platform() {
+              return options.platform as ScorePlatform
+            },
+            get regionIds() {
+              const emu = emuOf()
+              return (emu && scoreMemoryFor(emu)?.regionIds) ?? []
+            },
+            snapshot() {
+              const emu = emuOf()
+              return emu ? scoreMemoryFor(emu)?.snapshot() ?? null : null
+            },
+            romSha256(retry?: boolean) {
+              const emu = emuOf()
+              return emu ? scoreMemoryFor(emu)?.romSha256(retry) ?? Promise.resolve(null) : Promise.resolve(null)
+            },
+          } satisfies ScoreMemoryAccess,
         }
       : {}),
     ...(options.platform === 'psx'

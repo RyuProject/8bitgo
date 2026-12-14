@@ -1,4 +1,4 @@
-import { Route, Routes } from 'react-router-dom'
+import { Navigate, Route, Routes } from 'react-router-dom'
 import { Layout } from '@/components/layout/Layout'
 import { TopProgressBar } from '@/components/layout/TopProgressBar'
 import { RouteChunk, lazyNamed } from '@/routes/lazy'
@@ -22,7 +22,6 @@ const AdminLayout = lazyNamed(() => import('@/admin/AdminLayout'), 'AdminLayout'
 const AdminOverview = lazyNamed(() => import('@/admin/AdminOverview'), 'AdminOverview')
 const AdminDiagnostics = lazyNamed(() => import('@/admin/AdminDiagnostics'), 'AdminDiagnostics')
 const AdminAi = lazyNamed(() => import('@/admin/AdminAi'), 'AdminAi')
-const AdminNesScore = lazyNamed(() => import('@/pages/PlayLocalPage'), 'AdminNesScore')
 const AdminGames = lazyNamed(() => import('@/admin/AdminGames'), 'AdminGames')
 const AdminPosts = lazyNamed(() => import('@/admin/AdminPosts'), 'AdminPosts')
 const AdminUsers = lazyNamed(() => import('@/admin/AdminUsers'), 'AdminUsers')
@@ -138,7 +137,8 @@ export function AppRoutes() {
           <Route index element={<RouteChunk><AdminOverview /></RouteChunk>} />
           <Route path="diagnostics" element={<RouteChunk><AdminDiagnostics /></RouteChunk>} />
           <Route path="ai" element={<RouteChunk><AdminAi /></RouteChunk>} />
-          <Route path="nes-score" element={<RouteChunk><AdminNesScore /></RouteChunk>} />
+          {/* 分数识别搬进了每款游戏的编辑页（「分数识别」一节）；旧书签跳去游戏列表。 */}
+          <Route path="nes-score" element={<Navigate to="/admin/games" replace />} />
           <Route path="games" element={<RouteChunk><AdminGames /></RouteChunk>} />
           <Route path="posts" element={<RouteChunk><AdminPosts /></RouteChunk>} />
           <Route path="developers" element={<RouteChunk><AdminDevelopers /></RouteChunk>} />

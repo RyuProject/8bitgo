@@ -52,7 +52,7 @@ import { isCrawlerUa } from './sseGuard.js'
 import { checkSchema } from './schema-check.js'
 import { savesRouter } from './routes/saves.js'
 import { flashSavesRouter } from './routes/flash-saves.js'
-import { nesScoresRouter } from './routes/nes-scores.js'
+import { adminScoresRouter, scoresRouter } from './routes/scores.js'
 import { flashSaveConfigured, flashSaveConfigurationError } from './flash-save-token.js'
 import { attachNetplay, netplayRooms } from './netplay.js'
 import { countPlayingNow } from './playing-now.js'
@@ -307,7 +307,9 @@ app.use('/api/apps', appsRouter)
 app.use('/api/saves', savesRouter)
 // 旧 Flash 游戏自己调用的在线槽；与 Ruffle SharedObject 快照分表，避免两种格式互相覆盖。
 app.use('/api/flash-saves/v1', flashSavesRouter)
-app.use('/api/nes-scores', nesScoresRouter)
+// 分数排行榜（NES / SNES / GBA / 街机）：布局由后台「分数识别」保存，见 routes/scores.js
+app.use('/api/scores', scoresRouter)
+app.use('/api/admin/scores', adminScoresRouter)
 // P2P 联机的 ICE / TURN 配置（短期凭证，见 routes/ice.js）
 app.use('/api/netplay/ice', iceRouter)
 // 站内消息的 IM 凭证（短期 UserSig，密钥不出服务器，见 routes/im.js）
