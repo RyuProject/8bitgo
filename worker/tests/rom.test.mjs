@@ -147,6 +147,17 @@ test('CS1.5 and CS1.6 assets prefer WEBGAMES and fall back to the legacy ROMS bu
   assert.equal(count(e.WEBGAMES,'get'),3)
   assert.equal(count(e.ROMS,'get'),1)
 })
+test('Terraria framework assets prefer WEBGAMES and fall back to the legacy ROMS bucket', async () => {
+  const e=environment(); e.WEBGAMES=new Bucket('webgames')
+  e.ROMS.seed('web/terraria/_framework/dotnet.js','legacy-dotnet')
+  e.WEBGAMES.seed('web/terraria/_framework/dotnet.js','webgames-dotnet')
+  e.WEBGAMES.seed('web/terraria/_framework/dotnet.native.example.wasm.br','webgames-brotli')
+
+  assert.equal(await (await worker.fetch(req('/web/terraria/_framework/dotnet.js'),e)).text(),'webgames-dotnet')
+  assert.equal(await (await worker.fetch(req('/web/terraria/_framework/dotnet.native.example.wasm.br'),e)).text(),'webgames-brotli')
+  assert.equal(count(e.WEBGAMES,'get'),2)
+  assert.equal(count(e.ROMS,'get'),0)
+})
 test('Pokemon Twilight chunks use WEBGAMES through the preferred download host with CORS and Range', async () => {
   const e=environment(); e.WEBGAMES=new Bucket('webgames')
   const key='web/pokemon-twilight/83abd7ee35b4cbfa5af29356ca2a29eb942c803a9f80a2a1070ddd82013e2424/gzip-16m/part-00.bin.gz'

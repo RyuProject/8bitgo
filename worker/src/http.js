@@ -57,9 +57,10 @@ export function parseRange(value, size) {
   return { offset: a, length: end - a + 1 }
 }
 function isWebGameKey(key) {
-  // PvZ、CS 与宝可梦暮光的大资源从各自的公开读取域直读网页游戏桶。
+  // PvZ、CS、宝可梦暮光与 Terraria 的网页游戏运行时从公开资源域读取网页游戏桶。
   return key.startsWith('web/cs15/') || key.startsWith('web/cs16/') ||
-    key.startsWith('web/pokemon-twilight/') || key.startsWith('PvZ/properties/')
+    key.startsWith('web/pokemon-twilight/') || key.startsWith('web/terraria/') ||
+    key.startsWith('PvZ/properties/')
 }
 function readBuckets(env, key) {
   // CS 的大包已经迁到独立桶。迁移期仍回退旧 ROM 桶，避免漏传一个对象就让线上整局黑屏；
