@@ -356,7 +356,9 @@ function LibraryGroup() {
           trailing={<GamesCount />}
           toggle={{ open, controls: subId, label: t.sidebar.libraryToggle, onToggle: () => setOpen((v) => !v) }}
         />
-        <li id={subId} hidden={!open}>
+        <li id={subId} hidden={!open} className="relative">
+          {/* 子分类沿着父项图标列缩进；浅灰竖线把三条链接连成一组，避免展开后像散开的普通导航。 */}
+          <span className="pointer-events-none absolute bottom-1.5 left-5 top-1.5 w-1 rounded-full bg-sidebar-line" aria-hidden />
           <ul className="flex flex-col gap-0.5">
             {exploreSubNavFor(t).map((item) => (
               <NavItem key={item.to} item={item} />
