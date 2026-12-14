@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { cx } from '@/lib/format'
 import { useT } from '@/services/i18n'
+import { topbarButton } from './topbarStyles'
 import { getImStatus, getImUnread, imReady, imUnreadLabel, onImChange, onImPreview, openIm, requestImPanelLoad, retryIm, type ImPreview, type ImStatus } from '@/services/im'
 
 /**
@@ -192,7 +193,7 @@ export function ChatButton() {
           className={cx(
             'im-preview pointer-events-none absolute right-0 top-0 z-0 flex h-9 w-max items-center',
             // pr-11 = 气泡(36px) + 一点余量，保证文字永远不会压在气泡底下
-            'max-w-[min(72vw,24rem)] rounded-lg border border-line bg-surface pl-3 pr-11 shadow-lg shadow-black/20',
+            'max-w-[min(72vw,24rem)] rounded-lg border border-[#dfdfdf] bg-white pl-3 pr-11 shadow-lg shadow-black/20',
           )}
         >
           {/* min-w-0 + overflow-hidden 两个都要：flex 项默认 min-width:auto 会把
@@ -257,11 +258,12 @@ export function ChatButton() {
         aria-expanded={placeholder || undefined}
         aria-busy={loading || undefined}
         className={cx(
+          // 外观照设计稿（39×36，与「下载 App」同一套描边和投影）。
           // z-10：长条是绝对定位的，不抬一手会盖在按钮上面把点击吃掉
-          'relative z-10 grid h-9 w-9 place-items-center rounded-lg border border-line bg-surface transition hover:border-brand/60 hover:text-brand-hover',
-          placeholder && 'border-brand/60 text-brand-hover',
-          // 有新消息滚着时把气泡也点亮，让人看出这两块是一体的
-          preview && 'border-brand/60 text-brand-hover',
+          topbarButton,
+          'relative z-10 grid w-[39px] place-items-center text-black',
+          // 面板开着、或有新消息滚着时把气泡点亮，让人看出这两块是一体的
+          (placeholder || preview) && 'border-[#007fff] text-[#007fff]',
         )}
       >
         {/*
@@ -277,12 +279,15 @@ export function ChatButton() {
         {loading ? (
           <span
             aria-hidden
-            className="h-4 w-4 animate-spin rounded-full border-2 border-line border-t-brand motion-reduce:animate-none"
+            className="h-4 w-4 animate-spin rounded-full border-2 border-[#dfdfdf] border-t-[#007fff] motion-reduce:animate-none"
           />
         ) : (
-          /* 气泡。用 SVG 而不是 emoji：emoji 在各系统上大小和基线差得多，这是个 36px 的方钮，差一点就歪了 */
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-            <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z" />
+          /*
+            双气泡，路径取自设计稿（16×14，1.25px 描边）。用 SVG 而不是 emoji：emoji 在各系统上
+            大小和基线差得多。viewBox 沿用稿子里的坐标，四周各让出半个描边宽，按钮里正好居中。
+          */
+          <svg width="17.25" height="15.25" viewBox="13.875 12.375 17.25 15.25" fill="none" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+            <path d="M26.7255 15.9636H29.6202C29.8535 15.9636 30.0773 16.059 30.2423 16.2287C30.4073 16.3984 30.5 16.6286 30.5 16.8686V24.341C30.5 24.581 30.4073 24.8112 30.2423 24.9809C30.0773 25.1506 29.8535 25.246 29.6202 25.246H27.8913C27.8329 25.246 27.777 25.2698 27.7357 25.3122C27.6945 25.3546 27.6713 25.4122 27.6713 25.4722V26.7685C27.6713 26.8643 27.631 26.9329 27.5503 26.9744C27.4726 27.0143 27.3974 27.0076 27.3249 26.954L24.9119 25.1917C24.8752 25.1645 24.8331 25.1509 24.7854 25.1509H22.7376C22.5042 25.1509 22.2804 25.0556 22.1154 24.8859C21.9504 24.7162 21.8577 24.486 21.8577 24.246V23.8162M15.3798 13H24.0111C24.2445 13 24.4683 13.0953 24.6333 13.265C24.7983 13.4348 24.891 13.6649 24.891 13.9049V21.348C24.891 21.588 24.7983 21.8181 24.6333 21.9879C24.4683 22.1576 24.2445 22.2529 24.0111 22.2529H19.7901C19.7431 22.2529 19.7003 22.2672 19.6614 22.2959L17.2396 24.1035C17.167 24.1585 17.0908 24.1649 17.0109 24.1227C16.9309 24.0812 16.891 24.0137 16.891 23.9202V22.4814C16.891 22.4214 16.8678 22.3639 16.8266 22.3214C16.7853 22.279 16.7294 22.2552 16.671 22.2552H15.3798C15.1465 22.2552 14.9227 22.1598 14.7577 21.9901C14.5927 21.8204 14.5 21.5902 14.5 21.3502V13.9049C14.5 13.6649 14.5927 13.4348 14.7577 13.265C14.9227 13.0953 15.1465 13 15.3798 13Z" />
           </svg>
         )}
 

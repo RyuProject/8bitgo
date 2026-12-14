@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Link, useLocation } from 'react-router-dom'
 import { cx } from '@/lib/format'
-import { Button } from '@/components/ui/Button'
 import { useCurrentUser } from '@/services/authSession'
 import { useShell } from './ShellContext'
 import { useT, fmt } from '@/services/i18n'
@@ -9,6 +8,7 @@ import { Logo } from './Logo'
 import { FEATURES } from '@/config/features'
 import { SearchBox, SearchIcon } from './SearchBox'
 import { ChatButton } from './ChatButton'
+import { topbarButton } from './topbarStyles'
 
 /**
  * 顶栏：移动端菜单按钮 + 搜索 + 快捷操作（玩本地 ROM / G 币 / 通知 / 登录）
@@ -39,9 +39,12 @@ export function Topbar() {
   if (immersive) return null
 
   return (
-    <header className="sticky top-0 z-30 bg-white backdrop-blur-xl">
-      {/* 桌面顶栏左右留 24px，与设计稿的搜索框、下载入口及播放器左边缘对齐。 */}
-      <div className="flex h-16 items-center gap-3 px-4 sm:px-6">
+    /*
+      顶栏照 Figma（Moledao Website 5779:561）：90% 白底 + 24px 背景模糊，64px 高，四周 16px、元素间距 12px。
+      搜索框外圈的灰框是 46px 高，在 64px 里垂直居中，与右侧 36px 的按钮同一条中线。
+    */
+    <header className="sticky top-0 z-30 bg-white/90 backdrop-blur-xl">
+      <div className="flex h-16 items-center gap-3 px-4">
         {/* 移动端：菜单 + Logo */}
         <button
           type="button"
@@ -58,7 +61,8 @@ export function Topbar() {
         <Logo className="lg:hidden" />
 
         {/* 搜索 */}
-        <SearchBox className="hidden flex-1 md:block md:max-w-xl" />
+        {/* 稿子里外圈灰框宽 577px（白色输入框 566px），窄屏时随 flex-1 收缩 */}
+        <SearchBox className="hidden flex-1 md:block md:max-w-[577px]" />
 
         <div className="ml-auto flex items-center gap-2">
           <button
@@ -67,14 +71,19 @@ export function Topbar() {
             aria-label={t.topbar.search}
             aria-expanded={searchOpen}
             aria-controls="mobile-search-panel"
-            className="grid h-10 w-10 place-items-center rounded-lg text-muted hover:bg-black/5 hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-hover focus-visible:ring-offset-2 focus-visible:ring-offset-bg md:hidden"
+            className={cx(topbarButton, 'grid w-[39px] place-items-center md:hidden')}
           >
             <SearchIcon />
           </button>
 
-          <Button to="/apps" variant="secondary" size="sm" className="hidden sm:inline-flex">
-            <span aria-hidden>📱</span> {t.topbar.downloadApp}
-          </Button>
+          {/* 下载 App：白底 + #dfdfdf 描边 + 8px 圆角 + 0 1px 3px 投影，36px 高、左右 12px，图标与文字间隔 6px */}
+          <Link
+            to="/apps"
+            className={cx(topbarButton, 'hidden items-center gap-1.5 px-3 text-sm tracking-[-0.1504px] text-[#171717] sm:inline-flex')}
+          >
+            <PhoneIcon />
+            {t.topbar.downloadApp}
+          </Link>
 
           {FEATURES.coins && (
             <Link
@@ -113,5 +122,14 @@ export function Topbar() {
         </div>
       </div>
     </header>
+  )
+}
+
+/** 手机图标，路径取自设计稿（13×16，1.25px 描边） */
+function PhoneIcon() {
+  return (
+    <svg width="13" height="16" viewBox="0 0 13 16" fill="none" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round" className="shrink-0 text-black" aria-hidden>
+      <path d="M5.125 11.973H7.875M2.375 1H10.625C10.9897 1 11.3394 1.15946 11.5973 1.4433C11.8551 1.72714 12 2.1121 12 2.51351V13.4865C12 13.8879 11.8551 14.2729 11.5973 14.5567C11.3394 14.8405 10.9897 15 10.625 15H2.375C2.01033 15 1.66059 14.8405 1.40273 14.5567C1.14487 14.2729 1 13.8879 1 13.4865V2.51351C1 2.1121 1.14487 1.72714 1.40273 1.4433C1.66059 1.15946 2.01033 1 2.375 1Z" />
+    </svg>
   )
 }

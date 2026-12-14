@@ -128,7 +128,7 @@ const zhHant: Translation = {
     notConnected: '連線斷了，訊息沒傳出去',
   },
   topbar: {
-    downloadApp: '下載 App',
+    downloadApp: '下載App',
     openMenu: '開啟選單',
     chat: '訊息',
     /** 后端根本没配（/api/im/sig 回 501）时才用这句。**别再写成「正在做」** —— 功能已经上线了 */

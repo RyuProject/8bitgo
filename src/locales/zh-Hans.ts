@@ -195,7 +195,7 @@ export const zhHans = {
   },
   /* ---------------- 顶栏 ---------------- */
   topbar: {
-    downloadApp: '下载 App',
+    downloadApp: '下载App',
     openMenu: '打开菜单',
     chat: '消息',
     /** 后端根本没配（/api/im/sig 回 501）时才用这句。**别再写成「正在做」** —— 功能已经上线了 */
