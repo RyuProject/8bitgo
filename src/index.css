@@ -93,6 +93,38 @@ html[data-clarity-consent] .clarity-consent-banner {
   --color-live: #c9363e;
   --color-online: #287a2d;
 
+  /*
+    站内消息抽屉（2026-12 Figma 新稿「消息抽屉」）用的是 Moledao 设计系统那套冷灰 + 亮蓝 / 亮红，
+    和上面偏绿的站点令牌是两个色系，凑不到一起。名字跟着稿子里的样式名走，设计师改稿时能直接对上；
+    以后加深色主题，也只需在作用域里覆盖这一组。
+  */
+  /* Moledao Silver Black：评论回复标题、反馈入口名字这类最深的字 */
+  --color-ink: #25282d;
+  /* Moledao Lightest Blue：抽屉分隔线、找人那一行的底、会话列表里的消息预览块 */
+  --color-mist: #f2f4f8;
+  /* Moledao Light Blue：评论回复区底线、描边按钮、悬停时的预览块 */
+  --color-mist-line: #dfe4ea;
+  /* Moledao Med Blue：占位文字、不能点的按钮、评论回复的时间 */
+  --color-mist-dim: #bcc1cb;
+  /* Moledao Dark Blue：空态说明、消息预览文字 */
+  --color-mist-text: #858891;
+  /* 主操作蓝（发送 / 找人）。边线压暗一档，顶上一道亮线，做出能按下去的厚度 */
+  --color-action: #007fff;
+  --color-action-edge: #0060e6;
+  --color-action-glow: #4ba0ff;
+  /* 出错红：断线时的「重试」、查不到人时的输入框 */
+  --color-danger: #ff233a;
+  --color-danger-edge: #ee0020;
+  --color-danger-glow: #ff736f;
+  /* 稿子里叫 moledao 的橙红：评论回复加载失败时那颗「重试」 */
+  --color-alert: #f44527;
+  /* 聊天气泡：我发的青蓝、对方的近白灰；对方气泡里的时间和「看更早的消息」用更淡的灰 */
+  --color-bubble-mine: #00b1f2;
+  --color-bubble-theirs: #f6f7f8;
+  --color-faint: #a1a1a1;
+  /* 评论回复条数的小底块 */
+  --color-tally: #eeeeee;
+
   --radius-card: 16px;
 
   --animate-marquee: marquee 28s linear infinite;

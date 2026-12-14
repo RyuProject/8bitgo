@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { cx } from '@/lib/format'
 import { lockBodyScroll } from '@/lib/scrollLock'
@@ -9,6 +9,7 @@ import { gameTitle, postTitle } from '@/services/i18nData'
 import { useAuthReady, useCurrentUser } from '@/services/authSession'
 import { avatarForShow } from '../../../shared/avatar.js'
 import { useShell } from '@/components/layout/ShellContext'
+import { ImIcon } from './ImIcon'
 import {
   convIdFor,
   deleteImConversation,
@@ -125,6 +126,7 @@ export function ImPanel() {
   /** 已经本地化好的报错文案。存字符串而不是 code —— 切语言不会重渲染这一句，存 code 反而会留着旧语言 */
   const [lookupError, setLookupError] = useState('')
   const emailRef = useRef<HTMLInputElement>(null)
+  const emailHintId = useId()
   const [active, setActive] = useState<{ ownerId: string; id: string; peerId: string; nick: string; avatar: string } | null>(null)
   const activeForUser = active?.ownerId === userId ? active : null
   const readyForUser = imReadyForUser(userId) && state === 'ready'
@@ -602,30 +604,38 @@ export function ImPanel() {
         // 见第 3 条：inert 一次解决焦点、点击和辅助技术三件事
         inert={!open}
         className={cx(
-          'fixed inset-y-0 right-0 z-[61] flex w-full flex-col border-l border-line bg-surface shadow-2xl shadow-black/60 outline-none transition-transform duration-300 ease-out sm:w-[380px]',
+          'fixed inset-y-0 right-0 z-[61] flex w-full flex-col border-l border-mist bg-surface shadow-2xl shadow-black/60 outline-none transition-transform duration-300 ease-out sm:w-[380px]',
           open ? 'translate-x-0' : 'translate-x-full',
         )}
       >
         {mounted && (
           <>
-            <header className="flex h-14 shrink-0 items-center gap-2 border-b border-line px-3">
+            {/*
+              列表视图的顶栏是上下各 16 的留白（65 高），会话视图固定 56 高：两种高度都是 2026-12 新稿给的，
+              会话里头像和名字占了标题位，不需要那么多呼吸感。
+            */}
+            <header
+              className={cx(
+                'flex shrink-0 items-center gap-2 border-b border-mist bg-surface px-3',
+                activeForUser ? 'h-14' : 'py-4',
+              )}
+            >
               {activeForUser ? (
                 <>
                   <button
                     type="button"
                     onClick={() => setActive(null)}
                     aria-label={t.im.back}
-                    className="grid h-8 w-8 shrink-0 place-items-center rounded-lg text-muted transition hover:bg-surface-2 hover:text-fg"
+                    className="grid h-8 w-8 shrink-0 place-items-center rounded-lg transition hover:bg-mist"
                   >
-                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-                      <path d="M15 18l-6-6 6-6" />
-                    </svg>
+                    <ImIcon name="back" />
                   </button>
                   <Avatar value={activeForUser.avatar} />
                   <span className="min-w-0 flex-1 truncate text-sm font-semibold">{activeForUser.nick || t.im.unknownUser}</span>
                 </>
               ) : (
                 <>
+                  <ImIcon name="chat" />
                   <span className="min-w-0 flex-1 truncate text-sm font-semibold">{t.im.title}</span>
                   {/*
                     只在 ready 时给这颗按钮。查人本身是一条普通 REST 请求，没连上也能查通 ——
@@ -641,16 +651,10 @@ export function ImPanel() {
                       aria-label={t.im.newChat}
                       title={t.im.newChat}
                       aria-expanded={composeOpen}
-                      className={cx(
-                        'grid h-8 w-8 shrink-0 place-items-center rounded-lg transition hover:bg-surface-2 hover:text-fg',
-                        composeOpen ? 'bg-surface-2 text-brand-hover' : 'text-muted',
-                      )}
+                      className="grid h-8 w-8 shrink-0 place-items-center rounded-lg transition hover:bg-mist"
                     >
-                      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-                        <path d="M4 6h16v12H4z" />
-                        <path d="m4 7 8 6 8-6" />
-                        <path d="M18 3v4M20 5h-4" />
-                      </svg>
+                      {/* 展开时的浅灰底块画在图标文件里（稿子就是这么导出的），不再叠一层背景色 */}
+                      <ImIcon name={composeOpen ? 'findPersonActive' : 'findPerson'} />
                     </button>
                   )}
                 </>
@@ -659,15 +663,18 @@ export function ImPanel() {
                 type="button"
                 onClick={doClose}
                 aria-label={t.im.close}
-                className="grid h-8 w-8 shrink-0 place-items-center rounded-lg text-muted transition hover:bg-surface-2 hover:text-fg"
+                className="grid h-8 w-8 shrink-0 place-items-center rounded-lg transition hover:bg-mist"
               >
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden>
-                  <path d="M18 6 6 18M6 6l12 12" />
-                </svg>
+                <ImIcon name="close" />
               </button>
             </header>
 
-            {userId && (
+            {/*
+              评论回复只在列表视图里出现（2026-12 新稿的「会话」系列都没有这一块）：
+              进了某个人的聊天，上面再压一块别人的回复会把聊天区挤掉近一百像素，而且它和眼前这段对话无关。
+              数据照常在后台按分钟刷新，退回列表时立即可见。
+            */}
+            {userId && !activeForUser && (
               <CommentReplyNotices
                 items={replyNoticeOwner === userId ? replyNotices : []}
                 status={replyNoticeOwner === userId ? replyNoticeStatus : 'loading'}
@@ -681,55 +688,93 @@ export function ImPanel() {
               它不是常驻控件，常驻会让一个「看消息」的面板第一眼像个搜索页。
             */}
             {readyForUser && !activeForUser && composeOpen && (
-              <div className="shrink-0 border-b border-line bg-surface-2/40 p-2">
-                <div className="flex items-center gap-2">
-                  <input
-                    ref={emailRef}
-                    type="email"
-                    value={emailDraft}
-                    onChange={(e) => {
-                      setEmailDraft(e.target.value)
-                      // 一开始改就把上一次的红字撤掉：留着它会像是在说新输的这个也错了
-                      if (lookupError) setLookupError('')
-                    }}
-                    onKeyDown={(e) => {
-                      // 和聊天输入框同一条规矩：组字期间的 Enter 是「确认候选词」，不是提交
-                      if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
-                        e.preventDefault()
-                        void startByEmail()
-                      }
-                    }}
-                    placeholder={t.im.emailPlaceholder}
-                    inputMode="email"
-                    /*
-                      autoComplete="off" 是刻意的：浏览器在这里最想填的是**用户自己的**邮箱，
-                      而那恰好是唯一一个填了必然报错的地址。
-                      autoCapitalize / spellCheck 关掉是手机键盘的老问题 ——
-                      首字母被自动大写、地址被画上红波浪线。
-                    */
-                    autoComplete="off"
-                    autoCapitalize="none"
-                    autoCorrect="off"
-                    spellCheck={false}
-                    disabled={lookupBusy}
-                    className="h-9 min-w-0 flex-1 rounded-lg border border-line bg-surface px-3 text-sm outline-none placeholder:text-dim focus:border-brand disabled:opacity-60"
-                  />
+              /*
+                没报错时固定 56 高（稿子里「刚展开」就是这个高度），输入第一个字也不变 ——
+                否则下面整张会话列表会在敲第一个字时往上跳 2px。
+              */
+              <div className={cx('flex shrink-0 flex-col gap-1.5 bg-mist p-2', !lookupError && 'h-14')}>
+                <div
+                  className={cx(
+                    'flex',
+                    // 刚展开、还没输入时整条带一层很淡的投影，把它从灰底上托起来；输入后投影只留在输入框上
+                    !emailDraft && !lookupError && 'rounded-lg shadow-[0_4px_5px_rgb(0_0_0/0.06)]',
+                  )}
+                >
+                  <label
+                    className={cx(
+                      '-mr-px flex h-[38px] min-w-0 flex-1 items-center gap-2 rounded-l-lg border bg-surface px-3 transition-colors',
+                      lookupError
+                        ? 'border-danger'
+                        : emailDraft
+                          ? 'border-mist-dim shadow-[0_3px_5px_rgb(0_0_0/0.05)]'
+                          : 'border-mist',
+                    )}
+                  >
+                    <input
+                      ref={emailRef}
+                      type="email"
+                      value={emailDraft}
+                      onChange={(e) => {
+                        setEmailDraft(e.target.value)
+                        // 一开始改就把上一次的红字撤掉：留着它会像是在说新输的这个也错了
+                        if (lookupError) setLookupError('')
+                      }}
+                      onKeyDown={(e) => {
+                        // 和聊天输入框同一条规矩：组字期间的 Enter 是「确认候选词」，不是提交
+                        if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                          e.preventDefault()
+                          void startByEmail()
+                        }
+                      }}
+                      placeholder={t.im.emailPlaceholder}
+                      inputMode="email"
+                      /*
+                        autoComplete="off" 是刻意的：浏览器在这里最想填的是**用户自己的**邮箱，
+                        而那恰好是唯一一个填了必然报错的地址。
+                        autoCapitalize / spellCheck 关掉是手机键盘的老问题 ——
+                        首字母被自动大写、地址被画上红波浪线。
+                      */
+                      autoComplete="off"
+                      autoCapitalize="none"
+                      autoCorrect="off"
+                      spellCheck={false}
+                      disabled={lookupBusy}
+                      aria-describedby={emailHintId}
+                      aria-invalid={lookupError ? true : undefined}
+                      className="h-full min-w-0 flex-1 bg-transparent text-sm leading-5 outline-none placeholder:text-mist-dim"
+                    />
+                    {lookupError && <ImIcon name="warning" />}
+                  </label>
                   <button
                     type="button"
                     onClick={() => void startByEmail()}
                     disabled={!emailDraft.trim() || lookupBusy}
-                    className="green-action h-9 shrink-0 px-3 text-sm disabled:opacity-40"
+                    aria-label={lookupBusy ? t.im.emailSearching : t.im.emailGo}
+                    title={lookupBusy ? t.im.emailSearching : t.im.emailGo}
+                    className={cx(
+                      'grid h-[38px] shrink-0 place-items-center rounded-r-lg border px-3 text-sm font-bold leading-5 transition',
+                      lookupBusy
+                        ? // 稿子里「查找中」是主按钮蓝叠一层 25% 白（边线、顶边亮线同样提亮），表示按过了、等结果
+                          'border-[#4088ec] bg-[#409fff] text-white shadow-[inset_0_2px_0_#6bb1ff]'
+                        : lookupError
+                          ? 'border-danger-edge bg-danger text-white shadow-[inset_0_2px_0_var(--color-danger-glow)]'
+                          : emailDraft.trim()
+                            ? 'border-action-edge bg-action text-white shadow-[inset_0_2px_0_var(--color-action-glow)] hover:brightness-105'
+                            : 'cursor-not-allowed border-mist-line bg-mist text-mist-dim',
+                    )}
                   >
-                    {lookupBusy ? t.im.emailSearching : t.im.emailGo}
+                    {lookupBusy ? <ImIcon name="spinner" className="animate-spin" /> : <ImIcon name="arrowRight" />}
                   </button>
                 </div>
-                {lookupError ? (
+                {/* 新稿去掉了这句常驻提示；留给读屏，输入框用 aria-describedby 指过来 */}
+                <p id={emailHintId} className="sr-only">
+                  {t.im.emailHint}
+                </p>
+                {lookupError && (
                   // role="alert" 让读屏在原地念出来 —— 焦点还在输入框里，不会自己跑过来读
-                  <p role="alert" className="mt-1.5 px-1 text-[11px] leading-relaxed text-live">
+                  <p role="alert" className="px-1 text-[11px] leading-[18px] text-live">
                     {lookupError}
                   </p>
-                ) : (
-                  <p className="mt-1.5 px-1 text-[11px] leading-relaxed text-dim">{t.im.emailHint}</p>
                 )}
               </div>
             )}
@@ -778,29 +823,30 @@ function CommentReplyNotices({
   const t = useT()
 
   return (
-    <section aria-label={t.im.replyNoticeTitle} className="shrink-0 border-b border-line bg-surface-2/30">
+    <section aria-label={t.im.replyNoticeTitle} className="shrink-0 border-b border-mist-line bg-mist/10">
       <header className="flex items-center justify-between px-3 pb-1.5 pt-2.5">
-        <h2 className="text-xs font-bold">{t.im.replyNoticeTitle}</h2>
+        <h2 className="text-xs font-bold text-ink">{t.im.replyNoticeTitle}</h2>
         {items.length > 0 && (
-          <span className="rounded-full bg-brand/15 px-1.5 py-0.5 text-[10px] font-semibold text-brand-hover">
+          <span className="rounded bg-tally px-1.5 py-0.5 text-[10px] font-semibold leading-[15px] text-nav-label">
             {items.length}
           </span>
         )}
       </header>
 
       {status === 'loading' && items.length === 0 ? (
-        <p className="px-3 pb-2.5 text-xs text-dim">{t.im.replyNoticeLoading}</p>
+        <p className="px-3 pb-2.5 text-xs leading-5 text-dim">{t.im.replyNoticeLoading}</p>
       ) : status === 'error' && items.length === 0 ? (
         <div className="flex items-center justify-between gap-2 px-3 pb-2.5 text-xs">
           <span className="text-muted">{t.im.replyNoticeFailed}</span>
-          <button type="button" onClick={onRetry} className="shrink-0 font-semibold text-brand-hover hover:underline">
+          <button type="button" onClick={onRetry} className="flex shrink-0 items-center gap-1.5 font-semibold text-alert hover:underline">
+            <ImIcon name="retry" />
             {t.im.retry}
           </button>
         </div>
       ) : items.length === 0 ? (
-        <p className="px-3 pb-2.5 text-xs leading-relaxed text-dim">{t.im.replyNoticeEmpty}</p>
+        <p className="px-3 pb-2.5 text-xs leading-5 text-dim">{t.im.replyNoticeEmpty}</p>
       ) : (
-        <ul className="max-h-44 space-y-1 overflow-y-auto px-2 pb-2">
+        <ul className="flex max-h-44 flex-col gap-1 overflow-y-auto px-2 pb-2">
           {items.map((notice) => {
             const targetTitle = notice.target.kind === 'game'
               ? gameTitle(notice.target, lang)
@@ -808,28 +854,26 @@ function CommentReplyNotices({
             const targetLabel = notice.target.kind === 'game' ? t.im.replyNoticeGame : t.im.replyNoticePost
             const targetPath = notice.target.kind === 'game' ? 'games' : 'blog'
 
+            /*
+              2026-12 新稿把每条提醒收成两行（谁回复了 + 回复内容的第一行），去掉了头像和「游戏 · 标题」那一行，
+              好让抽屉开着时下面的会话列表多露出一屏。回复在哪个游戏 / 文章下仍放进 title，
+              悬停能看到，读屏也会念。
+            */
             return (
               <li key={notice.id}>
                 <Link
                   to={`/${targetPath}/${encodeURIComponent(notice.target.slug)}#comments`}
                   onClick={onNavigate}
-                  className="flex gap-2 rounded-lg px-1.5 py-1.5 transition hover:bg-surface-2"
+                  title={`${targetLabel} · ${targetTitle}`}
+                  className="flex flex-col gap-0.5 rounded-lg p-1.5 transition hover:bg-mist"
                 >
-                  <Avatar value={notice.author.avatar} size="sm" />
-                  <span className="min-w-0 flex-1">
-                    <span className="flex items-baseline justify-between gap-2">
-                      <span className="truncate text-xs font-semibold">
-                        {fmt(t.im.replyNoticeBy, { name: notice.author.nickname || t.comments.guestAuthor })}
-                      </span>
-                      <time className="shrink-0 text-[10px] text-dim">{timeAgo(notice.createdAt)}</time>
+                  <span className="flex items-baseline gap-2">
+                    <span className="min-w-0 flex-1 truncate text-xs font-semibold text-ink">
+                      {fmt(t.im.replyNoticeBy, { name: notice.author.nickname || t.comments.guestAuthor })}
                     </span>
-                    <span className="mt-0.5 block truncate text-[11px] text-muted">
-                      {targetLabel} · {targetTitle}
-                    </span>
-                    <span className="mt-0.5 block line-clamp-2 break-words text-xs leading-relaxed text-dim">
-                      {notice.content}
-                    </span>
+                    <time className="shrink-0 text-[10px] leading-[15px] text-mist-dim">{timeAgo(notice.createdAt)}</time>
                   </span>
+                  <span className="block truncate text-[11px] leading-[17px] text-mist-text">{notice.content}</span>
                 </Link>
               </li>
             )
@@ -859,10 +903,10 @@ function CommentReplyNotices({
  * 所以这一层必须自己安全：不管值是什么，都是文字。
  * 想支持图片头像的话，唯一可接受的做法是只放行我们自己的图床域名。
  */
-function Avatar({ value, size = 'sm' }: { value: string; size?: 'sm' | 'md' }) {
+function Avatar({ value, size = 'sm', className }: { value: string; size?: 'sm' | 'md'; className?: string }) {
   const box = size === 'md' ? 'h-9 w-9 text-lg' : 'h-8 w-8 text-base'
   return (
-    <span className={cx('grid shrink-0 place-items-center overflow-hidden rounded-full bg-surface-2', box)} aria-hidden>
+    <span className={cx('grid shrink-0 place-items-center overflow-hidden rounded-full bg-surface-2', box, className)} aria-hidden>
       {/* 一个 emoji 就是一个字；万一存进来的是别的东西，也只是显示一段字，不发任何请求 */}
       <span className="truncate px-0.5">{avatarForShow(value)}</span>
     </span>
@@ -889,6 +933,10 @@ function Avatar({ value, size = 'sm' }: { value: string; size?: 'sm' | 'md' }) {
  * 抽屉根本打不开 —— 写了就是死代码（test:im-client 有一条盯着它）。
  * 那一档由**顶栏**负责说清楚（见 ChatButton 的 chatSoon 分支）。
  */
+/** 空态和连接状态里那颗白底描边小按钮（「重新连接」「按邮箱找人」共用） */
+const IM_OUTLINE_BUTTON =
+  'mt-1 rounded-lg border border-mist-line bg-surface px-3 py-1.5 text-xs font-semibold text-ink shadow-[0_4px_10px_rgb(0_0_0/0.05)] transition hover:border-mist-dim disabled:opacity-50'
+
 function StatusBody({ state, detail }: { state: ImState; detail: string }) {
   const t = useT()
   const [busy, setBusy] = useState(false)
@@ -906,9 +954,9 @@ function StatusBody({ state, detail }: { state: ImState; detail: string }) {
       <span className="text-3xl" aria-hidden>
         {state === 'kicked' ? '👋' : '⚠️'}
       </span>
-      <p className="text-sm font-semibold">{state === 'kicked' ? t.im.kicked : t.im.error}</p>
-      {state === 'kicked' && <p className="max-w-[16rem] text-xs leading-relaxed text-muted">{t.im.kickedHint}</p>}
-      {state === 'error' && detail && <p className="max-w-[16rem] break-all text-xs text-dim">{detail}</p>}
+      <p className="text-sm font-semibold text-black">{state === 'kicked' ? t.im.kicked : t.im.error}</p>
+      {state === 'kicked' && <p className="max-w-[16rem] text-xs leading-relaxed text-mist-text">{t.im.kickedHint}</p>}
+      {state === 'error' && detail && <p className="max-w-[16rem] break-all text-xs text-mist-text">{detail}</p>}
       <button
         type="button"
         onClick={async () => {
@@ -920,7 +968,7 @@ function StatusBody({ state, detail }: { state: ImState; detail: string }) {
           }
         }}
         disabled={busy}
-        className="mt-1 rounded-lg border border-line px-3 py-1.5 text-xs font-semibold transition hover:border-brand hover:text-brand-hover disabled:opacity-50"
+        className={IM_OUTLINE_BUTTON}
       >
         {t.im.reconnect}
       </button>
@@ -956,18 +1004,14 @@ function ConversationList({
         <span className="text-3xl" aria-hidden>
           💬
         </span>
-        <p className="text-sm font-semibold">{t.im.empty}</p>
-        <p className="max-w-[16rem] text-xs leading-relaxed text-muted">{t.im.emptyHint}</p>
+        <p className="text-sm font-semibold text-black">{t.im.empty}</p>
+        <p className="max-w-[16rem] text-xs leading-relaxed text-mist-text">{t.im.emptyHint}</p>
         {/*
-          一条会话都没有的时候，顶栏那颗 ✉️ 是整块面板里唯一能做的事，
+          一条会话都没有的时候，顶栏那颗找人按钮是整块面板里唯一能做的事，
           而它在角落里、只有 32 见方。这里再给一个说得出话的入口 ——
           空状态本来就该告诉用户「下一步按什么」，而不只是「这里没东西」。
         */}
-        <button
-          type="button"
-          onClick={onNew}
-          className="mt-1 rounded-lg border border-line px-3 py-1.5 text-xs font-semibold transition hover:border-brand hover:text-brand-hover"
-        >
+        <button type="button" onClick={onNew} className={IM_OUTLINE_BUTTON}>
           {t.im.newChat}
         </button>
       </div>
@@ -980,30 +1024,45 @@ function ConversationList({
       <ul>
       {convs.map((c) => (
         <li key={c.id} className="group relative">
+          {/*
+            2026-12 新稿：普通会话的最后一条消息装在一块左上直角的浅灰小气泡里（像对方刚说的话），
+            头像和名字顶对齐；反馈入口没有消息气泡，只有一行灰字，所以上下居中。
+          */}
           <button
             type="button"
             onClick={() => onPick(c)}
-            className="flex w-full items-center gap-3 px-3 py-2.5 pr-10 text-left transition hover:bg-surface-2"
+            className={cx(
+              'flex w-full gap-3 py-2.5 pl-3 pr-10 text-left transition hover:bg-mist',
+              c.support ? 'items-center' : 'items-start',
+            )}
           >
-            <Avatar value={c.avatar} size="md" />
-            <span className="min-w-0 flex-1">
+            <Avatar value={c.avatar} size="md" className="transition group-hover:bg-surface" />
+            <span className={cx('flex min-w-0 flex-1 flex-col', c.support ? 'gap-0.5' : 'gap-1')}>
               <span className="flex items-baseline gap-2">
-                <span className="min-w-0 flex-1 truncate text-sm font-semibold">
+                <span className={cx('min-w-0 flex-1 truncate text-sm font-semibold', c.support && 'text-ink')}>
                   {c.nick || c.peerId}
-                  {c.support && <span className="ml-1 font-normal text-dim">({SUPPORT_EMAIL})</span>}
+                  {c.support && <span className="font-normal text-mist-text"> ({SUPPORT_EMAIL})</span>}
                 </span>
                 {c.lastTime > 0 && (
-                  <span className="shrink-0 text-[10px] text-dim">{timeAgo(new Date(c.lastTime * 1000).toISOString())}</span>
+                  <span className="shrink-0 text-[10px] leading-[15px] text-dim">{timeAgo(new Date(c.lastTime * 1000).toISOString())}</span>
                 )}
               </span>
-              <span className="mt-0.5 flex items-center gap-2">
-                <span className="min-w-0 flex-1 truncate text-xs text-muted">{c.lastText}</span>
-                {c.unread > 0 && (
-                  <span className="grid h-4 min-w-4 shrink-0 place-items-center rounded-full bg-live px-1 text-[10px] font-bold leading-none text-white">
-                    {c.unread > 99 ? '99+' : c.unread}
-                  </span>
-                )}
-              </span>
+              {c.support ? (
+                <span className="truncate text-xs text-mist-dim">{c.lastText}</span>
+              ) : (
+                <span className="flex items-center justify-between gap-2">
+                  {c.lastText && (
+                    <span className="min-w-0 truncate rounded-[0_8px_8px_8px] bg-mist px-2 py-[5px] text-xs text-mist-text transition group-hover:bg-mist-line">
+                      {c.lastText}
+                    </span>
+                  )}
+                  {c.unread > 0 && (
+                    <span className="ml-auto grid h-4 min-w-4 shrink-0 place-items-center rounded bg-live px-1 text-[10px] font-bold leading-none text-white">
+                      {c.unread > 99 ? '99+' : c.unread}
+                    </span>
+                  )}
+                </span>
+              )}
             </span>
           </button>
           {c.support && (
@@ -1016,11 +1075,9 @@ function ConversationList({
                 event.stopPropagation()
                 onRemoveSupport()
               }}
-              className="absolute right-2 top-1/2 grid h-7 w-7 -translate-y-1/2 place-items-center rounded-full text-dim opacity-70 transition hover:bg-surface-2 hover:text-fg disabled:opacity-40 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100"
+              className="absolute right-2 top-1/2 grid h-7 w-7 -translate-y-1/2 place-items-center rounded-full bg-surface-2 opacity-70 transition hover:brightness-95 disabled:opacity-40 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100"
             >
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden>
-                <path d="m18 6-12 12M6 6l12 12" />
-              </svg>
+              <ImIcon name="remove" />
             </button>
           )}
         </li>
@@ -1200,12 +1257,17 @@ function ChatView({
   const deliver = useCallback(
     async (text: string, localId: string) => {
       setSending(true)
+      // 重试时先把那条红气泡换回「发送中…」：不换的话，点了重试之后整整一个往返它还挂着「重试」，
+      // 看起来像没点上，用户会连点
+      setPending((p) => p.map((m) => (m.id === localId && m.status === 'failed' ? { ...m, status: 'sending' } : m)))
       try {
         const real = await sendImText(conv.peerId, text)
         setPending((p) => p.filter((m) => m.id !== localId))
         // 本地发出的消息 SDK **不会**推 MESSAGE_RECEIVED（只有同账号其他端发的才会），
         // 所以这里要自己把它并进 items
         setItems((prev) => appendNew(prev, [real]))
+        // 发出去了就说明连接已经回来，输入栏不该再挂着断线的红框
+        setLoadError(false)
       } catch (e) {
         const notConnected = e instanceof ImNotConnectedError
         if (!notConnected) console.warn('[im] 发送失败：', e)
@@ -1236,98 +1298,195 @@ function ChatView({
     void deliver(body, localId)
   }
 
+  /**
+   * 断线时输入栏右侧那颗红色「重试」。新稿把断线提示从输入栏上方那行红字挪成了这颗按钮 +
+   * 输入框里的警示图标，所以它要真能把卡住的东西推一下：有草稿就发草稿；否则重发最早一条
+   * 没发出去的；都没有（断线发生在拉历史时）就重拉一次最新消息。成功后 loadError 自己会清。
+   */
+  const retryStuck = () => {
+    if (sending) return
+    if (draft.trim()) {
+      send()
+      return
+    }
+    const failed = pending.find((m) => m.status === 'failed')
+    if (failed) void deliver(failed.text, failed.id)
+    else void fetchLatest(items.length === 0)
+  }
+
+  /*
+    输入框跟着内容长高，最多 112（五行左右），再多就在框里滚。
+    新稿去掉了右下角的拖拽手柄（resize-y），所以高度只能由内容决定；用 layout effect 是为了
+    在绘制前量好，不让多出来的那一行先闪一下再撑开。快到字数上限时整个输入区换成 92 高的大框，
+    那时交给 CSS 撑满，这里把内联高度清掉。
+  */
+  const textarea = useRef<HTMLTextAreaElement>(null)
+  const nearLimit = draft.length > IM_TEXT_MAX - 100
+  useLayoutEffect(() => {
+    const el = textarea.current
+    if (!el) return
+    if (nearLimit) {
+      el.style.height = ''
+      return
+    }
+    el.style.height = 'auto'
+    el.style.height = `${Math.min(el.scrollHeight, 112)}px`
+  }, [draft, nearLimit])
+
   const shown = pending.length ? [...items, ...pending] : items
+  const hasDraft = !!draft.trim()
 
   return (
     <>
-      <div ref={scroller} onScroll={onScroll} className="flex-1 overflow-y-auto overscroll-contain px-3 py-3">
-        {!done && (
-          <div className="mb-3 text-center">
-            <button
-              type="button"
-              onClick={() => void loadMore()}
-              disabled={loading}
-              className="rounded-full border border-line px-3 py-1 text-[11px] text-muted transition hover:border-brand hover:text-brand-hover disabled:opacity-50"
-            >
-              {loading ? t.common.loadingMore : t.im.loadMore}
-            </button>
-          </div>
-        )}
-        <ul className="flex flex-col gap-2">
-          {shown.map((m) => (
-            <li key={m.id} className={cx('flex', m.mine ? 'justify-end' : 'justify-start')}>
-              <div
+      <div ref={scroller} onScroll={onScroll} className="flex-1 overflow-y-auto overscroll-contain p-3">
+        {/*
+          消息不多时贴着底部排（稿子里第一屏就是这样，像普通聊天软件）。不能直接给滚动容器
+          justify-end —— 内容超出一屏后顶上那截会滚不到；所以里面再套一层 min-h-full 的列，
+          由它把内容推到底。还一条消息都没有（首屏正在拉）时不推：那颗「正在加载…」留在顶上，
+          和稿子「会话 · 加载中」一致，也离用户刚点的位置近。
+        */}
+        <div className={cx('flex min-h-full flex-col', shown.length > 0 && 'justify-end')}>
+          {!done && (
+            <div className="flex justify-center pb-3">
+              <button
+                type="button"
+                onClick={() => void loadMore()}
+                disabled={loading}
                 className={cx(
-                  'max-w-[80%] rounded-2xl px-3 py-2 text-sm leading-relaxed',
-                  m.mine ? 'bg-brand text-white' : 'bg-surface-2 text-fg',
-                  m.status === 'failed' && 'opacity-70 ring-1 ring-live',
+                  'rounded-full px-3 py-1 text-[11px] leading-[17px] transition',
+                  loading ? 'border border-line text-muted opacity-50' : 'text-faint hover:text-muted',
                 )}
               >
-                {/* whitespace-pre-wrap：消息里的换行要留住，同时长串字符要能断行 */}
-                <p className="whitespace-pre-wrap break-words">{m.text}</p>
-                <p className={cx('mt-1 flex items-center gap-2 text-[10px]', m.mine ? 'text-white/60' : 'text-dim')}>
-                  {m.status === 'sending' ? (
-                    t.im.sending
-                  ) : m.status === 'failed' ? (
-                    <>
-                      <span>{t.im.sendFailed}</span>
+                {loading ? t.common.loadingMore : t.im.loadMore}
+              </button>
+            </div>
+          )}
+          <ul className="flex flex-col gap-2">
+            {shown.map((m) => (
+              <li key={m.id} className={cx('flex', m.mine ? 'justify-end' : 'justify-start')}>
+                {/*
+                  气泡靠说话人那一侧的上角是直角，像从那边「说」出来的。
+                  行高写 23 / 17 而不是稿子标注的 22.75 / 16.25：Figma 的文字框高度按整像素向上取，
+                  稿子里一个单行气泡实际是 60 高；照标注写会每个气泡矮 1px，一屏下来对不齐。
+                  本抽屉里别处的 17 / 18 / 20 行高也是同一个原因。
+                */}
+                <div
+                  className={cx(
+                    'flex max-w-[80%] flex-col gap-1 rounded-xl px-3 py-2 text-sm leading-[23px]',
+                    m.mine ? 'rounded-tr-none text-white' : 'rounded-tl-none bg-bubble-theirs text-fg',
+                    m.mine && (m.status === 'failed' ? 'bg-live opacity-70' : 'bg-bubble-mine'),
+                  )}
+                >
+                  {/* whitespace-pre-wrap：消息里的换行要留住，同时长串字符要能断行 */}
+                  <p className="whitespace-pre-wrap break-words">{m.text}</p>
+                  <p className={cx('flex items-center text-[10px] leading-[17px]', m.mine ? 'text-white/60' : 'text-faint')}>
+                    {m.status === 'sending' ? (
+                      t.im.sending
+                    ) : m.status === 'failed' ? (
+                      // 新稿只留一个「重试」，那句「没发出去，再试一次」改给读屏和悬停提示
                       <button
                         type="button"
                         onClick={() => void deliver(m.text, m.id)}
                         disabled={sending}
-                        className="underline underline-offset-2 disabled:opacity-50"
+                        aria-label={t.im.sendFailed}
+                        title={t.im.sendFailed}
+                        className="underline disabled:opacity-50"
                       >
                         {t.im.retry}
                       </button>
-                    </>
-                  ) : (
-                    // time 为 0 表示 SDK 没给时间。渲染出来会变成「1970年1月1日」
-                    m.time > 0 && timeAgo(new Date(m.time * 1000).toISOString())
-                  )}
-                </p>
-              </div>
-            </li>
-          ))}
-        </ul>
+                    ) : (
+                      // time 为 0 表示 SDK 没给时间。渲染出来会变成「1970年1月1日」
+                      m.time > 0 && timeAgo(new Date(m.time * 1000).toISOString())
+                    )}
+                  </p>
+                </div>
+              </li>
+            ))}
+          </ul>
+        </div>
       </div>
 
-      <div className="shrink-0 border-t border-line p-2">
-        {loadError && <p className="mb-1 px-1 text-[11px] text-live">{t.im.notConnected}</p>}
-        <div className="flex items-end gap-2">
-          <textarea
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            /*
-              ⚠️ 必须有上限。腾讯单条文字上限 12000 字节，而 SDK 不做长度检查 ——
-              粘一篇长文进去的结果是「发送失败 + 一颗永远失败的重试」（见 sendImText 的 IM_TEXT_MAX）。
-              maxLength 按 UTF-16 码元算，只会比码点上限更严，所以两边不会打架；
-              浏览器也会按它截断粘贴内容。
-            */
-            maxLength={IM_TEXT_MAX}
-            onKeyDown={(e) => {
-              // Enter 发送、Shift+Enter 换行。输入法组字期间的 Enter 是「确认候选词」，
-              // 不能当发送 —— 中日文用户每打一个词都会误发一条
-              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-                e.preventDefault()
-                send()
-              }
-            }}
-            rows={1}
-            placeholder={t.im.placeholder}
-            className="max-h-28 min-h-9 flex-1 resize-y rounded-lg border border-line bg-surface-2 px-3 py-2 text-sm outline-none placeholder:text-dim focus:border-brand"
-          />
-          {/* 快到上限了才显示剩余字数。平时不占位置 —— 和弹幕输入框同一套做法 */}
-          {draft.length > IM_TEXT_MAX - 100 && (
-            <span className="shrink-0 self-center text-[11px] tabular-nums text-dim">{IM_TEXT_MAX - draft.length}</span>
-          )}
-          <button
-            type="button"
-            onClick={send}
-            disabled={!draft.trim() || sending}
-            className="green-action h-9 shrink-0 px-3 text-sm disabled:opacity-40"
+      <div className="shrink-0 bg-surface p-2">
+        {loadError && (
+          <p role="alert" className="sr-only">
+            {t.im.notConnected}
+          </p>
+        )}
+        <div className={cx('flex', nearLimit ? 'flex-col items-end gap-2' : 'items-end')}>
+          {/*
+            输入框和发送按钮拼成一体：框的右边线压在按钮左边线下面（-mr-px），中间只剩一条线。
+            边线颜色就是状态：空着是最浅的灰，有字加深并带一点投影，断线变红并在框里放一颗警示。
+          */}
+          <div
+            className={cx(
+              'flex min-h-9 items-center gap-2 border bg-surface px-3 py-2 transition-colors',
+              nearLimit ? 'h-[92px] w-full items-start rounded-lg shadow-[0_3px_10px_rgb(0_0_0/0.05)]' : '-mr-px flex-1 rounded-l-lg',
+              loadError
+                ? 'border-danger'
+                : nearLimit || hasDraft
+                  ? cx('border-mist-dim', !nearLimit && 'shadow-[0_3px_5px_rgb(0_0_0/0.05)]')
+                  : 'border-mist',
+            )}
           >
-            {t.im.send}
-          </button>
+            <textarea
+              ref={textarea}
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              /*
+                ⚠️ 必须有上限。腾讯单条文字上限 12000 字节，而 SDK 不做长度检查 ——
+                粘一篇长文进去的结果是「发送失败 + 一颗永远失败的重试」（见 sendImText 的 IM_TEXT_MAX）。
+                maxLength 按 UTF-16 码元算，只会比码点上限更严，所以两边不会打架；
+                浏览器也会按它截断粘贴内容。
+              */
+              maxLength={IM_TEXT_MAX}
+              onKeyDown={(e) => {
+                // Enter 发送、Shift+Enter 换行。输入法组字期间的 Enter 是「确认候选词」，
+                // 不能当发送 —— 中日文用户每打一个词都会误发一条
+                if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                  e.preventDefault()
+                  send()
+                }
+              }}
+              rows={1}
+              placeholder={t.im.placeholder}
+              aria-invalid={loadError || undefined}
+              className={cx(
+                'block min-w-0 flex-1 resize-none bg-transparent text-sm leading-5 outline-none placeholder:text-mist-dim',
+                nearLimit ? 'h-full self-stretch' : 'max-h-28',
+              )}
+            />
+            {loadError && !nearLimit && <ImIcon name="warning" className="self-center" />}
+          </div>
+          <div className="flex shrink-0 items-end gap-2">
+            {/* 快到上限了才显示「已写 / 上限」。平时不占位置 —— 和弹幕输入框同一套做法 */}
+            {nearLimit && (
+              <span className="flex h-[38px] items-center text-[11px] leading-[17px] tabular-nums">
+                <span className="text-ink">{draft.length}</span>
+                {/* whitespace-pre：外层是 flex，这个 span 开头的空格会被当成行首空白吞掉，变成「917/ 1000」 */}
+                <span className="whitespace-pre text-mist-dim"> / {IM_TEXT_MAX}</span>
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={loadError ? retryStuck : send}
+              disabled={loadError ? sending : !hasDraft || sending}
+              className={cx(
+                'flex h-[38px] shrink-0 items-center border pl-2 pr-3 text-sm font-bold leading-5 transition',
+                nearLimit ? 'rounded-lg' : 'rounded-r-lg',
+                loadError
+                  ? // 另一条正在发送时它是 disabled，但不变淡：稿子「发送失败」那一帧正是这个时刻，
+                    // 上面的气泡已经写着「发送中…」，按钮再变灰反而像连接又出了别的问题
+                    'border-danger-edge bg-danger text-white shadow-[inset_0_2px_0_var(--color-danger-glow)] disabled:cursor-wait'
+                  : hasDraft && !sending
+                    ? 'border-action-edge bg-action text-white shadow-[inset_0_2px_0_var(--color-action-glow)] hover:brightness-105'
+                    : 'cursor-not-allowed border-mist-line bg-mist text-mist-dim',
+              )}
+            >
+              {/* 稿子里是把「→」转成朝上，这样箭头和右边的字同一种笔画粗细（字形见 ImIcon 的说明） */}
+              <ImIcon name="arrowUp" />
+              {loadError ? t.im.retry : t.im.send}
+            </button>
+          </div>
         </div>
       </div>
     </>
