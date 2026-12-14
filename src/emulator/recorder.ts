@@ -11,6 +11,8 @@
 
 /** 硬上限。超过就自动停，避免录出几百 MB 的文件把内存吃光 */
 export const MAX_RECORD_MS = 60_000
+/** 单次录像占用上限；MediaRecorder 的码率参数只是提示，不能拿来保证内存用量。 */
+const MAX_RECORD_BYTES = 96 * 1024 * 1024
 
 export interface RecordSources {
   /** 画面：canvas（会调 captureStream） */
@@ -46,22 +48,33 @@ export interface Recorder {
  */
 function supportedMimeTypes(): string[] {
   const candidates = [
-    'video/mp4',
     'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
-    'video/mp4;codecs=avc1.42E01E',
-    'video/webm;codecs=vp9,opus',
     'video/webm;codecs=vp8,opus',
+    'video/webm;codecs=vp9,opus',
+    'video/mp4;codecs=avc1.42E01E',
+    'video/mp4',
     'video/webm;codecs=vp9',
     'video/webm;codecs=vp8',
     'video/webm',
   ]
   if (typeof MediaRecorder === 'undefined') return []
-  return candidates.filter((type) => MediaRecorder.isTypeSupported(type))
+  if (typeof MediaRecorder.isTypeSupported !== 'function') return []
+  return candidates.filter((type) => {
+    try { return MediaRecorder.isTypeSupported(type) } catch { return false }
+  })
 }
 
 export function canRecord(sources: RecordSources): boolean {
-  if (typeof MediaRecorder === 'undefined') return false
-  if (sources.stream) return true
+  if (typeof MediaRecorder === 'undefined' || typeof MediaStream === 'undefined') return false
+  if (sources.stream) {
+    try {
+      // 直播观看页的 MediaStream 可能只剩音轨，或房主断线后视频轨已结束。
+      // 这种状态不能显示成可录制游戏画面。
+      return sources.stream.getVideoTracks().some((track) => track.readyState !== 'ended')
+    } catch {
+      return false
+    }
+  }
   return Boolean(sources.canvas && typeof sources.canvas.captureStream === 'function')
 }
 
@@ -70,121 +83,216 @@ export function canRecord(sources: RecordSources): boolean {
  * 这时 stop() 拿到的仍然是完整的那 60 秒。
  */
 export function startRecording(sources: RecordSources, opts: { fps?: number; maxMs?: number; onAutoStop?: () => void } = {}): Recorder | null {
-  if (!canRecord(sources)) return null
+  if (!canRecord(sources) || typeof MediaStream === 'undefined') return null
 
-  const maxMs = opts.maxMs ?? MAX_RECORD_MS
-  const tracks: MediaStreamTrack[] = []
+  const requestedMax = Number.isFinite(opts.maxMs) ? Number(opts.maxMs) : MAX_RECORD_MS
+  const maxMs = Math.max(1_000, Math.min(requestedMax, MAX_RECORD_MS))
+  let tracks: MediaStreamTrack[] = []
+  const ownedTracks: MediaStreamTrack[] = []
   /** 录完要断开的临时节点 */
   let audioDest: MediaStreamAudioDestinationNode | null = null
 
-  if (sources.stream) {
-    tracks.push(...sources.stream.getTracks())
-  } else if (sources.canvas) {
-    const videoStream = sources.canvas.captureStream(opts.fps ?? 30)
-    tracks.push(...videoStream.getVideoTracks())
-  }
-
-  // 单独给的音频源（canvas 那条路才需要）
-  if (!sources.stream && sources.audioNode && sources.audioContext) {
-    try {
-      audioDest = sources.audioContext.createMediaStreamDestination()
-      sources.audioNode.connect(audioDest)
-      tracks.push(...audioDest.stream.getAudioTracks())
-    } catch {
-      // 接不上就只录画面
-      audioDest = null
-    }
-  }
-
-  /**
-   * 放掉我们自己新建的东西。下面两处提前 return 必须调它 ——
-   * 以前直接 return null，抓屏的 captureStream 和音频的 destination 节点就永久挂在
-   * 活着的模拟器上了：调用方拿到 null 只会提示「录制失败」，没有句柄可清。
-   * 玩家在不支持 MediaRecorder 的设备上多点几次 ⏺，jsnes 这种主线程跑模拟的会肉眼可见掉帧。
-   */
-  const release = () => {
+  const releaseInputs = () => {
     if (audioDest && sources.audioNode) {
-      try {
-        sources.audioNode.disconnect(audioDest)
-      } catch {
-        /* 已经断了 */
-      }
-      audioDest = null
+      try { sources.audioNode.disconnect(audioDest) } catch { /* 已经断开时仍继续释放音轨 */ }
     }
-    // 外部给的流（云游戏 / 直播）不归我们停
-    if (!sources.stream) for (const t of tracks) t.stop()
+    try { audioDest?.disconnect() } catch { /* 某些 AudioNode 实现没有可断开的输出 */ }
+    audioDest = null
+    for (const track of ownedTracks.splice(0)) {
+      try { track.stop() } catch { /* 单条轨道异常不能阻断其它轨道释放 */ }
+    }
   }
 
-  if (tracks.length === 0) {
-    release()
-    return null
-  }
-  const hasAudio = tracks.some((t) => t.kind === 'audio')
-  const stream = new MediaStream(tracks)
-
+  let stream: MediaStream
   let recorder: MediaRecorder | null = null
-  // isTypeSupported() 只能说明浏览器“应该能录”，个别设备仍可能在构造时失败，
-  // 所以逐个尝试，MP4 起不来就继续走 WebM，最后再让浏览器自己选默认格式。
-  for (const mimeType of [...supportedMimeTypes(), undefined]) {
-    try {
-      recorder = new MediaRecorder(
-        stream,
-        mimeType ? { mimeType, videoBitsPerSecond: 2_500_000 } : { videoBitsPerSecond: 2_500_000 },
-      )
-      break
-    } catch {
-      // 继续尝试下一个格式
+  let hasAudio = false
+  try {
+    if (sources.stream) {
+      tracks = sources.stream.getTracks().filter((track) => track.readyState !== 'ended')
+    } else if (sources.canvas) {
+      const videoStream = sources.canvas.captureStream(opts.fps ?? 30)
+      ownedTracks.push(...videoStream.getTracks())
+      tracks = videoStream.getTracks().filter((track) => track.readyState !== 'ended')
     }
-  }
-  if (!recorder) {
-    release()
+    if (!tracks.some((track) => track.kind === 'video')) {
+      releaseInputs()
+      return null
+    }
+
+    // 单独给的音频源（canvas 那条路才需要）；音频桥失效时保留无声画面录制。
+    if (!sources.stream && sources.audioNode && sources.audioContext) {
+      let candidate: MediaStreamAudioDestinationNode | null = null
+      try {
+        candidate = sources.audioContext.createMediaStreamDestination()
+        sources.audioNode.connect(candidate)
+        audioDest = candidate
+        const audioTracks = candidate.stream.getAudioTracks()
+        ownedTracks.push(...audioTracks)
+        tracks.push(...audioTracks)
+      } catch {
+        for (const track of candidate?.stream.getTracks() ?? []) {
+          try { track.stop() } catch { /* 音频桥失败不能阻断画面录像 */ }
+        }
+        if (candidate && sources.audioNode) {
+          try { sources.audioNode.disconnect(candidate) } catch { /* connect 失败时也要移除可能已建立的支路 */ }
+        }
+        try { candidate?.disconnect() } catch { /* 释放部分初始化的音频目的地 */ }
+        audioDest = null
+      }
+    }
+
+    stream = new MediaStream(tracks)
+    hasAudio = tracks.some((track) => track.kind === 'audio')
+  } catch {
+    releaseInputs()
     return null
   }
 
-  // 使用浏览器最终确认的类型，避免请求 MP4、实际却产出别的容器时只改错文件后缀。
-  const outputMimeType = recorder.mimeType || 'video/webm'
+  let outputMimeType = 'video/webm'
 
   const chunks: BlobPart[] = []
-  recorder.ondataavailable = (e) => {
-    if (e.data && e.data.size > 0) chunks.push(e.data)
-  }
-
+  let recordedBytes = 0
+  let discardResult = false
+  let failure: Error | null = null
   const startedAt = performance.now()
   let stoppedAt = 0
   let autoStopTimer = 0
-  let done: Promise<void> | null = null
+  let stopCompletionTimer = 0
+  let stopping = false
+  let settled = false
+  let autoStopNotified = false
+  let resolveDone!: () => void
+  let rejectDone!: (error: Error) => void
+  const done = new Promise<void>((resolve, reject) => {
+    resolveDone = resolve
+    rejectDone = reject
+  })
 
   const cleanup = () => {
     window.clearTimeout(autoStopTimer)
-    if (audioDest && sources.audioNode) {
-      try {
-        sources.audioNode.disconnect(audioDest)
-      } catch {
-        /* 已经断了 */
-      }
+    window.clearTimeout(stopCompletionTimer)
+    for (const track of tracks) track.removeEventListener('ended', onVideoTrackEnded)
+    if (recorder) {
+      recorder.ondataavailable = null
+      recorder.onerror = null
+      recorder.onstop = null
     }
-    // 只停我们自己从 canvas 拿的轨；云联机那条流还在播，不能停
-    if (!sources.stream) for (const t of tracks) t.stop()
+    releaseInputs()
   }
 
-  const finish = () => {
-    if (done) return done
+  const settle = (error?: Error | null) => {
+    if (settled) return
+    settled = true
     stoppedAt = performance.now()
-    done = new Promise<void>((resolve) => {
-      recorder.onstop = () => resolve()
-      try {
-        if (recorder.state !== 'inactive') recorder.stop()
-        else resolve()
-      } catch {
-        resolve()
-      }
-    }).then(cleanup)
+    cleanup()
+    const finalError = failure ?? error
+    if (finalError) rejectDone(finalError)
+    else resolveDone()
+  }
+
+  const notifyAutoStop = () => {
+    if (autoStopNotified) return
+    autoStopNotified = true
+    try { opts.onAutoStop?.() } catch { /* UI 通知异常不能影响录制资源清理 */ }
+  }
+
+  const finish = (error?: Error) => {
+    if (error && !failure) failure = error
+    if (stopping || settled) return done
+    stopping = true
+    window.clearTimeout(autoStopTimer)
+    stopCompletionTimer = window.setTimeout(() => {
+      settle(failure ?? new Error('浏览器未能结束游戏录制，请重试'))
+    }, 5_000)
+    try {
+      if (recorder!.state !== 'inactive') recorder!.stop()
+      else settle(failure)
+    } catch (stopError) {
+      settle(failure ?? (stopError instanceof Error ? stopError : new Error(String(stopError))))
+    }
     return done
   }
 
-  recorder.start(200) // 每 200ms 产出一块，中途停也不会丢
+  const onVideoTrackEnded = () => {
+    if (stopping || settled) return
+    void finish().then(notifyAutoStop, notifyAutoStop)
+  }
+
+  // 用完整 MP4 编码声明，避免浏览器在通用 video/mp4 下选出兼容性差的音轨；
+  // 不传 timeslice，让浏览器停止时一次性写出完整容器，避免短间隔分段拼出不连续时间戳。
+  // 录制最长 60 秒，限制录制器内部缓存；最终片段仍按 96 MiB 上限拒绝。
+  let started = false
+  for (const mimeType of [...supportedMimeTypes(), undefined]) {
+    let candidate: MediaRecorder
+    try {
+      candidate = new MediaRecorder(
+        stream,
+        mimeType ? { mimeType, videoBitsPerSecond: 2_500_000 } : { videoBitsPerSecond: 2_500_000 },
+      )
+    } catch {
+      continue
+    }
+
+    recorder = candidate
+    outputMimeType = candidate.mimeType || mimeType || 'video/webm'
+    candidate.ondataavailable = (event) => {
+      if (recorder !== candidate) return
+      const size = Number(event.data?.size) || 0
+      if (!size || discardResult || settled) return
+      // 未指定 MIME 时，浏览器可能等到产出媒体片段才确定实际封装。
+      if (typeof event.data.type === 'string' && event.data.type.startsWith('video/')) {
+        outputMimeType = event.data.type
+      }
+      if (recordedBytes + size > MAX_RECORD_BYTES) {
+        discardResult = true
+        chunks.length = 0
+        void finish(new Error('录像超过 96 MiB，已自动停止；请缩短录像时长后重试')).then(notifyAutoStop, notifyAutoStop)
+        return
+      }
+      recordedBytes += size
+      chunks.push(event.data)
+    }
+    candidate.onerror = (event) => {
+      if (recorder !== candidate) return
+      const recorderError = (event as Event & { error?: DOMException }).error
+      const error = recorderError instanceof Error ? recorderError : new Error('游戏录制失败')
+      void finish(error).then(notifyAutoStop, notifyAutoStop)
+    }
+    candidate.onstop = () => {
+      if (recorder !== candidate) return
+      const endedUnexpectedly = !stopping
+      settle(failure)
+      // 直播源断开或浏览器意外结束录制时，要把已经录下的部分交给 UI 收尾。
+      if (endedUnexpectedly) notifyAutoStop()
+    }
+    try {
+      candidate.start()
+      if (candidate.state !== 'recording') throw new Error('录制器没有进入 recording 状态')
+      started = true
+      break
+    } catch {
+      candidate.ondataavailable = null
+      candidate.onerror = null
+      candidate.onstop = null
+      recorder = null
+      chunks.length = 0
+      recordedBytes = 0
+      if (candidate.state !== 'inactive') {
+        try { candidate.stop() } catch { /* start 失败后的清理由释放输入轨兜底 */ }
+        break
+      }
+    }
+  }
+  if (!started || !recorder) {
+    discardResult = true
+    releaseInputs()
+    return null
+  }
+  for (const track of tracks) {
+    if (track.kind === 'video') track.addEventListener('ended', onVideoTrackEnded, { once: true })
+  }
   autoStopTimer = window.setTimeout(() => {
-    void finish().then(() => opts.onAutoStop?.())
+    void finish().then(notifyAutoStop, notifyAutoStop)
   }, maxMs)
 
   return {
@@ -195,12 +303,13 @@ export function startRecording(sources: RecordSources, opts: { fps?: number; max
     stop: async () => {
       const durationMs = Math.min((stoppedAt || performance.now()) - startedAt, maxMs)
       await finish()
-      if (chunks.length === 0) return null
+      if (discardResult || chunks.length === 0) return null
       return { blob: new Blob(chunks, { type: outputMimeType }), durationMs, hasAudio }
     },
     cancel: () => {
+      discardResult = true
       chunks.length = 0
-      void finish()
+      void finish().catch(() => {})
     },
   }
 }

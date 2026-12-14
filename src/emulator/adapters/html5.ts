@@ -379,6 +379,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
   let gameSdkLiveCapable = false
   let gameSdkToken = ''
   let lastSilentLoginRequestId = 0
+  let remoteRecordingState: 'unknown' | 'recording' | 'stopped' | 'failed' = 'unknown'
   /** 首选入口还没被确认是游戏页；确认或已退回备用入口后为 false（每局最多退回一次） */
   let mirrorPending = Boolean(cnMirror || originBackup)
   let mirrorTimer = 0
@@ -408,6 +409,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     gameSdkReady = false
     gameSdkToken = ''
     lastSilentLoginRequestId = 0
+    remoteRecordingState = 'unknown'
     iframe.src = backupEntry
     return true
   }
@@ -1127,6 +1129,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
       void stopRemoteLiveCapture()
       gameSdkReady = false
       gameSdkLiveCapable = false
+      if (remoteRecordingState === 'recording') remoteRecordingState = 'failed'
       const removedShot = setMediaCapability('screenshot', false)
       const removedRecord = setMediaCapability('record', false)
       if (removedShot || removedRecord) options.onCaps?.(caps)
@@ -1158,6 +1161,14 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     }
     if (message.type === 'live-frame') {
       drawRemoteLiveFrame(message)
+      return
+    }
+    if (message.type === 'recording-ended') {
+      remoteRecordingState = 'stopped'
+      return
+    }
+    if (message.type === 'recording-error') {
+      remoteRecordingState = 'failed'
       return
     }
     if (message.type !== 'response' || !Number.isInteger(message.requestId)) return
@@ -1377,6 +1388,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
       gameSdkReady = false
       gameSdkLiveCapable = false
       gameSdkToken = ''
+      if (remoteRecordingState === 'recording') remoteRecordingState = 'failed'
       clearRemoteLiveCanvas()
       const removedShot = setMediaCapability('screenshot', false)
       const removedRecord = setMediaCapability('record', false)
@@ -1552,14 +1564,26 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     async startRemoteRecording() {
       // 同源游戏优先继续使用播放器原有的采集 / 录制链路。
       if (frameDocument() || !gameSdkReady) return false
-      return (await requestGameSdk('record-start')) === true
+      const started = (await requestGameSdk('record-start')) === true
+      remoteRecordingState = started ? 'recording' : 'unknown'
+      return started
     },
     async stopRemoteRecording() {
-      if (!gameSdkReady) return null
-      const result = await requestGameSdk('record-stop')
-      if (!result || typeof result !== 'object' || Number((result as Blob).size) <= 0 || Number((result as Blob).size) > 96 * 1024 * 1024 || typeof (result as Blob).arrayBuffer !== 'function') return null
-      return result as Blob
+      if (!gameSdkReady) {
+        remoteRecordingState = 'failed'
+        return null
+      }
+      try {
+        const result = await requestGameSdk('record-stop')
+        remoteRecordingState = 'stopped'
+        if (!result || typeof result !== 'object' || Number((result as Blob).size) <= 0 || Number((result as Blob).size) > 96 * 1024 * 1024 || typeof (result as Blob).arrayBuffer !== 'function') return null
+        return result as Blob
+      } catch (error) {
+        remoteRecordingState = 'failed'
+        throw error
+      }
     },
+    remoteRecordingState: () => remoteRecordingState,
     async startRemoteLiveCapture() {
       if (!isManagedGameSdkEntry()) return false
       if (remoteLiveSession && remoteLiveCanvas && remoteLiveCanvas.width >= 16) return true
