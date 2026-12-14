@@ -1992,6 +1992,12 @@ const authzPost = (body) =>
     headers: { 'Content-Type': 'application/json', ...ACCEPT_JSON, ...userBearer() },
     body: JSON.stringify(body),
   })
+const silentAuthzPost = (body) =>
+  api('/api/oauth/authorize/silent', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...ACCEPT_JSON, ...userBearer() },
+    body: JSON.stringify(body),
+  })
 const CB = 'https://partner.example/cb'
 
 await check('GET 同意页回应用信息和要申请的权限（JSON 形状）', async () => {
@@ -2098,6 +2104,67 @@ await check('完整的授权码 + PKCE 流程换来用户级令牌，并读得�
   assert.deepEqual(await revoked.json(), { ok: true })
   const afterRevoke = await (await authzGet(sameScopes)).json()
   assert.equal(afterRevoke.already_authorized, undefined, '撤销授权后仍能静默授权')
+})
+
+await check('内嵌游戏静默登录必须先有 profile 同意，并且只返回短时 PKCE 授权码', async () => {
+  const originalApprovedScopes = APP.approved_scopes
+  APP.approved_scopes = `${originalApprovedScopes} openid profile`
+  try {
+    const { verifier, challenge } = makePkce()
+    const request = {
+      client_id: APP.id,
+      redirect_uri: CB,
+      response_type: 'code',
+      scope: 'profile',
+      state: 'silent-login-state-123456789',
+      code_challenge: challenge,
+      code_challenge_method: 'S256',
+    }
+    const noConsent = await silentAuthzPost(request)
+    assert.equal(noConsent.status, 403)
+    assert.equal((await noConsent.json()).error, 'consent_required', '首次登录不能绕过明确授权')
+
+    const consent = await authzPost({ ...request, decision: 'approve' })
+    assert.equal(consent.status, 200)
+    const silent = await silentAuthzPost(request)
+    const issued = await silent.json()
+    assert.equal(silent.status, 200)
+    assert.equal(silent.headers.get('cache-control'), 'no-store', '授权码不能进入浏览器或边缘缓存')
+    assert.equal(issued.state, request.state, '静默签发必须原样回传 state')
+    assert.equal(typeof issued.code, 'string')
+    assert.ok(issued.code.length >= 16)
+    assert.equal('access_token' in issued, false, '静默接口不得把站内令牌或开放平台令牌交给游戏')
+
+    const exchanged = await api('/api/oauth/token', {
+      method: 'POST',
+      headers: FORM_CT,
+      body: form({
+        grant_type: 'authorization_code', client_id: APP.id, client_secret: APP_SECRET,
+        code: issued.code, code_verifier: verifier, redirect_uri: CB,
+      }),
+    })
+    assert.equal(exchanged.status, 200, '静默码应可由持有本地 PKCE verifier 的后端兑换')
+    assert.equal((await exchanged.json()).scope, 'profile')
+
+    const replay = await silentAuthzPost(request)
+    const replayCode = await replay.json()
+    const replayExchange = await api('/api/oauth/token', {
+      method: 'POST',
+      headers: FORM_CT,
+      body: form({
+        grant_type: 'authorization_code', client_id: APP.id, client_secret: APP_SECRET,
+        code: replayCode.code, code_verifier: makePkce().verifier, redirect_uri: CB,
+      }),
+    })
+    assert.equal((await replayExchange.json()).error, 'invalid_grant', '错误 verifier 不能兑换静默授权码')
+
+    await api(`/api/oauth/authorizations/${APP.id}`, { method: 'DELETE', headers: userBearer() })
+    const revoked = await silentAuthzPost(request)
+    assert.equal(revoked.status, 403, '撤销授权后不得通过静默接口重新签码')
+    assert.equal((await revoked.json()).error, 'consent_required')
+  } finally {
+    APP.approved_scopes = originalApprovedScopes
+  }
 })
 
 await check('⚠️ PKCE 对不上（verifier 错）-> invalid_grant', async () => {

@@ -26,7 +26,7 @@ const {
 } = await import(fileURLToPath(new URL('../src/emulator/html5Lifecycle.ts', import.meta.url)))
 const { html5PopupMayEscapeSandbox } = await import(fileURLToPath(new URL('../src/emulator/html5PopupPolicy.ts', import.meta.url)))
 const { gameOAuthAuthorizeUrl, normalizeGameOAuthStart } = await import(fileURLToPath(new URL('../src/emulator/html5OAuthBridge.ts', import.meta.url)))
-const { isManagedRa2VmEntry, shouldWaitForRa2PlayableSignal } = await import(fileURLToPath(new URL('../src/emulator/html5GameSdkPolicy.ts', import.meta.url)))
+const { isManagedMir2GameEntry, isManagedRa2VmEntry, shouldWaitForRa2PlayableSignal } = await import(fileURLToPath(new URL('../src/emulator/html5GameSdkPolicy.ts', import.meta.url)))
 
 let passed = 0
 const ok = (condition, message) => {
@@ -87,6 +87,23 @@ console.log('\n── HTML5 登录弹窗沙箱 ──')
   ok(!html5PopupMayEscapeSandbox('legend-of-mir-2-html5', 'https://8bitgo-mir2.pages.dev.evil.example/'), '相似 Pages 域名不能获得热血传奇弹窗权限')
   ok(!html5PopupMayEscapeSandbox('legend-of-mir-2-html5', 'http://mir2.8bitgo.com/'), '非 HTTPS 热血传奇入口不能获得沙箱外弹窗权限')
   ok(!html5PopupMayEscapeSandbox('legend-of-mir-2-html5', 'https://mir2.8bitgo.com/other-page'), '热血传奇非根入口不能获得沙箱外弹窗权限')
+}
+
+console.log('\n── Mir2 站内登录入口白名单 ──')
+{
+  for (const entry of ['https://mir2.8bitgo.com/', 'https://8bitgo-mir2.pages.dev/', 'https://mir2.8bitgo.com/index.html']) {
+    ok(isManagedMir2GameEntry(entry, 'legend-of-mir-2-html5'), `Mir2 正式 HTTPS 入口可启用站内登录：${entry}`)
+  }
+  for (const [entry, slug] of [
+    ['http://mir2.8bitgo.com/', 'legend-of-mir-2-html5'],
+    ['https://mir2.8bitgo.com:8443/', 'legend-of-mir-2-html5'],
+    ['https://mir2.8bitgo.com/login', 'legend-of-mir-2-html5'],
+    ['https://mir2.8bitgo.com.evil.example/', 'legend-of-mir-2-html5'],
+    ['https://example.org/', 'legend-of-mir-2-html5'],
+    ['https://mir2.8bitgo.com/', 'another-game'],
+  ]) {
+    ok(!isManagedMir2GameEntry(entry, slug), `拒绝非授权 Mir2 入口：${entry} (${slug})`)
+  }
 }
 
 console.log('\n── HTML5 站内 OAuth 桥 ──')
@@ -390,6 +407,7 @@ console.log('\n── 发布文件与 WebGL 截图策略 ──')
     ? gameSdkSource.slice(loginSourceStart, loginSourceEnd)
     : ''
   ok(loginSource.includes('15 * 60 * 1000'), 'OAuth 授权确认窗口保留 15 分钟，避免玩家阅读时登录流程先超时')
+  ok(loginSource.includes('event.origin !== OPEN_SITE_ORIGIN && event.origin !== callbackUrl.origin'), 'OAuth 弹窗同时接受 8BitGo 授权页与游戏同源回调的安全回传')
   ok(!/document\.cookie|localStorage/.test(loginSource), 'SDK 登录不会读取 8BitGo 站内 Cookie 或持久化账号令牌')
   /*
     父页消息桥的来源校验按行为测，不按写法测：9b842b6 为排查 PvZ 握手把 origin 判断拆成单独一段
@@ -443,6 +461,59 @@ console.log('\n── 发布文件与 WebGL 截图策略 ──')
     scope.destroyed = true
     onGameSdkMessage({ source: gameFrame, origin: scope.gameSdkOrigin, data: hello })
     ok(inits === 1, '销毁后不再响应 SDK 消息')
+  }
+  {
+    const responses = []
+    const apiCalls = []
+    const scope = {
+      destroyed: false,
+      gameSdkOrigin: 'https://mir2.8bitgo.com',
+      gameSdkToken: 'mir2-host-token',
+      lastSilentLoginRequestId: 0,
+      iframe: { contentWindow: { postMessage: (...args) => responses.push(args) } },
+      GAME_SDK_SOURCE: constOf('GAME_SDK_SOURCE'),
+      GAME_SDK_VERSION: constOf('GAME_SDK_VERSION'),
+      GAME_SDK_TIMEOUT_MS: constOf('GAME_SDK_TIMEOUT_MS'),
+      MIR2_GAME_OAUTH_APP_ID: constOf('MIR2_GAME_OAUTH_APP_ID'),
+      isManagedPvzEntry: () => false,
+      isManagedMir2Game: () => true,
+      getToken: () => '8bitgo-site-jwt',
+      api: { post: (...args) => { apiCalls.push(args); return Promise.resolve({ code: 'server-issued-code-123456', state: args[1].state }) } },
+      normalizeGameOAuthStart,
+      console: { info() {}, warn() {} },
+    }
+    const onGameSdkMessage = adapterHandler('onGameSdkMessage', scope)
+    const request = {
+      source: scope.GAME_SDK_SOURCE, version: scope.GAME_SDK_VERSION, type: 'silent-login-request',
+      token: 'mir2-host-token', requestId: 1, clientId: 'app_507e83d33d48eec5a4bb0fdb',
+      redirectUri: 'https://mir2.8bitgo.com/8bitgo-oauth-callback.html', responseType: 'code', scope: 'profile',
+      state: 'A'.repeat(43), codeChallenge: 'B'.repeat(43), codeChallengeMethod: 'S256',
+    }
+    onGameSdkMessage({ source: {}, origin: scope.gameSdkOrigin, data: request })
+    onGameSdkMessage({ source: scope.iframe.contentWindow, origin: scope.gameSdkOrigin, data: { ...request, token: 'forged' } })
+    ok(apiCalls.length === 0, 'Mir2 静默接口拒绝非 iframe 消息和伪造的握手令牌')
+    onGameSdkMessage({ source: scope.iframe.contentWindow, origin: scope.gameSdkOrigin, data: request })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    ok(apiCalls.length === 1 && apiCalls[0][0] === '/api/oauth/authorize/silent', '可信 Mir2 iframe 通过本站登录令牌请求一次性静默授权码')
+    ok(apiCalls[0][1].client_id === 'app_507e83d33d48eec5a4bb0fdb' && apiCalls[0][1].scope === 'profile' && apiCalls[0][1].code_challenge_method === 'S256', '播放器端固定 Mir2 AppID、profile 权限和 S256 PKCE')
+    const response = responses.map(([message]) => message).find((message) => message.type === 'silent-login-response')
+    ok(response?.ok && response.code === 'server-issued-code-123456' && response.state === request.state && !('accessToken' in response), '父页只回传匹配 state 的授权码，不把 8BitGo JWT 交给游戏')
+  }
+  {
+    const received = []
+    const firstFrame = {}, fallbackFrame = {}
+    const pendingGameOAuthRequests = new Map([
+      [1, { state: 'A'.repeat(43), origin: 'https://mir2.8bitgo.com', authorizeOrigin: 'https://8bitgo.com', frame: { contentWindow: firstFrame } }],
+      [2, { state: 'B'.repeat(43), origin: 'https://8bitgo.com', authorizeOrigin: 'https://8bitgo.com', frame: { contentWindow: fallbackFrame } }],
+    ])
+    const onGameOAuthMessage = adapterHandler('onGameOAuthMessage', {
+      destroyed: false, pendingGameOAuthRequests,
+      completeGameOAuth: (...args) => received.push(args),
+    })
+    onGameOAuthMessage({ source: firstFrame, origin: 'https://attacker.example', data: { source: '8bitgo-oauth-callback', state: 'A'.repeat(43), code: 'forged-code-123456' } })
+    onGameOAuthMessage({ source: firstFrame, origin: 'https://mir2.8bitgo.com', data: { source: '8bitgo-oauth-callback', state: 'A'.repeat(43), code: 'same-origin-code-123456' } })
+    onGameOAuthMessage({ source: fallbackFrame, origin: 'https://8bitgo.com', data: { source: '8bitgo-oauth-callback', state: 'B'.repeat(43), code: 'first-party-code-123456' } })
+    ok(received.length === 2 && received[0][1].code === 'same-origin-code-123456' && received[1][1].code === 'first-party-code-123456', 'OAuth 父页只接受授权 iframe、精确回调来源和匹配 state')
   }
   {
     let capsReports = 0
@@ -660,9 +731,9 @@ console.log('\n── 独立游戏 SDK 截图与录制 RPC ──')
         for (const listener of loginMessageListeners) {
           listener({ source: {}, origin: 'https://8bitgo.com', data: { source: '8bitgo-oauth-callback', state, code: 'attacker-code' } })
           listener({ source: popup, origin: 'https://attacker.example', data: { source: '8bitgo-oauth-callback', state, code: 'attacker-code' } })
-          listener({ source: popup, origin: 'https://8bitgo.com', data: { source: '8bitgo-oauth-callback', state: 'wrong-state', code: 'attacker-code' } })
-          // 授权页在导航离开前定向回传；BroadcastChannel 在分区场景可能收不到。
-          listener({ source: popup, origin: 'https://8bitgo.com', data: { source: '8bitgo-oauth-callback', state, code: 'test-authorization-code' } })
+          listener({ source: popup, origin: 'https://stoneage.8bitgo.com', data: { source: '8bitgo-oauth-callback', state: 'wrong-state', code: 'attacker-code' } })
+          // 授权页在源站回传；若 opener 被浏览器切断，同源回调页也能定向回传。
+          listener({ source: popup, origin: 'https://stoneage.8bitgo.com', data: { source: '8bitgo-oauth-callback', state, code: 'test-authorization-code' } })
         }
       }, 450)
     } },
@@ -758,6 +829,56 @@ console.log('\n── 独立游戏 SDK 截图与录制 RPC ──')
   const bridgeResult = await bridgedLogin
   ok(bridgeResult.code === 'bridged-authorization-code' && bridgeResult.state === oauthStart.state && bridgeResult.codeVerifier.length >= 43, '站内授权桥把一次性 code 与本地 PKCE verifier 交还游戏')
   ok(!bridgeMessages.some(([message]) => message.type === 'oauth-login-start' && 'codeVerifier' in message), 'PKCE verifier 从不离开游戏页')
+
+  const silentMessages = []
+  const silentListeners = new Set()
+  const silentParent = { postMessage: (...args) => silentMessages.push(args) }
+  const silentWindow = {
+    parent: silentParent, GAME_CONFIG: {}, location: { protocol: 'https:', origin: 'https://mir2.8bitgo.com' },
+    crypto: loginWindow.crypto, btoa,
+    open() { throw new Error('已有站内登录态时静默续接不应打开窗口') },
+    addEventListener(name, listener) { if (name === 'message') silentListeners.add(listener) },
+    removeEventListener(name, listener) { if (name === 'message') silentListeners.delete(listener) },
+    setTimeout, clearTimeout, setInterval, clearInterval,
+  }
+  const silentDocument = { ...loginDocument, referrer: 'https://8bitgo.com/games/legend-of-mir-2-html5' }
+  runInNewContext(sdkSource, {
+    window: silentWindow, document: silentDocument, MutationObserver: undefined, Blob, performance, console, URL, URLSearchParams, TextEncoder,
+    fetch: async (url) => { throw new Error(`静默登录 SDK 不应自行发送请求：${url}`) },
+    requestAnimationFrame: () => 0, cancelAnimationFrame() {}, createImageBitmap: async () => null,
+  })
+  for (const listener of silentListeners) listener({
+    source: silentParent, origin: 'https://8bitgo.com',
+    data: { source: '8bitgo-host', version: 1, type: 'init', token: 'mir2-host-token', oauthBridge: true },
+  })
+  const silentClient = silentWindow.EightBitGoGameSDK.createLoginClient({
+    clientId: 'app_507e83d33d48eec5a4bb0fdb',
+    redirectUri: 'https://mir2.8bitgo.com/8bitgo-oauth-callback.html',
+  })
+  const silentLogin = silentClient.trySilentLogin()
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  const silentRequest = silentMessages.map(([message]) => message).find((message) => message.type === 'silent-login-request')
+  ok(silentRequest?.scope === 'profile' && silentRequest.responseType === 'code' && silentRequest.codeChallengeMethod === 'S256', 'Mir2 静默续接只申请 profile 并使用 S256 PKCE')
+  ok(silentRequest?.codeChallenge?.length === 43 && silentRequest.state?.length >= 32, 'Mir2 静默续接使用随机 state 与 PKCE challenge')
+  let silentSettled = false
+  void silentLogin.then(() => { silentSettled = true })
+  for (const listener of silentListeners) listener({
+    source: silentParent, origin: 'https://attacker.example',
+    data: { source: '8bitgo-host', version: 1, type: 'silent-login-response', token: 'mir2-host-token', requestId: silentRequest.requestId, state: silentRequest.state, ok: true, code: 'forged-authorization-code' },
+  })
+  for (const listener of silentListeners) listener({
+    source: silentParent, origin: 'https://8bitgo.com',
+    data: { source: '8bitgo-host', version: 1, type: 'silent-login-response', token: 'mir2-host-token', requestId: silentRequest.requestId, state: 'wrong-state', ok: true, code: 'forged-authorization-code' },
+  })
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  ok(!silentSettled, '静默续接拒绝错误来源和错误 state 的响应')
+  for (const listener of silentListeners) listener({
+    source: silentParent, origin: 'https://8bitgo.com',
+    data: { source: '8bitgo-host', version: 1, type: 'silent-login-response', token: 'mir2-host-token', requestId: silentRequest.requestId, state: silentRequest.state, ok: true, code: 'mir2-silent-authorization-code' },
+  })
+  const silentResult = await silentLogin
+  ok(silentResult?.code === 'mir2-silent-authorization-code' && silentResult.state === silentRequest.state && silentResult.codeVerifier.length >= 43, '8BitGo 登录态只向 Mir2 返回绑定本地 verifier 的一次性授权码')
+  ok(!silentMessages.some(([message]) => message.type === 'silent-login-request' && 'codeVerifier' in message), '静默续接不会把 PKCE verifier 发送给父页')
 
   const authorizePageSource = readFileSync(new URL('../src/pages/OpenAuthorizePage.tsx', import.meta.url), 'utf8')
   ok(authorizePageSource.includes("window.opener.postMessage(payload, u.origin)") && authorizePageSource.includes('window.opener = null'), '传统授权弹窗仍只向登记回调的精确来源回传')

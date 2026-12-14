@@ -40,6 +40,7 @@
   let announcedToken = ''
   let observer = null
   let script = document.currentScript
+  const activeSilentLoginCleanups = new Set()
 
   const report = (name, detail) => {
     const callbacks = listeners.get(name)
@@ -398,7 +399,72 @@
       return window.btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '')
     }
 
+    const waitForHost = async () => {
+      if (!parentOrigin || window.parent === window) return false
+      for (let attempt = 0; attempt < 30 && (!hostToken || !parentOAuthBridgeEnabled); attempt += 1) {
+        await new Promise((resolve) => window.setTimeout(resolve, 50))
+      }
+      return Boolean(hostToken && parentOAuthBridgeEnabled)
+    }
+
+    const trySilentLogin = async () => {
+      // 只有播放器明确启用并完成 origin 校验的第一方桥，才能借用站内登录态。
+      if (!await waitForHost()) return null
+      const state = randomBase64Url()
+      const verifier = randomBase64Url(48)
+      const codeChallenge = await sha256Base64Url(verifier)
+      const requestId = ++oauthRequestId
+
+      return new Promise((resolve) => {
+        let settled = false
+        let deadline = 0
+        let cleanup = () => {}
+        const finish = (result) => {
+          if (settled) return
+          settled = true
+          if (deadline) window.clearTimeout(deadline)
+          window.removeEventListener('message', onMessage)
+          activeSilentLoginCleanups.delete(cleanup)
+          resolve(result)
+        }
+        const onMessage = (event) => {
+          if (event.source !== window.parent || event.origin !== parentOrigin) return
+          const message = event.data
+          if (!message || message.source !== '8bitgo-host' || message.version !== VERSION ||
+            message.type !== 'silent-login-response' || message.token !== hostToken || message.requestId !== requestId) return
+          // 错误 state 不得结束本次请求；只接收匹配的 PKCE challenge 对应授权码。
+          if (message.state !== state) return
+          if (!message.ok || typeof message.code !== 'string' || message.code.length < 16 || message.code.length > 512) {
+            return finish(null)
+          }
+          finish({ code: message.code, codeVerifier: verifier, state })
+        }
+        cleanup = () => finish(null)
+        activeSilentLoginCleanups.add(cleanup)
+        window.addEventListener('message', onMessage)
+        deadline = window.setTimeout(() => finish(null), 16_000)
+        const sent = sendParent({
+          type: 'silent-login-request',
+          token: hostToken,
+          requestId,
+          clientId: appId,
+          redirectUri: callback,
+          responseType: 'code',
+          scope: 'profile',
+          state,
+          codeChallenge,
+          codeChallengeMethod: 'S256',
+        })
+        if (!sent) finish(null)
+      })
+    }
+
     return Object.freeze({
+      /**
+       * 在本站嵌入且用户已同意 profile 权限时静默取得一次性授权码；用户令牌只留在本站。
+       * 独立打开、未登录或首次同意时返回 null，调用方再显示明确的手动登录入口。
+       */
+      trySilentLogin,
       async login() {
         if (window.location.protocol !== 'https:' && !localCallback) throw new Error('8BitGo 账号登录需要 HTTPS 游戏页面')
         const state = randomBase64Url()
@@ -468,7 +534,8 @@
             finish(null, { code: message.code, codeVerifier: verifier, state })
           }
           onWindowMessage = (event) => {
-            if (event.source !== popup || event.origin !== OPEN_SITE_ORIGIN) return
+            // 首选授权页在 8BitGo 源站回传；如果浏览器切断 opener，则同源回调页会接手回传。
+            if (event.source !== popup || (event.origin !== OPEN_SITE_ORIGIN && event.origin !== callbackUrl.origin)) return
             onMessage(event)
           }
 
@@ -917,6 +984,7 @@
   window.__8bitgoGameSdkDestroy = () => {
     void stopRecording()
     stopLiveCapture()
+    for (const cleanup of Array.from(activeSilentLoginCleanups)) cleanup()
     for (const pending of pendingOAuthLogins.values()) {
       window.clearTimeout(pending.timer)
       pending.reject(new Error('游戏页面已关闭'))

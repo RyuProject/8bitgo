@@ -301,6 +301,52 @@ oauthRouter.get('/authorize', requireUser, async (req, res, next) => {
   }
 })
 
+/**
+ * 内嵌游戏复用 8BitGo 登录态：只有用户已明确同意过 profile 才能静默签码。
+ * 游戏只收到短时、PKCE 绑定的一次性授权码；站内 JWT 始终留在 8BitGo 页面。
+ */
+oauthRouter.post('/authorize/silent', requireUser, express.json({ limit: '16kb' }), async (req, res, next) => {
+  res.set('Cache-Control', 'no-store')
+  try {
+    const requestedAppId = String(req.body?.client_id || '')
+    if (!/^[A-Za-z0-9_-]{4,128}$/.test(requestedAppId)) {
+      return fail(res, 400, 'invalid_client', '缺少有效的 client_id')
+    }
+
+    const ip = clientIpFrom(req.ip, req.headers)
+    if (ip) {
+      const byIp = take(`open:oauth:silent:ip:${ip}`, 120, 3600_000)
+      if (!byIp.ok) return rateLimited(res, byIp)
+    }
+    const byUserApp = take(`open:oauth:silent:${req.user.id}:${requestedAppId}`, 60, 3600_000)
+    if (!byUserApp.ok) return rateLimited(res, byUserApp)
+
+    const v = await validateAuthorizeQuery(req)
+    if (v.error) return v.error.fail(res)
+    if (!v.allowed) return fail(res, 403, 'access_denied', v.reason)
+    if (v.scopes.length !== 1 || v.scopes[0] !== 'profile') {
+      return fail(res, 400, 'invalid_scope', '静默登录只支持 profile 权限')
+    }
+    if (!/^[A-Za-z0-9_-]{16,128}$/.test(v.state)) {
+      return fail(res, 400, 'invalid_request', '静默登录必须带有效的 state')
+    }
+    if (!await hasAuthorization(req.user.id, v.app.id, ['profile'])) {
+      return fail(res, 403, 'consent_required', '请先通过 8BitGo 登录并同意该游戏的账号权限')
+    }
+
+    const code = await issueAuthCode({
+      appId: v.app.id,
+      userId: req.user.id,
+      scopes: ['profile'],
+      challenge: v.challenge,
+      redirectUri: v.redirectUri,
+    })
+    return res.json({ code, state: v.state })
+  } catch (error) {
+    next(error)
+  }
+})
+
 /** 用户可查看并撤销已授予应用的长期权限；令牌仍是短时 JWT，撤销会阻止之后静默授权。 */
 oauthRouter.get('/authorizations', requireUser, async (req, res, next) => {
   res.set('Cache-Control', 'private, no-store')

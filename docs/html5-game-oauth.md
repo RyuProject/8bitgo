@@ -12,6 +12,27 @@
 <script src="https://8bitgo.com/html5-api/8bitgo-game-sdk.js?v=<12-64位小写内容哈希>" defer></script>
 ```
 
+## 优先续用本站登录态
+
+托管游戏先尝试 `trySilentLogin()`。播放器会用本站已有登录态，且只在该用户已同意此应用的 `profile` 权限时签发一次性授权码。JWT 不会离开 8BitGo 页面；游戏仍由自己的服务器用 AppKey + PKCE 兑换授权码。
+
+```js
+const loginClient = EightBitGoGameSDK.createLoginClient({
+  clientId: '你的开放平台 AppID',
+  redirectUri: `${location.origin}/8bitgo-oauth-callback.html`,
+})
+
+const authorization = await loginClient.trySilentLogin()
+if (authorization) {
+  await finishGameLogin(authorization)
+} else {
+  // 独立打开、访客未登录或第一次使用应用时保留明确的登录入口。
+  showLoginButton(() => loginClient.login().then(finishGameLogin))
+}
+```
+
+`trySilentLogin()` 在独立打开、本站没有登录态或用户尚未同意时返回 `null`，不会弹窗。用户点击登录后，托管游戏使用播放器里的第一方授权面板；首次只需登录并同意一次，之后同一浏览器会自动续接。撤销应用授权后会重新要求同意。
+
 ## 发起登录
 
 登录按钮调用 SDK 并把一次性授权码交给游戏自己的服务器；`codeVerifier` 只用于服务器兑换授权码，不应写入日志、持久存储或游戏 URL。
@@ -28,7 +49,7 @@ const { code, codeVerifier, state } = await loginClient.login()
 // https://8bitgo.com/api/oauth/token。机密客户端的 AppKey 只放在服务器。
 ```
 
-嵌在本站播放器里的受管理游戏会收到 `oauthBridge: true` 握手，并由播放器显示第一方授权面板；用户已登录且已授权时会直接返回，不再要求重复登录或重复同意。独立打开游戏时 SDK 继续使用标准 OAuth 弹窗。
+嵌在本站播放器里的受管理游戏会收到 `oauthBridge: true` 握手，并由播放器显示第一方授权面板。独立打开游戏时 SDK 继续使用标准 OAuth 弹窗。
 
 ## 新增受管理游戏
 

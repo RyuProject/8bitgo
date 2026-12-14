@@ -13,11 +13,12 @@ import { findHtml5Canvas, html5CanvasCapabilities, html5MediaBridge } from '../h
 import { dispatchHtml5RuntimeSignal, html5CanvasHasFrame, html5RuntimeSignal } from '../html5Lifecycle'
 import { html5PopupMayEscapeSandbox } from '../html5PopupPolicy'
 import { gameOAuthAuthorizeUrl, normalizeGameOAuthStart } from '../html5OAuthBridge'
+import { api, getToken } from '@/services/api'
 import { cloudSaveAccountTag, recordAutoSaveConflict } from '@/services/saves'
 import { coverCdnHint, onCnSite } from '@/services/cnHost'
 import { hotfixFlags } from '@/services/hotfixFlags'
 import { cnEdgeOrigin } from '../../../shared/cover-cdn-hint.js'
-import { isManagedRa2VmEntry } from '../html5GameSdkPolicy'
+import { isManagedMir2GameEntry, isManagedRa2VmEntry } from '../html5GameSdkPolicy'
 
 const SAVE_BRIDGE_SOURCE = '8bitgo-save-bridge'
 const SAVE_BRIDGE_VERSION = 1
@@ -30,6 +31,7 @@ const SAVE_BRIDGE_FINAL_SNAPSHOT_MS = 1_500
 const GAME_SDK_SOURCE = '8bitgo-game-sdk'
 const GAME_SDK_VERSION = 1
 const GAME_SDK_TIMEOUT_MS = 15_000
+const MIR2_GAME_OAUTH_APP_ID = 'app_507e83d33d48eec5a4bb0fdb'
 const PVZ_SHELL_VERSION = '20261213-html5-data-route-120s-stall'
 const FIRST_PARTY_SITE_HOSTS = new Set(['8bitgo.com', 'www.8bitgo.com', 'cn.8bitgo.com', 'tv.8bitgo.com'])
 const BROTATO_PAGES_HOST = '8bitgo-brotato.pages.dev'
@@ -299,6 +301,9 @@ interface GameSdkMessage {
   redirectUri?: string
   state?: string
   codeChallenge?: string
+  codeChallengeMethod?: string
+  responseType?: string
+  scope?: string
   code?: string
   error?: string
   errorDescription?: string
@@ -373,6 +378,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
   let gameSdkReady = false
   let gameSdkLiveCapable = false
   let gameSdkToken = ''
+  let lastSilentLoginRequestId = 0
   /** 首选入口还没被确认是游戏页；确认或已退回备用入口后为 false（每局最多退回一次） */
   let mirrorPending = Boolean(cnMirror || originBackup)
   let mirrorTimer = 0
@@ -401,6 +407,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     }
     gameSdkReady = false
     gameSdkToken = ''
+    lastSilentLoginRequestId = 0
     iframe.src = backupEntry
     return true
   }
@@ -796,12 +803,13 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
 
   const isManagedSubwayEntry = () => isManagedSubwayLiveEntry(frameEntry ?? '')
   const isManagedStoneAgeGameEntry = () => options.gameSlug === 'stone-age-online' && isManagedStoneAgeEntry(frameEntry ?? '')
+  const isManagedMir2Game = () => isManagedMir2GameEntry(frameEntry ?? undefined, options.gameSlug, location.href)
 
   const isManagedRa2VmEntryPoint = () => isManagedRa2VmEntry(frameEntry ?? '', options.gameSlug)
 
   const isManagedGameSdkEntry = () =>
     isManagedPvzEntry() || isManagedMinecraftEntry() || isManagedCs16Entry() || isManagedGamblersTableEntry() || isManagedSubwayEntry() ||
-    isManagedBrotatoGameEntry() || isManagedRa2VmEntryPoint() || isManagedStoneAgeGameEntry()
+    isManagedBrotatoGameEntry() || isManagedRa2VmEntryPoint() || isManagedStoneAgeGameEntry() || isManagedMir2Game()
     || isManagedUndertaleEntry()
 
   const clearRemoteLiveCanvas = () => {
@@ -902,6 +910,14 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
       }, gameSdkOrigin)
       return
     }
+    if (isManagedMir2Game() && request.clientId !== MIR2_GAME_OAUTH_APP_ID) {
+      iframe.contentWindow?.postMessage({
+        source: '8bitgo-host', version: GAME_SDK_VERSION, type: 'oauth-login-result',
+        token: gameSdkToken, requestId, state: request.state, error: 'invalid_client',
+        errorDescription: '热血传奇登录应用配置无效，请刷新后重试',
+      }, gameSdkOrigin)
+      return
+    }
     if (pendingGameOAuthRequests.size > 0) {
       iframe.contentWindow?.postMessage({
         source: '8bitgo-host', version: GAME_SDK_VERSION, type: 'oauth-login-result',
@@ -965,7 +981,9 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     const message = event.data as GameSdkMessage | null
     if (!message || message.source !== '8bitgo-oauth-callback' || typeof message.state !== 'string') return
     for (const [requestId, pending] of pendingGameOAuthRequests) {
-      if (event.source !== pending.frame.contentWindow || event.origin !== pending.authorizeOrigin || message.state !== pending.state) continue
+      // 8BitGo 授权页通常在本源直接回传；浏览器若落到游戏同源回调页，也接受它的受限回传。
+      if (event.source !== pending.frame.contentWindow ||
+        (event.origin !== pending.authorizeOrigin && event.origin !== pending.origin) || message.state !== pending.state) continue
       if (message.error) {
         completeGameOAuth(requestId, {
           error: String(message.error).slice(0, 120),
@@ -1047,6 +1065,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     }
     if (message.type === 'hello') {
       console.info('[live][html5-sdk] 收到游戏页握手')
+      lastSilentLoginRequestId = 0
       sendGameSdkInit()
       return
     }
@@ -1062,6 +1081,46 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     }
     if (message.type === 'oauth-login-start') {
       startGameOAuth(message)
+      return
+    }
+    if (message.type === 'silent-login-request') {
+      const requestId = Number(message.requestId)
+      const state = typeof message.state === 'string' ? message.state : ''
+      const respond = (ok: boolean, result: { code?: string; state?: string } = {}) => {
+        try {
+          iframe.contentWindow?.postMessage({
+            source: '8bitgo-host', version: GAME_SDK_VERSION, type: 'silent-login-response',
+            token: gameSdkToken, requestId, ok, state, ...result,
+          }, gameSdkOrigin)
+        } catch {
+          // iframe 已导航时，让 SDK 的有限时等待自然结束；下次握手会重置请求序号。
+        }
+      }
+      if (!Number.isSafeInteger(requestId) || requestId <= lastSilentLoginRequestId || !isManagedMir2Game()) return
+      lastSilentLoginRequestId = requestId
+      const request = normalizeGameOAuthStart(message, gameSdkOrigin)
+      if (!getToken() || !request || request.clientId !== MIR2_GAME_OAUTH_APP_ID ||
+        message.responseType !== 'code' || message.scope !== 'profile' || message.codeChallengeMethod !== 'S256') {
+        respond(false)
+        return
+      }
+      void api.post<{ code?: string; state?: string }>('/api/oauth/authorize/silent', {
+        client_id: request.clientId,
+        redirect_uri: request.redirectUri,
+        response_type: 'code',
+        scope: 'profile',
+        state: request.state,
+        code_challenge: request.codeChallenge,
+        code_challenge_method: 'S256',
+      }, false, GAME_SDK_TIMEOUT_MS).then((authorization) => {
+        if (authorization.state !== request.state || typeof authorization.code !== 'string' ||
+          authorization.code.length < 16 || authorization.code.length > 512) {
+          respond(false)
+          return
+        }
+        // 仅转交短时、PKCE 绑定的一次性 code；站内登录 JWT 不离开 8BitGo 页面。
+        respond(true, { code: authorization.code, state: request.state })
+      }).catch(() => respond(false))
       return
     }
     if (message.type === 'unready') {
