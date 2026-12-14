@@ -104,7 +104,7 @@
 
   const canvasCapabilities = (canvas) => {
     const screenshot = Boolean(canvas && typeof canvas.toBlob === 'function')
-    const record = Boolean(canvas && (captureStreamProvider || typeof canvas.captureStream === 'function') && typeof MediaRecorder !== 'undefined')
+    const record = Boolean(canvas && (captureStreamProvider || typeof canvas.captureStream === 'function') && typeof MediaRecorder !== 'undefined' && typeof MediaStream !== 'undefined')
     const live = Boolean(canvas && typeof createImageBitmap === 'function' && typeof requestAnimationFrame === 'function')
     return { screenshot, record, live }
   }
@@ -181,9 +181,15 @@
   const supportedMimeTypes = () => {
     if (typeof MediaRecorder === 'undefined') return []
     return [
-      'video/mp4;codecs=avc1.42E01E,mp4a.40.2', 'video/mp4',
-      'video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm',
-    ].filter((type) => MediaRecorder.isTypeSupported?.(type))
+      'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
+      'video/webm;codecs=vp8,opus',
+      'video/webm;codecs=vp9,opus',
+      'video/mp4;codecs=avc1.42E01E',
+      'video/mp4',
+      'video/webm',
+    ].filter((type) => {
+      try { return typeof MediaRecorder.isTypeSupported === 'function' && MediaRecorder.isTypeSupported(type) } catch { return false }
+    })
   }
 
   class CloudSaveError extends Error {
@@ -373,12 +379,13 @@
       videoStream = typeof captureStreamProvider === 'function'
         ? captureStreamProvider(canvas, fps)
         : canvas.captureStream(fps)
-      if (!videoStream || typeof videoStream.getVideoTracks !== 'function' || !videoStream.getVideoTracks().length) {
+      if (!videoStream || typeof videoStream.getVideoTracks !== 'function' || !videoStream.getVideoTracks().some((track) => track.readyState !== 'ended')) {
         throw new Error('游戏画布没有可录制的视频轨')
       }
 
       media = mediaBridge()?.captureSources?.()
-      let tracks = videoStream.getTracks()
+      const sourceTracks = videoStream.getTracks()
+      let tracks = sourceTracks.filter((track) => track.readyState !== 'ended')
       if (!ownsVideoStream) {
         tracks = tracks.map((track) => {
           if (typeof track.clone !== 'function') return track
@@ -389,14 +396,24 @@
       } else {
         ownedTracks.push(...tracks)
       }
+      if (!tracks.some((track) => track.kind === 'video')) throw new Error('游戏画面采集轨道已结束，请重新开始录制')
       if (!tracks.some((track) => track.kind === 'audio') && media?.audioNode && media?.audioContext?.createMediaStreamDestination) {
+        let candidate = null
         try {
-          audioDestination = media.audioContext.createMediaStreamDestination()
-          media.audioNode.connect(audioDestination)
-          const audioTracks = audioDestination.stream.getAudioTracks()
+          candidate = media.audioContext.createMediaStreamDestination()
+          media.audioNode.connect(candidate)
+          audioDestination = candidate
+          const audioTracks = candidate.stream.getAudioTracks()
           tracks = [...tracks, ...audioTracks]
           ownedTracks.push(...audioTracks)
         } catch {
+          for (const track of candidate?.stream?.getTracks?.() || []) {
+            try { track.stop() } catch { /* 音频支路初始化失败时继续录画面 */ }
+          }
+          if (candidate) {
+            try { media.audioNode.disconnect(candidate) } catch { /* connect 失败时也断开可能已建立的边 */ }
+            try { candidate.disconnect?.() } catch { /* 释放部分初始化的目的地 */ }
+          }
           audioDestination = null
         }
       }
@@ -405,11 +422,25 @@
       let recorderInstance = null
       const candidates = [...supportedMimeTypes(), undefined]
       for (const mimeType of candidates) {
+        let candidate
         try {
-          recorderInstance = new MediaRecorder(mixedStream, mimeType ? { mimeType, videoBitsPerSecond: 2_500_000 } : undefined)
-          break
+          candidate = new MediaRecorder(mixedStream, mimeType ? { mimeType, videoBitsPerSecond: 2_500_000 } : undefined)
         } catch {
           // 部分浏览器的 MIME 探测结果和实际构造结果不一致，继续试下一种格式。
+          continue
+        }
+        try {
+          // Safari / 系统编码器可能在构造成功后才拒绝 start；继续试 WebM，别把误报变成整项功能不可用。
+          // 不传 timeslice，避免短间隔 MP4 分段在部分编码器上拼出损坏时间轴。
+          candidate.start()
+          if (candidate.state !== 'recording') throw new Error('录制器没有进入 recording 状态')
+          recorderInstance = candidate
+          break
+        } catch {
+          if (candidate.state !== 'inactive') {
+            try { candidate.stop() } catch { /* 部分启动后的轨道会在外层清理时停止 */ }
+            break
+          }
         }
       }
       if (!recorderInstance) throw new Error('浏览器无法创建录制器')
@@ -420,9 +451,12 @@
       let recordedBytes = 0
       let exceededLimit = false
       let cleaned = false
+      let outputMimeType = recorderInstance.mimeType || ''
       let resolveStop
       let rejectStop
       const stopped = new Promise((resolve, reject) => { resolveStop = resolve; rejectStop = reject })
+      // 录制可能先于父页点停止就遇到编码器错误；预先挂拒绝处理，避免留下未处理 Promise。
+      stopped.catch(() => {})
       const cleanup = () => {
         if (cleaned) return
         cleaned = true
@@ -430,15 +464,22 @@
         if (audioDestination && media?.audioNode) {
           try { media.audioNode.disconnect(audioDestination) } catch { /* 游戏引擎已先行断开 */ }
         }
+        try { audioDestination?.disconnect?.() } catch { /* 释放音频目的地持有的内部资源 */ }
         for (const track of ownedTracks) {
           try { track.stop() } catch { /* 浏览器已结束该轨 */ }
         }
+        recorderInstance.ondataavailable = null
+        recorderInstance.onerror = null
+        recorderInstance.onstop = null
         state.recording = false
         recording = null
       }
       recorderInstance.ondataavailable = (event) => {
         const size = Number(event.data?.size) || 0
         if (!size || exceededLimit) return
+        if (typeof event.data.type === 'string' && event.data.type.startsWith('video/')) {
+          outputMimeType = event.data.type
+        }
         if (recordedBytes + size > 96 * 1024 * 1024) {
           exceededLimit = true
           chunks.length = 0
@@ -450,25 +491,32 @@
         chunks.push(event.data)
       }
       recorderInstance.onerror = (event) => {
+        chunks.length = 0
+        lastRecordingBlob = null
         cleanup()
-        rejectStop(event.error || new Error('游戏录制失败'))
+        const error = event.error || new Error('游戏录制失败')
+        rejectStop(error)
+        sendParent({ type: 'recording-error', token: hostToken, error: String(error?.message || error).slice(0, 160) })
+        report('error', error)
       }
       recorderInstance.onstop = () => {
         let blob = null
         try {
-          if (!exceededLimit) blob = new Blob(chunks, { type: recorderInstance.mimeType || 'video/webm' })
+          if (!exceededLimit) blob = new Blob(chunks, { type: outputMimeType || 'video/webm' })
         } catch (error) {
           cleanup()
-          rejectStop(error instanceof Error ? error : new Error(String(error)))
+          const failure = error instanceof Error ? error : new Error(String(error))
+          rejectStop(failure)
+          sendParent({ type: 'recording-error', token: hostToken, error: String(failure.message).slice(0, 160) })
           report('error', error)
           return
         }
         lastRecordingBlob = blob?.size > 0 ? blob : null
         cleanup()
         resolveStop(lastRecordingBlob)
+        sendParent({ type: 'recording-ended', token: hostToken })
         report('recording-stopped', { durationMs: Math.max(0, performance.now() - startedAt), blob })
       }
-      recorderInstance.start(1000)
       const maxMs = Math.max(1_000, Math.min(MAX_RECORD_MS, Number(options.maxMs) || MAX_RECORD_MS))
       hardStop = window.setTimeout(() => stopActiveRecording(), maxMs)
       recording = { recorder: recorderInstance, stopped, reject: rejectStop, cleanup, getBlob: () => null }
@@ -479,7 +527,7 @@
       if (audioDestination && media?.audioNode) {
         try { media.audioNode.disconnect(audioDestination) } catch { /* ignore */ }
       }
-      try { audioDestination?.disconnect?.() } catch { /* ignore */ }
+      try { audioDestination?.disconnect?.() } catch { /* 释放部分初始化的音频目的地 */ }
       for (const track of ownedTracks.length ? ownedTracks : ownsVideoStream ? videoStream?.getTracks?.() || [] : []) {
         try { track.stop() } catch { /* ignore */ }
       }
@@ -508,7 +556,9 @@
         active.recorder.stop()
       } catch (error) {
         active.cleanup()
-        active.reject(error instanceof Error ? error : new Error(String(error)))
+        const failure = error instanceof Error ? error : new Error(String(error))
+        active.reject(failure)
+        sendParent({ type: 'recording-error', token: hostToken, error: String(failure.message).slice(0, 160) })
       }
     }
     return active.stopped
