@@ -428,13 +428,12 @@ function NavItem({
     item.disabled
       ? 'cursor-not-allowed opacity-60'
       : active
-        ? 'bg-brand-soft font-semibold'
+        ? 'bg-sidebar-fill font-semibold'
         : 'group-hover/row:bg-black/5',
   )
 
   const content = (
     <>
-      {active && <span className="absolute inset-y-1.5 left-0 w-0.5 rounded-full bg-brand" aria-hidden />}
       <NavIconSlot icon={item.icon} />
       <span className="min-w-0 flex-1 truncate">{item.label}</span>
       {item.badge && (
