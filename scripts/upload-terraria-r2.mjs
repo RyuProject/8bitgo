@@ -19,8 +19,10 @@
  * 需要 wrangler 已经登录（`npx wrangler login`）或已配 CLOUDFLARE_API_TOKEN。
  */
 import { execFile, execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs'
+import { createReadStream, createWriteStream, existsSync, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { Readable } from 'node:stream'
+import { pipeline } from 'node:stream/promises'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { frameworkAsset } from '../server/src/terraria.js'
@@ -64,10 +66,50 @@ if (!existsSync(frameworkDir)) {
 }
 rmSync(join(staging, '__MACOSX'), { recursive: true, force: true })
 
-const files = readdirSync(frameworkDir).filter((name) => {
+const sourceFiles = readdirSync(frameworkDir).filter((name) => {
   const info = statSync(join(frameworkDir, name))
   return info.isFile() && info.size > 0
 })
+const frameworkPaths = new Map(sourceFiles.map((name) => [name, join(frameworkDir, name)]))
+
+/*
+  Windows/AOT 会把百兆级 native wasm 切成 `.wasm0..N`，但 Terraria 的运行时清单仍请求
+  单一 `.wasm` 文件。上传前按编号顺序流式拼回，避免浏览器拿到不存在的主文件，也不把整份 wasm 读进内存。
+*/
+const wasmChunks = new Map()
+for (const name of sourceFiles) {
+  const match = name.match(/^(dotnet\.native\..+\.wasm)(\d+)$/)
+  if (!match) continue
+  const group = wasmChunks.get(match[1]) || []
+  group.push({ name, index: Number(match[2]) })
+  wasmChunks.set(match[1], group)
+}
+
+for (const [baseName, chunks] of wasmChunks) {
+  chunks.sort((a, b) => a.index - b.index)
+  if (chunks.some((chunk, index) => chunk.index !== index)) {
+    throw new Error(`${baseName} 的 wasm 分片编号不连续，拒绝生成不完整运行时`)
+  }
+
+  if (!frameworkPaths.has(baseName)) {
+    const assembledDir = join(compressedDir, '.assembled')
+    mkdirSync(assembledDir, { recursive: true })
+    const assembledPath = join(assembledDir, baseName)
+    const input = Readable.from((async function* streamWasmChunks() {
+      for (const chunk of chunks) {
+        for await (const bytes of createReadStream(join(frameworkDir, chunk.name))) yield bytes
+      }
+    })())
+    await pipeline(input, createWriteStream(assembledPath))
+    frameworkPaths.set(baseName, assembledPath)
+    console.log(`· 已流式拼接 ${chunks.length} 个 native wasm 分片 → ${baseName}`)
+  }
+
+  for (const chunk of chunks) frameworkPaths.delete(chunk.name)
+}
+
+const files = [...frameworkPaths.keys()]
+const frameworkPath = (name) => frameworkPaths.get(name)
 for (const required of ['dotnet.js', 'blazor.boot.json']) {
   if (!files.includes(required)) throw new Error(`_framework/ 里缺少 ${required}`)
 }
@@ -82,7 +124,7 @@ const contentFiles = files.filter((f) => !ENTRY_FILES.includes(f))
 const entryFiles = ENTRY_FILES.filter((f) => files.includes(f))
 const ordered = [...contentFiles, ...entryFiles]
 
-const total = ordered.reduce((sum, name) => sum + statSync(join(frameworkDir, name)).size, 0)
+const total = ordered.reduce((sum, name) => sum + statSync(frameworkPath(name)).size, 0)
 console.log(`· ${ordered.length} 个文件，共 ${(total / 1048576).toFixed(1)} MiB → ${bucket}/${prefix}/`)
 
 /*
@@ -99,7 +141,7 @@ for (const name of ordered) {
   const ext = name.slice(name.lastIndexOf('.') + 1).toLowerCase()
   if (!COMPRESS_EXTS.has(ext)) continue
   const prepared = await prepareBrotli({
-    source: join(frameworkDir, name),
+    source: frameworkPath(name),
     target: join(compressedDir, `${name}.br`),
     cached: previousCompression.assets?.[name],
     text: TEXT_EXTS.has(ext),
@@ -138,7 +180,7 @@ async function uploadFile(name) {
   if (!asset) throw new Error(`文件名不合法：${name}`)
   await putObject([
     'r2', 'object', 'put', `${bucket}/${prefix}/${name}`,
-    '--file', join(frameworkDir, name),
+    '--file', frameworkPath(name),
     '--content-type', asset.contentType,
     '--cache-control', asset.cacheControl,
     '--remote', '--force',

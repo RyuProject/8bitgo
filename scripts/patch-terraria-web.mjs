@@ -128,7 +128,6 @@ const JS_PATCHES = [
     find: 'try{root.replaceWith(h(App,null)),navigator.serviceWorker.register("/sw.js",{scope:"/"})}catch(s){',
     replace: 'try{root.replaceWith(h(App,null))}catch(s){',
   },
-
   /* ---------- 界面文案中文化 ----------
      上游是英文界面，而这一页是挂在 8bitgo 的中文站点里（同 /web/diablo）。
      原则：**只改文案，不动结构**；链接组件原样留着（对上游的署名不能动）。
@@ -246,6 +245,24 @@ for (const patch of JS_PATCHES) {
   console.log(`✔ ${patch.what}`)
 }
 
+// 上游解包器等每个文件落盘才继续读 tar。用独立模块把小文件 OPFS 写入做有界流水化，
+// 这样可复用当前同源 tar 解析器，同时让优化逻辑能单独审阅和验证。
+const extractorStart = 'async function extractTar(s,g,m){'
+const extractorEnd = 'async function recursiveGetDirectory'
+const startAt = source.indexOf(extractorStart)
+const endAt = source.indexOf(extractorEnd, startAt)
+if (startAt < 0 || endAt < 0 || source.indexOf(extractorStart, startAt + 1) >= 0) {
+  if (!source.includes('import("./extract-tar.js")')) {
+    console.error('✖ 找不到唯一的 TAR 解包函数，不能安全替换为并行写入版本')
+    process.exit(1)
+  }
+} else {
+  source = source.slice(0, startAt)
+    + 'async function extractTar(s,g,m){const{extractTarOptimized:w}=await import("./extract-tar.js");return w(s,g,m,{tar,fromWeb,toWeb})}'
+    + source.slice(endAt)
+  console.log('✔ TAR 解包改为 OPFS 有界并行写入')
+}
+
 for (const [pattern, label] of FORBIDDEN_AFTER_PATCH) {
   const hit = pattern instanceof RegExp ? pattern.test(source) : source.includes(pattern)
   if (hit) {
@@ -261,7 +278,13 @@ if (!source.includes('import("/web/terraria/_framework/dotnet.js")')) {
 
 mkdirSync(join(targetDir, 'assets'), { recursive: true })
 writeFileSync(join(targetDir, 'assets/index.js'), source)
-console.log(`✔ 写入 public/web/terraria/assets/index.js（${source.length} 字节）`)
+const extractorFile = join(root, 'scripts/terraria-web/extract-tar.js')
+if (!existsSync(extractorFile)) {
+  console.error(`✖ 缺少 Terraria TAR 优化模块 ${extractorFile}`)
+  process.exit(1)
+}
+copyFileSync(extractorFile, join(targetDir, 'assets/extract-tar.js'))
+console.log(`✔ 写入 public/web/terraria/assets/index.js（${source.length} 字节）与 assets/extract-tar.js`)
 
 if (srcDir) {
   if (!existsSync(srcDir)) {

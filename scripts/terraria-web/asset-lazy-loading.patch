@@ -1,0 +1,144 @@
+--- a/ReLogic/Content/Asset.cs
++++ b/ReLogic/Content/Asset.cs
+@@ -17,7 +17,22 @@
+ 
+ 	public IContentSource Source { get; private set; }
+ 
+-	public T Value { get; private set; }
++	private T _value;
++
++	private Action _loadOnDemand;
++
++	public T Value
++	{
++		get
++		{
++			if (State != AssetState.Loaded && _loadOnDemand != null)
++			{
++				_loadOnDemand();
++			}
++			return _value;
++		}
++		private set => _value = value;
++	}
+ 
+ 	internal Asset(string name)
+ 	{
+@@ -32,12 +47,12 @@
+ 
+ 	internal void Unload()
+ 	{
+-		if (Value is IDisposable disposable)
++		if (_value is IDisposable disposable)
+ 		{
+ 			disposable.Dispose();
+ 		}
+ 		State = AssetState.NotLoaded;
+-		Value = null;
++		_value = null;
+ 		Source = null;
+ 	}
+ 
+@@ -51,15 +66,20 @@
+ 		{
+ 			throw new ArgumentNullException("source");
+ 		}
+-		if (Value is IDisposable disposable)
++		if (_value is IDisposable disposable)
+ 		{
+ 			disposable.Dispose();
+ 		}
+ 		State = AssetState.Loaded;
+-		Value = value;
++		_value = value;
+ 		Source = source;
+ 	}
+ 
++	internal void SetLoadOnDemand(Action loadOnDemand)
++	{
++		_loadOnDemand = loadOnDemand;
++	}
++
+ 	internal void SetToLoadingState()
+ 	{
+ 		State = AssetState.Loading;
+@@ -71,15 +91,16 @@
+ 		{
+ 			return;
+ 		}
+-		if (disposing && Value != null)
++		if (disposing && _value != null)
+ 		{
+-			IDisposable disposable = Value as IDisposable;
++			IDisposable disposable = _value as IDisposable;
+ 			if (IsLoaded)
+ 			{
+ 				disposable?.Dispose();
+ 			}
+-			Value = null;
++			_value = null;
+ 		}
++		_loadOnDemand = null;
+ 		IsDisposed = true;
+ 	}
+ 
+--- a/ReLogic/Content/AssetRepository.cs
++++ b/ReLogic/Content/AssetRepository.cs
+@@ -95,11 +95,29 @@
+ 				asset = new Asset<T>(assetName);
+ 				_assets[assetName] = asset;
+ 			}
+-			else if (asset.State != AssetState.NotLoaded)
++			if (mode == AssetRequestMode.DoNotLoad)
+ 			{
++				// 已经排入异步队列的纹理也要补上回调，否则首帧读到 Loading 状态时会拿到空值。
++				if (asset.State != AssetState.Loaded)
++				{
++					asset.SetLoadOnDemand(() => LoadAssetOnDemand(asset));
++				}
++				return asset;
++			}
++			if (asset.State != AssetState.NotLoaded)
++			{
++				// AsyncLoad 可能仍在后台解码；首帧读取时也要等主线程完成回调，避免空纹理。
++				if (asset.State != AssetState.Loaded)
++				{
++					asset.SetLoadOnDemand(() => LoadAssetOnDemand(asset));
++				}
+ 				return asset;
+ 			}
+ 			LoadAsset(asset, mode);
++			if (asset.State != AssetState.Loaded)
++			{
++				asset.SetLoadOnDemand(() => LoadAssetOnDemand(asset));
++			}
+ 			return asset;
+ 		}
+ 	}
+@@ -201,6 +219,26 @@
+ 			}
+ 		}
+ 	}
++
++	private void LoadAssetOnDemand<T>(Asset<T> asset) where T : class
++	{
++		lock (_requestLock)
++		{
++			// 在途异步请求先在主线程转交完成；直接返回会让绘制代码拿到 0×0 的纹理。
++			while (asset.State == AssetState.Loading)
++			{
++				_asyncLoader.TransferCompleted();
++				if (asset.State == AssetState.Loading)
++				{
++					System.Threading.Thread.Sleep(1);
++				}
++			}
++			if (asset.State == AssetState.NotLoaded)
++			{
++				LoadAsset(asset, AssetRequestMode.ImmediateLoad);
++			}
++		}
++	}
+ 
+ 	private void LoadAsset<T>(Asset<T> asset, AssetRequestMode mode) where T : class
+ 	{

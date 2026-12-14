@@ -55,6 +55,14 @@ for (const relative of referenced) {
 
 const bundleFile = join(runtimeDir, 'assets/index.js')
 if (!existsSync(bundleFile)) fail('缺少 assets/index.js')
+const extractorFile = join(runtimeDir, 'assets/extract-tar.js')
+if (!existsSync(extractorFile) || statSync(extractorFile).size === 0) fail('缺少 assets/extract-tar.js')
+const lazyPatchFile = join(root, 'scripts/terraria-web/asset-lazy-loading.patch')
+if (!existsSync(lazyPatchFile) || statSync(lazyPatchFile).size === 0) fail('缺少可复现的 Terraria 纹理按需加载源码补丁')
+const lazyPatch = readFileSync(lazyPatchFile, 'utf8')
+for (const needle of ['State != AssetState.Loaded', 'while (asset.State == AssetState.Loading)', 'AssetRequestMode.DoNotLoad']) {
+  if (!lazyPatch.includes(needle)) fail(`Terraria 按需加载补丁缺少竞态保护：${needle}`)
+}
 const bundle = readFileSync(bundleFile, 'utf8')
 
 // 补丁必须在位（与 patch-terraria-web.mjs 的 FORBIDDEN_AFTER_PATCH 同源）
@@ -76,16 +84,29 @@ for (const needle of ['/web/terraria/_framework/dotnet.js', '/web/terraria/backd
   if (!bundle.includes(needle)) fail(`assets/index.js 缺少 ${needle}`)
 }
 
+// FNA 的 Web 平台由 JS 的 requestAnimationFrame 驱动；只调用一次会提前清理游戏。
+if (!bundle.includes('requestAnimationFrame(m)') || !bundle.includes('gameState.timebuf.add(p-w)')) {
+  fail('FNA 主循环需要由 requestAnimationFrame 持续驱动')
+}
+
+if (!bundle.includes('import("./extract-tar.js")')) fail('TAR 素材解包必须使用有界并行写入模块')
+const extractor = readFileSync(extractorFile, 'utf8')
+for (const needle of ['maxBufferedBytes = 32 * 1024 * 1024', 'maxPendingWrites = 8', 'await stream.pipeTo(writable)']) {
+  if (!extractor.includes(needle)) fail(`TAR 解包器缺少有界流式写入保护：${needle}`)
+}
+
 /*
   **必须真解析一遍**：补丁是字符串替换，删多了/删少了括号，上面的字符串检查照样全绿，
   而线上是整页白屏 + 控制台一句 `Unexpected token ')'`（这个错误真实发生过一次：
   移除 Steam 登录路由时把收尾的 `)` 留在原地）。esbuild 只解析不打包，几十毫秒。
 */
-try {
-  execFileSync(join(root, 'node_modules/.bin/esbuild'), [bundleFile, '--outfile=/dev/null', '--log-level=warning'], { stdio: 'pipe' })
-} catch (e) {
-  const detail = String(e.stderr || e.message).split('\n').slice(0, 6).join('\n')
-  fail(`assets/index.js 语法错误（补丁打坏了？）：\n${detail}`)
+for (const file of [bundleFile, extractorFile]) {
+  try {
+    execFileSync(join(root, 'node_modules/.bin/esbuild'), [file, '--outfile=/dev/null', '--log-level=warning'], { stdio: 'pipe' })
+  } catch (e) {
+    const detail = String(e.stderr || e.message).split('\n').slice(0, 6).join('\n')
+    fail(`${file.endsWith('extract-tar.js') ? 'assets/extract-tar.js' : 'assets/index.js'} 语法错误（补丁打坏了？）：\n${detail}`)
+  }
 }
 
 for (const name of ['assets/index.css', 'app.ico', 'backdrop.png', 'logo.png', 'AndyBold.ttf']) {
@@ -100,6 +121,8 @@ if (useDist) {
   const walk = (relative = '') => {
     for (const entry of readdirSync(join(runtimeDir, relative), { withFileTypes: true })) {
       const next = relative ? posix.join(relative, entry.name) : entry.name
+      // _framework 是本地测试用的链接目录，正式资源走 R2，不纳入 dist 镜像比对。
+      if (next === '_framework') continue
       if (entry.isDirectory()) { walk(next); continue }
       const source = join(publicDir, next)
       if (!existsSync(source) || !readFileSync(source).equals(readFileSync(join(runtimeDir, next)))) mismatched.push(next)
