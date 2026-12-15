@@ -6,8 +6,8 @@
  *   npm run j2me -- --if-missing   已安装则跳过（构建前自动调用可用这个）
  *
  * 说明：
- *  - freej2me-web 仓库里已经带了构建好的 web/freej2me-web.jar，
- *    所以这里只做「稀疏检出 web/ 目录」，不需要 Docker，也不需要跑 ant。
+ *  - 上游把预构建的 JAR 单独发布在 zb3.me，Git 仓库只包含网页源码；
+ *    这里按固定 SHA-256 下载并校验 JAR，再稀疏检出网页文件。
  *  - 装完会建好 jar/ 与 apps/ 两个空目录：
  *      jar/   放 .jar 游戏，用 run.html?jar=<文件名> 加载
  *      apps/  放预打包的 <app_id>.zip，用 run.html?app=<app_id> 加载
@@ -16,15 +16,51 @@
  * 许可证：FreeJ2ME 为 GPL-3.0（另含 ObjectWeb ASM）。它在独立 iframe 里作为
  * 单独程序运行，仓库自带的 LICENSE 会一并复制过去。
  */
-import { existsSync, mkdirSync, rmSync, cpSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, rmSync, cpSync, readFileSync, writeFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const root = path.resolve(fileURLToPath(new URL('..', import.meta.url)))
 const dest = path.join(root, 'public/j2me')
 const REPO = 'https://github.com/zb3/freej2me-web.git'
+// 上游 README 明确把预构建 JAR 放在 GitHub 仓库外；固定摘要避免下载到未审阅的新版本。
+const JAR_URL = 'https://zb3.me/freej2me-web/web/freej2me-web.jar'
+const JAR_SHA256 = '4b0bf929fd1bef8d3fd0c4d0f286ba9d1a7e7ba2b83914ec601f6c1559510130'
+const MAX_JAR_BYTES = 32 * 1024 * 1024
 const REQUIRED = ['run.html', 'freej2me-web.jar', 'src/main.js']
+
+function verifyJar(bytes) {
+  if (bytes.byteLength < 4 || bytes[0] !== 0x50 || bytes[1] !== 0x4b || bytes[2] !== 0x03 || bytes[3] !== 0x04) {
+    throw new Error('freej2me-web.jar 不是有效 ZIP/JAR 文件')
+  }
+  if (bytes.byteLength > MAX_JAR_BYTES) throw new Error(`freej2me-web.jar 超过 ${MAX_JAR_BYTES} 字节上限`)
+  const actual = createHash('sha256').update(bytes).digest('hex')
+  if (actual !== JAR_SHA256) {
+    throw new Error(`freej2me-web.jar 摘要不匹配：期望 ${JAR_SHA256}，实际 ${actual}；请审核上游更新后再改固定摘要`)
+  }
+}
+
+async function ensurePinnedJar(file) {
+  if (existsSync(file)) {
+    verifyJar(readFileSync(file))
+    return
+  }
+  const response = await fetch(JAR_URL, { signal: AbortSignal.timeout(90_000) })
+  if (!response.ok) throw new Error(`下载 freej2me-web.jar 失败（HTTP ${response.status}）`)
+  if (!response.url.startsWith('https://')) throw new Error('freej2me-web.jar 下载被重定向到非 HTTPS 地址')
+  const declaredSize = Number(response.headers.get('content-length'))
+  if (Number.isFinite(declaredSize) && declaredSize > MAX_JAR_BYTES) {
+    throw new Error(`freej2me-web.jar 声明大小超过 ${MAX_JAR_BYTES} 字节上限`)
+  }
+  const bytes = Buffer.from(await response.arrayBuffer())
+  if (Number.isFinite(declaredSize) && declaredSize > 0 && bytes.byteLength !== declaredSize) {
+    throw new Error(`freej2me-web.jar 下载长度不符：${bytes.byteLength}/${declaredSize}`)
+  }
+  verifyJar(bytes)
+  writeFileSync(file, bytes, { flag: 'wx' })
+}
 
 function applyLocalRuntimePatches() {
   execFileSync(process.execPath, [path.join(root, 'scripts/patch-j2me-runtime.mjs')], {
@@ -71,20 +107,10 @@ try {
   // --no-cone：cone 模式只接受目录，而我们还需要根目录下的 LICENSE 文件
   run('git', ['sparse-checkout', 'set', '--no-cone', '/web/', '/LICENSE'], tmp)
 
-  /*
-    Git 的稀疏检出在部分版本 / 部分 partial-clone 情况下会漏掉 web/ 下唯一被单独校验的 JAR，
-    其余网页文件都在；GitHub 上该文件仍受版本控制。显式 checkout 这个路径会按需取回 blob，
-    否则干净构建误报「上游没有 JAR」，本机已有运行时时又因 --if-missing 被掩盖。
-  */
-  if (!existsSync(path.join(tmp, 'web/freej2me-web.jar'))) {
-    run('git', ['checkout', 'HEAD', '--', 'web/freej2me-web.jar'], tmp)
-  }
-
   const src = path.join(tmp, 'web')
+  await ensurePinnedJar(path.join(src, 'freej2me-web.jar'))
   const missingSource = REQUIRED.filter((file) => !existsSync(path.join(src, file)))
   if (missingSource.length) throw new Error(`检出结果不完整，缺 ${missingSource.join(', ')}`)
-  const jarHeader = readFileSync(path.join(src, 'freej2me-web.jar')).subarray(0, 4)
-  if (jarHeader[0] !== 0x50 || jarHeader[1] !== 0x4b) throw new Error('freej2me-web.jar 不是有效 ZIP/JAR 文件，拒绝安装不完整运行时')
 
   rmSync(dest, { recursive: true, force: true })
   mkdirSync(path.dirname(dest), { recursive: true })

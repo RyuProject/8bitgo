@@ -41,7 +41,8 @@ for (const [name, core] of [['mednafen_psx-wasm.data', 'mednafen_psx'], ['mednaf
   assert.ok(existsSync(archive), `缺少自建核心：${name}`)
   const temp = mkdtempSync(join(tmpdir(), '8bitgo-psx-state-test-'))
   try {
-    execFileSync(sevenZip, ['x', '-bd', '-y', `-o${temp}`, archive], { stdio: 'ignore' })
+    // 只检查给胶水打补丁的 JS；7z 包里的 wasm 有数百 MB，写进临时目录既不增加覆盖，也会挤占构建机磁盘。
+    execFileSync(sevenZip, ['x', '-bd', '-y', `-o${temp}`, `-i!${core}_libretro.js`, archive], { stdio: 'ignore' })
     const glue = readFileSync(join(temp, `${core}_libretro.js`), 'utf8')
     // mame-current 的胶水是未压缩排版（`function EmulatorJSGetState() {`）
     const start = glue.search(/function EmulatorJSGetState\(\) ?\{/)

@@ -561,9 +561,9 @@ check('⭐ 构建时补掉上游高频按键日志，且运行时重新安装后
   const setup = readFileSync(new URL('../scripts/setup-j2me.mjs', import.meta.url), 'utf8')
   assert.equal((setup.match(/applyLocalRuntimePatches\(\)/g) ?? []).length, 3,
     '已安装跳过分支和全新安装分支都必须应用补丁')
-  assert.match(setup, /git', \['checkout', 'HEAD', '--', 'web\/freej2me-web\.jar'\]/,
-    'partial clone 漏掉被 sparse checkout 排除的 JAR 时，安装器必须按需从 HEAD 取回')
-  assert.match(setup, /jarHeader\[0\] !== 0x50 \|\| jarHeader\[1\] !== 0x4b/,
+  assert.match(setup, /await ensurePinnedJar\(path\.join\(src, 'freej2me-web\.jar'\)\)/,
+    '上游 sparse checkout 不包含预构建 JAR，安装器必须从官方发布地址按摘要取回')
+  assert.match(setup, /bytes\[0\] !== 0x50 \|\| bytes\[1\] !== 0x4b/,
     '运行时 JAR 必须验证为真实 ZIP 字节，不能把 Git LFS 指针或错误页安装成核心')
 })
 

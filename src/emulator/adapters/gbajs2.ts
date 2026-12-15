@@ -548,6 +548,11 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     extraKeysHeld.clear()
   }
 
+  const resetRemoteWaitOnWindowFocusChange = () => {
+    // macOS 等系统切换窗口时可能继续保持 visible，但会暂停或显著降低 RAF 频率；恢复后重新计时，避免误判断线。
+    netplayRemoteWaitStartedAt = null
+  }
+
   const onExtraKeyDown = (event: KeyboardEvent) => {
     const button: GbaButton | null = event.code === 'KeyQ' ? 'l' : event.code === 'KeyE' ? 'r' : null
     if (!button || event.repeat) return
@@ -567,6 +572,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
 
   const onVisibilityChange = () => {
     if (document.visibilityState !== 'hidden') return
+    netplayRemoteWaitStartedAt = null
     updateBattery()
     inputSources.releaseSource('gamepad')
     inputSources.releaseSource('touchpad')
@@ -583,6 +589,8 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     window.removeEventListener('keydown', onExtraKeyDown, true)
     window.removeEventListener('keyup', onExtraKeyUp, true)
     window.removeEventListener('blur', releaseExtraKeys)
+    window.removeEventListener('blur', resetRemoteWaitOnWindowFocusChange)
+    window.removeEventListener('focus', resetRemoteWaitOnWindowFocusChange)
     document.removeEventListener('visibilitychange', onVisibilityChange)
     window.removeEventListener('pagehide', onPageHide)
     if (unlockAudio) {
@@ -750,6 +758,8 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
       window.addEventListener('keydown', onExtraKeyDown, true)
       window.addEventListener('keyup', onExtraKeyUp, true)
       window.addEventListener('blur', releaseExtraKeys)
+      window.addEventListener('blur', resetRemoteWaitOnWindowFocusChange)
+      window.addEventListener('focus', resetRemoteWaitOnWindowFocusChange)
       document.addEventListener('visibilitychange', onVisibilityChange)
       window.addEventListener('pagehide', onPageHide)
       saveTimer = window.setInterval(updateBattery, 30_000)

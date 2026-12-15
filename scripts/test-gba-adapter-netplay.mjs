@@ -5,6 +5,13 @@ import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
 
 const root = process.cwd()
+const adapterSource = await readFile(`${root}/src/emulator/adapters/gbajs2.ts`, 'utf8')
+assert.match(adapterSource, /const resetRemoteWaitOnWindowFocusChange = \(\) => \{[\s\S]{0,180}netplayRemoteWaitStartedAt = null/,
+  '窗口失焦或恢复时必须重置对端输入等待时间，不能把系统暂停计成网络超时')
+assert.match(adapterSource, /window\.addEventListener\('blur', resetRemoteWaitOnWindowFocusChange\)/)
+assert.match(adapterSource, /window\.addEventListener\('focus', resetRemoteWaitOnWindowFocusChange\)/)
+assert.match(adapterSource, /window\.removeEventListener\('blur', resetRemoteWaitOnWindowFocusChange\)/)
+assert.match(adapterSource, /window\.removeEventListener\('focus', resetRemoteWaitOnWindowFocusChange\)/)
 const pendingPeers = []
 const stubs = new Map([
   ['../ejsSaveFs', 'export function batterySaveGameName() { return null }'],

@@ -33,6 +33,7 @@ const slugs = [
 ]
 const topLevelOnly = new Set([
   'little-fighter-2-online',
+  'the-legend-of-zelda-breath-of-the-wild-html5-2017',
 ])
 
 assert.equal(slugs.length, 23)
