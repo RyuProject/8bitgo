@@ -39,6 +39,14 @@ import { fetchScoreBoard, fetchScoreBoardConfigured, scoreBoardAvailable, submit
 import { decodeScore, normalizeScoreProfile, SCORE_PLATFORMS, type DecodedScore, type ScorePlatform } from '../../shared/score-profile.js'
 import { ApiError, getToken } from '@/services/api'
 import { openAuthModal } from '@/services/authModal'
+import figmaPausePlayIcon from '@/assets/ui/player-controls/pause-play.svg?no-inline'
+import figmaPauseIcon from '@/assets/ui/player-controls/pause.svg?no-inline'
+import figmaVolumeIcon from '@/assets/ui/player-controls/volume.svg?no-inline'
+import figmaGamepadIcon from '@/assets/ui/player-controls/gamepad.svg?no-inline'
+import figmaSaveIcon from '@/assets/ui/player-controls/save.svg?no-inline'
+import figmaScreenshotIcon from '@/assets/ui/player-controls/screenshot.svg?no-inline'
+import figmaFolderIcon from '@/assets/ui/player-controls/folder.svg?no-inline'
+import figmaRecordIcon from '@/assets/ui/player-controls/record.svg?no-inline'
 
 interface Props {
   handle: RuntimeHandle | null
@@ -228,9 +236,25 @@ type PlayerIconName =
   | 'trophy'
   | 'stop'
   | 'circle'
+  | 'record'
   | 'ellipsis'
 
-function PlayerIcon({ name, fallback, loaded }: { name: PlayerIconName; fallback: string; loaded: boolean }) {
+const FIGMA_PLAYER_ICONS: Partial<Record<PlayerIconName, string>> = {
+  pause: figmaPauseIcon,
+  play: figmaPausePlayIcon,
+  'volume-high': figmaVolumeIcon,
+  gamepad: figmaGamepadIcon,
+  'floppy-disk': figmaSaveIcon,
+  camera: figmaScreenshotIcon,
+  'folder-open': figmaFolderIcon,
+  record: figmaRecordIcon,
+}
+
+function PlayerIcon({ name, fallback, loaded, figma = false }: { name: PlayerIconName; fallback: string; loaded: boolean; figma?: boolean }) {
+  const figmaIcon = figma ? FIGMA_PLAYER_ICONS[name] : undefined
+  if (figmaIcon) {
+    return <img src={figmaIcon} alt="" aria-hidden draggable={false} width="46" height="42" className="player-figma-control-art" />
+  }
   return loaded
     ? <i className={cx('fa-solid fa-fw', `fa-${name}`)} aria-hidden="true" />
     : <span aria-hidden="true">{fallback}</span>
@@ -256,6 +280,7 @@ function ReadyEmulatorTools({ handle, caps, droppedSaveRequest, onDroppedSaveFil
   const t = useT()
   const lang = useLang()
   const tt = t.player.tools
+  const figmaToolbar = className?.split(/\s+/).includes('player-tools-figma') ?? false
   const [fontAwesomeLoaded, setFontAwesomeLoaded] = useState(false)
 
   useEffect(() => {
@@ -1285,8 +1310,8 @@ function ReadyEmulatorTools({ handle, caps, droppedSaveRequest, onDroppedSaveFil
   return (
     <div className={cx('relative flex flex-wrap items-center gap-1.5', className)}>
       {caps.has('pause') && (
-        <button type="button" className={cx(BTN, paused && BTN_ON)} onClick={refocus(togglePause)} title={paused ? tt.resume : tt.pause} aria-label={paused ? tt.resume : tt.pause} aria-pressed={paused}>
-          <PlayerIcon name={paused ? 'play' : 'pause'} fallback={paused ? '▶' : '⏸'} loaded={fontAwesomeLoaded} />
+        <button type="button" data-player-control="pause" className={cx(BTN, paused && BTN_ON)} onClick={refocus(togglePause)} title={paused ? tt.resume : tt.pause} aria-label={paused ? tt.resume : tt.pause} aria-pressed={paused}>
+          <PlayerIcon name={paused ? 'play' : 'pause'} fallback={paused ? '▶' : '⏸'} loaded={fontAwesomeLoaded} figma={figmaToolbar} />
         </button>
       )}
 
@@ -1295,6 +1320,7 @@ function ReadyEmulatorTools({ handle, caps, droppedSaveRequest, onDroppedSaveFil
       {caps.has('fsSave') && (
         <button
           type="button"
+          data-player-control="save"
           className={cx(BTN, panel === 'fsSave' && BTN_ON)}
           onClick={() => {
             setFsSaveFailed(false)
@@ -1304,7 +1330,7 @@ function ReadyEmulatorTools({ handle, caps, droppedSaveRequest, onDroppedSaveFil
           aria-label={tt.fsSave}
           aria-expanded={panel === 'fsSave'}
         >
-          <PlayerIcon name="floppy-disk" fallback="💾" loaded={fontAwesomeLoaded} />
+          <PlayerIcon name="floppy-disk" fallback="💾" loaded={fontAwesomeLoaded} figma={figmaToolbar} />
         </button>
       )}
 
@@ -1322,6 +1348,7 @@ function ReadyEmulatorTools({ handle, caps, droppedSaveRequest, onDroppedSaveFil
       {caps.has('fsFile') && (
         <button
           type="button"
+          data-player-control="folder"
           className={cx(BTN, panel === 'fsLoad' && BTN_ON)}
           disabled={manualStateLoadBlocked}
           onClick={() => setPanel(panel === 'fsLoad' ? null : 'fsLoad')}
@@ -1338,7 +1365,7 @@ function ReadyEmulatorTools({ handle, caps, droppedSaveRequest, onDroppedSaveFil
           aria-label={tt.fsLoad}
           aria-expanded={panel === 'fsLoad'}
         >
-          <PlayerIcon name="folder-open" fallback="📂" loaded={fontAwesomeLoaded} />
+          <PlayerIcon name="folder-open" fallback="📂" loaded={fontAwesomeLoaded} figma={figmaToolbar} />
         </button>
       )}
 
@@ -1358,6 +1385,7 @@ function ReadyEmulatorTools({ handle, caps, droppedSaveRequest, onDroppedSaveFil
           */}
           <button
             type="button"
+            data-player-control="save"
             className={BTN}
             disabled={saving}
             onClick={() => {
@@ -1376,7 +1404,7 @@ function ReadyEmulatorTools({ handle, caps, droppedSaveRequest, onDroppedSaveFil
             }
             aria-label={remoteOnly ? tt.save : tt.saveLoadTitle}
           >
-            <PlayerIcon name="floppy-disk" fallback="💾" loaded={fontAwesomeLoaded} />
+            <PlayerIcon name="floppy-disk" fallback="💾" loaded={fontAwesomeLoaded} figma={figmaToolbar} />
           </button>
           <input
             ref={fileRef}
@@ -1411,7 +1439,8 @@ function ReadyEmulatorTools({ handle, caps, droppedSaveRequest, onDroppedSaveFil
         {caps.has('volume') && (
           <button
             type="button"
-            className={cx(BTN, panel === 'volume' && BTN_ON)}
+            data-player-control="volume"
+            className={cx(BTN, panel === 'volume' && BTN_ON, figmaToolbar && (muted || volume === 0) && 'player-figma-fallback-control')}
             onClick={() => {
               setPanel(panel === 'volume' ? null : 'volume')
               setMore(false)
@@ -1424,6 +1453,7 @@ function ReadyEmulatorTools({ handle, caps, droppedSaveRequest, onDroppedSaveFil
               name={muted || volume === 0 ? 'volume-xmark' : 'volume-high'}
               fallback={muted || volume === 0 ? '🔇' : '🔊'}
               loaded={fontAwesomeLoaded}
+              figma={figmaToolbar && !(muted || volume === 0)}
             />
           </button>
         )}
@@ -1447,6 +1477,7 @@ function ReadyEmulatorTools({ handle, caps, droppedSaveRequest, onDroppedSaveFil
         {(caps.has('gamepad') || Boolean(handle.setMouseSensitivity)) && (
           <button
             type="button"
+            data-player-control="gamepad"
             className={cx(BTN, panel === 'gamepad' && BTN_ON)}
             onClick={() => {
               setPanel(panel === 'gamepad' ? null : 'gamepad')
@@ -1456,13 +1487,13 @@ function ReadyEmulatorTools({ handle, caps, droppedSaveRequest, onDroppedSaveFil
             aria-label={tt.gamepad}
             aria-expanded={panel === 'gamepad'}
           >
-            <PlayerIcon name="gamepad" fallback="🎮" loaded={fontAwesomeLoaded} />
+            <PlayerIcon name="gamepad" fallback="🎮" loaded={fontAwesomeLoaded} figma={figmaToolbar} />
           </button>
         )}
 
         {caps.has('screenshot') && (
-          <button type="button" className={BTN} onClick={refocus(() => void doShot())} title={tt.shot} aria-label={tt.shot}>
-            <PlayerIcon name="camera" fallback="📷" loaded={fontAwesomeLoaded} />
+          <button type="button" data-player-control="screenshot" className={BTN} onClick={refocus(() => void doShot())} title={tt.shot} aria-label={tt.shot}>
+            <PlayerIcon name="camera" fallback="📷" loaded={fontAwesomeLoaded} figma={figmaToolbar} />
           </button>
         )}
 
@@ -1485,6 +1516,7 @@ function ReadyEmulatorTools({ handle, caps, droppedSaveRequest, onDroppedSaveFil
         {caps.has('record') && (
           <button
             type="button"
+            data-player-control="record"
             className={cx(BTN, recording && 'border-live bg-live/15 text-live')}
             onClick={refocus(toggleRecord)}
             title={recording ? fmt(tt.recStop, { s: String(seconds) }) : tt.rec}
@@ -1493,7 +1525,7 @@ function ReadyEmulatorTools({ handle, caps, droppedSaveRequest, onDroppedSaveFil
           >
             {recording
               ? <span className="tabular-nums"><PlayerIcon name="stop" fallback="⏹" loaded={fontAwesomeLoaded} /> {seconds}s</span>
-              : <PlayerIcon name="circle" fallback="⏺" loaded={fontAwesomeLoaded} />}
+              : <PlayerIcon name="record" fallback="⏺" loaded={fontAwesomeLoaded} figma={figmaToolbar} />}
           </button>
         )}
       </div>

@@ -1102,3 +1102,238 @@ body {
     right: 380px;
   }
 }
+
+/* 播放器桌面态按 Figma 5059-42294 绘制；手机继续沿用专用触控布局。 */
+[data-testid='emulator-player'].player-figma-shell {
+  border-color: #dce5da;
+}
+[data-testid='emulator-player'].player-figma-shell.player-figma-shell-joined {
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+}
+[data-player-start] {
+  box-sizing: border-box;
+  width: 170px;
+  min-width: 170px;
+  height: 44px;
+  min-height: 44px;
+  gap: 8px;
+  padding: 0 8px;
+  border: 1px solid #0060e6;
+  border-radius: 12px;
+  background: #007fff;
+  color: #fff;
+  box-shadow: inset 0 2px 0 #4ba0ff, 0 2px 5px #015ab326;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 16.25px;
+  letter-spacing: -0.0762px;
+  transition: filter 150ms ease, transform 150ms ease;
+}
+[data-player-start]:hover:not(:disabled) {
+  filter: brightness(1.05);
+}
+[data-player-start]:active:not(:disabled) {
+  transform: translateY(1px);
+}
+[data-player-start] .player-figma-start-icon {
+  display: grid;
+  flex: 0 0 16px;
+  place-items: center;
+}
+
+@media (min-width: 640px) {
+  [data-testid='emulator-toolbar'].player-figma-toolbar {
+    box-sizing: border-box;
+    height: 58px;
+    flex-wrap: nowrap;
+    gap: 12px;
+    padding: 11px 12px;
+  }
+  .player-figma-overlay {
+    height: 58px;
+    padding: 11px 12px;
+    background: linear-gradient(to top, #000000b3, #00000059 50%, transparent);
+  }
+  [data-player-status] {
+    display: inline-flex;
+    height: 24px;
+    flex: 0 0 auto;
+    align-items: center;
+    gap: 6px;
+    border-radius: 6px;
+    padding: 4px 8px;
+    background: #ffffff0d;
+    color: #ffffffcc;
+    font-size: 12px;
+    line-height: 16px;
+  }
+  [data-player-status] > span:first-child {
+    width: 6px;
+    height: 6px;
+    flex: 0 0 6px;
+    background: #ffffffcc;
+  }
+  [data-testid='emulator-toolbar'].player-figma-toolbar > .player-tools-figma {
+    margin-left: auto;
+  }
+  .player-tools-figma {
+    position: relative;
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: 0;
+  }
+  .player-tools-figma [data-testid='emulator-tools-more'] {
+    display: contents;
+  }
+  .player-tools-figma button[data-player-control],
+  .player-figma-placeholder-control {
+    position: relative;
+    display: inline-flex;
+    box-sizing: border-box;
+    width: 40px;
+    min-width: 40px;
+    height: 36px;
+    min-height: 36px;
+    flex: 0 0 40px;
+    align-items: center;
+    justify-content: center;
+    margin-right: -1px;
+    overflow: visible;
+    border: 0;
+    border-radius: 0;
+    padding: 0;
+    background: transparent;
+    box-shadow: none;
+    opacity: 1;
+  }
+  .player-tools-figma .player-figma-control-art {
+    position: absolute;
+    top: -2px;
+    left: -3px;
+    max-width: none;
+    pointer-events: none;
+  }
+  .player-tools-figma [data-player-control='folder'] {
+    margin-right: 0;
+  }
+  .player-tools-figma .player-figma-fallback-control {
+    border: 1px solid #6b6b6e;
+    border-radius: 0;
+    background: #0000000d;
+    color: #fcfcfc;
+  }
+  .player-tools-figma [data-player-control='pause'] { order: 1; }
+  .player-tools-figma [data-player-control='volume'] { order: 2; }
+  .player-tools-figma [data-player-control='gamepad'] { order: 3; }
+  .player-tools-figma [data-player-control='save'] { order: 4; }
+  .player-tools-figma [data-player-control='screenshot'] { order: 5; }
+  .player-tools-figma [data-player-control='record'] { order: 6; }
+  .player-tools-figma [data-player-control='folder'] { order: 7; }
+  .player-tools-figma [data-testid='emulator-tools-more'] > button:not([data-player-control]),
+  .player-tools-figma > button:not([data-player-control]) {
+    position: relative;
+    box-sizing: border-box;
+    width: 40px;
+    min-width: 40px;
+    height: 36px;
+    min-height: 36px;
+    margin-right: -1px;
+    border: 1px solid #6b6b6e;
+    border-radius: 0;
+    padding: 0;
+    background: #0000000d;
+    box-shadow: 0 1px 3px #0000000d;
+    color: #fcfcfc;
+  }
+  .player-tools-figma [data-player-control='pause']:first-child,
+  .player-tools-figma > button[data-player-control='pause'] {
+    border-top-left-radius: 8px;
+    border-bottom-left-radius: 8px;
+  }
+
+  .player-toolbar-actions {
+    gap: 12px;
+  }
+  .player-toolbar-language {
+    display: flex;
+    width: 129px;
+    height: 36px;
+    flex: 0 0 129px;
+    align-items: center;
+  }
+  [data-player-language] {
+    box-sizing: border-box;
+    width: 129px;
+    min-width: 129px;
+    height: 36px;
+    border: 1px solid #6b6b6e;
+    border-radius: 8px;
+    padding: 0 28px 0 32px;
+    background: transparent;
+    box-shadow: 0 1px 3px #0000000d;
+    color: #fcfcfc;
+    font-size: 14px;
+    font-weight: 400;
+    line-height: 20px;
+  }
+  [data-player-language] option {
+    background: #171717;
+    color: #fcfcfc;
+  }
+  .player-toolbar-language-icon {
+    position: absolute;
+    z-index: 1;
+    left: 12px;
+    max-width: none;
+    pointer-events: none;
+  }
+  .player-toolbar-language-chevron {
+    position: absolute;
+    z-index: 1;
+    top: 50%;
+    right: 12px;
+    max-width: none;
+    transform: translateY(-50%);
+    pointer-events: none;
+  }
+  .player-toolbar-segment {
+    box-sizing: border-box;
+    height: 36px;
+    min-height: 36px;
+    gap: 6px;
+    flex: 0 0 auto;
+    border: 1px solid #6b6b6e;
+    border-radius: 0;
+    padding: 0 12px;
+    background: transparent;
+    box-shadow: 0 1px 3px #0000000d;
+    color: #fcfcfc;
+    font-size: 14px;
+    font-weight: 400;
+    line-height: 20px;
+  }
+  .player-toolbar-segments {
+    flex: 0 0 auto;
+    gap: 0;
+  }
+  .player-toolbar-segment-first {
+    margin-right: -1px;
+    border-top-left-radius: 8px;
+    border-bottom-left-radius: 8px;
+  }
+  .player-toolbar-segment-last {
+    border-top-right-radius: 8px;
+    border-bottom-right-radius: 8px;
+  }
+}
+
+@media (max-width: 639.98px) {
+  [data-player-start] {
+    width: auto;
+    min-width: 0;
+    height: 44px;
+    padding-inline: 1rem;
+  }
+}

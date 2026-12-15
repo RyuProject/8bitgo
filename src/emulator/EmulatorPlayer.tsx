@@ -136,17 +136,48 @@ import {
   type RoomRole,
 } from '@/services/netplay'
 import { freePlayerIndex, keepAlive, roomLink, roomsEnabled, useRoom, MAX_PLAYERS } from '@/services/rooms'
-// 详情页设计稿里的两枚图标（Figma 导出原件）。?no-inline：输出带哈希的独立文件走长缓存，不把 base64 塞进播放器分块
-import shareIcon from '@/assets/game-detail/share.svg?no-inline'
-import downloadIcon from '@/assets/game-detail/download.svg?no-inline'
+// 播放器按钮使用 Figma 原稿导出的图标；独立文件可长期缓存，也不把 SVG 塞进播放器分块。
+import startGamepadIcon from '@/assets/ui/player-controls/start-gamepad.svg?no-inline'
+import shareIcon from '@/assets/ui/player-controls/share.svg?no-inline'
+import downloadIcon from '@/assets/ui/player-controls/download-rom.svg?no-inline'
+import languageDeviceIcon from '@/assets/ui/player-controls/language-device.svg?no-inline'
+import immersionIcon from '@/assets/ui/player-controls/immersion.svg?no-inline'
+import fullscreenIcon from '@/assets/ui/player-controls/fullscreen.svg?no-inline'
+import toolbarChevronIcon from '@/assets/ui/player-controls/chevron.svg?no-inline'
+import toolbarPlayIcon from '@/assets/ui/player-controls/pause-play.svg?no-inline'
+import toolbarVolumeIcon from '@/assets/ui/player-controls/volume.svg?no-inline'
+import toolbarGamepadIcon from '@/assets/ui/player-controls/gamepad.svg?no-inline'
+import toolbarSaveIcon from '@/assets/ui/player-controls/save.svg?no-inline'
+import toolbarScreenshotIcon from '@/assets/ui/player-controls/screenshot.svg?no-inline'
+import toolbarRecordIcon from '@/assets/ui/player-controls/record.svg?no-inline'
 
 /**
- * 详情页空闲态「分享 | 下载」两颗图标按钮的底样式（设计稿：白底、1.25px #c5d3c1 描边、
- * 底部 4px 同色实心阴影、48px 高、左右 16px 内边距）。按下的下沉手感和全站 secondary 按钮一致。
- * 圆角由调用方按「单颗 / 左半 / 右半」补，别写进这里。
+ * 分享 / 下载按钮以 48×44 为命中框，边线和阴影由 Figma 导出的 SVG 原件绘制，避免浏览器重画造成边缘偏差。
  */
 const PAGE_ICON_BUTTON =
-  'inline-grid h-12 place-items-center border-[1.25px] border-line-strong bg-white px-4 shadow-[0_4px_0_0_var(--color-line-strong)] transition-[transform,box-shadow,background-color] duration-100 hover:bg-surface-2 active:translate-y-[3px] active:shadow-none focus-visible:relative focus-visible:z-10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand focus-visible:ring-offset-2 focus-visible:ring-offset-black disabled:pointer-events-none disabled:opacity-65'
+  'relative inline-grid h-11 w-12 shrink-0 place-items-center bg-transparent p-0 transition-[filter,transform] duration-100 hover:brightness-105 active:scale-[0.98] focus-visible:relative focus-visible:z-10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand focus-visible:ring-offset-2 focus-visible:ring-offset-black disabled:pointer-events-none disabled:opacity-65'
+
+function StandbyPlayerTools({ labels, canStart, onStart }: { labels: [string, string, string, string, string, string]; canStart: boolean; onStart: () => void }) {
+  const icons = [toolbarPlayIcon, toolbarVolumeIcon, toolbarGamepadIcon, toolbarSaveIcon, toolbarScreenshotIcon, toolbarRecordIcon]
+  return (
+    <div className="player-tools-figma" aria-label="播放器控制">
+      {icons.map((icon, index) => (
+        <button
+          key={labels[index]}
+          type="button"
+          disabled={index !== 0 || !canStart}
+          onClick={index === 0 ? onStart : undefined}
+          data-player-control={['pause', 'volume', 'gamepad', 'save', 'screenshot', 'record'][index]}
+          title={labels[index]}
+          aria-label={labels[index]}
+          className="player-figma-placeholder-control"
+        >
+          <img src={icon} alt="" aria-hidden draggable={false} width="46" height="42" className="player-figma-control-art" />
+        </button>
+      ))}
+    </div>
+  )
+}
 
 type Status = 'idle' | 'loading' | 'running' | 'error'
 type Mode = 'local' | 'online'
@@ -621,6 +652,13 @@ const PAD_HINT_KEY = '8bitgo.padhint.seen'
 function glyphOnly(label: string): string {
   const [head, ...rest] = label.split(' ')
   return rest.length > 0 && head.length <= 2 && !/[\p{L}\p{N}]/u.test(head) ? head : label
+}
+
+/** 桌面稿里图标与短文案分开画，保留完整动作名称给无障碍标签和提示。 */
+function textWithoutGlyph(label: string): string {
+  const [head, ...rest] = label.split(' ')
+  const text = rest.length > 0 && head.length <= 2 && !/[\p{L}\p{N}]/u.test(head) ? rest.join(' ') : label
+  return text.replace(/模式$/, '')
 }
 
 /* ---------------- 可选附加文件（资料片） ---------------- */
@@ -1435,6 +1473,7 @@ export function EmulatorPlayer({
    * 和 isCompactViewport() 是同一条判断，这份是订阅着的、给渲染用。
    */
   const compact = narrow || (touchDevice && shortViewport)
+  const figmaDesktop = pagePresentation && !compact && !touchDevice
   /**
    * 游玩布局：手机上的沉浸模式不再只是「隐藏顶栏」，而是把舞台 position:fixed 铺满整个视口 ——
    * 画面在上、按键在下、工具栏压底，页面的其余部分全在它底下。
@@ -5376,6 +5415,8 @@ export function EmulatorPlayer({
       data-testid="emulator-player"
       className={cx(
         'overflow-hidden rounded-2xl border border-line bg-black',
+        figmaDesktop && 'player-figma-shell',
+        pagePresentation && chatBarVisible && 'player-figma-shell-joined',
         // 详情页：下面紧贴着弹幕栏，两块拼成一张卡 —— 画面只留上圆角（设计稿 rounded-t-16）
         pagePresentation && chatBarVisible && 'rounded-b-none',
         className,
@@ -5821,10 +5862,19 @@ export function EmulatorPlayer({
                   >
                     <Button
                       size="lg"
+                      data-player-start={figmaDesktop ? '' : undefined}
                       disabled={(!online && romChecking) || joinBlocked}
                       onClick={primaryAction}
                     >
-                      <span aria-hidden>{online ? (willWatch ? '👀' : '👥') : status === 'error' && romUrl ? '↻' : '▶'}</span>{' '}
+                      <span aria-hidden className={cx(figmaDesktop && !online && status !== 'error' && 'player-figma-start-icon')}>
+                        {online
+                          ? (willWatch ? '👀' : '👥')
+                          : status === 'error' && romUrl
+                            ? '↻'
+                            : figmaDesktop
+                              ? <img src={startGamepadIcon} alt="" width="16" height="16" draggable={false} />
+                              : '▶'}
+                      </span>{' '}
                       {joining && online
                         ? willWatch
                           ? t.player.watchRoom
@@ -5851,6 +5901,23 @@ export function EmulatorPlayer({
                     {/* 下载入口出现前先占住同宽位置，防止分享按钮组被重新居中。 */}
                     {pagePresentation && (onShare || (!online && (romUrl || romChecking))) && (
                       <span className="inline-flex items-stretch">
+                        {!online && romUrl ? (
+                          <button
+                            type="button"
+                            disabled={romDownloadBusy}
+                            aria-busy={romDownloadBusy}
+                            onClick={() => void downloadCurrentRom()}
+                            aria-label={romDownloadBusy ? t.player.downloadingRom : t.player.downloadRom}
+                            title={romDownloadBusy ? t.player.downloadingRom : `${t.player.downloadRom} · ${t.player.downloadRomHint}`}
+                            className={cx(PAGE_ICON_BUTTON, onShare && '-mr-px', romDownloadBusy && 'cursor-wait')}
+                          >
+                            <img src={downloadIcon} alt="" width="54" height="50" draggable={false} className={cx('pointer-events-none absolute -left-[3px] -top-0.5 max-w-none', romDownloadBusy && 'animate-pulse')} />
+                          </button>
+                        ) : !online && romChecking ? (
+                          <span aria-hidden className={cx(PAGE_ICON_BUTTON, 'invisible pointer-events-none', onShare && '-mr-px')}>
+                            <img src={downloadIcon} alt="" width="54" height="50" draggable={false} className="pointer-events-none absolute -left-[3px] -top-0.5 max-w-none" />
+                          </span>
+                        ) : null}
                         {onShare && (
                           <button
                             type="button"
@@ -5860,38 +5927,11 @@ export function EmulatorPlayer({
                             }}
                             aria-label={t.game.share}
                             title={t.game.share}
-                            className={cx(PAGE_ICON_BUTTON, !online && romUrl ? '-mr-px rounded-l-2xl' : 'rounded-2xl')}
+                            className={PAGE_ICON_BUTTON}
                           >
-                            <img src={shareIcon} alt="" width={23} height={22} draggable={false} className="block h-[22px] w-[23px] shrink-0" />
+                            <img src={shareIcon} alt="" width="54" height="50" draggable={false} className="pointer-events-none absolute -left-[3px] -top-0.5 max-w-none" />
                           </button>
                         )}
-                        {!online && romUrl ? (
-                          <button
-                            type="button"
-                            disabled={romDownloadBusy}
-                            aria-busy={romDownloadBusy}
-                            onClick={() => void downloadCurrentRom()}
-                            aria-label={romDownloadBusy ? t.player.downloadingRom : t.player.downloadRom}
-                            title={romDownloadBusy ? t.player.downloadingRom : `${t.player.downloadRom} · ${t.player.downloadRomHint}`}
-                            className={cx(PAGE_ICON_BUTTON, onShare ? 'rounded-r-2xl' : 'rounded-2xl', romDownloadBusy && 'cursor-wait')}
-                          >
-                            <img
-                              src={downloadIcon}
-                              alt=""
-                              width={20}
-                              height={20}
-                              draggable={false}
-                              className={cx('block h-5 w-5 shrink-0', romDownloadBusy && 'animate-pulse')}
-                            />
-                          </button>
-                        ) : !online && romChecking ? (
-                          <span
-                            aria-hidden
-                            className={cx(PAGE_ICON_BUTTON, 'invisible pointer-events-none', onShare ? 'rounded-r-2xl' : 'rounded-2xl')}
-                          >
-                            <img src={downloadIcon} alt="" width={20} height={20} draggable={false} className="block h-5 w-5 shrink-0" />
-                          </span>
-                        ) : null}
                       </span>
                     )}
                     {!online && romUrl && pageRuntime?.id === 'ppsspp' && (
@@ -6250,6 +6290,7 @@ export function EmulatorPlayer({
           data-testid="emulator-toolbar"
           data-overlay={overlayBar ? (barHidden ? 'hidden' : 'shown') : undefined}
           className={cx(
+            figmaDesktop && 'player-figma-toolbar',
             /*
               详情页手机端的 SSR 占位只留一行 57px；若仍在文档流里的工具栏折到第二行，会把弹幕栏和正文整块往下推。
               只在这一路、且工具栏还在文档流时改为横向滚动；游戏运行后工具栏浮在画面上，继续允许换行以免裁掉弹出菜单。
@@ -6264,7 +6305,10 @@ export function EmulatorPlayer({
                     player-overlay-bar 把这一块的设计令牌换成深色（index.css），里面的按钮 / 徽章 / 弹出面板全跟着变。
                     收起 = 透明 + 下沉 2px + 不接指针；元素留在 DOM 里，Tab 到里面的按钮时靠 onFocus 再钉出来。
                   */
-                  'player-overlay-bar absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/70 via-black/35 to-black/0 pb-1.5 pt-3 transition-[opacity,transform] duration-200',
+                  cx(
+                    'player-overlay-bar absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/70 via-black/35 to-black/0 transition-[opacity,transform] duration-200',
+                    figmaDesktop ? 'player-figma-overlay' : 'pb-1.5 pt-3',
+                  ),
                   barHidden && 'pointer-events-none translate-y-0.5 opacity-0',
                 )
               : 'relative border-t border-line bg-surface py-1.5 sm:py-2',
@@ -6306,6 +6350,7 @@ export function EmulatorPlayer({
           「在跑 / 在加载 / 出错」说清楚了。文字进 title 和 aria-label，读屏照样能读到。
         */}
         <span
+          data-player-status={figmaDesktop ? '' : undefined}
           title={statusLabel}
           aria-label={statusLabel}
           className={cx(
@@ -6491,7 +6536,7 @@ export function EmulatorPlayer({
           </Button>
         )}
 
-        {status === 'running' && (
+        {status === 'running' ? (
           <Suspense fallback={null}>
             <LazyEmulatorTools
               handle={handle}
@@ -6510,12 +6555,19 @@ export function EmulatorPlayer({
               stageRef={hostRef}
               // DOS 读档 = 原地重开这一局（见 restartSession）
               onRestart={restartSession}
+              className={figmaDesktop ? 'player-tools-figma' : undefined}
               manualStateLoadBlocked={Boolean(
                 netplayOn || session?.cloud || joining || matchBusy || jsnesNetplayOpen || gbaLinkNetplayOpen || ipxPanelOpen
               )}
             />
           </Suspense>
-        )}
+        ) : figmaDesktop && status === 'idle' ? (
+          <StandbyPlayerTools
+            labels={[t.player.start, t.player.tools.volume, t.player.tools.gamepad, t.player.tools.saveLoadTitle, t.player.tools.shot, t.player.tools.rec]}
+            canStart={engineReady && (!romChecking || online) && !joinBlocked}
+            onStart={() => primaryAction({ detail: 0 })}
+          />
+        ) : null}
 
         {/*
           主播把这一局开成了联机房 —— 正在看的人这里就能上场。
@@ -6578,7 +6630,7 @@ export function EmulatorPlayer({
             shrink-0 是必须的：这一组里有个 <select>（ROM 语言），
             表单控件在 flex 里**是会被压缩的**，而这几颗是主控件，宁可折行也不能被挤扁。
           */}
-          <div className="ml-auto flex shrink-0 items-center gap-1.5">
+          <div className={cx('ml-auto flex shrink-0 items-center gap-1.5', figmaDesktop && 'player-toolbar-actions')}>
           {/*
             ROM 语言切换。三个前提：
               1. 这款游戏确实有两种以上语言的 ROM —— 只有一种时什么都不显示：一颗点不动、
@@ -6590,12 +6642,14 @@ export function EmulatorPlayer({
                  （`inRoom` 拦不住这条：它只认 netplay / cloud / 自己开播。）
           */}
           {romLangs && romLangs.length > 1 && onRomLangChange && !inRoom && !session?.live && (
-            <label className="relative" title={t.player.romLangTitle}>
+            <label className={cx('relative', figmaDesktop && 'player-toolbar-language')} title={t.player.romLangTitle}>
               <span className="sr-only">{t.player.romLang}</span>
+              {figmaDesktop && <img src={languageDeviceIcon} alt="" aria-hidden draggable={false} className="player-toolbar-language-icon" />}
               <select
+                data-player-language={figmaDesktop ? '' : undefined}
                 value={romLangSelection ?? romLang ?? ''}
                 onChange={(e) => switchRomLang(e.target.value)}
-                className={cx(buttonClasses('secondary', 'sm'), 'cursor-pointer appearance-none pr-7')}
+                className={cx(buttonClasses('secondary', 'sm'), 'cursor-pointer appearance-none pr-7', figmaDesktop && 'player-toolbar-language-select')}
               >
                 {/* 当前用的是通用 rom（不属于任何语言槽）时，给个占位项，
                     免得 select 自作主张显示成第一个语言，看起来像已经选了它 */}
@@ -6606,9 +6660,9 @@ export function EmulatorPlayer({
                   </option>
                 ))}
               </select>
-              <span aria-hidden className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-[10px] text-muted">
-                ▾
-              </span>
+              {figmaDesktop
+                ? <img src={toolbarChevronIcon} alt="" aria-hidden draggable={false} className="player-toolbar-language-chevron" />
+                : <span aria-hidden className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-[10px] text-muted">▾</span>}
             </label>
           )}
           {status === 'running' && handle?.caps.has('discControl') && handle.discControl && !inRoom && !session?.live && (
@@ -6690,42 +6744,46 @@ export function EmulatorPlayer({
             为两个词多占一整行 —— 而这一行是从画面高度里扣的。
           */}
           {engineReady && supported && (
-            <>
+            <div className={cx('flex items-center gap-1.5', figmaDesktop && 'player-toolbar-segments')}>
               {/* 嵌入页没有 ShellProvider，toggleImmersive 是空函数 —— 别画一颗点了没反应的按钮 */}
               {shellAvailable && (
               <Button
+                data-player-immersion={figmaDesktop ? '' : undefined}
                 variant={immersive ? 'primary' : 'secondary'}
                 size="sm"
                 /* 图标可以只留一个，命中区不能跟着缩；44px 才能在移动中稳定点中。 */
-                className="max-sm:h-11 max-sm:min-w-11 max-sm:px-2"
+                className={cx('max-sm:h-11 max-sm:min-w-11 max-sm:px-2', figmaDesktop && 'player-toolbar-segment player-toolbar-segment-first')}
                 onClick={toggleImmersive}
                 title={t.player.immersiveTitle}
                 aria-label={immersive ? t.player.exitImmersive : t.player.enterImmersive}
                 aria-pressed={immersive}
               >
+                {figmaDesktop && <img src={immersionIcon} alt="" aria-hidden draggable={false} className="hidden sm:block" />}
                 <span className="sm:hidden" aria-hidden>
                   {glyphOnly(immersive ? t.player.exitImmersive : t.player.enterImmersive)}
                 </span>
-                <span className="hidden sm:inline">{immersive ? t.player.exitImmersive : t.player.enterImmersive}</span>
+                <span className="hidden sm:inline">{textWithoutGlyph(t.player.enterImmersive)}</span>
               </Button>
               )}
               {/* 没有 Fullscreen API 的浏览器（iPhone Safari）不画：点了什么都不发生的按钮比没有更糟 */}
               {fullscreenApi && (
                 <Button
+                  data-player-fullscreen={figmaDesktop ? '' : undefined}
                   variant="secondary"
                   size="sm"
-                  className="max-sm:h-11 max-sm:min-w-11 max-sm:px-2"
+                  className={cx('max-sm:h-11 max-sm:min-w-11 max-sm:px-2', figmaDesktop && 'player-toolbar-segment player-toolbar-segment-last')}
                   onClick={toggleFullscreen}
                   title={t.player.fullscreenTitle}
                   aria-label={t.player.fullscreen}
                 >
+                  {figmaDesktop && <img src={fullscreenIcon} alt="" aria-hidden draggable={false} className="hidden sm:block" />}
                   <span className="sm:hidden" aria-hidden>
                     {glyphOnly(t.player.fullscreen)}
                   </span>
-                  <span className="hidden sm:inline">{t.player.fullscreen}</span>
+                  <span className="hidden sm:inline">{textWithoutGlyph(t.player.fullscreen)}</span>
                 </Button>
               )}
-            </>
+            </div>
           )}
           {status === 'running' && netplayEnabled() && platform.id === 'gba' && (
             <Button

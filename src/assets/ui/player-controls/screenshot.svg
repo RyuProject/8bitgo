@@ -1,0 +1,21 @@
+<svg preserveAspectRatio="none" overflow="visible" style="display: block;" width="46" height="42" viewBox="0 0 46 42" fill="none" xmlns="http://www.w3.org/2000/svg">
+<g id="Search Input - &#230;&#144;&#156;&#231;&#180;&#162;&#230;&#184;&#184;&#230;&#136;&#143;" filter="url(#filter0_d_0_11)">
+<mask id="path-1-inside-1_0_11" fill="white">
+<path d="M3 2H43V38H3V2Z"/>
+</mask>
+<path d="M3 2V1H2V2H3ZM43 2H44V1H43V2ZM43 38V39H44V38H43ZM3 38H2V39H3V38ZM3 2V3H43V2V1H3V2ZM43 2H42V38H43H44V2H43ZM43 38V37H3V38V39H43V38ZM3 38H4V2H3H2V38H3Z" fill="#6B6B6E" mask="url(#path-1-inside-1_0_11)"/>
+<path id="Vector" d="M27.6245 15.7778C27.2632 15.7778 26.929 15.5822 26.7665 15.2622C26.5753 14.8831 26.2804 14.5641 25.915 14.3411C25.5495 14.1181 25.1281 13.9999 24.6981 14H21.3019C20.4168 14 19.631 14.48 19.2335 15.2622C19.071 15.5822 18.7458 15.7778 18.3123 15.7778C17.0387 15.7778 16 16.8 16 18.0533V23.7244C16 24.9778 17.0387 26 18.3123 26H27.6877C28.9613 26 30 24.9778 30 23.7244V18.0533C30 16.8 28.9613 15.7778 27.6245 15.7778ZM23 23.1111C21.5097 23.1111 20.2903 21.9111 20.2903 20.4444C20.2903 18.9778 21.5097 17.7778 23 17.7778C24.4903 17.7778 25.7097 18.9778 25.7097 20.4444C25.7097 21.9111 24.4903 23.1111 23 23.1111Z" fill="white"/>
+</g>
+<defs>
+<filter id="filter0_d_0_11" x="0" y="0" width="46" height="42" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+<feFlood flood-opacity="0" result="BackgroundImageFix"/>
+<feColorMatrix in="SourceAlpha" type="matrix" values="0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 127 0" result="hardAlpha"/>
+<feOffset dy="1"/>
+<feGaussianBlur stdDeviation="1.5"/>
+<feComposite in2="hardAlpha" operator="out"/>
+<feColorMatrix type="matrix" values="0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0.05 0"/>
+<feBlend mode="normal" in2="BackgroundImageFix" result="effect1_dropShadow_0_11"/>
+<feBlend mode="normal" in="SourceGraphic" in2="effect1_dropShadow_0_11" result="shape"/>
+</filter>
+</defs>
+</svg>
