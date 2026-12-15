@@ -373,6 +373,8 @@ function ReadyEmulatorTools({ handle, caps, droppedSaveRequest, onDroppedSaveFil
   const remoteRecordingRef = useRef(false)
   const remoteRecordStartedAt = useRef(0)
   const recordStartPending = useRef(false)
+  const recordStopPending = useRef(false)
+  const recordGeneration = useRef(0)
   const fileRef = useRef<HTMLInputElement>(null)
   const msgTimer = useRef(0)
   /** 现有存档的落点和时间，用来在读档按钮上显示「云端 · 3 分钟前」 */
@@ -529,6 +531,8 @@ function ReadyEmulatorTools({ handle, caps, droppedSaveRequest, onDroppedSaveFil
     setMouseSensitivity(handle.mouseSensitivity ?? DOS_MOUSE_SENSITIVITY_DEFAULT)
     setGbaVideoMode(handle.gbaVideoMode ?? 'pixel')
     return () => {
+      // 跨源 SDK 的开始请求可能仍在等待；换游戏后不能让旧 iframe 的结果改写新局状态。
+      recordGeneration.current += 1
       recRef.current?.cancel()
       recRef.current = null
       if (remoteRecordingRef.current) {
@@ -537,6 +541,7 @@ function ReadyEmulatorTools({ handle, caps, droppedSaveRequest, onDroppedSaveFil
       }
       remoteRecordingRef.current = false
       recordStartPending.current = false
+      recordStopPending.current = false
       setRecording(false)
       window.clearTimeout(msgTimer.current)
     }
@@ -613,6 +618,11 @@ function ReadyEmulatorTools({ handle, caps, droppedSaveRequest, onDroppedSaveFil
     const timer = window.setInterval(() => {
       const current = recRef.current?.elapsed() ?? (remoteRecordingRef.current ? performance.now() - remoteRecordStartedAt.current : 0)
       setElapsed(current)
+      const remoteState = remoteRecordingRef.current ? handle.remoteRecordingState?.() : undefined
+      if (remoteState === 'stopped' || remoteState === 'failed') {
+        void finishRecording(remoteState === 'stopped' ? tt.recAuto : undefined)
+        return
+      }
       if (current >= MAX_RECORD_MS) void finishRecording(tt.recAuto)
     }, 200)
     return () => window.clearInterval(timer)
@@ -1175,52 +1185,56 @@ function ReadyEmulatorTools({ handle, caps, droppedSaveRequest, onDroppedSaveFil
   }
 
   const finishRecording = async (prefix?: string) => {
-    if (remoteRecordingRef.current) {
-      remoteRecordingRef.current = false
-      setRecording(false)
-      setElapsed(0)
-      try {
-        const blob = await handle.stopRemoteRecording?.()
-        if (!blob || blob.size === 0) {
-          say(tt.recFail)
-          return
-        }
-        downloadBlob(blob, mediaFileName(gameName, blob.type.includes('mp4') ? 'mp4' : 'webm'))
-        say(prefix ? `${prefix} · ${tt.recOk}` : tt.recOk)
-      } catch {
-        say(tt.recFail)
-      }
-      return
-    }
+    if (recordStopPending.current) return
+    const remote = remoteRecordingRef.current
     const rec = recRef.current
+    if (!remote && !rec) return
+    recordStopPending.current = true
+    remoteRecordingRef.current = false
     recRef.current = null
     setRecording(false)
     setElapsed(0)
-    if (!rec) return
-    let out
     try {
-      out = await rec.stop()
+      const blob = remote
+        ? await handle.stopRemoteRecording?.()
+        : (await rec!.stop())?.blob
+      if (!blob || blob.size === 0) {
+        say(tt.recFail)
+        return
+      }
+      downloadBlob(blob, mediaFileName(gameName, blob.type.includes('mp4') ? 'mp4' : 'webm'))
+      say(prefix ? `${prefix} · ${tt.recOk}` : tt.recOk)
     } catch {
       say(tt.recFail)
-      return
+    } finally {
+      recordStopPending.current = false
     }
-    if (!out) {
-      say(tt.recFail)
-      return
-    }
-    downloadBlob(out.blob, mediaFileName(gameName, out.blob.type.includes('mp4') ? 'mp4' : 'webm'))
-    say(prefix ? `${prefix} · ${tt.recOk}` : tt.recOk)
   }
 
   const toggleRecord = async () => {
+    if (recordStopPending.current) return
     if (recRef.current || remoteRecordingRef.current) {
       void finishRecording()
       return
     }
     if (recordStartPending.current) return
     recordStartPending.current = true
+    const generation = recordGeneration.current
     try {
-      if (handle.startRemoteRecording && await handle.startRemoteRecording()) {
+      let remoteStarted = false
+      try {
+        remoteStarted = Boolean(handle.startRemoteRecording && await handle.startRemoteRecording())
+      } catch {
+        // 跨源 SDK 失败时继续试本页原有采集路径；其余游戏没有这个远程方法。
+      }
+      if (generation !== recordGeneration.current) {
+        // SDK 开始响应晚于游戏切换：马上停掉旧页录制并丢弃结果，避免它留在后台继续占资源。
+        if (remoteStarted) {
+          try { await handle.stopRemoteRecording?.() } catch { /* 旧 iframe 已销毁时由 SDK 自身硬上限收尾 */ }
+        }
+        return
+      }
+      if (remoteStarted) {
         remoteRecordingRef.current = true
         remoteRecordStartedAt.current = performance.now()
         setElapsed(0)
@@ -1228,29 +1242,29 @@ function ReadyEmulatorTools({ handle, caps, droppedSaveRequest, onDroppedSaveFil
         say(tt.recHint)
         return
       }
+      const sources = handle.captureSources?.()
+      if (!sources || !canRecord(sources)) {
+        say(tt.recFail)
+        return
+      }
+      const rec = startRecording(sources, {
+        maxMs: MAX_RECORD_MS,
+        // 录满、直播源断开或录制器异常结束时都走同一收尾，保留已有片段或明确报错。
+        onAutoStop: () => void finishRecording(tt.recAuto),
+      })
+      if (!rec) {
+        say(tt.recFail)
+        return
+      }
+      recRef.current = rec
+      setElapsed(0)
+      setRecording(true)
+      say(tt.recHint)
     } catch {
-      // 跨源 SDK 失败时继续试本页原有采集路径；其余游戏没有这个远程方法。
+      say(tt.recFail)
     } finally {
-      recordStartPending.current = false
+      if (generation === recordGeneration.current) recordStartPending.current = false
     }
-    const sources = handle.captureSources?.()
-    if (!sources || !canRecord(sources)) {
-      say(tt.recFail)
-      return
-    }
-    const rec = startRecording(sources, {
-      maxMs: MAX_RECORD_MS,
-      // 录满自动停：这里同样走下载流程，玩家不会白录一场
-      onAutoStop: () => void finishRecording(tt.recAuto),
-    })
-    if (!rec) {
-      say(tt.recFail)
-      return
-    }
-    recRef.current = rec
-    setElapsed(0)
-    setRecording(true)
-    say(tt.recHint)
   }
 
   const seconds = Math.min(60, Math.floor(elapsed / 1000))

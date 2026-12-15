@@ -762,6 +762,8 @@ export interface RuntimeHandle {
   /** 跨源网页游戏由游戏页内的 8BitGo SDK 在本地录制；媒体 Blob 只回传给当前播放器。 */
   startRemoteRecording?: () => Promise<boolean>
   stopRemoteRecording?: () => Promise<Blob | null>
+  /** SDK 录制器可能在用户点击停止前因解码器或直播轨道结束；播放器据此及时收尾。 */
+  remoteRecordingState?: () => 'unknown' | 'recording' | 'stopped' | 'failed'
   /** 受信任的跨源 Pages 游戏由 8BitGo SDK 按需转移画帧；null 表示 SDK 仍在初始化，false 表示当前浏览器不支持。 */
   startRemoteLiveCapture?: () => Promise<boolean | null>
   stopRemoteLiveCapture?: () => Promise<void>
