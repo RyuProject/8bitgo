@@ -181,17 +181,7 @@ try {
   assert.deepEqual(await assertNdsRomBlob(new Blob([nds])), {})
   const selectedNds = await assertNdsRomBlob(new Blob([zip([['README.txt', 'help'], ['folder/game.srl', nds]])]))
   assert.equal(selectedNds.archiveEntry, 'folder/game.srl', 'ZIP 里 README 排在 .srl 前面时也必须点名真正的 ROM')
-  assert.equal(selectedNds.archive?.name, 'folder/game.srl', '返回目录项以便解压时复用已核验条目')
-  assert.deepEqual(
-    {
-      name: selectedNds.archive?.name,
-      method: selectedNds.archive?.method,
-      offset: selectedNds.archive?.offset,
-      uncompressedSize: selectedNds.archive?.uncompressedSize,
-    },
-    { name: 'folder/game.srl', method: 0, offset: 44, uncompressedSize: nds.length },
-    '外层解包用的中央目录项必须就是被点名的 ROM',
-  )
+  assert.deepEqual(selectedNds, { archiveEntry: 'folder/game.srl' }, 'Blob 校验只把唯一 ROM 的相对路径交给适配器解包')
   await assert.rejects(
     () => assertNdsRomBlob(new Blob([zip([['a.nds', nds], ['b.nds', nds]])])),
     /多个 ROM/,

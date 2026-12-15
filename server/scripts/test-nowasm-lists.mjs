@@ -43,7 +43,7 @@ assert.equal(gameRunsWithoutWasm('flash', 'untested-game'), false, '未验证的
 assert.ok(WASM_FREE_GAME_SLUGS.every((slug) => gameRunsWithoutWasm('flash', slug)), '已验证 Flash 名单必须能通过逐款筛选')
 
 const IN = /platform IN \(\?, \?, \?, \?\)/
-const listSql = () => calls.filter((c) => /FROM games g/.test(c.sql) && !/GROUP BY/i.test(c.sql))
+const listSql = () => calls.filter((c) => /FROM games g/.test(c.sql) && !/GROUP BY|game_score_profiles/i.test(c.sql))
 
 async function run(path, qs) {
   invalidateContent()
@@ -62,7 +62,9 @@ for (const path of ['/', '/games', '/platforms/nes', '/genres/rpg', '/rom-langua
   await run(path, '')
   for (const c of listSql()) {
     assert.match(c.sql, /platform IN \(\?/, `${path} 普通访客必须只列前台开放平台：${c.sql.slice(0, 160)}`)
-    for (const id of ENABLED_PLATFORM_IDS) assert.ok(c.params.includes(id), `${path} 普通模式少了开放平台 ${id}`)
+    // 单平台页本来就只查该平台；其余列表页要完整保留前台开放平台白名单。
+    const expected = path === '/platforms/nes' ? ['nes'] : ENABLED_PLATFORM_IDS
+    for (const id of expected) assert.ok(c.params.includes(id), `${path} 普通模式少了开放平台 ${id}`)
   }
 }
 

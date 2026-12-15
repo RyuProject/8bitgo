@@ -102,7 +102,7 @@ export const EJS_CORE_VERSIONS: Readonly<Record<string, string>> = Object.freeze
   "cores/metadata/snes9x.json": "dc7ac963eb7935a7",
   "cores/metadata/stella2014.json": "c9920b95db48f678",
   "cores/metadata/vice_x64sc.json": "5c50bc4ff5546a2c",
-  "emulator.min.js": "fa23d1180f5f1540",
+  "emulator.min.js": "f5040d7b05d374f8",
   "emulator.min.css": "6c7b0ae656c00b8f",
   "loader.js": "bb35cd9a22b7c52c",
   "compression/extract7z.js": "29facdf42cab8f7d",

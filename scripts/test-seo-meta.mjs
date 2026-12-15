@@ -318,7 +318,7 @@ check('VideoGame 结构化数据分别声明页面 canonical 语言与可直接�
   const detail = code('src/pages/GameDetailPage.tsx')
   assert.match(seo, /inLanguage\?: readonly string\[\]/, 'VideoGame 输入缺少 ROM 语言字段')
   assert.match(seo, /schema\.inLanguage = \[\.\.\.new Set\(g\.inLanguage/, 'ROM 语言没有写入 VideoGame JSON-LD')
-  assert.match(detail, /inLanguage: romLangs/, '详情页没有把真实绑定的语言槽传给 JSON-LD')
+  assert.match(detail, /inLanguage: detailRomLangs/, '详情页没有把真实绑定的语言槽传给 JSON-LD')
   // 2026-11 新版详情页把「支持语言」那一格挪进了 GameDetailSections（视觉是 CN,EN 短码，完整名以 sr-only 写进 HTML）
   const sections = code('src/components/game/GameDetailSections.tsx')
   assert.match(sections, /romLanguageLabel/, '页面没有显示完整的 ROM 语言名')

@@ -639,6 +639,17 @@ const __8bgCoreResume = (() => {
   function xhrFallback({ url, originalHeaders, state, offset, progress, readError, expectedBytes = 0 }) {
     return new Promise((resolve, reject) => {
       if (typeof XMLHttpRequest === 'undefined') return reject(new Error(`XHR unavailable after ${readError}`))
+      let emptyCoreRetried = false
+      const cacheBustedCoreUrl = () => {
+        // 只给本站清单内的核心换一次查询键；版本参数保留，源站仍会按原内容哈希校验响应。
+        if (!sameOrigin(url) || !expectedCoreBytes(url)) return ''
+        try {
+          const retryUrl = new URL(url, location.href)
+          if (!retryUrl.searchParams.has('v')) return ''
+          retryUrl.searchParams.set('__8bg_retry', `${currentTime()}-${Math.random().toString(36).slice(2)}`)
+          return retryUrl.href
+        } catch { return '' }
+      }
       let timer = 0
       let xhr = null
       let settled = false
@@ -664,12 +675,12 @@ const __8bgCoreResume = (() => {
         else armIdle()
       }
       try { document.addEventListener('visibilitychange', onVisibility) } catch {}
-      const send = (tryRange) => {
+      const send = (tryRange, requestUrl = url) => {
         const request = rangeHeaders(url, originalHeaders, tryRange ? state : null, offset)
         const useRange = tryRange && request.useRange
         xhr = new XMLHttpRequest()
         try {
-          xhr.open('GET', url)
+          xhr.open('GET', requestUrl)
           xhr.responseType = 'arraybuffer'
           request.headers.forEach((value, name) => xhr.setRequestHeader(name, value))
         } catch (error) { return finish(new Error(`XHR setup failed after ${readError}: ${error}`)) }
@@ -689,6 +700,14 @@ const __8bgCoreResume = (() => {
           const mime = String(header('Content-Type')).split(';')[0].trim().toLowerCase()
           const badMime = mime === 'text/html' || mime === 'application/json' || mime === 'application/xml'
           const encoding = header('Content-Encoding')
+          if (!emptyCoreRetried && bytes === 0 && xhr.status >= 200 && xhr.status < 300) {
+            const freshUrl = cacheBustedCoreUrl()
+            if (freshUrl) {
+              emptyCoreRetried = true
+              console.warn(`[EJS Download] 核心收到空的 HTTP ${xhr.status} 响应，绕过缓存重取一次`)
+              return send(false, freshUrl)
+            }
+          }
           if (xhr.status === 206) {
             const range = contentRange(header('Content-Range'))
             const valid = Boolean(
