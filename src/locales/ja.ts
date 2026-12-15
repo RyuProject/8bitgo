@@ -66,6 +66,8 @@ const ja: Translation = {
     platforms: 'ゲーム機',
     genres: 'ジャンル',
     developers: '開発会社',
+    /** 侧栏「排行榜」入口和 /leaderboards 页标题（2026-12 新稿加的入口） */
+    ranking: 'ランキング',
     about: '運営について',
     terms: '利用規約',
     privacy: 'プライバシーポリシー',
@@ -88,6 +90,8 @@ const ja: Translation = {
     loginToFavorite: 'ログインするとあとで遊ぶに追加できます',
     randomGame: 'ランダムで 1 本遊ぶ',
     community: 'プレイヤーコミュニティ',
+    /** 「全部游戏」右侧收起 / 展开子分类的箭头按钮（配合 aria-expanded 读出状态） */
+    libraryToggle: 'ゲームの分類',
   },
 
   /* ---------------- ヘッダー ---------------- */

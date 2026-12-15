@@ -61,6 +61,10 @@ const BASE = 'https://8bitgo.com/assets/'
     && config.includes('services[\\\\/]romIntegrity')
     && config.includes('romValidation'),
   'ROM 校验、格式校验与版本缓存模块应合并为播放器懒加载包，减少弱网启动请求数')
+  assert.ok(config.includes("name: 'game-card-support'")
+    && config.includes('components[\\\\/]game[\\\\/]GameCover\\.tsx')
+    && config.includes('services[\\\\/]recents\\.ts'),
+  '侧栏游戏卡片延后加载后，其共用封面支持模块仍合并，不能增加详情页弱网请求数')
   assert.match(read('package.json'), /check-asset-integrity\.mjs && node scripts\/check-lazy-imports\.mjs/, 'postbuild 跑懒加载导入图检查')
   assert.doesNotMatch(RESILIENT_PRELOAD_CODE, /=>\s*\{[^}]*import\(/, '助手不自己发 import()')
 }

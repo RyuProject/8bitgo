@@ -403,6 +403,17 @@ export async function loadForRoute(pathname, search) {
   // 首页
   if (seg.length === 0) return cached(`${nw}home`, async () => ({ route: 'home', ...(await loadHome(platforms, gameSlugs)) }))
 
+  // 排行榜页只查两组榜单所需的卡片字段，避免复用首页数据时额外读取横幅、合集和分类样例。
+  if (seg[0] === 'leaderboards') {
+    return cached(`${nw}leaderboards`, async () => {
+      const [popular, rating] = await Promise.all([
+        listGames({ sort: 'popular', pageSize: 20, card: true, platforms, gameSlugs }),
+        listGames({ sort: 'rating', pageSize: 20, card: true, platforms, gameSlugs }),
+      ])
+      return { route: 'leaderboards', popular: popular.items, rating: rating.items }
+    })
+  }
+
   // /games、/games/:slug
   if (seg[0] === 'games') {
     if (seg[1]) {

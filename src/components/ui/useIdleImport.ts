@@ -41,7 +41,7 @@ export function useIdleImport<M>(
     const loadWhenIdle = () => {
       cancelIdle = whenIdle(
         () => {
-          // 加载失败就算了：徽标少一个数字，比在控制台里抛一个没人处理的 rejection 强
+          // 可选地通知调用方；未提供时仍吞掉徽标类懒加载的无主 rejection。
           loadRef.current()
             .then((m) => {
               if (alive) setMod(m)

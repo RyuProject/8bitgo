@@ -78,6 +78,8 @@ export const zhHans = {
     platforms: '游戏平台',
     genres: '游戏类型',
     developers: '开发公司',
+    /** 侧栏「排行榜」入口和 /leaderboards 页标题（2026-12 新稿加的入口） */
+    ranking: '排行榜',
     about: '关于我们',
     terms: '服务条款',
     privacy: '隐私政策',
@@ -148,6 +150,8 @@ export const zhHans = {
     loginToFavorite: '登录后可加入稍后玩',
     randomGame: '随机玩一个游戏',
     community: '玩家社区',
+    /** 「全部游戏」右侧收起 / 展开子分类的箭头按钮（配合 aria-expanded 读出状态） */
+    libraryToggle: '游戏分类',
   },
 
   /* ---------------- 站内消息（IM） ---------------- */

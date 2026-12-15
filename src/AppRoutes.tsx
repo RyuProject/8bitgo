@@ -5,7 +5,7 @@ import { RouteChunk, lazyNamed } from '@/routes/lazy'
 import { useAutoInclude } from '@/services/autoInclude'
 import { onTvHost } from '@/services/tvHost'
 import {
-  HomePage, GamesPage, GameDetailPage, PlayLocalPage, RoomsPage, CollectionsPage, CollectionDetailPage,
+  HomePage, GamesPage, GameDetailPage, PlayLocalPage, RoomsPage, CollectionsPage, CollectionDetailPage, LeaderboardsPage,
   DevelopersPage, GenresPage, PlatformsPage, GenrePage, PlatformPage, ComingSoonPage,
   NotFoundPage, BlogPage, PostPage, LoginPage, ProfilePage, AboutPage, SubmitGamePage, RomLanguagePage,
   EmbedPage, AppsPage, OAuthCallbackPage, OpenPlatformPage, OpenDevicePage,
@@ -62,6 +62,7 @@ export function AppRoutes() {
           <Route index element={onTvHost() ? <TvPage /> : <HomePage />} />
           <Route path="/pokecatch-save-sync" element={<PokecatchSaveSyncPage />} />
           <Route path="/games" element={<GamesPage />} />
+          <Route path="/leaderboards" element={<LeaderboardsPage />} />
           <Route path="/games/:slug" element={<GameDetailPage />} />
           <Route path="/rom-language/:language" element={<RomLanguagePage />} />
           <Route path="/platforms" element={<PlatformsPage />} />

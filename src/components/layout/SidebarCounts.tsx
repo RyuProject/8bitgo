@@ -20,7 +20,7 @@ import { useT } from '@/services/i18n'
  *
  * 计数徽标的静默样式：数字为 0 或纯静态计数时用，不抢「有人在线」那点绿色
  */
-const COUNT_BADGE = 'inline-flex items-center rounded bg-black/5 px-1.5 py-0.5 text-[10px] font-bold tabular-nums text-muted'
+const COUNT_BADGE = 'inline-flex h-[18px] shrink-0 items-center rounded bg-black/5 px-1.5 text-[10px] font-bold leading-[14.286px] tracking-[0.1172px] tabular-nums text-nav-label'
 
 /**
  * 「一起玩」右侧的房间数 —— 联机房间 + 直播房间（useAllRooms 已经把三路合过）。
@@ -38,7 +38,7 @@ export function RoomCount() {
       <span
         role="status"
         aria-label={t.common.loadingMore}
-        className="inline-flex h-5 min-w-7 items-center justify-center rounded bg-black/5 text-muted"
+        className="inline-flex h-[18px] min-w-7 items-center justify-center rounded bg-black/5 text-nav-label"
       >
         <span aria-hidden className="h-3 w-3 animate-spin rounded-full border-2 border-current border-r-transparent motion-reduce:animate-none" />
       </span>
@@ -53,8 +53,8 @@ export function RoomCount() {
   // removeChild 失败（2026-11-15 大陆 Edge 现场）。两种形态用不同 key，切换时整块替换而不是逐个删子节点。
   if (count === 0) return <span key="empty" translate="no" className={COUNT_BADGE}>0{syncing}</span>
   return (
-    <span key="live" translate="no" className="inline-flex items-center gap-1 rounded bg-online/15 px-1.5 py-0.5 text-[10px] font-bold tabular-nums text-online">
-      <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-online" />
+    <span key="live" translate="no" className="inline-flex h-[18px] shrink-0 items-center gap-1 rounded bg-hot/15 px-1.5 text-[10px] font-bold leading-[14.286px] tracking-[0.1172px] tabular-nums text-hot">
+      <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-hot" />
       {count}{syncing}
     </span>
   )

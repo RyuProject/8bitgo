@@ -99,6 +99,7 @@ export interface HomeData {
   total: number
 }
 export interface GamesData { route: 'games'; list: Paged<Game>; facets: Facets }
+export interface LeaderboardsData { route: 'leaderboards'; popular: Game[]; rating: Game[] }
 export interface GameData {
   route: 'game'
   game: Game | null
@@ -136,7 +137,7 @@ export interface BlogData { route: 'blog'; posts: Post[] }
 export interface OtherData { route: 'other'; facets: Facets }
 
 export type PageData =
-  | HomeData | GamesData | GameData | PlatformsData | PlatformData
+  | HomeData | GamesData | LeaderboardsData | GameData | PlatformsData | PlatformData
   | GenresData | GenreData | RomLanguageData | DevelopersData | CollectionsData | CollectionData
   | BlogData | OtherData
 

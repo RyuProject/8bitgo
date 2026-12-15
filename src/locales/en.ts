@@ -66,6 +66,8 @@ const en: Translation = {
     platforms: 'Platforms',
     genres: 'Genres',
     developers: 'Developers',
+    /** 侧栏「排行榜」入口和 /leaderboards 页标题（2026-12 新稿加的入口） */
+    ranking: 'Rankings',
     about: 'About Us',
     terms: 'Terms of Service',
     privacy: 'Privacy Policy',
@@ -88,6 +90,8 @@ const en: Translation = {
     loginToFavorite: 'Log in to save games for later',
     randomGame: 'Play a random game',
     community: 'Player community',
+    /** 「全部游戏」右侧收起 / 展开子分类的箭头按钮（配合 aria-expanded 读出状态） */
+    libraryToggle: 'Game categories',
   },
 
   /* ---------------- Top bar ---------------- */

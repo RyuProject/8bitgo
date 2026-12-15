@@ -125,6 +125,26 @@ html[data-clarity-consent] .clarity-consent-banner {
   /* 评论回复条数的小底块 */
   --color-tally: #eeeeee;
 
+    侧边栏（2026-12 Figma 新稿 Sidebar - 侧边导航）：中性灰底、近黑文字。
+    这几种灰在上面那套偏绿的令牌里没有对应值；单独成令牌而不是在组件里写死，
+    以后整站加深色主题时只需像 .tv-surface 那样在作用域里覆盖这一处。
+  */
+  --color-sidebar: #fbfbfb;
+  /* 侧栏右边线和底部用户区上边线（稿子里的样式名 Moledao Lightest Blue） */
+  --color-sidebar-line: #f2f4f8;
+  /* 头像底、封面占位这类浅灰块 */
+  --color-sidebar-fill: #f3f3f3;
+  /* 导航条目文字 */
+  --color-nav-fg: #454545;
+  /* 最近游玩的游戏名：比导航条目更黑一档，和条目区分开 */
+  --color-nav-strong: #0a0a0a;
+  /* 分组小标题、计数徽标、最近游玩的副标题 */
+  --color-nav-label: #737373;
+  /* 语言切换地球等线性小图标（导航图标是 SVG 文件，颜色写在文件里） */
+  --color-icon-muted: #898989;
+  /* 「一起玩」有房间时的徽标：橙红比在线绿更像「正在发生」 */
+  --color-hot: #ff3b00;
+
   --radius-card: 16px;
 
   --animate-marquee: marquee 28s linear infinite;
@@ -713,6 +733,71 @@ body {
 .green-action:disabled {
   cursor: not-allowed;
   opacity: 0.55;
+}
+
+/*
+  侧栏「随机玩一个游戏」（2026-12 Figma 新稿）：蓝底白字、1px 深蓝描边，顶部 1px 亮蓝高光，
+  底下一层很淡的蓝色投影。它不再跟着站内的 .green-action / .pixel-button 走，
+  所以单独一个类，颜色全在这里，改稿时只动这一处。
+  高光写 1px 而不是稿子的 2px：稿子里描边叠在填充上方，盖掉了高光最上面那 1px；
+  CSS 的内阴影本来就画在边框里面，再写 2px 会比稿子粗一倍。
+*/
+.sidebar-random-button {
+  --sidebar-random-bg: #007fff;
+  --sidebar-random-edge: #0060e6;
+  --sidebar-random-highlight: #4ba0ff;
+  display: flex;
+  height: 2.75rem;
+  width: 100%;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--sidebar-random-edge);
+  border-radius: 12px;
+  background-color: var(--sidebar-random-bg);
+  padding: 0 0.5rem;
+  color: #fff;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 16.25px;
+  letter-spacing: -0.0762px;
+  white-space: nowrap;
+  user-select: none;
+  /*
+    Figma 的投影半径 10 对应 box-shadow 的模糊 10px（导出代码写成 drop-shadow 5px，那是标准差）。
+    稿子里还有一层 5% 黑的投影，但它投的是 1px 描边圈而不是整块按钮，模糊后几乎看不见；
+    照整块写反而比稿子深一截（已逐像素对过），所以不加。
+  */
+  box-shadow:
+    inset 0 1px 0 var(--sidebar-random-highlight),
+    0 2px 10px rgb(1 90 179 / 0.15);
+  transition:
+    transform 100ms ease,
+    filter 100ms ease;
+}
+
+/* 稿子没画悬停 / 按下：沿用站内按钮的反馈强度（微亮、按下下沉 1px），不另造动效。 */
+.sidebar-random-button:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+
+.sidebar-random-button:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.sidebar-random-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.sidebar-random-button:focus-visible {
+  outline: 3px solid var(--sidebar-random-edge);
+  outline-offset: 3px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sidebar-random-button {
+    transition: none;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
