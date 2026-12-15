@@ -141,6 +141,7 @@ const ja: Translation = {
     downloadApp: 'アプリを入手',
     openMenu: 'メニューを開く',
     chat: 'メッセージ',
+    chatClose: 'メッセージを閉じる',
     /** 后端根本没配（/api/im/sig 回 501）时才用这句。**别再写成「正在做」** —— 功能已经上线了 */
     chatSoon: 'メッセージはまだ利用できません。',
     chatConnecting: 'メッセージに接続中…',

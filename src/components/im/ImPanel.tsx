@@ -10,6 +10,7 @@ import { useAuthReady, useCurrentUser } from '@/services/authSession'
 import { avatarForShow } from '../../../shared/avatar.js'
 import { useShell } from '@/components/layout/ShellContext'
 import { ImIcon } from './ImIcon'
+import { registerImCloser, setImPanelOpen } from '@/services/im'
 import {
   convIdFor,
   deleteImConversation,
@@ -186,7 +187,22 @@ export function ImPanel() {
   */
   useEffect(() => {
     reportImPanelOpen(open)
-    return () => reportImPanelOpen(false)
+    setImPanelOpen(open)
+    return () => {
+      reportImPanelOpen(false)
+      setImPanelOpen(false)
+    }
+  }, [open])
+
+  useEffect(() => registerImCloser(doClose), [doClose])
+
+  useEffect(() => {
+    if (!open || typeof document === 'undefined') return
+    const root = document.documentElement
+    root.dataset.imDrawer = 'open'
+    return () => {
+      delete root.dataset.imDrawer
+    }
   }, [open])
 
   useEffect(
@@ -585,16 +601,6 @@ export function ImPanel() {
 
   return (
     <>
-      {/* 遮罩。收起时 pointer-events-none —— 否则它会一直吃掉整页的点击 */}
-      <div
-        aria-hidden
-        onMouseDown={doClose}
-        className={cx(
-          'fixed inset-0 z-[60] bg-black/50 backdrop-blur-sm transition-opacity duration-300',
-          open ? 'opacity-100' : 'pointer-events-none opacity-0',
-        )}
-      />
-
       <aside
         ref={panelRef}
         tabIndex={-1}
@@ -604,7 +610,7 @@ export function ImPanel() {
         // 见第 3 条：inert 一次解决焦点、点击和辅助技术三件事
         inert={!open}
         className={cx(
-          'fixed inset-y-0 right-0 z-[61] flex w-full flex-col border-l border-mist bg-surface shadow-2xl shadow-black/60 outline-none transition-transform duration-300 ease-out sm:w-[380px]',
+          'fixed inset-y-0 right-0 z-[61] flex w-full flex-col border-l border-mist bg-surface outline-none transition-transform duration-300 ease-out sm:w-[380px]',
           open ? 'translate-x-0' : 'translate-x-full',
         )}
       >
@@ -612,11 +618,11 @@ export function ImPanel() {
           <>
             {/*
               列表视图的顶栏是上下各 16 的留白（65 高），会话视图固定 56 高：两种高度都是 2026-12 新稿给的，
-              会话里头像和名字占了标题位，不需要那么多呼吸感。
+              会话里头像和名字占了标题位，不需要那么多呼吸感。停靠时左右留白为 16px。
             */}
             <header
               className={cx(
-                'flex shrink-0 items-center gap-2 border-b border-mist bg-surface px-3',
+                'flex shrink-0 items-center gap-2 border-b border-mist bg-surface px-3 sm:px-4',
                 activeForUser ? 'h-14' : 'py-4',
               )}
             >

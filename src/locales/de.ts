@@ -141,6 +141,7 @@ const de: Translation = {
     downloadApp: 'App laden',
     openMenu: 'Menü öffnen',
     chat: 'Nachrichten',
+    chatClose: 'Nachrichten schließen',
     /** 后端根本没配（/api/im/sig 回 501）时才用这句。**别再写成「正在做」** —— 功能已经上线了 */
     chatSoon: 'Nachrichten sind noch nicht verfügbar.',
     chatConnecting: 'Verbinde mit Nachrichten…',

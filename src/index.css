@@ -1091,3 +1091,14 @@ body {
     font-size: 16px;
   }
 }
+
+/* 消息抽屉在 640px 起停靠在右侧，并为页面内容与底部导航留出宽度。 */
+@media (min-width: 640px) {
+  html[data-im-drawer='open'] .im-dock-push {
+    padding-right: 380px;
+  }
+
+  html[data-im-drawer='open'] .im-dock-right {
+    right: 380px;
+  }
+}

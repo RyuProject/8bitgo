@@ -202,6 +202,7 @@ export const zhHans = {
     downloadApp: '下载App',
     openMenu: '打开菜单',
     chat: '消息',
+    chatClose: '收起消息',
     /** 后端根本没配（/api/im/sig 回 501）时才用这句。**别再写成「正在做」** —— 功能已经上线了 */
     chatSoon: '站内消息暂未开放。',
     chatConnecting: '正在连接站内消息…',

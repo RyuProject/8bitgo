@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { cx } from '@/lib/format'
 import { useT } from '@/services/i18n'
 import { topbarButton } from './topbarStyles'
-import { getImStatus, getImUnread, imReady, imUnreadLabel, onImChange, onImPreview, openIm, requestImPanelLoad, retryIm, type ImPreview, type ImStatus } from '@/services/im'
+import { closeIm, getImStatus, getImUnread, imPanelOpen, imReady, imUnreadLabel, onImChange, onImPreview, openIm, requestImPanelLoad, retryIm, type ImPreview, type ImStatus } from '@/services/im'
 
 /**
  * 顶栏的聊天气泡按钮。**IM 的入口，也是它唯一的落点。**
@@ -63,6 +63,8 @@ export function ChatButton() {
   const [placeholder, setPlaceholder] = useState(false)
   /** 连接状态。顶栏据此决定面板里说什么，以及要不要给「重试」 */
   const [status, setStatus] = useState<ImStatus>(() => getImStatus())
+  /** 抽屉打开时，顶栏按钮变蓝并负责收起它 */
+  const [drawerOpen, setDrawerOpen] = useState(() => imPanelOpen())
   const ref = useRef<HTMLDivElement>(null)
 
   /*
@@ -75,6 +77,7 @@ export function ChatButton() {
       onImChange(() => {
         setUnread(getImUnread())
         setStatus(getImStatus())
+        setDrawerOpen(imPanelOpen())
       }),
     [],
   )
@@ -150,7 +153,7 @@ export function ChatButton() {
   }, [placeholder])
 
   const badge = imUnreadLabel(unread)
-  const label = badge ? `${t.topbar.chat} · ${badge}` : t.topbar.chat
+  const label = drawerOpen ? t.topbar.chatClose : badge ? `${t.topbar.chat} · ${badge}` : t.topbar.chat
   /**
    * 初始化中（首次连接，或断线后的重连）。
    *
@@ -231,6 +234,8 @@ export function ChatButton() {
         onPointerEnter={requestImPanelLoad}
         onFocus={requestImPanelLoad}
         onClick={() => {
+          // 抽屉开着时，顶栏按钮负责收起它。
+          if (drawerOpen && closeIm()) return
           // IM 接上了就交给它
           if (openIm()) {
             /*
@@ -255,15 +260,18 @@ export function ChatButton() {
         title={label}
         aria-label={label}
         aria-haspopup={imReady() ? undefined : 'dialog'}
-        aria-expanded={placeholder || undefined}
+        aria-expanded={drawerOpen || placeholder || undefined}
         aria-busy={loading || undefined}
         className={cx(
           // 外观照设计稿（39×36，与「下载 App」同一套描边和投影）。
           // z-10：长条是绝对定位的，不抬一手会盖在按钮上面把点击吃掉
-          topbarButton,
-          'relative z-10 grid w-[39px] place-items-center text-black',
+          drawerOpen
+            ? 'h-9 shrink-0 rounded-lg border border-[#0060e6] bg-[#007fff] text-white shadow-[inset_0_2px_0_0_#4ba0ff,0_1px_3px_0_#0000000d] transition-colors hover:brightness-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#007fff] focus-visible:ring-offset-2'
+            : topbarButton,
+          'relative z-10 grid w-[39px] place-items-center',
+          !drawerOpen && 'text-black',
           // 面板开着、或有新消息滚着时把气泡点亮，让人看出这两块是一体的
-          (placeholder || preview) && 'border-[#007fff] text-[#007fff]',
+          !drawerOpen && (placeholder || preview) && 'border-[#007fff] text-[#007fff]',
         )}
       >
         {/*
@@ -276,7 +284,11 @@ export function ChatButton() {
           `motion-reduce:animate-none`：转圈是纯装饰性的动效，对前庭敏感的人是负担。
           关掉动画后它仍是一颗环，配合按钮上的 aria-busy，语义不丢。
         */}
-        {loading ? (
+        {drawerOpen ? (
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+            <path d="M5 12h14M12 5l7 7-7 7" />
+          </svg>
+        ) : loading ? (
           <span
             aria-hidden
             className="h-4 w-4 animate-spin rounded-full border-2 border-[#dfdfdf] border-t-[#007fff] motion-reduce:animate-none"
@@ -295,7 +307,7 @@ export function ChatButton() {
           未读红点。压在按钮右上角，pointer-events-none —— 它不该把点击从按钮身上抢走。
           aria 那边不用它：数字已经在按钮的 aria-label 里了，读屏读两遍反而啰嗦。
         */}
-        {badge && (
+        {badge && !drawerOpen && (
           <span
             aria-hidden
             className="pointer-events-none absolute -right-1 -top-1 grid h-4 min-w-4 place-items-center rounded-full bg-live px-1 text-[10px] font-bold leading-none text-white"

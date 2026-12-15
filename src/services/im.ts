@@ -89,6 +89,41 @@ export function openIm(): boolean {
   return true
 }
 
+/* ---------------- 抽屉开关状态（顶栏按钮据此变成蓝色收起键） ---------------- */
+let panelOpen = false
+let closer: (() => void) | null = null
+
+/** 抽屉汇报开关状态；值没变时不广播，免得顶栏白重渲染 */
+export function setImPanelOpen(open: boolean): void {
+  if (panelOpen === open) return
+  panelOpen = open
+  emit()
+}
+
+/** 抽屉此刻是否打开 */
+export function imPanelOpen(): boolean {
+  return panelOpen
+}
+
+/** 注册抽屉的关闭函数，并返回对应的注销函数 */
+export function registerImCloser(fn: () => void): () => void {
+  closer = fn
+  return () => {
+    if (closer === fn) closer = null
+  }
+}
+
+/** 收起抽屉；没有注册关闭函数时返回 false */
+export function closeIm(): boolean {
+  if (!closer) return false
+  try {
+    closer()
+  } catch {
+    return false
+  }
+  return true
+}
+
 /* ---------------- 连接状态（顶栏用来说真话） ---------------- */
 
 /**

@@ -25,7 +25,7 @@ export function MobileBottomNav() {
   return (
     <nav
       aria-label={t.sidebar.aria}
-      className="fixed inset-x-0 bottom-0 z-30 grid grid-cols-5 border-t border-line bg-surface/95 px-1 pt-1 backdrop-blur-xl lg:hidden"
+      className="im-dock-right fixed inset-x-0 bottom-0 z-30 grid grid-cols-5 border-t border-line bg-surface/95 px-1 pt-1 backdrop-blur-xl transition-[right] duration-300 ease-out lg:hidden"
       style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}
     >
       {items.map((item) => (
