@@ -45,6 +45,7 @@ const externalLaunchSlugs = new Set([
   'pokecatch',
   // LF2 的线上响应明确拒绝 iframe。
   'little-fighter-2-online',
+  'the-legend-of-zelda-breath-of-the-wild-html5-2017',
 ])
 for (const [slug, game] of Object.entries(BUILTIN_WEB_GAMES)) {
   assert.equal(Boolean(game.externalLaunchUrl), externalLaunchSlugs.has(slug), `${slug} 的外开登记不符合白名单`)

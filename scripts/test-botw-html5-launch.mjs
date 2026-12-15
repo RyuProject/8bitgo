@@ -13,7 +13,7 @@ assert.equal(game.platform, 'html5')
 assert.equal(game.titleZh, '塞尔达传说：旷野之息')
 assert.equal(game.rom, directGameUrl)
 assert.equal(webGame?.entry, directGameUrl)
-assert.equal(webGame?.externalLaunchUrl, undefined)
+assert.equal(webGame?.externalLaunchUrl, directGameUrl)
 assert.equal(webGame?.isolated, false)
 assert.equal(Object.keys(BUILTIN_WEB_GAMES).filter((key) => key === slug).length, 1)
 
