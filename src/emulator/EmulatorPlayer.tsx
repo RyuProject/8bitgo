@@ -948,6 +948,11 @@ export function EmulatorPlayer({
   const [hosting, setHosting] = useState(false)
   const [matchBusy, setMatchBusy] = useState(false)
   const netplayActive = Boolean(session?.netplay) && !p2pConnectionFailed
+  /** NES/jsnes 联机房只跟直播开关走，不再提供单独的开房模式。 */
+  const [jsnesNetplayRoom, setJsnesNetplayRoom] = useState<{ roomId: string; isHost: boolean; linkToken?: string } | null>(null)
+  const jsnesNetplayRoomRef = useRef<{ roomId: string; isHost: boolean; linkToken?: string } | null>(null)
+  const autoLiveNetplayHandleRef = useRef<RuntimeHandle | null>(null)
+  const autoLiveNetplayRestartRef = useRef<(() => void) | null>(null)
   /** jsnes 联机面板开关（与 EmulatorJS 的 MatchControls 平行，互不干扰） */
   const [jsnesNetplayOpen, setJsnesNetplayOpen] = useState(false)
   /** 通用“创建联机房间”落到 jsnes 时，面板打开后要自动执行一次开房。 */
@@ -1072,6 +1077,7 @@ export function EmulatorPlayer({
    * 来源：liveview 的 onNetplay —— 进房时的 ack 带一次，主播中途点「联机」再推一次。
    */
   const [liveNetplayRoom, setLiveNetplayRoom] = useState<string | null>(null)
+  const [liveNetplayKind, setLiveNetplayKind] = useState<'emulatorjs' | 'jsnes' | null>(null)
   /**
    * 我是从哪个直播间点「加入联机」进来的（空 = 不是从直播间来的）。
    *
@@ -1175,6 +1181,7 @@ export function EmulatorPlayer({
   const chat = useLiveChat()
   /** 我自己的推流会话。有它说明我是主播，发弹幕走它 */
   const [liveSession, setLiveSession] = useState<Broadcast | null>(null)
+  const liveBroadcastOn = Boolean(liveSession)
   const [matchChatSocket, setMatchChatSocket] = useState<LiveSocket | null>(null)
 
   /**
@@ -3721,11 +3728,7 @@ export function EmulatorPlayer({
     // 按钮一直显示「正在开房…」直到房间号到手，玩家才不会对着一个没有邀请链接的房间发愣。
   }
 
-  /**
-   * 通用“创建联机房间”必须按当前句柄的真实能力分派。
-   * jsnes 没有 openNetplay，它用独立的 openJsnesNetplay；以前这里只检查前者，
-   * 所以详情页按钮会把游戏启动起来却静默不建房。
-   */
+  /** 其它平台继续保留自己的开房流程；NES/jsnes 房间由直播开关管理。 */
   const openMatchForCurrentRuntime = (): boolean => {
     // GBA 的双打依赖两份本地核心和串口桥；EmulatorJS 的通用房间方法不能代替它。
     // 因此通用“创建联机房间”也必须走 gbajs2-fix 电缆面板。
@@ -3738,11 +3741,7 @@ export function EmulatorPlayer({
       openMatch()
       return true
     }
-    if (handle?.openJsnesNetplay) {
-      setJsnesNetplayAutoHost(true)
-      setJsnesNetplayOpen(true)
-      return true
-    }
+    if (platform.id === 'nes' && (session?.runtime.id ?? pageRuntime?.id) === 'jsnes') return false
     if (handle?.openGbaLinkNetplay) {
       setGbaLinkNetplayAutoHost(true)
       setGbaLinkNetplayOpen(true)
@@ -3820,6 +3819,83 @@ export function EmulatorPlayer({
     refreshNetplayRooms()
   }
 
+  /** NES/jsnes 房间跟随直播生命周期：开播建房，停播或离开时退房。 */
+  useEffect(() => {
+    const liveHandle = handle
+    if (!liveBroadcastOn || !liveHandle?.openJsnesNetplay || netplayActive || session?.cloud
+      || !session || session.platform !== 'nes' || session.runtime.id !== 'jsnes') return
+
+    const openJsnesNetplay = liveHandle.openJsnesNetplay
+    if (!hostable || !p2pPlayable(session.platform)) {
+      setNotice('当前游戏没有可用的联机房间，直播仍会继续。')
+      return
+    }
+    if (!netplayEnabled()) {
+      setNotice('当前未启用联机服务，直播仍会继续。')
+      return
+    }
+
+    let cancelled = false
+    let retryTimer = 0
+    let retryCount = 0
+    let startRoom = () => {}
+    const clearRoom = () => {
+      jsnesNetplayRoomRef.current = null
+      setJsnesNetplayRoom(null)
+    }
+    const scheduleRetry = (message: string) => {
+      if (cancelled || retryTimer) return
+      clearRoom()
+      setNotice(`${message}，正在重新开启`)
+      const delay = Math.min(30_000, 1_000 * 2 ** Math.min(retryCount++, 5))
+      retryTimer = window.setTimeout(() => {
+        retryTimer = 0
+        startRoom()
+      }, delay)
+    }
+    const onJsnesRoom = (roomId: string, isHost: boolean, linkToken?: string) => {
+      if (cancelled) return
+      retryCount = 0
+      const room = { roomId, isHost, linkToken }
+      jsnesNetplayRoomRef.current = room
+      setJsnesNetplayRoom(room)
+      if (isHost) setNotice(`直播联机已开启：${roomId}`)
+    }
+    startRoom = () => {
+      if (cancelled || jsnesNetplayRoomRef.current?.isHost) return
+      if (jsnesNetplayRoomRef.current) {
+        liveHandle.closeNetplay?.()
+        clearRoom()
+      }
+      autoLiveNetplayHandleRef.current = liveHandle
+      const opened = openJsnesNetplay.call(liveHandle, {
+        mode: 'host',
+        roomName: gameNameRef.current,
+        playerName: playerName(),
+        onRoom: onJsnesRoom,
+        onHostLeft: () => scheduleRetry('直播联机已断开'),
+        onError: (message) => scheduleRetry(`直播联机暂时断开：${message}`),
+      })
+      if (!opened) scheduleRetry('当前游戏暂时无法创建联机房')
+    }
+
+    autoLiveNetplayHandleRef.current = liveHandle
+    autoLiveNetplayRestartRef.current = () => scheduleRetry('直播联机已断开')
+    startRoom()
+    return () => {
+      cancelled = true
+      window.clearTimeout(retryTimer)
+      retryTimer = 0
+      autoLiveNetplayRestartRef.current = null
+      if (autoLiveNetplayHandleRef.current === liveHandle) {
+        autoLiveNetplayHandleRef.current = null
+        clearRoom()
+        liveHandle.closeNetplay?.()
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [liveBroadcastOn, handle, netplayActive, session?.cloud, session?.platform, session?.runtime.id, hostable])
+
   /** 云端：创建房间（join 为空）或加入房间 */
   const startCloud = (join?: string) => {
     if (!gameSlug) return
@@ -3858,6 +3934,7 @@ export function EmulatorPlayer({
       setLiveFrozen(false)
       // 换一间看：上一间的联机房号跟这一间无关，不清的话「加入联机」会指向别人的房间
       setLiveNetplayRoom(null)
+      setLiveNetplayKind(null)
       const plan = loadProgressPlan({ runtime: 'liveview', platform: platform.id })
       // 看直播也是一轮新加载：完整重置视觉进度与测速窗口，不能继承上一局的阶段或速度。
       loadProgress.reset(plan)
@@ -3880,7 +3957,10 @@ export function EmulatorPlayer({
             // 面板要的是干净的名字，不是上面那句拼好的提示
             setLiveHostName(info.hostName ?? null)
           },
-          onNetplay: setLiveNetplayRoom,
+          onNetplay: (id, kind) => {
+            setLiveNetplayRoom(id)
+            setLiveNetplayKind(id ? (kind ?? 'emulatorjs') : null)
+          },
           onChat: chat.push,
           onFrozen: setLiveFrozen,
           onCoop: (available) => {
@@ -4161,6 +4241,7 @@ export function EmulatorPlayer({
   useEffect(
     () =>
       onMatchRequest(() => {
+        if (platform.id === 'nes' && (session?.runtime.id ?? pageRuntime?.id) === 'jsnes') return
         if (hosting || matchBusy) return
         // 已经在跑：立刻开，用不着留标记
         if (status === 'running') {
@@ -4186,7 +4267,7 @@ export function EmulatorPlayer({
       }),
     // start 在此处已经声明；订阅随开局回调更新，避免从旧闭包启动过期 ROM。
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [status, hosting, matchBusy, romUrl, pageRuntime, engineReady, handle, start],
+    [status, hosting, matchBusy, romUrl, pageRuntime, engineReady, handle, start, platform.id, session?.runtime.id],
   )
 
   useEffect(
@@ -4504,6 +4585,7 @@ export function EmulatorPlayer({
   */
   const canMatch =
     status === 'running' &&
+    !(platform.id === 'nes' && (session?.runtime.id ?? pageRuntime?.id) === 'jsnes') &&
     !session?.live &&
     !netplayActive &&
     !session?.cloud &&
@@ -4585,7 +4667,7 @@ export function EmulatorPlayer({
   const ra2WaitingForPlayable = pageRuntime?.id === 'html5' &&
     shouldWaitForRa2PlayableSignal(romUrl, gameSlug, explicitPlayableSignal)
   const pageStandby = pageChatBar && (status !== 'running' || ra2WaitingForPlayable)
-  const standbyLive = pageStandby && liveEnabled() && Boolean(gameSlug) && !joining && !liveInvite && !watch && !online && supported &&
+  const standbyLive = pageStandby && liveEnabled() && Boolean(gameSlug) && !joining && !jsnesInviteCode && !liveInvite && !watch && !online && supported &&
     (pageRuntime?.id !== 'html5' || gameSlug === 'undertale' || isManagedRa2VmEntry(romUrl, gameSlug))
     ? {
         on: !liveOptOut,
@@ -4595,7 +4677,7 @@ export function EmulatorPlayer({
         standby: true,
       }
     : null
-  const standbyMatch = pageStandby && onPageMatchRequest && !joining && !liveInvite && !watch && supported
+  const standbyMatch = pageStandby && !(platform.id === 'nes' && pageRuntime?.id === 'jsnes') && onPageMatchRequest && !joining && !liveInvite && !watch && supported
     ? {
         on: false,
         label: t.player.match,
@@ -4614,9 +4696,9 @@ export function EmulatorPlayer({
 
   const busy = status === 'loading' || status === 'running'
   /** 「在房间里」：挂载时就联机的，或者玩到一半点「联机匹配」开出来的 */
-  const inRoom = Boolean(netplayActive || session?.cloud || hosting)
+  const inRoom = Boolean(netplayActive || session?.cloud || hosting || jsnesNetplayRoom)
   /** 这个房间是 P2P 那一路（工具栏的观众数、观众席、身份切换只对它有意义） */
-  const netplayOn = netplayActive || hosting
+  const netplayOn = netplayActive || hosting || Boolean(jsnesNetplayRoom?.isHost)
   const activeRuntime =
     session?.runtime ?? (online ? (channel === 'p2p' ? emulatorJsMeta : cloudGameMeta) : pageRuntime)
   const cloudStateLabel = cloudState ? t.player.cloudState[cloudState] : ''
@@ -4706,6 +4788,19 @@ export function EmulatorPlayer({
   const joinLiveNetplay = () => {
     const target = liveNetplayRoom
     if (!target) return
+    if (liveNetplayKind === 'jsnes') {
+      if (!gameSlug) return
+      const invite = new URL(window.location.href)
+      const gamePath = invite.pathname.match(/^(.*\/games\/)[^/]+\/?$/)
+      invite.pathname = gamePath ? `${gamePath[1]}${encodeURIComponent(gameSlug)}` : `/games/${encodeURIComponent(gameSlug)}`
+      invite.search = ''
+      invite.searchParams.set('autoplay', '1')
+      if (romLangRef.current) invite.searchParams.set('romLang', romLangRef.current)
+      invite.searchParams.set('jsnesp2p', target)
+      invite.hash = ''
+      window.open(invite.toString(), '_blank', 'noopener,noreferrer')
+      return
+    }
     const room = p2pRooms.find((r) => r.roomId === target)
     /*
       直播观众一律先以观众身份进房（2026-11-14）：上场要房主点头。手柄位还空着就在拿到令牌后
@@ -6449,9 +6544,10 @@ export function EmulatorPlayer({
               于是点一下「联机」正在看的人当场断流。现在直播照推，把房号报上去，
               大厅把直播卡和联机卡合成一张（见 services/allRooms.ts）。
             */
-            active={!netplayActive && !session?.cloud}
-            netplayRoomId={hosting ? roomId : null}
-            netplayToken={hosting ? roomChatToken : ''}
+            active={!netplayActive && !session?.cloud && !jsnesInviteCode}
+            netplayRoomId={hosting ? roomId : jsnesNetplayRoom?.isHost ? jsnesNetplayRoom.roomId : null}
+            netplayToken={hosting ? roomChatToken : jsnesNetplayRoom?.isHost ? jsnesNetplayRoom.linkToken ?? '' : ''}
+            netplayKind={hosting ? 'emulatorjs' : jsnesNetplayRoom?.isHost ? 'jsnes' : 'emulatorjs'}
             captureRef={hostRef}
             /*
               原生几何 → 推流前缩回原生分辨率（见 videoTuning 的 encodeScaleFor）。
@@ -6636,23 +6732,6 @@ export function EmulatorPlayer({
               )}
             </>
           )}
-          {status === 'running' && netplayEnabled() && Boolean(handle?.openJsnesNetplay) && (
-            <Button
-              variant="secondary"
-              size="sm"
-              className="max-sm:h-11 max-sm:min-w-11 max-sm:px-2"
-              onClick={() => {
-                setJsnesNetplayAutoHost(false)
-                setJsnesNetplayOpen(true)
-              }}
-              title="NES 联机（jsnes 原生 P2P，与 EmulatorJS 联机互不影响）"
-            >
-              <span className="hidden sm:inline">jsnes 联机</span>
-              <span className="sm:hidden" aria-hidden>
-                联机
-              </span>
-            </Button>
-          )}
           {status === 'running' && netplayEnabled() && platform.id === 'gba' && (
             <Button
               variant="secondary"
@@ -6740,7 +6819,18 @@ export function EmulatorPlayer({
           gameName={gameName}
           initialRoomId={jsnesInviteCode}
           autoHost={jsnesNetplayAutoHost}
+          onRoom={(roomId, isHost, linkToken) => {
+            const room = roomId ? { roomId, isHost, linkToken } : null
+            jsnesNetplayRoomRef.current = room
+            setJsnesNetplayRoom(room)
+          }}
+          onRoomLost={() => {
+            jsnesNetplayRoomRef.current = null
+            setJsnesNetplayRoom(null)
+          }}
           onClose={() => {
+            jsnesNetplayRoomRef.current = null
+            setJsnesNetplayRoom(null)
             setJsnesNetplayOpen(false)
             setJsnesNetplayAutoHost(false)
           }}

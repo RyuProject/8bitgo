@@ -1,5 +1,5 @@
 import { WebSocketServer } from 'ws'
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { envNumber } from './resource-limits.js'
 import { clientIpFrom, isPrivateIp } from './presence.js'
 
@@ -55,6 +55,20 @@ const GLOBAL_MESSAGES_PER_SEC = 30_000
 const GLOBAL_MESSAGES_BURST = 60_000
 /** SDP / ICE 只需短时排队；不让掉线或极慢的浏览器把信令内存无限堆高。 */
 export const MAX_JSNES_BUFFERED_BYTES = 512 * 1024
+const roomRegistries = new Set()
+
+/** 直播只能绑定房主持有的短期令牌；房号本身是公开邀请凭据。 */
+export function isJsnesNetplayHost(roomId, token) {
+  const id = typeof roomId === 'string' ? roomId.trim().toLowerCase() : ''
+  const rawToken = typeof token === 'string' ? token : ''
+  if (!/^[a-f0-9]{16}$/.test(id) || !rawToken || rawToken.length > 64) return false
+  const supplied = createHash('sha256').update(rawToken).digest()
+  for (const rooms of roomRegistries) {
+    const expected = rooms.get(id)?.hostLinkTokenDigest
+    if (expected && expected.length === supplied.length && timingSafeEqual(expected, supplied)) return true
+  }
+  return false
+}
 
 function positiveLimit(value, fallback) {
   return Number.isFinite(value) && value > 0 ? Math.floor(value) : fallback
@@ -227,6 +241,10 @@ export function attachJsnesNetplay(httpServer, origins = ['*'], {
 
   /** roomId -> { hostId, players: Map<connId, {seat}>, createdAt } */
   const rooms = new Map()
+  roomRegistries.add(rooms)
+  const unregisterRooms = () => roomRegistries.delete(rooms)
+  httpServer.once('close', unregisterRooms)
+  wss.once('close', unregisterRooms)
   /**
    * connId -> ws。ws 8 的 wss.clients 是 **Set**（元素就是连接本身），不是 Map ——
    * 以前写成 `for (const [id, sock] of wss.clients)`，访客一进房就抛 “is not iterable”，
@@ -328,12 +346,18 @@ export function attachJsnesNetplay(httpServer, origins = ['*'], {
         if (rooms.size >= MAX_ROOMS) return send(ws, { type: 'error', reason: 'server is full' })
         let roomId = makeRoomId()
         while (rooms.has(roomId)) roomId = makeRoomId()
-        const room = { hostId: ws.id, players: new Map(), createdAt: Date.now() }
+        const linkToken = randomBytes(24).toString('base64url')
+        const room = {
+          hostId: ws.id,
+          hostLinkTokenDigest: createHash('sha256').update(linkToken).digest(),
+          players: new Map(),
+          createdAt: Date.now(),
+        }
         room.players.set(ws.id, { seat: 0 })
         rooms.set(roomId, room)
         ws.roomId = roomId
         joined()
-        send(ws, { type: 'room', roomId, you: ws.id, seat: 0 })
+        send(ws, { type: 'room', roomId, you: ws.id, seat: 0, linkToken })
         return
       }
 

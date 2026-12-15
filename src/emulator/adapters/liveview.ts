@@ -49,6 +49,7 @@ import { isTyping } from '../hotkeyBridge'
 import { inboundRtpByteCounts, isVideoRtpStat, LiveCandidateRouteTracker, observeLiveCandidateRoute, selectedCandidatePairInfo } from '../liveStats'
 
 export type LiveViewState = 'connecting' | 'watching' | 'reconnecting' | 'host-away' | 'ended' | 'error'
+export type LiveNetplayKind = 'emulatorjs' | 'jsnes'
 
 export interface LiveSession {
   /** 要观看的直播间 */
@@ -67,7 +68,7 @@ export interface LiveSession {
    * 观众靠它多出一个「加入联机」的入口 —— 「看着看着就能上场」全靠这一条：
    * 已经在看的人不会再去刷大厅，等轮询等不来。
    */
-  onNetplay?: (roomId: string | null) => void
+  onNetplay?: (roomId: string | null, kind: LiveNetplayKind | null) => void
   /** 收到一条弹幕。自己发的那条也会从服务端回来，本地不做乐观回显 */
   onChat?: (msg: LiveChatMessage) => void
   /**
@@ -128,6 +129,7 @@ type RoomSnapshot = {
   srsGrant?: string
   /** 配对的联机房号。中途进来的观众靠它，不用等 netplay-linked 那一下 */
   netplayRoomId?: string | null
+  netplayKind?: LiveNetplayKind | null
   /** 最近几条弹幕。同理：中途进来的人靠它，不然面对一片空白 */
   chat?: LiveChatMessage[]
   /** 观众名单（事件流的 welcome 带；socket 那边随后的 viewers 事件补） */
@@ -1464,7 +1466,10 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
         }
       }
       // 中途进来的观众：主播可能早就点过「联机」了，ack 里就带着房号
-      live.onNetplay?.(info.netplayRoomId ?? null)
+      live.onNetplay?.(
+        info.netplayRoomId ?? null,
+        info.netplayRoomId ? (info.netplayKind ?? 'emulatorjs') : null,
+      )
       // 主播那边收到 viewer-joined 后会主动发 offer 过来，这里等着就行
       options.onReady?.()
     }
@@ -1633,8 +1638,8 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
    * 主播刚把这一局开成了联机房（传 null 就是刚关掉）。
    * 已经在看的人就是靠这一下多出「加入联机」按钮的 —— 他们不会再去刷大厅。
    */
-  const onNetplayLinked = (p: { roomId?: string | null }) => {
-    if (!destroyed) live.onNetplay?.(p?.roomId || null)
+  const onNetplayLinked = (p: { roomId?: string | null; kind?: LiveNetplayKind | null }) => {
+    if (!destroyed) live.onNetplay?.(p?.roomId || null, p?.roomId ? (p.kind ?? 'emulatorjs') : null)
   }
 
   /**
@@ -1746,7 +1751,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     s.on('chat', ((msg: LiveChatMessage) => { if (current()) onChatEvent(msg) }) as (...args: never[]) => void)
     s.on('viewers', ((p: { count?: number; list?: LiveViewerEntry[] }) => { if (current()) onViewersEvent(p) }) as (...args: never[]) => void)
     s.on('srs-state', ((p: { ready?: boolean }) => { if (current()) onSrsState(p) }) as (...args: never[]) => void)
-    s.on('netplay-linked', ((p: { roomId?: string | null }) => { if (current()) onNetplayLinked(p) }) as (...args: never[]) => void)
+    s.on('netplay-linked', ((p: { roomId?: string | null; kind?: LiveNetplayKind | null }) => { if (current()) onNetplayLinked(p) }) as (...args: never[]) => void)
     s.on('host-frozen', ((p: { frozen?: boolean }) => { if (current()) onHostFrozen(p) }) as (...args: never[]) => void)
     s.on('host-away', (() => { if (current()) onHostAway() }) as (...args: never[]) => void)
     s.on('host-back', ((p: { hostId?: string }) => { if (current()) onHostBack(p) }) as (...args: never[]) => void)
@@ -1808,7 +1813,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
       case 'srs-state':
         return onSrsState(p as { ready?: boolean })
       case 'netplay-linked':
-        return onNetplayLinked(p as { roomId?: string | null })
+        return onNetplayLinked(p as { roomId?: string | null; kind?: LiveNetplayKind | null })
       case 'host-frozen':
         return onHostFrozen(p as { frozen?: boolean })
       case 'host-away':

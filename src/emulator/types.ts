@@ -66,8 +66,8 @@ export interface JsnesNetplaySession {
   playerName?: string
   /** 输入延迟帧数（默认 2，越大越稳越不跟手） */
   bufferFrames?: number
-  /** 进房后回调，附上房间号与是否房主 */
-  onRoom?: (roomId: string, isHost: boolean) => void
+  /** 进房后回调；房主额外收到只用于关联直播的令牌。 */
+  onRoom?: (roomId: string, isHost: boolean, linkToken?: string) => void
   /** 房间人数变化 */
   onPlayers?: (count: number) => void
   /** WebRTC 连接状态 */

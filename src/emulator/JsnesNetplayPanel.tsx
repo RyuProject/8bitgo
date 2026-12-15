@@ -19,12 +19,14 @@ interface Props {
   initialRoomId?: string
   /** 详情页通用开房按钮进来时，面板挂载后直接创建房间。 */
   autoHost?: boolean
+  onRoom?: (roomId: string, isHost: boolean, linkToken?: string) => void
+  onRoomLost?: () => void
   onClose?: () => void
 }
 
 type LinkState = RTCPeerConnectionState | 'idle' | 'connecting'
 
-export function JsnesNetplayPanel({ handle, gameSlug, gameName, initialRoomId = '', autoHost = false, onClose }: Props) {
+export function JsnesNetplayPanel({ handle, gameSlug, gameName, initialRoomId = '', autoHost = false, onRoom, onRoomLost, onClose }: Props) {
   const [mode, setMode] = useState<'host' | 'join' | null>(null)
   const [started, setStarted] = useState(false)
   const [roomId, setRoomId] = useState('')
@@ -46,13 +48,20 @@ export function JsnesNetplayPanel({ handle, gameSlug, gameName, initialRoomId = 
   }, [roomId, gameSlug])
 
   const callbacks = {
-    onRoom: (id: string) => setRoomId(id),
+    onRoom: (id: string, isHost: boolean, linkToken?: string) => {
+      setRoomId(id)
+      onRoom?.(id, isHost, linkToken)
+    },
     onPlayers: (n: number) => setPlayers(n),
     onLinkState: (s: RTCPeerConnectionState) => setLinkState(s),
-    onHostLeft: () => setError('对端已离开，联机结束'),
+    onHostLeft: () => {
+      setError('对端已离开，联机结束')
+      onRoomLost?.()
+    },
     onError: (message: string) => {
       setLinkState('failed')
       setError(message || '联机失败，请重试')
+      onRoomLost?.()
     },
   }
 
@@ -113,6 +122,7 @@ export function JsnesNetplayPanel({ handle, gameSlug, gameName, initialRoomId = 
 
   const reset = () => {
     handle.closeNetplay?.()
+    onRoom?.('', false)
     setMode(null)
     setStarted(false)
     setRoomId('')

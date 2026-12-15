@@ -93,7 +93,7 @@ export interface JsnesNetplayOptions {
   onError?: (message: string) => void
   onState?: (state: RTCPeerConnectionState) => void
   onPeerCount?: (count: number) => void
-  onRoom?: (roomId: string, isHost: boolean) => void
+  onRoom?: (roomId: string, isHost: boolean, linkToken?: string) => void
   onHostLeft?: () => void
 }
 
@@ -290,7 +290,7 @@ export class JsnesNetplay {
     switch (msg.type) {
       case 'room': {
         this.roomId = String(msg.roomId)
-        this.notifyCallback('房间', () => this.opts.onRoom?.(this.roomId, true))
+        this.notifyCallback('房间', () => this.opts.onRoom?.(this.roomId, true, typeof msg.linkToken === 'string' ? msg.linkToken : undefined))
         this.notifyCallback('玩家数', () => this.opts.onPeerCount?.(1))
         void this.ensurePc(true).catch((error) => this.fail(error))
         this.resolveOpen()

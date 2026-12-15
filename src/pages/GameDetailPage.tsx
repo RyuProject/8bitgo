@@ -80,6 +80,7 @@ export function GameDetailPage() {
   // ?p2p= 是 P2P 邀请链接；?room= 是云端房间（付费通道）
   const invite = searchParams.get('p2p') ?? undefined
   const cloudInvite = searchParams.get('room') ?? undefined
+  const jsnesInvite = searchParams.get('jsnesp2p')?.trim() ?? ''
   // 从「直播」进来的：默认只看不玩
   const watchOnly = searchParams.get('watch') === '1'
   // ?live= 是「一人玩多人看」的直播间（和联机房的观众席不是一回事）
@@ -91,7 +92,7 @@ export function GameDetailPage() {
     ⚠️ 不进 canonical —— useSeo 的 canonicalPath 取的是 pathname，不带查询串，
     所以这个参数不会造出第二个可收录地址。
   */
-  const autoStart = searchParams.get('autoplay') === '1' || Boolean(ipxInvite)
+  const autoStart = searchParams.get('autoplay') === '1' || Boolean(ipxInvite) || Boolean(jsnesInvite)
   const t = useT()
   // 详情页要的就是这一款游戏和它的相关推荐，由后端一次给全 ——
   // v1 是把整个游戏库拉进内存再 find(slug)，几千款时光是首屏就得下载整个目录
@@ -221,7 +222,7 @@ export function GameDetailPage() {
    * 玩家手动选的 ROM 语言（null = 跟着站点语言走）。
    * 换游戏时要清掉，否则上一款选的「日本語」会带到下一款上。
    */
-  const [romLang, setRomLang] = useState<RomSlotLang | null>(null)
+  const [romLang, setRomLang] = useState<RomSlotLang | null>(() => searchParams.get('romLang') || null)
   /**
    * 玩家点过翻译按钮之后，覆盖在简介上的译文。
    * - null = 还没翻，按人工简介 / 自动译文 / 中英文基准依次回退
@@ -233,7 +234,7 @@ export function GameDetailPage() {
   // 译文连同「是哪一款、哪种语言」一起存：详情页在相关游戏之间跳转时组件是复用的，
   // 只存文本会把 A 的译文盖到 B 的简介上；翻译请求在跳转之后才返回也一样会错位。
   const [translated, setTranslated] = useState<{ slug: string; lang: string; text: string } | null>(null)
-  useEffect(() => setRomLang(null), [slug])
+  useEffect(() => setRomLang(searchParams.get('romLang') || null), [slug, searchParams])
   const rom = useRomUrl(game, romLang)
   /** 这款游戏绑了哪几种语言的 ROM；少于两种时播放器不显示切换入口 */
   const romLangs = game ? romLangsOf(game) : []
@@ -503,7 +504,7 @@ export function GameDetailPage() {
     : game.multiplayer && game.players > 1
       ? fmt(t.game.playersUpTo, { n: String(game.players) })
       : t.game.playersSingle
-  const canHostMatch = Boolean(game.multiplayer && (p2pPlayable(game.platform) || game.platform === 'dos'))
+  const canHostMatch = Boolean(!(game.platform === 'nes' && runtime.id === 'jsnes') && game.multiplayer && (p2pPlayable(game.platform) || game.platform === 'dos'))
   const hostMatch = game.platform === 'dos' ? requestIpxHost : requestMatch
   const localizedTitle = gameTitle(game, lang)
   /*

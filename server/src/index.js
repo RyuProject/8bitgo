@@ -56,7 +56,7 @@ import { adminScoresRouter, scoresRouter } from './routes/scores.js'
 import { flashSaveConfigured, flashSaveConfigurationError } from './flash-save-token.js'
 import { attachNetplay, netplayRooms } from './netplay.js'
 import { countPlayingNow } from './playing-now.js'
-import { attachJsnesNetplay } from './jsnes-netplay.js'
+import { attachJsnesNetplay, isJsnesNetplayHost } from './jsnes-netplay.js'
 import { attachLive, canAccessAdultLive, liveCapacity, liveRoom, liveRooms, subscribeLiveRooms } from './live.js'
 import { admitSse, sseWrite, SSE_HEARTBEAT_FRAME, SSE_HEARTBEAT_MS } from './sseGuard.js'
 import { iceRouter, registerTurnProbeTargets } from './routes/ice.js'
@@ -822,7 +822,7 @@ const httpServer = createServer(app)
 const io = attachNetplay(httpServer, app, origins)
 // 直播（一人玩多人看）。和 netplay 共用 socket.io 服务但走独立命名空间；媒体由 SRS 或兼容 P2P 承载。
 // SDP 先经本站后端代理，SRS HTTP API 不直接暴露给浏览器（见 src/live.js）
-const live = attachLive(io)
+const live = attachLive(io, { isJsnesNetplayHost })
 app.post('/api/live/srs/:mode', live.srsExchange)
 // SRS 房的观众不开 socket.io：进房这条 POST 的响应就是他的事件流，换票 / 催主播 / 发弹幕各一个小 POST
 // （见 live.js「不走 socket.io 的 SRS 观众」）。会话令牌放在请求体里，不进 URL。

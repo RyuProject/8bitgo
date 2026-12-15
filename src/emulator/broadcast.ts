@@ -186,7 +186,7 @@ export interface Broadcast {
    * token 是我在那间联机房里的玩家令牌：服务端要它证明房号是我自己的，
    * 否则谁都能把别人公开的联机房号绑到自己名下（见 server/src/live.js 的 link-netplay）。
    */
-  linkNetplay: (roomId: string | null, token?: string) => void
+  linkNetplay: (roomId: string | null, token?: string, kind?: 'emulatorjs' | 'jsnes') => void
   /**
    * 发一条弹幕。服务端会广播给房间里所有人（包括房主自己）——
    * 所以这里**不**做本地回显：每个人看到的顺序都是服务端定的那一个，
@@ -1391,12 +1391,13 @@ export async function startBroadcast(options: BroadcastOptions): Promise<Broadca
    */
   let linkedNetplayRoom: string | null = null
   let linkedNetplayToken = ''
+  let linkedNetplayKind: 'emulatorjs' | 'jsnes' = 'emulatorjs'
 
   /** 把配对房号补报给服务器。开房 / 续播成功之后各叫一次 */
   const relink = () => {
     if (!linkedNetplayRoom) return
     try {
-      if (socket.connected) socket.emit('link-netplay', { roomId: linkedNetplayRoom, token: linkedNetplayToken })
+      if (socket.connected) socket.emit('link-netplay', { roomId: linkedNetplayRoom, token: linkedNetplayToken, kind: linkedNetplayKind })
     } catch {
       /* ignore */
     }
@@ -1724,12 +1725,13 @@ export async function startBroadcast(options: BroadcastOptions): Promise<Broadca
       }
     },
     /** 见接口注释。socket 没连上就悄悄跳过 —— 重连之后 LiveControls 会再报一次 */
-    linkNetplay(roomId: string | null, token = '') {
+    linkNetplay(roomId: string | null, token = '', kind: 'emulatorjs' | 'jsnes' = 'emulatorjs') {
       if (stopped) return
       linkedNetplayRoom = roomId
       linkedNetplayToken = roomId ? token : ''
+      linkedNetplayKind = roomId ? kind : 'emulatorjs'
       try {
-        if (socket.connected) socket.emit('link-netplay', { roomId: roomId ?? '', token: linkedNetplayToken })
+        if (socket.connected) socket.emit('link-netplay', { roomId: roomId ?? '', token: linkedNetplayToken, kind: linkedNetplayKind })
       } catch {
         /* ignore */
       }

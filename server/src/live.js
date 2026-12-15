@@ -935,6 +935,7 @@ function publicRoom(room) {
      * 靠昵称 + 游戏名去猜配对太脆，一个人开两台机器就串了。
      */
     netplayRoomId: room.netplayRoomId ?? null,
+    netplayKind: room.netplayRoomId ? (room.netplayKind ?? 'emulatorjs') : null,
     /**
      * 「这一局能不能让观众上场当 2P」（同屏双打的 Flash 游戏，见
      * src/emulator/coopSeat.ts）以及「位子有没有人坐着」。两格都是主播报上来的。
@@ -1193,13 +1194,14 @@ function hostAway(nsp, room) {
    */
   const hadNetplay = room.netplayRoomId !== null && room.netplayRoomId !== undefined
   room.netplayRoomId = null
+  room.netplayKind = null
   /**
    * ⚠️ 光在服务端清掉不够，**得把观众手里那个入口一起收回来**。
    * 不通知的话，正在看的人那个「加入联机」按钮还亮着 —— 点下去是离开一场
    * 还活着的直播（宽限期内主播随时可能回来），去连一个已经不存在的房间：
    * 直播没了，联机也没进去，两头空。
    */
-  if (hadNetplay) toRoom(nsp, room.id, 'netplay-linked', { roomId: null })
+  if (hadNetplay) toRoom(nsp, room.id, 'netplay-linked', { roomId: null, kind: null })
   room.awaySince = Date.now()
   if (room.awayTimer) clearTimeout(room.awayTimer)
   room.awayTimer = setTimeout(() => {
@@ -1415,6 +1417,7 @@ export function attachLive(io, options = {}) {
   const findGame = options.findGame || ((slug) => queryOne('SELECT slug, adult, hidden FROM games WHERE slug = ? LIMIT 1', [slug]))
   // 和 findUser / findGame 同理：测试可以不起整套联机服务，只替换「是不是那间联机房的玩家」这一问
   const netplayPlayer = options.isNetplayPlayer || isNetplayPlayer
+  const jsnesNetplayHost = options.isJsnesNetplayHost || (() => false)
   const nsp = io.of('/live')
 
   const srsExchange = async (req, res) => {
@@ -2278,10 +2281,21 @@ export function attachLive(io, options = {}) {
         把别人的联机房号绑到自己名下：删掉对方的弹幕历史、把对方玩家搬进自己的弹幕流、
         大厅里把自己的直播卡并到对方的联机卡上。解绑（next 为空）不涉及别人，不用令牌。
       */
-      if (next && !netplayPlayer(resolveRoomId(next), str(payload?.token, 64))) return
+      const token = str(payload?.token, 64)
+      const jsnesHost = next && jsnesNetplayHost(next, token)
+      const requestedKind = payload?.kind
+      const allowedKind = requestedKind === 'emulatorjs' || requestedKind === 'jsnes'
+        ? requestedKind
+        : null
+      if (next) {
+        if (allowedKind === 'jsnes' && !jsnesHost) return
+        if (allowedKind === 'emulatorjs' && !netplayPlayer(resolveRoomId(next), token)) return
+        if (!allowedKind && !jsnesHost && !netplayPlayer(resolveRoomId(next), token)) return
+      }
       // 大厅是轮询 /api/live/rooms 的（不像 netplay 那边有 SSE），改完等下一轮就看得到
       const previous = room.netplayRoomId
       room.netplayRoomId = next
+      room.netplayKind = next ? (allowedKind ?? (jsnesHost ? 'jsnes' : 'emulatorjs')) : null
       /*
         绑定之后，之前那条 `match:<id>` 记录立刻变成孤儿：
         房间里的人被搬到直播弹幕流（room.matchPlayers），leave() 于是再也不会
@@ -2299,7 +2313,7 @@ export function attachLive(io, options = {}) {
        * 这正是「看着看着就能上场」这件事成立的前提。
        * 后进来的观众不用管，watch 的 ack 里带着 publicRoom，本来就有这个字段。
        */
-      toRoom(nsp, room.id, 'netplay-linked', { roomId: next })
+      toRoom(nsp, room.id, 'netplay-linked', { roomId: next, kind: room.netplayKind })
       notifyRoomList()
     })
 

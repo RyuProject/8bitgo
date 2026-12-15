@@ -47,6 +47,7 @@ export interface LiveRoomInfo {
    * 见 services/allRooms.ts。主播掉线时服务端会清掉它。
    */
   netplayRoomId?: string | null
+  netplayKind?: 'emulatorjs' | 'jsnes' | null
   /**
    * 这一局能不能让观众上场当 2P（同屏双打的 Flash 游戏，见 emulator/coopSeat.ts），
    * 以及位子有没有人坐着。两格都是主播报的（`coop-state`），服务端只存不判。

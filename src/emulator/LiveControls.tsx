@@ -51,6 +51,7 @@ interface Props {
   netplayRoomId?: string | null
   /** 我在那间联机房里的玩家令牌。服务端凭它确认房号是我的，没有就绑不上 */
   netplayToken?: string
+  netplayKind?: 'emulatorjs' | 'jsnes'
   /**
    * 玩家点「开播」走标签页分享时，把画面裁到这个元素（播放器那一块），不带旁边的站点 UI。
    * Region Capture 目前只有 Chrome 系有；没有就整个标签页一起推，能用。
@@ -250,7 +251,7 @@ const AUDIO_WAIT_MAX = 8
 /** 「有人想上场」这条请求挂多久就算过期（房主没看见 / 那人已经走了） */
 const SEAT_WANT_TTL_MS = SEAT_TTL_MS
 
-export function LiveControls({ handle, gameName, gameSlug, platform, active = true, netplayRoomId = null, netplayToken = '', captureRef, className,
+export function LiveControls({ handle, gameName, gameSlug, platform, active = true, netplayRoomId = null, netplayToken = '', netplayKind = 'emulatorjs', captureRef, className,
   nativeGeometry = null,
   chromeless = false,
   initialHidden = false,
@@ -361,8 +362,8 @@ export function LiveControls({ handle, gameName, gameSlug, platform, active = tr
    * broadcast 内部记着最后一次报的值，重连 / 重开房之后会自己再报（见 relink）。
    */
   useEffect(() => {
-    liveRef.current?.linkNetplay(netplayRoomId, netplayToken)
-  }, [netplayRoomId, netplayToken, live])
+    liveRef.current?.linkNetplay(netplayRoomId, netplayToken, netplayKind)
+  }, [netplayRoomId, netplayToken, netplayKind, live])
   /** 分享标签页拿到的流：停播时要把轨停掉，否则浏览器角上那条「正在分享」一直亮着 */
   const tabStreamRef = useRef<MediaStream | null>(null)
   /**
