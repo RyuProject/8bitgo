@@ -125,6 +125,7 @@ html[data-clarity-consent] .clarity-consent-banner {
   /* 评论回复条数的小底块 */
   --color-tally: #eeeeee;
 
+  /*
     侧边栏（2026-12 Figma 新稿 Sidebar - 侧边导航）：中性灰底、近黑文字。
     这几种灰在上面那套偏绿的令牌里没有对应值；单独成令牌而不是在组件里写死，
     以后整站加深色主题时只需像 .tv-surface 那样在作用域里覆盖这一处。
