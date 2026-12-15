@@ -6484,6 +6484,13 @@ export function EmulatorPlayer({
           )}
         </div>
 
+        {/* 本地 ROM 与联机房需要离开入口；放在模拟器控制组前，玩家能先找到更换 ROM。 */}
+        {(busy || status === 'error') && (online || file) && (
+          <Button data-player-change-rom variant="ghost" size="sm" onClick={reset}>
+            {online ? t.player.leaveRoom : t.player.changeRom}
+          </Button>
+        )}
+
         {status === 'running' && (
           <Suspense fallback={null}>
             <LazyEmulatorTools
@@ -6666,18 +6673,6 @@ export function EmulatorPlayer({
                 </div>
               )}
             </div>
-          )}
-          {/*
-            这个位置只有两种情况需要按钮：
-              online  —— 在房间里，得有个「离开房间」
-              file    —— 玩的是玩家自己选的本地文件，才谈得上「更换 ROM」
-            跑云端 ROM 时两个都不成立：ROM 是站点提供的，没有可换的东西，
-            按钮放在那儿只会让人以为自己该做点什么。
-          */}
-          {(busy || status === 'error') && (online || file) && (
-            <Button variant="ghost" size="sm" onClick={reset}>
-              {online ? t.player.leaveRoom : t.player.changeRom}
-            </Button>
           )}
           {/*
             云端 ROM 加载中的「取消」。上面那颗按钮在默认路径（站点 ROM、单机）两个条件都不成立，
