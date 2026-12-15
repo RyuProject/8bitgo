@@ -59,14 +59,11 @@ export function HomeHeading() {
 /**
  * 类型快捷入口（横幅下方那一排）；独立样式和 SVG 尺寸对齐 Figma，不套用全站的像素按钮。
  *
- * 列表顺序和入口来自 Figma；facets 只负责隐藏没有游戏的类型，设计稿里的「棋牌」入口始终保留。
+ * Figma 设计稿中的 15 个入口固定显示；统计数据未返回或某类暂时为 0 时，也不能把按钮隐藏。
  */
-export function HomeIntro({ facets, loading = false }: { facets?: Facets; loading?: boolean }) {
+export function HomeIntro({ loading = false }: { facets?: Facets; loading?: boolean }) {
   const t = useT()
   const lang = useLang()
-  const nonEmpty = new Set<string>(facets?.genres.filter((g) => g.count > 0).map((g) => g.id))
-  // Figma 包含棋牌入口，即使当前没有该类型的游戏也保留入口；其它类型避免链接到空分类。
-  const shown = HOME_GENRE_CHIPS.filter((chip) => nonEmpty.has(chip.id) || chip.id === 'board')
 
   return (
     <section className="container-x">
@@ -87,7 +84,7 @@ export function HomeIntro({ facets, loading = false }: { facets?: Facets; loadin
                 <SkeletonBlock className="h-2 flex-1 rounded-full" />
               </span>
             ))
-          : shown.map((chip) => {
+          : HOME_GENRE_CHIPS.map((chip) => {
               const genre = GENRE_BY_ID.get(chip.id)
               if (!genre) return null
               return (
