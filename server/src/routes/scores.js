@@ -215,8 +215,8 @@ async function rankingFor(gameId, romSha256, userId = null) {
 }
 
 /**
- * 首页和排行榜页只展示同时有有效识别布局、且已有真实成绩的 ROM 榜。
- * 每个 ROM 指纹独立排名；同一款游戏有多个版本时，只选有效榜人数最多的一版，避免混榜。
+ * 首页和排行榜页展示有效识别布局对应的 ROM 榜；已有真实成绩的榜排在前面，空榜也保留占位。
+ * 每个 ROM 指纹独立排名；同一款游戏有多个版本时，优先选有效榜人数最多的一版，避免混榜。
  */
 export async function listPublicScoreBoards({ platforms, gameSlugs, limit = 4 } = {}) {
   const visiblePlatforms = SCORE_PLATFORMS.filter((platform) =>
@@ -231,77 +231,131 @@ export async function listPublicScoreBoards({ platforms, gameSlugs, limit = 4 } 
     params.push(...gameSlugs.map(String))
   }
 
-  let candidates
+  const builtInSlugs = [...new Set(BUILTIN_PROFILES
+    .filter((profile) => visiblePlatforms.includes(profile?.platform))
+    .map((profile) => String(profile?.gameSlug ?? '').trim())
+    .filter(Boolean))]
+  const builtInClause = builtInSlugs.length
+    ? ` OR g.slug IN (${builtInSlugs.map(() => '?').join(', ')})`
+    : ''
+
+  let configuredRows = []
   try {
-    candidates = await query(
+    configuredRows = await query(
+      `SELECT g.id AS game_id, g.slug, g.platform,
+              p.rom_sha256, p.profile, p.updated_at AS profile_updated_at
+         FROM games g
+         LEFT JOIN game_score_profiles p ON p.game_id = g.id
+        WHERE ${where.join(' AND ')}
+          AND (p.game_id IS NOT NULL${builtInClause})
+        ORDER BY p.updated_at DESC, g.id ASC`,
+      [...params, ...builtInSlugs],
+    )
+  } catch (error) {
+    if (error?.code !== 'ER_NO_SUCH_TABLE') throw error
+    if (!builtInSlugs.length) return []
+    // 可选的后台配置表缺失时，仍允许随代码发布的内置识别配置展示。
+    configuredRows = await query(
+      `SELECT g.id AS game_id, g.slug, g.platform,
+              NULL AS rom_sha256, NULL AS profile, NULL AS profile_updated_at
+         FROM games g
+        WHERE ${where.join(' AND ')}
+          AND g.slug IN (${builtInSlugs.map(() => '?').join(', ')})
+        ORDER BY g.id ASC`,
+      [...params, ...builtInSlugs],
+    )
+  }
+
+  const rowsByGame = new Map()
+  for (const row of configuredRows) {
+    const key = String(row.game_id)
+    if (!rowsByGame.has(key)) rowsByGame.set(key, { game: { id: row.game_id, slug: row.slug, platform: row.platform }, rows: [] })
+    if (row.profile) rowsByGame.get(key).rows.push(row)
+  }
+
+  // 配置有效才公开展示；精确 ROM 榜保留其指纹，通用布局则等玩家提交后按实际 ROM 分榜。
+  const eligibleByGame = new Map()
+  for (const { game, rows } of rowsByGame.values()) {
+    const roms = new Set()
+    for (const row of rows) {
+      const romSha256 = String(row.rom_sha256 || '').trim().toLowerCase() || null
+      if (pickProfile(rows, game, romSha256)) roms.add(romSha256)
+    }
+    for (const profile of builtinFor(game)) {
+      if (pickProfile(rows, game, profile.romSha256)) roms.add(profile.romSha256)
+    }
+    if (roms.size) {
+      eligibleByGame.set(String(game.id), {
+        ...game,
+        rows,
+        roms,
+        updatedAt: Math.max(0, ...rows.map((row) => new Date(row.profile_updated_at || 0).getTime()).filter(Number.isFinite)),
+      })
+    }
+  }
+  if (!eligibleByGame.size) return []
+
+  let scoreCandidates = []
+  try {
+    scoreCandidates = await query(
       `SELECT e.game_id, g.slug, g.platform, e.rom_sha256,
               COUNT(*) AS entry_count, MAX(e.updated_at) AS last_score_at
          FROM nes_score_entries e
          JOIN games g ON g.id = e.game_id
         WHERE ${where.join(' AND ')}
+          AND e.game_id IN (${[...eligibleByGame.keys()].map(() => '?').join(', ')})
         GROUP BY e.game_id, g.slug, g.platform, e.rom_sha256
         ORDER BY entry_count DESC, last_score_at DESC, e.game_id ASC
         LIMIT 400`,
-      params,
+      [...params, ...eligibleByGame.keys()],
     )
   } catch (error) {
-    if (error?.code === 'ER_NO_SUCH_TABLE') {
-      console.warn('[scores] nes_score_entries 表不存在，首页分数榜暂不显示；请执行 cd server && npm run migrate')
-      return []
-    }
-    throw error
-  }
-  if (!candidates.length) return []
-
-  const gameIds = [...new Set(candidates.map((row) => String(row.game_id)))]
-  const profileHoles = gameIds.map(() => '?').join(', ')
-  const profiles = await withoutMissingTable(
-    () => query(
-      `SELECT game_id, rom_sha256, profile
-         FROM game_score_profiles
-        WHERE game_id IN (${profileHoles})`,
-      gameIds,
-    ),
-    [],
-  )
-  const profilesByGame = new Map()
-  for (const row of profiles) {
-    const key = String(row.game_id)
-    if (!profilesByGame.has(key)) profilesByGame.set(key, [])
-    profilesByGame.get(key).push(row)
+    if (error?.code !== 'ER_NO_SUCH_TABLE') throw error
   }
 
-  // 查询先按榜上人数排序，因此每款游戏首次通过配置核验的 ROM 版本就是它最活跃的有效榜。
-  const bestByGame = new Map()
-  for (const row of candidates) {
+  // 榜上有人时优先展示人数最多的有效 ROM 榜；无成绩的游戏随后按配置更新时间补齐。
+  const selectedByGame = new Map()
+  for (const row of scoreCandidates) {
     const romSha256 = String(row.rom_sha256 || '').toLowerCase()
     if (!isScoreSha256(romSha256)) continue
-    const game = { id: row.game_id, slug: row.slug, platform: row.platform }
-    if (!pickProfile(profilesByGame.get(String(row.game_id)) ?? [], game, romSha256)) continue
-    const key = String(row.game_id)
-    if (!bestByGame.has(key)) bestByGame.set(key, { ...game, romSha256 })
+    const configured = eligibleByGame.get(String(row.game_id))
+    if (!configured || !pickProfile(configured.rows, configured, romSha256)) continue
+    if (!selectedByGame.has(String(row.game_id))) {
+      selectedByGame.set(String(row.game_id), { ...configured, romSha256, entryCount: Number(row.entry_count) || 0 })
+    }
+  }
+  const emptyBoards = [...eligibleByGame.values()]
+    .filter((game) => !selectedByGame.has(String(game.id)))
+    .sort((a, b) => b.updatedAt - a.updatedAt || String(a.slug).localeCompare(String(b.slug)))
+  for (const game of emptyBoards) {
+    const romSha256 = [...game.roms].find(Boolean) ?? null
+    selectedByGame.set(String(game.id), { ...game, romSha256, entryCount: 0 })
   }
 
   const size = Math.max(1, Math.min(20, Math.trunc(Number(limit) || 4)))
-  const selected = [...bestByGame.values()].slice(0, size)
+  const selected = [...selectedByGame.values()].slice(0, size)
   if (!selected.length) return []
 
-  const rankingRows = await query(
-    `SELECT ranked.game_id, ranked.rom_sha256, ranked.place, ranked.nickname,
-            ranked.avatar, ranked.score_display, ranked.updated_at
-       FROM (
-         SELECT e.game_id, e.rom_sha256,
-                ROW_NUMBER() OVER (PARTITION BY e.game_id, e.rom_sha256 ORDER BY e.score DESC, e.id ASC) AS place,
-                COALESCE(NULLIF(u.nickname, ''), 'Player') AS nickname,
-                u.avatar, e.score_display, e.updated_at
-           FROM nes_score_entries e
-           JOIN users u ON u.id = e.user_id
-          WHERE ${selected.map(() => '(e.game_id = ? AND e.rom_sha256 = ?)').join(' OR ')}
-       ) ranked
-      WHERE ranked.place <= 3
-      ORDER BY ranked.game_id ASC, ranked.rom_sha256 ASC, ranked.place ASC`,
-    selected.flatMap((game) => [game.id, game.romSha256]),
-  )
+  const rankedGames = selected.filter((game) => game.romSha256)
+  let rankingRows = []
+  if (rankedGames.length) {
+    rankingRows = await query(
+      `SELECT ranked.game_id, ranked.rom_sha256, ranked.place, ranked.nickname,
+              ranked.avatar, ranked.score_display, ranked.updated_at
+         FROM (
+           SELECT e.game_id, e.rom_sha256,
+                  ROW_NUMBER() OVER (PARTITION BY e.game_id, e.rom_sha256 ORDER BY e.score DESC, e.id ASC) AS place,
+                  COALESCE(NULLIF(u.nickname, ''), 'Player') AS nickname,
+                  u.avatar, e.score_display, e.updated_at
+             FROM nes_score_entries e
+             JOIN users u ON u.id = e.user_id
+            WHERE ${rankedGames.map(() => '(e.game_id = ? AND e.rom_sha256 = ?)').join(' OR ')}
+         ) ranked
+        WHERE ranked.place <= 3
+        ORDER BY ranked.game_id ASC, ranked.rom_sha256 ASC, ranked.place ASC`,
+      rankedGames.flatMap((game) => [game.id, game.romSha256]),
+    )
+  }
   const entriesByBoard = new Map()
   for (const row of rankingRows) {
     const key = `${row.game_id}:${row.rom_sha256}`
@@ -319,7 +373,7 @@ export async function listPublicScoreBoards({ platforms, gameSlugs, limit = 4 } 
   return selected.map((game) => ({
     gameId: game.id,
     gameSlug: game.slug,
-    entries: entriesByBoard.get(`${game.id}:${game.romSha256}`) ?? [],
+    entries: game.romSha256 ? entriesByBoard.get(`${game.id}:${game.romSha256}`) ?? [] : [],
   }))
 }
 

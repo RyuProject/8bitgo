@@ -63,6 +63,8 @@ assert.match(indexSrc, /app\.use\('\/api\/scores', scoresRouter\)/)
 assert.match(indexSrc, /app\.use\('\/api\/admin\/scores', adminScoresRouter\)/)
 const routeSrc = readFileSync(fileURLToPath(new URL('../src/routes/scores.js', import.meta.url)), 'utf8')
 assert.match(routeSrc, /adminScoresRouter\.use\(optionalUser, requireAbility\('content:edit'\)\)/)
+assert.match(routeSrc, /LEFT JOIN game_score_profiles/, '公开榜单应从有效识别配置出发，不能要求先有玩家成绩')
+assert.match(routeSrc, /const emptyBoards =/, '已配置但还没有成绩的榜单也要保留空位')
 
 
 // 漏跑迁移：读布局退回内置，后台保存给出可操作的提示

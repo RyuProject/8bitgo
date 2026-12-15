@@ -138,7 +138,7 @@ export function MostPlayedSection({ games }: { games: Game[] }) {
 }
 
 /* ---------------- 分数挑战榜 ---------------- */
-/** 只展示已有真实成绩且分数识别布局仍有效的游戏；无排名的识别配置不占首页位置。 */
+/** 已配置有效分数识别的游戏都会展示；有真实成绩的榜排前面，空榜保留三个挑战席位。 */
 export function ScoreBoardsSection({ boards }: { boards: HomeScoreBoard[] }) {
   const t = useT()
   if (!boards.length) return null

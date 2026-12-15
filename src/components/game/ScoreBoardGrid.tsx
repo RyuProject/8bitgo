@@ -7,7 +7,7 @@ import type { HomeScoreBoard } from '@/services/pageData'
 
 const MEDALS = ['🥇', '🥈', '🥉']
 
-/** 有记录的分数榜卡片；成绩按 ROM 指纹分榜，卡片只展示对应榜单的前三名。 */
+/** 分数榜卡片按 ROM 指纹分榜；有记录时展示前三名，空榜显示三个待挑战席位。 */
 export function ScoreBoardGrid({ boards }: { boards: HomeScoreBoard[] }) {
   const lang = useLang()
   const t = useT()
