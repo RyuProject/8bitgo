@@ -275,6 +275,10 @@ const de: Translation = {
     latestSubtitle: 'Jede Woche neu',
     togetherTitle: 'Zusammen spielen',
     togetherSubtitle: 'Lokaler Koop und Online-Multiplayer – lade einen Freund in deinen Raum ein',
+    scoreBoardsTitle: 'Highscore-Herausforderungen',
+    scoreBoardsSubtitle: 'Stell einen neuen Rekord auf und erobere Platz eins!',
+    scoreBoardsMore: 'Mehr',
+    scoreBoardsEmpty: 'Platz frei – stell den nächsten Rekord auf',
     coinTitle: 'Verdiene G-Coins beim Spielen',
     coinSubtitle:
       'Spiel einen Titel durch, stell einen neuen Rekord auf oder erledige deine Tagesaufgaben und kassiere G-Coins für Themes und Mitglieder-Vorteile',

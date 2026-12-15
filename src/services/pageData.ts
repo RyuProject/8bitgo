@@ -65,6 +65,18 @@ export interface Facets {
   developers: Array<{ name: string; count: number; topGame?: DeveloperTopGame } & DeveloperProfile>
 }
 
+/** 首页和综合榜单页使用的已识别分数榜；仅包含该 ROM 版本配置有效的前三名。 */
+export interface HomeScoreBoard {
+  game: Game
+  entries: Array<{
+    place: number
+    nickname: string
+    avatar?: string
+    score: string
+    updatedAt: string | null
+  }>
+}
+
 export interface HomeData {
   route: 'home'
   /** 首页第一栏。后台钦点过就是那几款，没钦点过就是按游玩次数排的 */
@@ -81,6 +93,8 @@ export interface HomeData {
   hottest?: Game[]
   newest: Game[]
   multiplayer: Game[]
+  /** 只列有真实成绩且识别布局有效的游戏；旧服务端缺字段时整区不显示。 */
+  scoreBoards?: HomeScoreBoard[]
   /** 分类网格下方各栏的样例，键是 genreId。一款游戏都没有的类型服务端不会建键，所以取值可能是 undefined */
   genreSamples: Record<string, Game[]>
   facets: Facets
@@ -99,7 +113,7 @@ export interface HomeData {
   total: number
 }
 export interface GamesData { route: 'games'; list: Paged<Game>; facets: Facets }
-export interface LeaderboardsData { route: 'leaderboards'; popular: Game[]; rating: Game[] }
+export interface LeaderboardsData { route: 'leaderboards'; popular: Game[]; rating: Game[]; scoreBoards?: HomeScoreBoard[] }
 export interface GameData {
   route: 'game'
   game: Game | null

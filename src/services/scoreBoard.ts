@@ -8,6 +8,7 @@ import type { ScoreProfileInput } from '../../shared/score-profile.js'
 export interface ScoreBoardEntry {
   place: number
   nickname: string
+  avatar?: string
   score: string
   updatedAt: string | null
   mine: boolean

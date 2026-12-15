@@ -10,7 +10,7 @@
  * 仍然保留一层短缓存（SSR_CACHE_MS，默认 60 秒），但缓存的是「每个路由的结果」
  * 而不是整个库，且带容量上限，不会被爬虫翻页翻到内存爆掉。
  */
-import { listGames, listHomePicks, randomGameCards, getGameBySlug, platformCounts, genreCounts, developerCounts, verifiedFlashGameCount, filteredGameFacetCounts, romLanguageCounts } from './games-repo.js'
+import { listGames, listHomePicks, randomGameCards, getGameBySlug, getGameCardsByIds, platformCounts, genreCounts, developerCounts, verifiedFlashGameCount, filteredGameFacetCounts, romLanguageCounts } from './games-repo.js'
 import { getPublicCollectionDetail, homeCollections, listPublicCollections } from './routes/collections.js'
 import { query } from './db.js'
 import { readI18nMap } from './mappers.js'
@@ -21,6 +21,7 @@ import { isolatedRuntimeRoute } from '../../shared/isolated-runtime-platforms.js
 import { schedulePurge } from './edge-purge.js'
 import { clearGameRoomPolicyCache } from './netplay-game-policy.js'
 import { loadGameContributors } from './game-contributors.js'
+import { listPublicScoreBoards } from './routes/scores.js'
 import { WASM_FREE_GAME_SLUGS, WASM_FREE_PLATFORM_IDS } from '../../shared/wasm-free-platforms.js'
 import { SITE_LANGUAGES } from '../../shared/site-languages.js'
 import { ENABLED_PLATFORM_IDS } from '../../shared/site-taxonomy.js'
@@ -116,8 +117,20 @@ const HOT_SIZE = 12
 /** 首页「分类网格」下面那几栏各列几款游戏 */
 const GENRE_COLUMNS = ['action', 'adventure', 'rpg', 'puzzle']
 
+/** 分数榜只回传卡片字段，避免详情页的 ROM 与运行配置挤进首页 JSON。 */
+async function loadScoreBoardCards(platforms, gameSlugs, limit) {
+  const boards = await listPublicScoreBoards({ platforms, gameSlugs, limit })
+  if (!boards.length) return []
+  const cards = await getGameCardsByIds(boards.map((board) => board.gameId))
+  const gameById = new Map(cards.map(({ id, game }) => [String(id), game]))
+  return boards.flatMap(({ gameId, gameSlug, entries }) => {
+    const game = gameById.get(String(gameId))
+    return game && game.slug === gameSlug ? [{ game, entries }] : []
+  })
+}
+
 async function loadHome(platforms, gameSlugs) {
-  const [picks, popular, heroGames, newest, multiplayer, facets, collectionData, friendLinks, notice, ...samples] = await Promise.all([
+  const [picks, popular, heroGames, newest, multiplayer, facets, collectionData, friendLinks, notice, scoreBoards, ...samples] = await Promise.all([
     // 首页第一栏：后台钦点的优先
     listHomePicks(HOME_SIZE, platforms, gameSlugs),
     listGames({ sort: 'popular', pageSize: HOME_SIZE, card: true, platforms, gameSlugs }),
@@ -139,6 +152,8 @@ async function loadHome(platforms, gameSlugs) {
       读失败（表还没迁移）时是 null，整条不画，见 site-notice.js 的 readStoredNoticeSoft。
     */
     loadVisibleNotice(),
+    // 分数区块依赖可选榜单表；成绩读取失败时只隐藏这一栏，不能拖垮首页其它内容。
+    loadScoreBoardCards(platforms, gameSlugs, 4).catch(() => []),
     ...GENRE_COLUMNS.map((id) => listGames({ genre: id, sort: 'popular', pageSize: 4, card: true, platforms, gameSlugs })),
   ])
   const genreSamples = {}
@@ -179,6 +194,7 @@ async function loadHome(platforms, gameSlugs) {
     collections,
     initialCollectionIds: (collectionData.initialItems ?? []).map(({ id }) => id),
     friendLinks,
+    scoreBoards,
     /** 公告条。没有 / 关掉时是 null，前台据此整条不画 */
     notice,
     total: popular.total,
@@ -406,11 +422,12 @@ export async function loadForRoute(pathname, search) {
   // 排行榜页只查两组榜单所需的卡片字段，避免复用首页数据时额外读取横幅、合集和分类样例。
   if (seg[0] === 'leaderboards') {
     return cached(`${nw}leaderboards`, async () => {
-      const [popular, rating] = await Promise.all([
+      const [popular, rating, scoreBoards] = await Promise.all([
         listGames({ sort: 'popular', pageSize: 20, card: true, platforms, gameSlugs }),
         listGames({ sort: 'rating', pageSize: 20, card: true, platforms, gameSlugs }),
+        loadScoreBoardCards(platforms, gameSlugs, 20).catch(() => []),
       ])
-      return { route: 'leaderboards', popular: popular.items, rating: rating.items }
+      return { route: 'leaderboards', popular: popular.items, rating: rating.items, scoreBoards }
     })
   }
 

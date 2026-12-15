@@ -2,7 +2,7 @@ import { HomeHeading, HomeIntro } from '@/components/home/HomeIntro'
 import { HomeBanner } from '@/components/home/HomeBanner'
 import { LiveNowSection } from '@/components/home/LiveNowSection'
 import { NoticeBar } from '@/components/home/NoticeBar'
-import { CollectionsSection, FaqSection, GenreGridSection, LatestSection, MostPlayedSection, PickedSection, PlatformsSection, TogetherSection } from '@/components/home/sections'
+import { CollectionsSection, FaqSection, GenreGridSection, LatestSection, MostPlayedSection, PickedSection, PlatformsSection, ScoreBoardsSection, TogetherSection } from '@/components/home/sections'
 import { useSeo, faqSchema, organizationSchema, websiteSchema } from '@/services/seo'
 import { useT } from '@/services/i18n'
 import { usePageData, type HomeData } from '@/services/pageData'
@@ -77,6 +77,7 @@ export function HomePage() {
             <TogetherSection games={data?.multiplayer ?? []} />
             {/* 按游玩次数排的真榜，始终在，不受精选影响 */}
             <MostPlayedSection games={data?.hottest ?? []} />
+            <ScoreBoardsSection boards={data?.scoreBoards ?? []} />
             <CollectionsSection
               collections={data?.collections ?? []}
               initialCollectionIds={data?.initialCollectionIds}

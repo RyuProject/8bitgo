@@ -275,6 +275,10 @@ const en: Translation = {
     latestSubtitle: 'Updated every week',
     togetherTitle: 'Play Together',
     togetherSubtitle: 'Local co-op and online multiplayer games — invite a friend to your room',
+    scoreBoardsTitle: 'High Score Challenges',
+    scoreBoardsSubtitle: 'Set a new high score and take the top spot!',
+    scoreBoardsMore: 'More',
+    scoreBoardsEmpty: 'Open spot — set the next record',
     coinTitle: 'Earn G Coins While You Play',
     coinSubtitle:
       'Beat a game, set a new record or finish your daily quests to earn G Coins, then spend them on themes and member perks',

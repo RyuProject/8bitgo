@@ -1,5 +1,6 @@
 import { Link } from 'react-router-dom'
 import { GameRankCard } from '@/components/game/GameRankCard'
+import { ScoreBoardGrid } from '@/components/game/ScoreBoardGrid'
 import { GameCardSkeleton } from '@/components/ui/PageSkeleton'
 import { useT } from '@/services/i18n'
 import { useLang } from '@/services/lang'
@@ -20,6 +21,7 @@ export function LeaderboardsPage() {
   const state = usePageData<LeaderboardsData>('/leaderboards', undefined, 'leaderboards')
   const popular = state.data?.popular ?? []
   const rating = state.data?.rating ?? []
+  const scoreBoards = state.data?.scoreBoards ?? []
 
   useSeo({
     title: t.nav.ranking,
@@ -33,6 +35,7 @@ export function LeaderboardsPage() {
       ]),
       itemListSchema(t.sections.popularTitle, popular.map((game) => ({ name: gameTitle(game, lang), path: `/games/${game.slug}` }))),
       itemListSchema(t.sections.topRatedTitle, rating.map((game) => ({ name: gameTitle(game, lang), path: `/games/${game.slug}` }))),
+      itemListSchema(t.sections.scoreBoardsTitle, scoreBoards.map(({ game }) => ({ name: gameTitle(game, lang), path: `/games/${game.slug}` }))),
     ],
   })
 
@@ -56,6 +59,13 @@ export function LeaderboardsPage() {
         : undefined,
     },
   ] as const
+  const scoreNavItem = {
+    id: 'scores',
+    title: t.sections.scoreBoardsTitle,
+    description: t.sections.scoreBoardsSubtitle,
+    icon: '🏅',
+  }
+  const navItems = [...sections.map(({ id, title, description, icon }) => ({ id, title, description, icon })), scoreNavItem]
 
   return (
     <main className="container-x space-y-8 pb-12 pt-6 sm:space-y-10 sm:pt-8">
@@ -70,8 +80,8 @@ export function LeaderboardsPage() {
         </div>
       </header>
 
-      <nav aria-label={t.nav.ranking} className="grid grid-cols-1 gap-3 sm:grid-cols-2 sm:gap-4">
-        {sections.map((section) => (
+      <nav aria-label={t.nav.ranking} className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 sm:gap-4">
+        {navItems.map((section) => (
           <a
             key={section.id}
             href={`#${section.id}`}
@@ -122,6 +132,29 @@ export function LeaderboardsPage() {
           )}
         </section>
       ))}
+
+      <section id="scores" className="scroll-mt-20">
+        <div className="mb-4 flex items-end justify-between gap-4 border-b border-line pb-3">
+          <div className="min-w-0">
+            <h2 className="flex items-center gap-2 text-lg font-bold tracking-tight sm:text-xl">
+              <span aria-hidden>{scoreNavItem.icon}</span>{scoreNavItem.title}
+            </h2>
+            <p className="mt-1 text-sm text-muted">{scoreNavItem.description}</p>
+          </div>
+          <span className="shrink-0 text-xs tabular-nums text-muted">
+            {scoreBoards.length || (state.status === 'loading' ? 4 : 0)}
+          </span>
+        </div>
+        {state.status === 'loading' && !state.data ? (
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4" aria-busy="true">
+            {Array.from({ length: 4 }, (_, index) => <GameCardSkeleton key={index} />)}
+          </div>
+        ) : scoreBoards.length ? (
+          <ScoreBoardGrid boards={scoreBoards} />
+        ) : (
+          <p className="rounded-xl border border-dashed border-line px-4 py-8 text-center text-sm text-muted">{t.common.listEnd}</p>
+        )}
+      </section>
     </main>
   )
 }

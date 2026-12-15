@@ -6,6 +6,7 @@ import { Accordion } from '@/components/ui/Accordion'
 import { Button } from '@/components/ui/Button'
 import { GameCard } from '@/components/game/GameCard'
 import { GameRankCard } from '@/components/game/GameRankCard'
+import { ScoreBoardGrid } from '@/components/game/ScoreBoardGrid'
 import { CollectionCard } from '@/components/game/CollectionCard'
 import { GameCardWide } from '@/components/game/GameCardWide'
 import { PlatformCard } from '@/components/game/PlatformCard'
@@ -21,7 +22,7 @@ import { useT, fmt } from '@/services/i18n'
 import { genreLabel, gameTitle } from '@/services/i18nData'
 import { mediaAssetUrl } from '@/services/gameMedia'
 import { reportFriendLinkClick, type FriendLink } from '@/services/friendLinks'
-import type { Facets } from '@/services/pageData'
+import type { Facets, HomeScoreBoard } from '@/services/pageData'
 import type { Translation } from '@/locales'
 import type { Collection, Game, Genre, GenreId, Platform } from '@/types'
 
@@ -132,6 +133,25 @@ export function MostPlayedSection({ games }: { games: Game[] }) {
           />
         ))}
       </div>
+    </section>
+  )
+}
+
+/* ---------------- 分数挑战榜 ---------------- */
+/** 只展示已有真实成绩且分数识别布局仍有效的游戏；无排名的识别配置不占首页位置。 */
+export function ScoreBoardsSection({ boards }: { boards: HomeScoreBoard[] }) {
+  const t = useT()
+  if (!boards.length) return null
+  return (
+    <section className="container-x">
+      <SectionHeader
+        title={t.sections.scoreBoardsTitle}
+        subtitle={t.sections.scoreBoardsSubtitle}
+        icon="🏅"
+        moreTo="/leaderboards#scores"
+        moreLabel={t.sections.scoreBoardsMore}
+      />
+      <ScoreBoardGrid boards={boards} />
     </section>
   )
 }

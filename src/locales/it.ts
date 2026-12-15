@@ -276,6 +276,10 @@ const it: Translation = {
     latestSubtitle: 'Aggiornati ogni settimana',
     togetherTitle: 'Giocate insieme',
     togetherSubtitle: 'Giochi in co-op locale e multigiocatore online: invita un amico nella tua stanza',
+    scoreBoardsTitle: 'Sfide di punteggio',
+    scoreBoardsSubtitle: 'Batti il tuo record e conquista il primo posto!',
+    scoreBoardsMore: 'Altro',
+    scoreBoardsEmpty: 'Posto libero: stabilisci il prossimo record',
     coinTitle: 'Guadagna G Coin mentre giochi',
     coinSubtitle:
       'Finisci un gioco, batti un record o completa le missioni giornaliere per guadagnare G Coin, poi spendile in temi e vantaggi per i membri',

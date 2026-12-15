@@ -4,6 +4,7 @@ import { Router } from 'express'
 import { query, queryOne } from '../db.js'
 import { optionalUser, requireAbility, requireUser } from '../auth.js'
 import { take, takeAnonymous } from '../rateLimit.js'
+import { avatarForShow } from '../../../shared/avatar.js'
 import {
   SCORE_PLATFORMS,
   isScoreSha256,
@@ -168,7 +169,7 @@ export function scoreFitsProfile(value, profile) {
 async function rankingFor(gameId, romSha256, userId = null) {
   const entries = await query(
     `SELECT e.id, e.user_id, e.score, e.score_display, e.updated_at,
-            COALESCE(NULLIF(u.nickname, ''), 'Player') AS nickname
+            COALESCE(NULLIF(u.nickname, ''), 'Player') AS nickname, u.avatar
        FROM nes_score_entries e
        JOIN users u ON u.id = e.user_id
       WHERE e.game_id = ? AND e.rom_sha256 = ?
@@ -204,12 +205,122 @@ async function rankingFor(gameId, romSha256, userId = null) {
     entries: entries.map((row, index) => ({
       place: index + 1,
       nickname: String(row.nickname),
+      avatar: avatarForShow(row.avatar),
       score: String(row.score_display),
       updatedAt: safeDate(row.updated_at),
       mine: Boolean(userId && row.user_id === userId),
     })),
     mine,
   }
+}
+
+/**
+ * 首页和排行榜页只展示同时有有效识别布局、且已有真实成绩的 ROM 榜。
+ * 每个 ROM 指纹独立排名；同一款游戏有多个版本时，只选有效榜人数最多的一版，避免混榜。
+ */
+export async function listPublicScoreBoards({ platforms, gameSlugs, limit = 4 } = {}) {
+  const visiblePlatforms = SCORE_PLATFORMS.filter((platform) =>
+    !Array.isArray(platforms) || platforms.includes(platform),
+  )
+  if (!visiblePlatforms.length || (Array.isArray(gameSlugs) && !gameSlugs.length)) return []
+
+  const where = [`g.hidden = 0`, `g.platform IN (${visiblePlatforms.map(() => '?').join(', ')})`]
+  const params = [...visiblePlatforms]
+  if (Array.isArray(gameSlugs)) {
+    where.push(`g.slug IN (${gameSlugs.map(() => '?').join(', ')})`)
+    params.push(...gameSlugs.map(String))
+  }
+
+  let candidates
+  try {
+    candidates = await query(
+      `SELECT e.game_id, g.slug, g.platform, e.rom_sha256,
+              COUNT(*) AS entry_count, MAX(e.updated_at) AS last_score_at
+         FROM nes_score_entries e
+         JOIN games g ON g.id = e.game_id
+        WHERE ${where.join(' AND ')}
+        GROUP BY e.game_id, g.slug, g.platform, e.rom_sha256
+        ORDER BY entry_count DESC, last_score_at DESC, e.game_id ASC
+        LIMIT 400`,
+      params,
+    )
+  } catch (error) {
+    if (error?.code === 'ER_NO_SUCH_TABLE') {
+      console.warn('[scores] nes_score_entries 表不存在，首页分数榜暂不显示；请执行 cd server && npm run migrate')
+      return []
+    }
+    throw error
+  }
+  if (!candidates.length) return []
+
+  const gameIds = [...new Set(candidates.map((row) => String(row.game_id)))]
+  const profileHoles = gameIds.map(() => '?').join(', ')
+  const profiles = await withoutMissingTable(
+    () => query(
+      `SELECT game_id, rom_sha256, profile
+         FROM game_score_profiles
+        WHERE game_id IN (${profileHoles})`,
+      gameIds,
+    ),
+    [],
+  )
+  const profilesByGame = new Map()
+  for (const row of profiles) {
+    const key = String(row.game_id)
+    if (!profilesByGame.has(key)) profilesByGame.set(key, [])
+    profilesByGame.get(key).push(row)
+  }
+
+  // 查询先按榜上人数排序，因此每款游戏首次通过配置核验的 ROM 版本就是它最活跃的有效榜。
+  const bestByGame = new Map()
+  for (const row of candidates) {
+    const romSha256 = String(row.rom_sha256 || '').toLowerCase()
+    if (!isScoreSha256(romSha256)) continue
+    const game = { id: row.game_id, slug: row.slug, platform: row.platform }
+    if (!pickProfile(profilesByGame.get(String(row.game_id)) ?? [], game, romSha256)) continue
+    const key = String(row.game_id)
+    if (!bestByGame.has(key)) bestByGame.set(key, { ...game, romSha256 })
+  }
+
+  const size = Math.max(1, Math.min(20, Math.trunc(Number(limit) || 4)))
+  const selected = [...bestByGame.values()].slice(0, size)
+  if (!selected.length) return []
+
+  const rankingRows = await query(
+    `SELECT ranked.game_id, ranked.rom_sha256, ranked.place, ranked.nickname,
+            ranked.avatar, ranked.score_display, ranked.updated_at
+       FROM (
+         SELECT e.game_id, e.rom_sha256,
+                ROW_NUMBER() OVER (PARTITION BY e.game_id, e.rom_sha256 ORDER BY e.score DESC, e.id ASC) AS place,
+                COALESCE(NULLIF(u.nickname, ''), 'Player') AS nickname,
+                u.avatar, e.score_display, e.updated_at
+           FROM nes_score_entries e
+           JOIN users u ON u.id = e.user_id
+          WHERE ${selected.map(() => '(e.game_id = ? AND e.rom_sha256 = ?)').join(' OR ')}
+       ) ranked
+      WHERE ranked.place <= 3
+      ORDER BY ranked.game_id ASC, ranked.rom_sha256 ASC, ranked.place ASC`,
+    selected.flatMap((game) => [game.id, game.romSha256]),
+  )
+  const entriesByBoard = new Map()
+  for (const row of rankingRows) {
+    const key = `${row.game_id}:${row.rom_sha256}`
+    if (!entriesByBoard.has(key)) entriesByBoard.set(key, [])
+    entriesByBoard.get(key).push({
+      place: Number(row.place),
+      nickname: String(row.nickname),
+      avatar: avatarForShow(row.avatar),
+      score: String(row.score_display),
+      updatedAt: safeDate(row.updated_at),
+      mine: false,
+    })
+  }
+
+  return selected.map((game) => ({
+    gameId: game.id,
+    gameSlug: game.slug,
+    entries: entriesByBoard.get(`${game.id}:${game.romSha256}`) ?? [],
+  }))
 }
 
 function unsupported(reason) {
