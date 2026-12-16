@@ -198,13 +198,17 @@ function romSizeArtifact(totalMb) {
  * - 其它（进度几秒没动、流式读盘、下完很久还在后面阶段）→ 维持原来按阶段的「停滞」归类。
  * 只看 slow_start：失败 / 超时的现场有自己的错误原文，不能被「还在动」盖掉。
  */
-function diagnoseSlowStartProgress(event, logs, hit, downloadCompleteAtMs = null) {
+function diagnoseSlowStartProgress(event, logs, hit, downloadCompleteAtMs = null, elapsedMs = null) {
   if (event !== 'slow_start') return null
   const progress = readProgressSnapshot(logs)
   if (!progress || !Number.isFinite(progress.atS) || progress.atS <= 0) return null
   const { phase, atS, loadedMb, totalMb, romStartS, romDoneS, lastS } = progress
-  const downloadCompleted = downloadCompleteAtMs !== null && downloadCompleteAtMs <= atS * 1000
-  const hasRecentProgress = lastS !== null && lastS <= atS && atS - lastS <= LIVE_PROGRESS_S
+  // elapsedMs 与 ROM 时间都从播放器会话开始计算；snapshot 日志的 t 可能从稍晚创建的诊断尝试开始，不能混着比较。
+  const progressAtS = elapsedMs != null && Number.isFinite(Number(elapsedMs)) && Number(elapsedMs) >= 0
+    ? Number(elapsedMs) / 1000
+    : atS
+  const downloadCompleted = downloadCompleteAtMs !== null && downloadCompleteAtMs <= progressAtS * 1000
+  const hasRecentProgress = lastS !== null && lastS <= progressAtS && progressAtS - lastS <= LIVE_PROGRESS_S
   if (phase === 'rom') {
     if (progress.cached || progress.streaming) return null
     if (!downloadCompleted && hasRecentProgress && (!totalMb || loadedMb < totalMb)) {
@@ -212,7 +216,7 @@ function diagnoseSlowStartProgress(event, logs, hit, downloadCompleteAtMs = null
     }
   }
   // 某些适配器的快照阶段仍留在 rom；漏斗已记录下载完成时，以时间线确认刚进入后续启动阶段。
-  if ((phase !== 'rom' || downloadCompleted) && romStartS !== null && romDoneS !== null && atS - romDoneS <= LIVE_PROGRESS_S && romDoneS - romStartS >= atS / 2) {
+  if ((phase !== 'rom' || downloadCompleted) && romStartS !== null && romDoneS !== null && progressAtS - romDoneS <= LIVE_PROGRESS_S && romDoneS - romStartS >= progressAtS / 2) {
     return { ...hit('rom_download', 'ROM 下载占去大半启动时间，后续阶段刚开始（未停滞）', 'rom_download', 'medium', 'progress.rom_dominated'), artifact: romSizeArtifact(totalMb) }
   }
   if ((phase === 'engine' || phase === 'assets') && hasRecentProgress) {
@@ -381,7 +385,8 @@ export function diagnoseStartupFailure({ event, runtime, platform, detail, elaps
   if (runtime === 'ppsspp' && has(/ppsspp 响应超时/) && /psp 现场：模式 stream/i.test(text) && /正在流式读取游戏/i.test(text)) {
     return hit('rom_download', 'PSP 光盘流式读取无进展超时', 'rom_download', 'medium', 'error.ppsspp_stream_timeout')
   }
-  const slowProgress = diagnoseSlowStartProgress(event, relevantLogs, hit, downloadCompleteAtMs)
+  // 进度快照的 t 与漏斗时间线可能有轻微时钟偏移；快照正文自带 ROM / 进度时长，不能因 download_complete 的 t 较大而过滤掉。
+  const slowProgress = diagnoseSlowStartProgress(event, logs, hit, downloadCompleteAtMs, startedAtMs)
   if (slowProgress) return slowProgress
   if (has(/加载进度：阶段 rom|loading progress: phase rom/) && downloadCompleteAtMs === null) {
     return hit('rom_download', 'ROM 下载或流式读取停滞', 'rom_download', 'medium', 'stage.rom')

@@ -623,6 +623,46 @@ const read = (p) => readFileSync(new URL(`../${p}`, import.meta.url), 'utf8')
   assert.doesNotMatch(mdkStalled.label, /未停滞/)
   assert.equal(diagnoseStartupFailure(slow('加载进度：阶段 rom，ROM 42.0MB（流式），ROM 起于 0.6s，平均 12.4Mbps，最后进度 19.9s')).signals[0],
     'stage.rom', '流式读盘没有「下完」这回事，不套用正常下载的判断')
+  const ruffleClockOriginDrift = diagnoseStartupFailure({
+    event: 'slow_start', runtime: 'ruffle', platform: 'flash', elapsedMs: 100_030,
+    detail: '前台累计等待 game_playable 已超过 60 秒（仍在下载 ROM：23.6MB/31.8MB，平均 2.0Mbps）',
+    diagnostics: { logs: [{
+      t: 98_553, s: 'snapshot', l: 'info',
+      m: '加载进度：阶段 rom，ROM 23.6MB/31.8MB，ROM 起于 2.5s，平均 2.0Mbps，最后进度 100.0s',
+    }] },
+  })
+  assert.deepEqual(
+    { code: ruffleClockOriginDrift.code, signal: ruffleClockOriginDrift.signals[0], confidence: ruffleClockOriginDrift.confidence },
+    { code: 'rom_download', signal: 'progress.rom_downloading', confidence: 'high' },
+    'Ruffle 诊断日志比播放器会话起点晚 1.477 秒；仍应使用开局事件 elapsedMs 识别活跃下载',
+  )
+  assert.equal(needsAttention('slow_start', { diagnosis: ruffleClockOriginDrift }), false,
+    '仍在传输的 Ruffle 慢启动不应作为停滞故障触发聚集告警')
+  const ruffleStaleProgress = diagnoseStartupFailure({
+    event: 'slow_start', runtime: 'ruffle', platform: 'flash', elapsedMs: 100_030,
+    detail: '前台累计等待 game_playable 已超过 60 秒（仍在下载 ROM：23.6MB/31.8MB）',
+    diagnostics: { logs: [{
+      t: 98_553, s: 'snapshot', l: 'info',
+      m: '加载进度：阶段 rom，ROM 23.6MB/31.8MB，ROM 起于 2.5s，平均 2.0Mbps，最后进度 92.0s',
+    }] },
+  })
+  assert.equal(ruffleStaleProgress.signals[0], 'stage.rom', '绝对年龄超出窗口时仍应把 ROM 归为停滞')
+  const ruffleRecentRomDone = diagnoseStartupFailure({
+    event: 'slow_start', runtime: 'ruffle', platform: 'flash', elapsedMs: 20_000,
+    detail: '前台累计等待 game_playable 已超过 20 秒（下载已完成，正在启动）',
+    diagnostics: {
+      timeline: [{ t: 19_500, e: 'download_complete' }],
+      logs: [{
+        t: 18_553, s: 'snapshot', l: 'info',
+        m: '加载进度：阶段 rom，ROM 20.9MB/20.9MB，ROM 起于 0.3s，ROM 完成于 19.7s，平均 9.0Mbps，最后进度 19.9s',
+      }],
+    },
+  })
+  assert.deepEqual(
+    { code: ruffleRecentRomDone.code, signal: ruffleRecentRomDone.signals[0] },
+    { code: 'rom_download', signal: 'progress.rom_dominated' },
+    'Ruffle 快照和诊断尝试时间起点不同，仍应依据同一会话 elapsedMs 判断 ROM 刚下载完',
+  )
   assert.equal(diagnoseStartupFailure({ ...slow('加载进度：阶段 rom，ROM 71.6MB/108.9MB，ROM 起于 0.6s，平均 31.1Mbps，最后进度 19.9s'), event: 'timeout' }).signals[0],
     'stage.rom', '超时 / 失败有自己的原文，进度快照不能把它们改判成「没停」')
   assert.notEqual(

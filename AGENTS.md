@@ -4997,6 +4997,12 @@ E32 头校验才运行它，否则运行 `<代号>`，不运行的那份不写 `
 
 `scripts/lib/ejs-core-resume-runtime.js` 现在只对清单已知、带 `?v=` 的同源 EmulatorJS 核心，在 XHR 收到空的 2xx 后保留原内容哈希并追加唯一 `__8bg_retry`，去缓存重取一次；再次为空仍失败关闭。跨域地址不重试，完整长度和 SHA-256 校验不变。回归在 `scripts/test-ejs-core-integrity.mjs`，覆盖空响应后成功、跨域不重试和第二次仍空时停止；`npm run ejspatch` 同步引擎产物及版本清单，构建前后门禁验证语法与产物一致。
 
+### 2.40.12 慢启动进度快照不能比较两个不同的开局起点（2026-12-16）
+
+生产近 7 天 Ruffle 有 18 条慢启动，其中 10 条被归到 ROM 停滞。游戏 `the-king-of-fighterswing` 的诊断包进度快照写着 ROM 正在以 2.0 Mbps 下载（23.6 / 31.8 MB），但“最后进度 100.0s”比同一行的诊断时间 98.553s 还晚 1.447 秒；前端播放器会话和开局诊断尝试各自从不同 `startedAt` 起算，服务端严格比较两种相对时间便把仍在下载误判为停滞。
+
+`diagnoseSlowStartProgress()` 现在用漏斗事件的 `elapsedMs` 作为进度快照的时间基准；日志行 `t` 仍保留原样，避免改写现场。若旧记录没有 `elapsedMs`，才回退到快照行时间。不要用两个不同起点的相对秒数判断进度新旧，也不要为了修正历史归组重写或伪造现场。回归：`npm run test:startup-diagnostics`，并运行 `npm test`、`npm run build`；发布冒烟仍须实际确认 NES、CPS1 和 GBA 可开局。
+
 ### 2.41 分数识别：NES / SNES / GBA / 街机共用一套布局，后台智能识别生成（2026-12-14）
 
 旧 NES 分数榜从来没生效过：内置的超级马力欧兄弟配置 `romSha256` 为 null，服务端白名单要求 64 位哈希，永远匹配不上；
