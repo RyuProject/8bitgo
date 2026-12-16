@@ -34,6 +34,7 @@ import { isTyping } from './hotkeyBridge'
 import { observeFrameDocs } from './frameDocs'
 import { installScrollGuard } from './scrollGuard'
 import { shouldCaptureMouse } from './mouseCapture'
+import { planBiosFiles } from './biosPlan'
 
 import { biosSetUrlSync, platformBiosUrlSync, resolvePlatformBiosForStartup } from '@/services/platformBios'
 import { downloadBlob } from './recorder'
@@ -2532,8 +2533,13 @@ export function EmulatorPlayer({
             diagLog('adapter', 'warn', '街机 BIOS 绑定表仍未读取成功；本次开局将保留当前可用的 BIOS 地址')
           } else {
             const biosName = arcadeBiosRef.current?.trim().toLowerCase()
-            if (biosName && !biosSetUrlSync(biosName)) {
-              diagLog('adapter', 'warn', `街机需要 bios:${biosName}，但绑定表没有对应地址`)
+            if (biosName) {
+              // 平台级 arcade 槽若已绑定同名 neogeo.zip，EJS_biosUrl 就能提供它；预检必须复用注入规划，免得把有效覆盖报成缺失。
+              const biosPlan = planBiosFiles(platformBiosUrlSync('arcade'), {
+                name: biosName,
+                url: biosSetUrlSync(biosName),
+              })
+              if (biosPlan.warning) diagLog('adapter', 'warn', biosPlan.warning)
             }
           }
         }

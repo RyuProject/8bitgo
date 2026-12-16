@@ -47,6 +47,7 @@ const check = async (name, fn) => {
 console.log('\n街机启动链体检')
 
 const emulatorjsAdapter = await readFile(new URL('../src/emulator/adapters/emulatorjs.ts', import.meta.url), 'utf8')
+const emulatorPlayer = await readFile(new URL('../src/emulator/EmulatorPlayer.tsx', import.meta.url), 'utf8')
 await check('EmulatorJS 在 ROM 请求发出前报告阶段开始', () => {
   const fetchAt = emulatorjsAdapter.indexOf('win.fetch = async function')
   const fetchStart = emulatorjsAdapter.indexOf('const phase = phaseOf(url)', fetchAt)
@@ -64,6 +65,13 @@ await check('EmulatorJS 在 ROM 请求发出前报告阶段开始', () => {
     'srcdoc 的 null origin 应回退到文档或 ROM 基址，同时保留本机 blob 排除')
   assert.match(emulatorjsAdapter, /if \(phase === 'rom'\) reportRomNetworkStage\(url, 'complete', responseUrl, romCacheStatusFromHeaders\(res\.headers\)\)/,
     'EmulatorJS 必须等 ROM 响应流读完，并用最终响应头标记匿名线路与缓存类别')
+})
+
+await check('街机 BIOS 预检复用注入规划，默认 neogeo.zip 不再误报缺 bios:neogeo', () => {
+  assert.match(emulatorPlayer, /planBiosFiles\(platformBiosUrlSync\('arcade'\),\s*\{\s*name:\s*biosName,\s*url:\s*biosSetUrlSync\(biosName\)/,
+    '启动预检必须同时检查平台级 arcade BIOS 与 bios:<系统名> 专属绑定')
+  assert.match(emulatorPlayer, /if \(biosPlan\.warning\) diagLog\('adapter', 'warn', biosPlan\.warning\)/,
+    '仅当实际注入规划也无法提供 BIOS 时才告警')
 })
 
 await check('自动换核后的失败恢复会收到真实核心身份', () => {
