@@ -62,6 +62,33 @@ export function webAssemblyAvailable(): boolean {
   return typeof WebAssembly === 'object' && WebAssembly !== null && typeof WebAssembly.instantiate === 'function'
 }
 
+/** PS1 的 EmulatorJS 核心产物都含 WebAssembly SIMD 指令；不支持时应在下载核心前说明。 */
+const WASM_SIMD_PROBE: Uint8Array<ArrayBuffer> = new Uint8Array([
+  0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, // 模块头
+  0x01, 0x05, 0x01, 0x60, 0x00, 0x01, 0x7b, // () -> v128
+  0x03, 0x02, 0x01, 0x00, // 一个函数
+  0x0a, 0x08, 0x01, 0x06, 0x00, 0x41, 0x00, 0xfd, 0x0f, 0x0b, // i8x16.splat
+])
+let cachedWasmSimd: boolean | undefined
+
+/** 用真实 SIMD 模块验证指令集；只检查 WebAssembly 对象存在不足以保证核心能编译。 */
+export function webAssemblySimdAvailable(validate?: (moduleBytes: Uint8Array<ArrayBuffer>) => boolean): boolean {
+  if (!validate && cachedWasmSimd !== undefined) return cachedWasmSimd
+  let supported = false
+  try {
+    supported = (validate ?? ((moduleBytes) => WebAssembly.validate(moduleBytes)))(WASM_SIMD_PROBE)
+  } catch {
+    // 某些受限 WebView 会让 validate 本身抛错；按不支持处理，避免下载后才崩溃。
+  }
+  if (!validate) cachedWasmSimd = supported
+  return supported
+}
+
+/** 当前发布的 PS1 模拟器核心都依赖 SIMD；其它平台不能被这项能力探测误伤。 */
+export function emulatorJsCoreRequiresWasmSimd(platform: string, runtime: string): boolean {
+  return platform === 'psx' && runtime === 'emulatorjs'
+}
+
 /**
  * 这一局在没有 WebAssembly 的浏览器里起得来吗。
  * jsnes 是纯 JS；8BG 外壳在没有 WebAssembly 时改用纯 JS 的 fzstd 解压（romPack.ts），所以本站的 NES 游戏照样能玩。

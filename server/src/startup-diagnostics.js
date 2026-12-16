@@ -304,6 +304,9 @@ export function diagnoseStartupFailure({ event, runtime, platform, detail, elaps
   if (has(/out of memory|cannot allocate wasm|wasm memory.*(?:alloc|fail)|allocation failed|内存不足|无法分配.*内存/)) {
     return withCore(hit('memory', 'WebAssembly 内存分配失败', 'runtime', 'high', 'error.wasm_memory'))
   }
+  if (platform === 'psx' && has(/wasm simd unsupported|webassembly simd (?:is )?(?:unsupported|not supported)|(?:wasm|webassembly )?simd (?:is )?(?:unsupported|not supported)|不支持.{0,40}(?:webassembly )?simd|(?:webassembly )?simd.{0,40}不支持/)) {
+    return withCore(hit('unsupported', '浏览器或设备不支持 PS1 核心需要的 WebAssembly SIMD', 'browser', 'high', 'error.wasm_simd_unsupported'))
+  }
   // Safari 的 WebGL context 丢失 / 恢复时，getParameter(VIEWPORT) 可返回 null；旧 PSP 胶水索引它会在游戏运行中崩溃。
   if (runtime === 'ppsspp' && has(/null is not an object.{0,120}prevviewport\s*\[\s*0\s*\]/)) {
     return hit('runtime_trap', 'PPSSPP 画布视口状态异常', 'runtime', 'high', 'error.ppsspp_viewport_null')
@@ -684,6 +687,7 @@ function diagnosisEvidencePriority(diagnosis) {
   const exact = {
     // 清单元数据异常可直接指向校验服务，优先于旧版把“ROM 校验失败”粗分成内容损坏的结论。
     'error.rom_integrity_manifest_invalid': 120,
+    'error.wasm_simd_unsupported': 115,
     'error.rom_integrity_empty': 115,
     'error.rom_integrity_manifest': 110,
     'error.gba_bios_download': 110,

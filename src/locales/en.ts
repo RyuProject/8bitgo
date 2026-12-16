@@ -1083,6 +1083,7 @@ const en: Translation = {
     roleFailed: 'Could not switch: no free controller slot, or the room has ended.',
     browserTooOld: 'Your browser is too old to run this emulator. Update it (at least Chrome 85, Safari 14 or Firefox 79), or open this page in an up-to-date Chrome, Edge or Firefox.',
     browserNoWasm: 'WebAssembly is turned off in this browser, so the emulator cannot run. Common causes: Edge “Enhanced security”, iPhone Lockdown Mode, some Android emulators or lite browsers. Turn those off, or open this page in an up-to-date Chrome, Edge or Firefox.',
+    browserNoWasmSimd: 'This browser or device cannot run the WebAssembly SIMD instructions required by the PS1 cores. Try an up-to-date browser or another device.',
     seatAskFrom: '{name} wants to join as a player',
     seatAskTitle: 'A spectator wants to join as a player',
     seatAccept: 'Accept',

@@ -14,7 +14,7 @@ import { resolveRuntime, runtimesFor, extOf } from './registry'
 import { canAutoFallbackRuntime } from './runtimeFallback'
 import { isDeterministicStartupFailure } from './startupRetryPolicy'
 import { canCreateWebgl, canCreateWebgl2 } from './webglSupport'
-import { modernRuntimeSyntaxSupported, runtimeNeedsModernBrowser, runtimeRunsWithoutWasm, webAssemblyAvailable } from './browserSupport'
+import { emulatorJsCoreRequiresWasmSimd, modernRuntimeSyntaxSupported, runtimeNeedsModernBrowser, runtimeRunsWithoutWasm, webAssemblyAvailable, webAssemblySimdAvailable } from './browserSupport'
 import { awayflForcedByUrl, useAwayflChoice } from './awayflPolicy'
 import { romArchiveRef } from '@/lib/romArchiveUrl'
 import { romUrlForKey } from '@/services/romUrl'
@@ -2076,14 +2076,17 @@ export function EmulatorPlayer({
   const supported = Boolean(pageRuntime) || onlineOk
   /** js-dos 预热必须知道最终后端，否则会把普通 DOS 的 1.4 MB 核心当成 Win95 的 7.5 MB 核心。 */
   const requestedPrewarmCore = core ?? platform.core
+  const psxSimdUnsupported = emulatorJsCoreRequiresWasmSimd(platform.id, runtimeToPreload?.id ?? '') && !webAssemblySimdAvailable()
   // 单 ROM 汉化包不能把整款游戏的预热核心改成 FBNeo；玩家选中并识别该包后再单独切核。
   const prewarmRomData = romScopedHackForData(arcadeRomDataRef.current) ? undefined : arcadeRomDataRef.current
-  const prewarmCore = pageRuntime?.id === 'jsdos' && (dosPc98 || effectiveDosSystemUrl || dosBackend === 'dosboxX')
-    ? 'dosboxX'
-    : platform.id === 'arcade' && requestedPrewarmCore
-      // RomData 只有 FBNeo 会读；悬停时也必须用最终核心，否则会白下 mame-current 的 35MB。
-      ? arcadeCoreForRomData(requestedPrewarmCore, prewarmRomData)
-      : requestedPrewarmCore
+  const prewarmCore = psxSimdUnsupported
+    ? null
+    : pageRuntime?.id === 'jsdos' && (dosPc98 || effectiveDosSystemUrl || dosBackend === 'dosboxX')
+      ? 'dosboxX'
+      : platform.id === 'arcade' && requestedPrewarmCore
+        // RomData 只有 FBNeo 会读；悬停时也必须用最终核心，否则会白下 mame-current 的 35MB。
+        ? arcadeCoreForRomData(requestedPrewarmCore, prewarmRomData)
+        : requestedPrewarmCore
   // 云端联机连不上时的本地兜底（用 ref，避免挂载 effect 捕获到旧值）
   const localFallbackRef = useRef<{ url?: string; runtime?: Runtime }>({})
   localFallbackRef.current = { url: romUrl, runtime: pageRuntime }
@@ -2130,6 +2133,31 @@ export function EmulatorPlayer({
     if (!webAssemblyAvailable() && !runtimeRunsWithoutWasm(runtime.id, game)) {
       console.warn(`[8bitgo/runtime] 浏览器没有 WebAssembly，${runtime.id} 无法运行`)
       setError(t.player.browserNoWasm)
+      setStatus('error')
+      return
+    }
+    if (emulatorJsCoreRequiresWasmSimd(targetPlatform, runtime.id) && !webAssemblySimdAvailable()) {
+      const reason = 'WebAssembly SIMD unsupported for the current PS1 cores'
+      console.warn(`[8bitgo/runtime] ${reason}`)
+      const inherited = !extra?.startupAttemptId && inheritedStartupRef.current && !inheritedStartupRef.current.consumed
+        ? inheritedStartupRef.current
+        : null
+      if (inherited) inherited.consumed = true
+      const attemptId = extra?.startupAttemptId ?? inherited?.id ?? newStartupId()
+      const startedAt = extra?.startedAt ?? inherited?.startedAt ?? Date.now()
+      // 失败在开局预检阶段，仍写入安全漏斗摘要，不能让它变成后台看不到的静默失败。
+      if (startupVisitId && gameSlugRef.current) {
+        recordStartupEvent(gameSlugRef.current, {
+          visitId: startupVisitId,
+          attemptId,
+          event: 'failed',
+          runtime: runtime.id,
+          platform: targetPlatform,
+          elapsedMs: Math.max(0, Date.now() - startedAt),
+          detail: reason,
+        })
+      }
+      setError(t.player.browserNoWasmSimd)
       setStatus('error')
       return
     }

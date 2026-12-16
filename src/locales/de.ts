@@ -1084,6 +1084,7 @@ const de: Translation = {
     roleFailed: 'Wechsel nicht möglich: kein freier Platz, oder der Raum ist zu Ende.',
     browserTooOld: 'Dein Browser ist zu alt für diesen Emulator. Aktualisiere ihn (mindestens Chrome 85, Safari 14 oder Firefox 79) oder öffne diese Seite in einem aktuellen Chrome, Edge oder Firefox.',
     browserNoWasm: 'In diesem Browser ist WebAssembly deaktiviert, daher kann der Emulator nicht laufen. Häufige Ursachen: „Erweiterte Sicherheit“ in Edge, der Blockierungsmodus auf dem iPhone, manche Android-Emulatoren oder Lite-Browser. Schalte das ab oder öffne die Seite in einem aktuellen Chrome, Edge oder Firefox.',
+    browserNoWasmSimd: 'Dieser Browser oder dieses Gerät unterstützt die für die PS1-Kerne erforderlichen WebAssembly-SIMD-Befehle nicht. Aktualisiere den Browser oder verwende ein anderes Gerät.',
     seatAskFrom: '{name} möchte als Spieler mitmachen',
     seatAskTitle: 'Ein Zuschauer möchte als Spieler mitmachen',
     seatAccept: 'Annehmen',

@@ -1084,6 +1084,7 @@ const zhHant: Translation = {
     roleFailed: '換不了身分：手把位滿了，或者房間已經結束。',
     browserTooOld: '你的瀏覽器版本太舊，跑不了這個模擬器。請把瀏覽器更新到最新版（至少 Chrome 85、Safari 14 或 Firefox 79），或改用最新的 Chrome、Edge、Firefox 開啟本頁。',
     browserNoWasm: '這個瀏覽器關閉了 WebAssembly，模擬器沒辦法執行。常見原因：Edge 的「增強安全性」、iPhone 的「鎖定模式」、部分 Android 模擬器或精簡瀏覽器。請關掉這些設定，或改用最新的 Chrome、Edge、Firefox 開啟本頁。',
+    browserNoWasmSimd: '目前的瀏覽器或裝置不支援 PS1 模擬器核心所需的 WebAssembly SIMD 指令。請更新瀏覽器，或改用其他裝置。',
     seatAskFrom: '{name} 申請成為玩家',
     seatAskTitle: '有觀眾申請成為玩家',
     seatAccept: '接受',

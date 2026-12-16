@@ -436,6 +436,7 @@ EmulatorJS 把 ROM 写在文件系统根目录（`callMain(["/" + fileName])`）
   - 换了 pcsx_rearmed 的源包要重跑 `npm run build:pcsx-lowmem`（`test:psx-lowmem` 会核对源包哈希），并同步 `PSX_LOWMEM_BUILD`。
     新增或换掉起步 ≥ 256 MiB 的核心，要改 `EJS_LARGE_CORE_INITIAL_PAGES`（测试对着 cores/ 里的真实 WASM 逐个核对）。
     回归：`npm run test:psx-lowmem && npm run test:fbneo-lowmem && npm run test:startup-diagnostics`。
+- **PS1 核心要求 WebAssembly SIMD**（2026-12-17，生产诊断：Chrome 159 / Windows《实况胜利十一人 2000》在 pcsx_rearmed `WebAssembly.instantiate()` 报 `Wasm SIMD unsupported`，自动重试后同错）。当前发布的 PCSX、PCSX lowmem、Mednafen 软件 / 硬件核心及 legacy 变体都含标准 SIMD 指令；逐个从 `.data` 包取 WASM，并用 Binaryen `wasm-opt --all-features --disable-simd` 检查，均无法在关闭 SIMD 时验证，**没有可切换的标量 PS1 核心**。`browserSupport.ts` 用最小 SIMD 模块探测；详情页在下载和预热核心前拦截不支持的环境，记录一条安全 `failed` 漏斗摘要并提示更新浏览器或更换设备。只影响 PS1 EmulatorJS；NES / 街机不走此门禁。若要移除此门禁，先加入并实测真正不含 SIMD 的 PS1 核心，并核对即时存档格式与多盘 / CHD 路由；不能把当前 Mednafen 或 PCSX legacy 误当成标量退路。回归：`npm run test:browser-support && npm run test:startup-diagnostics && npm run test:psx-lowmem`。
 - **默认核心与显式固定核心必须分开记**（2026-11-28）：`onCoreResolved` 会把 ROM 最终解析出的核心写回 `session.coreOverride`，用于读档重开和失败后重试；这不等于玩家固定了核心。
   `coreOverridePinned` 必须从 `begin()` 沿自动重试、读档重开、失败重试一路保留；低内存 / NDS 兼容回退只按这个标记判断是否允许换核。
   若标记为 `false`，`begin()` 忽略传回来的已解析核心，让设备记住的安全核心优先；真正手动换核心或自动切换后设为 `true`。

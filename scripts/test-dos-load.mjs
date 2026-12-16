@@ -419,7 +419,8 @@ check('本地 DOS ZIP 目录检查与 8BG 解包都响应离页取消', () => {
 })
 
 check('Win95 / PC-98 悬停时预热正确的 DOSBox-X 核心和系统盘版本探测', () => {
-  assert.match(player, /prewarmCore = pageRuntime\?\.id === 'jsdos' && \(dosPc98 \|\| effectiveDosSystemUrl \|\| dosBackend === 'dosboxX'\)/)
+  assert.match(player, /prewarmCore = psxSimdUnsupported\s*\? null\s*:\s*pageRuntime\?\.id === 'jsdos' && \(dosPc98 \|\| effectiveDosSystemUrl \|\| dosBackend === 'dosboxX'\)/,
+    'PS1 SIMD 预检不能改变 DOSBox-X 预热选择')
   assert.match(player, /prewarmRuntime\(pageRuntime\?\.id, warmCore, aggressive, \{/)
   assert.match(player, /prewarmSystemCache\(effectiveDosSystemUrl, signal\)/)
   assert.match(prewarm, /\(\(forceJspi \|\| jspiEnabled\(\)\) \? 'wdosbox-x-jspi' : 'wdosbox-x'\)/)

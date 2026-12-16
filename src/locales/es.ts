@@ -1083,6 +1083,7 @@ const es: Translation = {
     roleFailed: 'No se pudo cambiar: no hay mando libre o la sala ha terminado.',
     browserTooOld: 'Tu navegador es demasiado antiguo para ejecutar este emulador. Actualízalo (al menos Chrome 85, Safari 14 o Firefox 79) o abre esta página en un Chrome, Edge o Firefox actualizado.',
     browserNoWasm: 'WebAssembly está desactivado en este navegador, así que el emulador no puede ejecutarse. Causas habituales: la «seguridad mejorada» de Edge, el modo de aislamiento del iPhone, algunos emuladores de Android o navegadores ligeros. Desactívalo o abre esta página en un Chrome, Edge o Firefox actualizado.',
+    browserNoWasmSimd: 'Este navegador o dispositivo no admite las instrucciones WebAssembly SIMD necesarias para los núcleos de PS1. Prueba con un navegador actualizado u otro dispositivo.',
     seatAskFrom: '{name} quiere unirse como jugador',
     seatAskTitle: 'Un espectador quiere unirse como jugador',
     seatAccept: 'Aceptar',

@@ -601,6 +601,34 @@ const read = (p) => readFileSync(new URL(`../${p}`, import.meta.url), 'utf8')
   assert.equal(diagnoseStartupFailure({
     event: 'failed', runtime: 'emulatorjs', platform: 'gba', detail: 'Error loading core (mgba-legacy-wasm.data)',
   }).code, 'core_download', '明确的核心加载失败仍保持原分类')
+  const psxSimdUnsupported = diagnoseStartupFailure({
+    event: 'failed', runtime: 'emulatorjs', platform: 'psx',
+    detail: 'WebAssembly SIMD unsupported for the current PS1 cores',
+    diagnostics: { logs: [{ t: 120, s: 'ejs', l: 'error', m: 'WebAssembly.instantiate(): Wasm SIMD unsupported' },
+      { t: 121, s: 'ejs', l: 'log', m: 'pcsx_rearmed-wasm.data' }] },
+  })
+  assert.deepEqual(
+    { code: psxSimdUnsupported.code, phase: psxSimdUnsupported.phase, confidence: psxSimdUnsupported.confidence, signal: psxSimdUnsupported.signals[0], artifact: psxSimdUnsupported.artifact },
+    { code: 'unsupported', phase: 'browser', confidence: 'high', signal: 'error.wasm_simd_unsupported', artifact: 'pcsx_rearmed' },
+    'PS1 SIMD 不支持应归为浏览器能力限制，不能误报为可重试的核心崩溃',
+  )
+  const oldPsxSimdFailure = shapeSample({
+    id: '1533', event: 'failed', runtime: 'emulatorjs', platform: 'psx',
+    slug: 'world-soccer-jikkyou-winning-eleven-2000-u-23-medal-e-no-chousen',
+    payload: JSON.stringify({
+      v: 1, capture: { level: 'full' }, reason: 'Erreur de l’émulateur : Échec au démarrage du jeu',
+      logs: [
+        { t: 15196, s: 'ejs', l: 'warn', m: 'WebAssembly.instantiate(): Compiling function #503 failed: Wasm SIMD unsupported' },
+        { t: 15197, s: 'ejs', l: 'log', m: 'pcsx_rearmed-wasm.data' },
+      ],
+      diagnosis: { code: 'wasm_runtime', label: '模拟器核心初始化或运行时异常', phase: 'core_init', confidence: 'medium', signals: ['error.wasm_runtime'] },
+    }),
+  })
+  assert.deepEqual(
+    { code: oldPsxSimdFailure.diagnostics.diagnosis.code, signal: oldPsxSimdFailure.diagnostics.diagnosis.signals[0] },
+    { code: 'unsupported', signal: 'error.wasm_simd_unsupported' },
+    '历史 PS1 SIMD 现场回读时也要升级成准确的浏览器能力诊断',
+  )
   const trapOtherCore = errorSignature({
     event: 'failed', runtime: 'emulatorjs', platform: 'gba', detail: 'RuntimeError: table index is out of bounds',
     diagnostics: { resources: [{ n: '8bitgo.com/emulatorjs/…/melonds-wasm.data' }] },

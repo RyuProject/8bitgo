@@ -37,6 +37,12 @@ b.resetBrowserSupportProbe()
 
 // 没有 WebAssembly（Edge 增强安全性 / iOS 锁定模式 / 关了 JIT 的安卓模拟器）
 assert.equal(b.webAssemblyAvailable(), true, 'Node 有 WebAssembly')
+assert.equal(b.webAssemblySimdAvailable(), true, 'Node 有标准 WebAssembly SIMD')
+assert.equal(b.webAssemblySimdAvailable(() => false), false, 'SIMD 探测不能只看 WebAssembly 对象存在')
+assert.equal(b.webAssemblySimdAvailable(() => { throw new Error('restricted WebView') }), false, '受限 WebView 探测抛错时按不支持处理')
+assert.equal(b.emulatorJsCoreRequiresWasmSimd('psx', 'emulatorjs'), true)
+assert.equal(b.emulatorJsCoreRequiresWasmSimd('arcade', 'emulatorjs'), false, '街机不受 PS1 SIMD 门禁影响')
+assert.equal(b.emulatorJsCoreRequiresWasmSimd('nes', 'jsnes'), false, 'NES 不受 PS1 SIMD 门禁影响')
 assert.equal(b.runtimeRunsWithoutWasm('jsnes', 'https://assets.8bitgo.com/roms/nes/smb.nes'), true, '未打包的 NES 用 jsnes 照样能玩')
 assert.equal(b.runtimeRunsWithoutWasm('jsnes', 'https://assets.8bitgo.com/roms/nes/smb.nes.8bg?romv=1'), true, '8BG 没有 WebAssembly 时改用纯 JS 的 fzstd 解压')
 assert.equal(b.runtimeRunsWithoutWasm('jsnes', { name: 'smb.nes' }), true, '本地文件')
@@ -80,8 +86,14 @@ for (const id of ['liveview', 'cloudgame', 'html5']) assert.equal(b.runtimeRunsW
   const p = read('src/emulator/EmulatorPlayer.tsx')
   assert.match(p, /if \(!webAssemblyAvailable\(\) && !runtimeRunsWithoutWasm\(runtime\.id, game\)\)/)
   assert.match(p, /setError\(t\.player\.browserNoWasm\)/)
+  assert.match(p, /emulatorJsCoreRequiresWasmSimd\(targetPlatform, runtime\.id\) && !webAssemblySimdAvailable\(\)/,
+    'PS1 缺 SIMD 时必须在创建启动会话和下载核心前阻止启动')
+  assert.match(p, /WebAssembly SIMD unsupported for the current PS1 cores[\s\S]{0,900}event: 'failed'[\s\S]{0,500}t\.player\.browserNoWasmSimd/,
+    'PS1 SIMD 预检失败要保留漏斗记录并明确告知玩家')
+  assert.match(p, /const prewarmCore = psxSimdUnsupported\s*\? null/, '不支持 SIMD 时悬停预热也不能先下载必然无法编译的核心')
   for (const lang of ['zh-Hans', 'zh-Hant', 'en', 'es', 'de', 'it', 'fr', 'ja']) {
     assert.match(read(`src/locales/${lang}.ts`), /browserNoWasm: ['"][^\n]*WebAssembly/, `${lang} 有 WebAssembly 提示`)
+    assert.match(read(`src/locales/${lang}.ts`), /browserNoWasmSimd: ['"][^\n]*SIMD/, `${lang} 有 PS1 SIMD 提示`)
   }
 }
 

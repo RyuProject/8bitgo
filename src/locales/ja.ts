@@ -1072,6 +1072,7 @@ const ja: Translation = {
     roleFailed: '切り替えできません：空きがないか、部屋が終了しています。',
     browserTooOld: 'お使いのブラウザは古すぎて、このエミュレーターを実行できません。更新するか（Chrome 85・Safari 14・Firefox 79 以上）、最新の Chrome・Edge・Firefox でこのページを開いてください。',
     browserNoWasm: 'このブラウザでは WebAssembly が無効になっているため、エミュレーターを実行できません。主な原因：Edge の「セキュリティ強化」、iPhone のロックダウンモード、一部の Android エミュレーターや軽量ブラウザ。これらを無効にするか、最新の Chrome・Edge・Firefox でこのページを開いてください。',
+    browserNoWasmSimd: 'このブラウザまたは端末は、PS1 コアに必要な WebAssembly SIMD 命令に対応していません。ブラウザを更新するか、別の端末をお試しください。',
     seatAskFrom: '{name} がプレイヤー参加を希望しています',
     seatAskTitle: '観戦者がプレイヤー参加を希望しています',
     seatAccept: '承認',
