@@ -6388,11 +6388,7 @@ export function EmulatorPlayer({
 
         {inRoom ? (
           <>
-            <span className="inline-flex items-center gap-1 rounded-md bg-brand-soft px-2 py-1 font-semibold text-brand-hover" title={roomId ?? ''}>
-              👥 {fmt(t.player.roomBadge, { players: String(roomPlayers), max: String(slots) })}
-              {session?.cloud && <span className="font-normal text-muted">· {fmt(t.player.slotLabel, { n: String(slotIndex + 1) })}</span>}
-              {netplayOn && <span className="font-normal text-muted">· {t.player.p2pTag}</span>}
-            </span>
+            {/* 房间人数和传输方式留给联机面板，工具栏只保留观众与座位等实际操作信息。 */}
             {netplayOn && viewers > 0 && (
               <span className="inline-flex items-center gap-1 rounded-md bg-white/5 px-2 py-1 font-semibold text-muted">
                 👀 {fmt(t.player.viewers, { n: String(viewers) })}
