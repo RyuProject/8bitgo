@@ -10,10 +10,22 @@ import { useT } from '@/services/i18n'
 import { allowsSpeculativePlayerPreload, type NetworkHint } from './preloadPolicy'
 import { DETAIL_PAGE_STAGE_ASPECT, mobileScreenAspect, stageHeightCap } from './screenAspect'
 import { cx } from '@/lib/format'
-import { Button, buttonClasses } from '@/components/ui/Button'
+import { Button } from '@/components/ui/Button'
 import { romLanguageLabel, type RomSlotLang } from '@/config/languages'
-import shareIcon from '@/assets/game-detail/share.svg?no-inline'
-import downloadIcon from '@/assets/game-detail/download.svg?no-inline'
+import startGamepadIcon from '@/assets/ui/player-controls/start-gamepad.svg?no-inline'
+import shareIcon from '@/assets/ui/player-controls/share.svg?no-inline'
+import downloadIcon from '@/assets/ui/player-controls/download-rom.svg?no-inline'
+import languageDeviceIcon from '@/assets/ui/player-controls/language-device.svg?no-inline'
+import immersionIcon from '@/assets/ui/player-controls/immersion.svg?no-inline'
+import fullscreenIcon from '@/assets/ui/player-controls/fullscreen.svg?no-inline'
+import toolbarChevronIcon from '@/assets/ui/player-controls/chevron.svg?no-inline'
+import toolbarPlayIcon from '@/assets/ui/player-controls/pause-play.svg?no-inline'
+import toolbarVolumeIcon from '@/assets/ui/player-controls/volume.svg?no-inline'
+import toolbarGamepadIcon from '@/assets/ui/player-controls/gamepad.svg?no-inline'
+import toolbarSaveIcon from '@/assets/ui/player-controls/save.svg?no-inline'
+import toolbarScreenshotIcon from '@/assets/ui/player-controls/screenshot.svg?no-inline'
+import toolbarRecordIcon from '@/assets/ui/player-controls/record.svg?no-inline'
+import chatClockIcon from '@/assets/game-detail/clock.svg?no-inline'
 import type { PlatformId } from '@/types'
 import type { StartupEvent, StartupEventName } from '@/services/startupFunnel'
 
@@ -98,6 +110,7 @@ function DetailStageFrame({
   stagePoster,
   platformId,
   busy = false,
+  toolbar,
   children,
 }: {
   backdrop?: ReactNode
@@ -105,8 +118,10 @@ function DetailStageFrame({
   stagePoster?: ReactNode
   platformId?: PlatformId
   busy?: boolean
+  toolbar?: ReactNode
   children: ReactNode
 }) {
+  const t = useT()
   return (
     <div aria-busy={busy || undefined}>
       <div className="overflow-hidden rounded-t-2xl border border-line bg-black">
@@ -144,16 +159,30 @@ function DetailStageFrame({
               {children}
             </div>
           </div>
-          {/*
-            手机端真实播放器把工具栏排在画面比例框之后；占位若只画画面，播放器挂载时会多出约一行高度，
-            把详情资料向下推并产生 CLS。真实工具栏手机端是 44px 按钮 + 12px 内边距 + 1px 边线，
-            桌面端是 32px 按钮 + 16px 内边距 + 1px 边线；桌面端这行本来就在 2:1 舞台比例内。
-          */}
-          <div aria-hidden className="h-[57px] shrink-0 border-t border-line bg-surface sm:h-[49px]" />
+          {/* 年龄门和分块等待仍只保留等高占位；详情页轻量壳会传入新版工具栏。 */}
+          {toolbar ?? <div aria-hidden className="h-[57px] shrink-0 border-t border-line bg-surface sm:h-[58px]" />}
         </div>
       </div>
-      {/* 弹幕栏占位：和 LiveChatBar variant="page" 一样高（py-2 + 40px 输入框 + 底边框） */}
-      <div className="h-[57px] rounded-b-2xl border border-t-0 border-[#dce3e8] bg-[#fcfcfc]" aria-hidden />
+      {/* 轻量壳不连接弹幕逻辑，但保留与新版弹幕栏相同的禁用输入框外观和尺寸。 */}
+      <div aria-hidden className="min-h-[52px] rounded-b-2xl border border-t-0 border-[#dce3e8] bg-[#fcfcfc] sm:min-h-[60px]">
+        <div className="flex items-center gap-2 px-2 py-2 sm:gap-3 sm:px-4 sm:py-3">
+          <div className="relative flex min-w-0 flex-1 items-center sm:max-w-[465px]">
+            <img src={chatClockIcon} alt="" width="14" height="14" draggable={false} className="pointer-events-none absolute left-[13px] z-10 opacity-80" />
+            <input
+              disabled
+              placeholder={t.player.tools.chatPlaceholderPage}
+              className="h-9 min-w-0 flex-1 rounded-l-lg border border-r-0 border-[#dfdfdf] bg-white pl-10 pr-2 text-sm tracking-[-0.15px] text-fg placeholder:text-[#a1a1a1] shadow-[0_2px_10px_0_#0000001a]"
+            />
+            <button
+              type="button"
+              disabled
+              className="z-[1] inline-flex h-9 w-10 shrink-0 items-center justify-center rounded-r-lg border border-[#0060e6] bg-[#007fff] text-sm font-bold leading-none text-white shadow-[inset_0_2px_0_0_#4ba0ff] opacity-50"
+            >
+              →
+            </button>
+          </div>
+        </div>
+      </div>
     </div>
   )
 }
@@ -219,7 +248,118 @@ function PlayerFallback({
 type LauncherAction = 'start' | 'download' | 'open'
 
 const PAGE_ICON_BUTTON =
-  'inline-grid h-12 place-items-center border-[1.25px] border-line-strong bg-white px-4 shadow-[0_4px_0_0_var(--color-line-strong)] transition-[transform,box-shadow,background-color] duration-100 hover:bg-surface-2 active:translate-y-[3px] active:shadow-none focus-visible:relative focus-visible:z-10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand focus-visible:ring-offset-2 focus-visible:ring-offset-black disabled:pointer-events-none disabled:opacity-65'
+  'relative inline-grid h-11 w-12 shrink-0 place-items-center bg-transparent p-0 transition-[filter,transform] duration-100 hover:brightness-105 active:scale-[0.98] focus-visible:relative focus-visible:z-10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand focus-visible:ring-offset-2 focus-visible:ring-offset-black disabled:pointer-events-none disabled:opacity-65'
+
+const STANDBY_CONTROL_ICONS = [
+  toolbarPlayIcon,
+  toolbarVolumeIcon,
+  toolbarGamepadIcon,
+  toolbarSaveIcon,
+  toolbarScreenshotIcon,
+  toolbarRecordIcon,
+]
+
+function toolbarText(label: string): string {
+  const [glyph, ...rest] = label.split(' ')
+  const text = rest.length > 0 && glyph.length <= 2 ? rest.join(' ') : label
+  return text.replace(/模式$/, '')
+}
+
+function DetailStageToolbar({
+  t,
+  canStart,
+  onStart,
+  romLangs,
+  romLang,
+  romLangSelection,
+  onRomLangChange,
+}: {
+  t: ReturnType<typeof useT>
+  canStart: boolean
+  onStart: () => void
+  romLangs?: RomSlotLang[]
+  romLang?: RomSlotLang | null
+  romLangSelection?: RomSlotLang | null
+  onRomLangChange?: (lang: RomSlotLang) => void
+}) {
+  const labels = [t.player.start, t.player.tools.volume, t.player.tools.gamepad, t.player.tools.saveLoadTitle, t.player.tools.shot, t.player.tools.rec]
+  return (
+    <div
+      data-testid="emulator-toolbar"
+      className="player-figma-toolbar relative z-20 flex w-full shrink-0 flex-wrap items-center gap-2 border-t border-[#6b6b6e] bg-black px-2 py-2 text-xs sm:h-[58px] sm:flex-nowrap sm:gap-3 sm:px-3 sm:py-[11px]"
+    >
+      <span
+        data-player-status=""
+        title={t.player.statusIdle}
+        aria-label={t.player.statusIdle}
+        className="inline-flex h-6 shrink-0 items-center gap-1.5 rounded-md bg-white/5 px-2 text-xs leading-4 text-white/80"
+      >
+        <span className="size-1.5 rounded-full bg-white/80" aria-hidden />
+        <span className="max-sm:hidden">{t.player.statusIdle}</span>
+      </span>
+
+      <div className="player-tools-figma ml-auto flex shrink-0 items-center" aria-label="播放器控制">
+        {STANDBY_CONTROL_ICONS.map((icon, index) => (
+          <button
+            key={labels[index]}
+            type="button"
+            disabled={index !== 0 || !canStart}
+            onClick={index === 0 ? onStart : undefined}
+            data-player-control={['pause', 'volume', 'gamepad', 'save', 'screenshot', 'record'][index]}
+            title={labels[index]}
+            aria-label={labels[index]}
+            className="player-figma-placeholder-control relative grid size-11 shrink-0 place-items-center border border-[#6b6b6e] bg-transparent p-0 sm:size-10"
+          >
+            <img src={icon} alt="" aria-hidden draggable={false} width="46" height="42" className="player-figma-control-art pointer-events-none" />
+          </button>
+        ))}
+      </div>
+
+      <div className="player-toolbar-actions ml-auto flex shrink-0 items-center gap-1.5 sm:gap-3">
+        {romLangs && romLangs.length > 1 && onRomLangChange && (
+          <label className="player-toolbar-language relative" title={t.player.romLangTitle}>
+            <span className="sr-only">{t.player.romLang}</span>
+            <img src={languageDeviceIcon} alt="" aria-hidden draggable={false} className="player-toolbar-language-icon hidden sm:block" />
+            <select
+              data-player-language=""
+              value={romLangSelection ?? romLang ?? ''}
+              onChange={(event) => onRomLangChange(event.currentTarget.value as RomSlotLang)}
+              className="h-9 max-w-[140px] cursor-pointer appearance-none rounded-lg border border-[#6b6b6e] bg-transparent px-2 text-sm text-white sm:h-[36px] sm:max-w-none sm:px-8"
+            >
+              {!romLang && <option value="">{t.player.romLang}</option>}
+              {romLangs.map((lang) => <option key={lang} value={lang}>{romLanguageLabel(lang)}</option>)}
+            </select>
+            <img src={toolbarChevronIcon} alt="" aria-hidden draggable={false} className="player-toolbar-language-chevron hidden sm:block" />
+          </label>
+        )}
+        <div className="player-toolbar-segments flex shrink-0 items-center gap-1.5 sm:gap-0">
+          <button
+            type="button"
+            disabled
+            aria-label={t.player.enterImmersive}
+            title={t.player.immersiveTitle}
+            className="player-toolbar-segment player-toolbar-segment-first inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#6b6b6e] px-2 text-sm text-white sm:rounded-none sm:px-3"
+          >
+            <img src={immersionIcon} alt="" aria-hidden draggable={false} className="hidden sm:block" />
+            <span className="sm:hidden" aria-hidden>{t.player.enterImmersive.slice(0, 1)}</span>
+            <span className="hidden sm:inline">{toolbarText(t.player.enterImmersive)}</span>
+          </button>
+          <button
+            type="button"
+            disabled
+            aria-label={t.player.fullscreen}
+            title={t.player.fullscreenTitle}
+            className="player-toolbar-segment player-toolbar-segment-last inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#6b6b6e] px-2 text-sm text-white sm:rounded-none sm:px-3"
+          >
+            <img src={fullscreenIcon} alt="" aria-hidden draggable={false} className="hidden sm:block" />
+            <span className="sm:hidden" aria-hidden>{t.player.fullscreen.slice(0, 1)}</span>
+            <span className="hidden sm:inline">{toolbarText(t.player.fullscreen)}</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
 
 function canDeferPagePlayer(props: PlayerProps): boolean {
   // 自动播放、联机、房间面板与异常 ROM 路径依赖播放器在页面初始化时挂载，继续走旧路径。
@@ -255,6 +395,17 @@ function PagePlayerLauncher({
       stagePoster={props.stagePoster}
       platformId={props.platform.id}
       busy={Boolean(props.romChecking)}
+      toolbar={(
+        <DetailStageToolbar
+          t={t}
+          canStart={romReady}
+          onStart={props.romUrl ? onStart : onOpenPlayer}
+          romLangs={props.romLangs}
+          romLang={props.romLang}
+          romLangSelection={props.romLangSelection}
+          onRomLangChange={props.onRomLangChange}
+        />
+      )}
     >
       <div className="flex min-h-[30px] items-center justify-center">
         <p
@@ -275,41 +426,46 @@ function PagePlayerLauncher({
       >
         <Button
           size="lg"
+          data-player-start=""
           disabled={Boolean(props.romChecking)}
           onPointerDown={preloadPlayer}
           onFocus={preloadPlayer}
           onClick={props.romUrl ? onStart : onOpenPlayer}
         >
-          <span aria-hidden>{props.romUrl ? '▶' : '📂'}</span>{' '}{props.romChecking ? t.player.checkingCloud : props.romUrl ? t.player.start : t.player.pickRom}
+          <span aria-hidden className="player-figma-start-icon">
+            {props.romUrl
+              ? <img src={startGamepadIcon} alt="" width="16" height="16" draggable={false} />
+              : '📂'}
+          </span>{' '}{props.romChecking ? t.player.checkingCloud : props.romUrl ? t.player.start : t.player.pickRom}
         </Button>
         {(props.onShare || props.romUrl || props.romChecking) && (
           <span className="inline-flex items-stretch">
-            {props.onShare && (
-              <button
-                type="button"
-                onClick={props.onShare}
-                aria-label={t.game.share}
-                title={t.game.share}
-                className={cx(PAGE_ICON_BUTTON, props.romUrl ? '-mr-px rounded-l-2xl' : 'rounded-2xl')}
-              >
-                <img src={shareIcon} alt="" width={23} height={22} draggable={false} className="block h-[22px] w-[23px] shrink-0" />
-              </button>
-            )}
             {props.romUrl ? (
               <button
                 type="button"
                 onClick={onDownload}
                 aria-label={t.player.downloadRom}
                 title={`${t.player.downloadRom} · ${t.player.downloadRomHint}`}
-                className={cx(PAGE_ICON_BUTTON, props.onShare ? 'rounded-r-2xl' : 'rounded-2xl')}
+                className={cx(PAGE_ICON_BUTTON, props.onShare && '-mr-px')}
               >
-                <img src={downloadIcon} alt="" width={20} height={20} draggable={false} className="block h-5 w-5 shrink-0" />
+                <img src={downloadIcon} alt="" width="54" height="50" draggable={false} className="pointer-events-none absolute -left-[3px] -top-0.5 max-w-none" />
               </button>
             ) : props.romChecking ? (
-              <span aria-hidden className={cx(PAGE_ICON_BUTTON, 'invisible pointer-events-none', props.onShare ? 'rounded-r-2xl' : 'rounded-2xl')}>
-                <img src={downloadIcon} alt="" width={20} height={20} draggable={false} className="block h-5 w-5 shrink-0" />
+              <span aria-hidden className={cx(PAGE_ICON_BUTTON, 'invisible pointer-events-none', props.onShare && '-mr-px')}>
+                <img src={downloadIcon} alt="" width="54" height="50" draggable={false} className="pointer-events-none absolute -left-[3px] -top-0.5 max-w-none" />
               </span>
             ) : null}
+            {props.onShare && (
+              <button
+                type="button"
+                onClick={props.onShare}
+                aria-label={t.game.share}
+                title={t.game.share}
+                className={PAGE_ICON_BUTTON}
+              >
+                <img src={shareIcon} alt="" width="54" height="50" draggable={false} className="pointer-events-none absolute -left-[3px] -top-0.5 max-w-none" />
+              </button>
+            )}
           </span>
         )}
       </span>
@@ -330,20 +486,6 @@ function PagePlayerLauncher({
             </>
           )}
         </p>
-      )}
-      {props.romLangs && props.romLangs.length > 1 && props.onRomLangChange && (
-        <label className="relative" title={t.player.romLangTitle}>
-          <span className="sr-only">{t.player.romLang}</span>
-          <select
-            value={props.romLangSelection ?? props.romLang ?? ''}
-            onChange={(event) => props.onRomLangChange?.(event.currentTarget.value as RomSlotLang)}
-            className={cx(buttonClasses('secondary', 'sm'), 'cursor-pointer appearance-none pr-7')}
-          >
-            {!props.romLang && <option value="">{t.player.romLang}</option>}
-            {props.romLangs.map((lang) => <option key={lang} value={lang}>{romLanguageLabel(lang)}</option>)}
-          </select>
-          <span aria-hidden className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-[10px] text-muted">▾</span>
-        </label>
       )}
     </DetailStageFrame>
   )
