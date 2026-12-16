@@ -85,6 +85,14 @@ export async function verifyRuffleWasmResponse(
   return new ResponseCtor(bytes, { status: 200, statusText: response.statusText, headers })
 }
 
+function ruffleWasmErrorSummary(error: unknown): string {
+  const text = error instanceof Error ? `${error.name || 'Error'}: ${error.message || '(无错误详情)'}` : String(error)
+  return text
+    .replace(/\b(?:https?|blob):\/\/[^\s"'<>)}\]]+/gi, '[URL]')
+    .replace(/[\r\n\t]+/g, ' ')
+    .slice(0, 240)
+}
+
 /**
  * 在 Ruffle 加载器运行前拦住其核心 fetch 与动态 script。只匹配版本目录内的固定清单文件，
  * 不改 SWF、字体和其它外部请求；核心字节只请求一次，SHA-256 和下载并行完成。
@@ -95,8 +103,12 @@ export function installRuffleRuntimeIntegrity(
   getRoot: () => string,
   getFallbackRoot?: () => string,
   onFallback?: (name: string, primaryUrl: string, fallbackUrl: string) => void,
+  onWasmStreamingFallback?: (streamError: string, byteError: string | null) => void,
 ): () => void {
   const originalFetch = win.fetch
+  const wasm = win.WebAssembly
+  const originalInstantiateStreaming = wasm?.instantiateStreaming
+  let wrappedInstantiateStreaming: typeof originalInstantiateStreaming | null = null
   const failedFallbacks = new Set<string>()
   // Ruffle 会把 ruffle.js 的初始地址记作后续 chunk 的 publicPath；适配器切线后，旧地址仍可能继续发请求。
   const initialRoot = getRoot()
@@ -147,6 +159,40 @@ export function installRuffleRuntimeIntegrity(
   }
   win.fetch = wrappedFetch
 
+  if (wasm && typeof originalInstantiateStreaming === 'function') {
+    wrappedInstantiateStreaming = async function(source, imports) {
+      // Ruffle 0.7.1 只在 MIME 不正确时会走 arrayBuffer；部分 WebView 对正确 MIME 的流式编译仍会 TypeError。
+      // 完整性守卫已核对 WASM 字节，因此只对拿得到同 realm Response 的 TypeError 做一次普通编译回退。
+      let response: Response | null = null
+      try {
+        if (source instanceof win.Response) response = source.clone()
+      } catch {
+        // 克隆不可用时保留浏览器原生流程，不因诊断守卫改变 Ruffle 的加载结果。
+      }
+      const reportFallback = (streamError: string, byteError: string | null) => {
+        try { onWasmStreamingFallback?.(streamError, byteError) }
+        catch { /* 诊断回调不能影响播放器的 WASM 初始化。 */ }
+      }
+      try {
+        return await originalInstantiateStreaming.call(wasm, source, imports)
+      } catch (streamError) {
+        if (!response || (streamError as { name?: unknown } | null)?.name !== 'TypeError') throw streamError
+        try {
+          const result = await wasm.instantiate(await response.arrayBuffer(), imports)
+          reportFallback(ruffleWasmErrorSummary(streamError), null)
+          return result
+        } catch (byteError) {
+          reportFallback(ruffleWasmErrorSummary(streamError), ruffleWasmErrorSummary(byteError))
+          const failure = new Error('Ruffle WASM 流式编译与字节编译均失败', { cause: byteError })
+          ;(failure as Error & { streamError?: unknown }).streamError = streamError
+          throw failure
+        }
+      }
+    }
+    try { wasm.instantiateStreaming = wrappedInstantiateStreaming }
+    catch { wrappedInstantiateStreaming = null }
+  }
+
   const scriptPrototype = win.HTMLScriptElement.prototype
   const srcDescriptor = Object.getOwnPropertyDescriptor(scriptPrototype, 'src')
   const originalSetAttribute = scriptPrototype.setAttribute
@@ -194,6 +240,9 @@ export function installRuffleRuntimeIntegrity(
 
   return () => {
     if (win.fetch === wrappedFetch) win.fetch = originalFetch
+    if (wasm && originalInstantiateStreaming && wrappedInstantiateStreaming && wasm.instantiateStreaming === wrappedInstantiateStreaming) {
+      wasm.instantiateStreaming = originalInstantiateStreaming
+    }
     if (srcDescriptor) Object.defineProperty(scriptPrototype, 'src', srcDescriptor)
     scriptPrototype.setAttribute = originalSetAttribute
   }

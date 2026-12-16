@@ -790,6 +790,15 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
         ruffleRoot = mainRuffleRoot
         markStage('等待 Ruffle 核心', '加速线路失败，改走主站')
       },
+      (streamError, byteError) => {
+        diagLog(
+          'ruffle',
+          byteError ? 'error' : 'warn',
+          byteError
+            ? `WASM 流式编译失败（${streamError}），字节编译也失败（${byteError}）`
+            : `WASM 流式编译失败（${streamError}），改用字节编译成功`,
+        )
+      },
     )
     /*
       load() 成功只代表启动链走完，不代表后面的 WASM 时间轴永远不会崩。

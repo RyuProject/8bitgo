@@ -76,6 +76,50 @@ assert.ok(await WebAssembly.compileStreaming(verified.clone()) instanceof WebAss
 assert.deepEqual(new Uint8Array(await verified.arrayBuffer()), wasmBytes)
 assert.equal(requested.length, 1, '摘要必须复用真实下载，不应为验签重复请求核心')
 
+const streamingEvents = []
+const fallbackWasm = {
+  instantiateStreaming: async () => { throw new TypeError('WebAssembly.instantiateStreaming rejected by WebView') },
+  instantiate: async (bytes) => {
+    assert.equal(bytes.byteLength, wasmBytes.byteLength, '字节回退必须使用同一份已验签 WASM')
+    return { instance: {}, module: {} }
+  },
+}
+const originalInstantiateStreaming = fallbackWasm.instantiateStreaming
+const streamingWin = {
+  Response: FrameResponse,
+  WebAssembly: fallbackWasm,
+  HTMLScriptElement: FakeScript,
+  fetch: async () => new FrameResponse(wasmBytes.slice(), { headers: { 'content-type': 'application/wasm' } }),
+}
+const restoreStreaming = installRuffleRuntimeIntegrity(
+  streamingWin, doc, () => root, undefined, undefined,
+  (streamError, byteError) => streamingEvents.push({ streamError, byteError }),
+)
+const responseForStreaming = await streamingWin.fetch(`${root}${modernWasm}`)
+assert.deepEqual(await streamingWin.WebAssembly.instantiateStreaming(responseForStreaming, {}), { instance: {}, module: {} },
+  '正确 MIME 的流式编译遇到 WebView TypeError 时必须用同一份字节回退')
+assert.equal(streamingEvents.length, 1)
+assert.equal(streamingEvents[0].byteError, null, '成功回退需要进入诊断，且不误报二次失败')
+restoreStreaming()
+assert.equal(fallbackWasm.instantiateStreaming, originalInstantiateStreaming,
+  '销毁 Ruffle iframe 时必须恢复原生 instantiateStreaming')
+
+const compileErrorWasm = {
+  instantiateStreaming: async () => { throw new WebAssembly.CompileError('unsupported module feature') },
+  instantiate: async () => { throw new Error('不应对 WASM 编译错误进行重复编译') },
+}
+const compileErrorWin = {
+  Response: FrameResponse,
+  WebAssembly: compileErrorWasm,
+  HTMLScriptElement: FakeScript,
+  fetch: async () => new FrameResponse(wasmBytes.slice(), { headers: { 'content-type': 'application/wasm' } }),
+}
+const restoreCompileError = installRuffleRuntimeIntegrity(compileErrorWin, doc, () => root)
+const responseForCompileError = await compileErrorWin.fetch(`${root}${modernWasm}`)
+await assert.rejects(() => compileErrorWin.WebAssembly.instantiateStreaming(responseForCompileError, {}), WebAssembly.CompileError,
+  '真正不兼容的 WASM 不能因普通编译路径掩盖')
+restoreCompileError()
+
 let activeRoot = root
 let fallbackNotice = null
 const fallbackRequests = []
