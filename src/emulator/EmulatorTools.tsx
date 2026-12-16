@@ -1111,9 +1111,14 @@ function ReadyEmulatorTools({ handle, caps, droppedSaveRequest, onDroppedSaveFil
       title: tt.saveCardCloud,
       desc: tt.saveCardCloudDesc,
       disabled: !toCloud || !archivable,
-      disabledNote: toCloud ? undefined : tt.saveNeedLogin,
+      loginRequired: !toCloud && archivable,
+      disabledNote: toCloud || !archivable ? undefined : tt.saveNeedLogin,
       canLoad: Boolean(handle.loadState) && !manualStateLoadBlocked,
       loadDisabledNote: manualStateLoadBlocked ? tt.stateLoadMultiplayerBlocked : undefined,
+      onLogin: () => {
+        setSaveModal(false)
+        openAuthModal()
+      },
       onSave: () => {
         setSaveTarget('cloud')
         void doSave('cloud')
