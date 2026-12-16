@@ -481,7 +481,7 @@ export function GameCover({
             <source
               media={sourceMedia}
               srcSet={srcSet || imgSrc}
-              sizes={srcSet ? coverSizes || (priority || eager ? '100vw' : 'auto, 100vw') : undefined}
+              sizes={srcSet ? coverSizes || (priority || eager || deferMedia ? '100vw' : 'auto, 100vw') : undefined}
             />
           )}
           <img
