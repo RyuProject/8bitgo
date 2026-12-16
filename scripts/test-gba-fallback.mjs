@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { gbaFallbackRuntime, usesBuiltInGbaHleBios } from '../src/emulator/gbaFallback.ts'
+import { readGbaJs2StorageValue } from '../src/emulator/gbajs2Storage.ts'
 import { createInputSourceRouter } from '../src/emulator/inputSourceRouter.ts'
 
 assert.equal(gbaFallbackRuntime({ wasmUnavailable: false, webglUnavailable: false }), null,
@@ -115,9 +116,21 @@ assert.match(gbaLinkCable, /normalOutbox/,
   '普通 8/32 位模式必须锁存两端发送值并在帧边界结算')
 assert.match(gbaLinkCable, /MAX_PENDING_FRAMES/,
   '缺少串口对端时必须有界失败，不可无限卡住游戏')
-assert.match(gbajs2, /localStorage\.getItem\(batteryKey\)/,
-  'gbajs2-fix 开局前读取本地 SRAM')
-assert.ok(gbajs2.indexOf('localStorage.getItem(batteryKey)') < gbajs2.indexOf('core.runStable()'),
+assert.equal(readGbaJs2StorageValue('sram', () => ({ getItem: () => 'saved-sram' })), 'saved-sram',
+  '允许存储的浏览器仍能恢复本地 SRAM')
+assert.equal(readGbaJs2StorageValue('sram', () => null), null,
+  'Android WebView 返回 null 存储对象时按无本地存档继续启动')
+assert.equal(readGbaJs2StorageValue('sram', () => { throw new Error('存储属性不可用') }), null,
+  'localStorage 属性抛错时不阻断游戏启动')
+assert.equal(readGbaJs2StorageValue('sram', () => ({ getItem: () => { throw new Error('getItem 被禁用') } })), null,
+  'getItem 抛错时不阻断游戏启动')
+assert.match(gbajs2, /readGbaJs2StorageValue\(batteryKey\)/,
+  'gbajs2-fix 在 ROM 下载后安全读取本地 SRAM')
+assert.match(gbajs2, /readGbaJs2StorageValue\(legacyBatteryKey\)/,
+  '旧 IodineGBA SRAM 迁移也使用安全读取')
+assert.doesNotMatch(gbajs2, /localStorage\.getItem\(/,
+  '适配器不留下会因 null localStorage 中断开局的直接读取')
+assert.ok(gbajs2.indexOf('readGbaJs2StorageValue(batteryKey)') < gbajs2.indexOf('core.runStable()'),
   'gbajs2-fix 必须在开始运行游戏前写回旧 SRAM')
 assert.match(gbajs2, /saveTimer = window\.setInterval\(updateBattery, 30_000\)/,
   'gbajs2-fix 定期把核心 SRAM 刷入本地存储')

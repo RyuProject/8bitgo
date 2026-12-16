@@ -17,6 +17,7 @@ import { diagLog } from '@/services/startupDiagnostics'
 import { applyPinnedScriptIntegrity } from '../coreAssetIntegrity'
 import { GBAJS2_BUILD, GBAJS2_SHA256 } from '../gbajs2Version'
 import { decodeGbaJs2StateFile, encodeGbaJs2StateFile } from '../gbajs2State'
+import { readGbaJs2StorageValue } from '../gbajs2Storage'
 import { attachGbaJs2Cable, type GbaJs2LinkCore } from '../gbaJs2Cable'
 import { advanceGbaLinkFrameClock, createGbaLinkFrameClock, gbaLinkRemoteWaitExpired } from '../gbaLinkClock'
 import { JsnesNetplay } from '../jsnesNetplay'
@@ -669,10 +670,10 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
       batteryKey = `${SAVE_KEY_PREFIX}${encodeURIComponent(identityFor(options))}`
       legacyBatteryKey = `${LEGACY_SAVE_KEY_PREFIX}${encodeURIComponent(identityFor(options))}`
       try {
-        const stored = localStorage.getItem(batteryKey)
+        const stored = readGbaJs2StorageValue(batteryKey)
         const current = readSaveRecord(stored, SAVE_STATE_TAG)
         if (current) previousSaveData = (JSON.parse(stored!).data as string)
-        if (!current) legacySaveData = readSaveRecord(localStorage.getItem(legacyBatteryKey), LEGACY_SAVE_STATE_TAG)
+        if (!current) legacySaveData = readSaveRecord(readGbaJs2StorageValue(legacyBatteryKey), LEGACY_SAVE_STATE_TAG)
       } catch {
         // 隐私模式 / 存储配额错误不应阻止 ROM 启动。
       }
@@ -739,7 +740,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
           diagLog('adapter', 'warn', `旧 IodineGBA 电池存档与 gbajs2-fix 格式不兼容，保留旧档：${error instanceof Error ? error.message : String(error)}`)
         }
       } else {
-        const saved = readSaveRecord(localStorage.getItem(batteryKey), SAVE_STATE_TAG)
+        const saved = readSaveRecord(readGbaJs2StorageValue(batteryKey), SAVE_STATE_TAG)
         if (saved) {
           try { core.setSavedata(saved) } catch (error) {
             diagLog('adapter', 'warn', `gbajs2-fix 存档尺寸与卡带不匹配，保留本地文件：${error instanceof Error ? error.message : String(error)}`)

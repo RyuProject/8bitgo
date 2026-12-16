@@ -5016,6 +5016,12 @@ E32 头校验才运行它，否则运行 `<代号>`，不运行的那份不写 `
 
 现在服务端把这类中英文及常见本地化文案稳定归到 `rom_download / error.rom_html_response`，把“响应不是 ROM”与“对象损坏 / HTTP 错误”分开。没有 HTTP 状态或对象身份时，标签只描述响应内容，不猜源站或线路根因。回归在 `scripts/test-startup-diagnostics.mjs`。
 
+### 2.40.14 GBAJS2 不得因 localStorage 不可用而阻断开局（2026-12-16）
+
+生产诊断包 #5368（《口袋妖怪：无界》，Android WebView 158 / Android 15）记录到 ROM 下载完成后 `Cannot read properties of null (reading 'getItem')`。同局日志先出现电池存档写入失败，说明该 WebView 的 `localStorage` 是 `null`；开局前第一次读取被 `try/catch` 保护，ROM 下载后的第二次读取却直接调用 `localStorage.getItem()`，于是 SRAM 恢复失败连带整局报错。
+
+`src/emulator/gbajs2Storage.ts` 的 `readGbaJs2StorageValue()` 统一保护存储属性、`null` 存储对象和 `getItem()` 异常。存储不可用时只跳过本地 SRAM 恢复；ROM 开局、可用浏览器的 SRAM 恢复与既有写入行为保持不变。GBAJS2 适配器不得留下直接的 `localStorage.getItem()` 调用。回归：`npm run test:gba-fallback`；发布仍要跑 `npm test`、`npm run build`，并由部署脚本验证 NES、CPS1 与 GBA 开局。
+
 ### 2.41 分数识别：NES / SNES / GBA / 街机共用一套布局，后台智能识别生成（2026-12-14）
 
 旧 NES 分数榜从来没生效过：内置的超级马力欧兄弟配置 `romSha256` 为 null，服务端白名单要求 64 位哈希，永远匹配不上；

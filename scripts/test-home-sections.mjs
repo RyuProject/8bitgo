@@ -202,7 +202,8 @@ check('⚠️ 封面占满卡片宽度（缩成固定小宽度就「看不见 co
 
 check('卡片三件套：名次 / 类型 / 满宽方形封面', () => {
   assert.match(card, /\{rank\}/, '没画名次')
-  assert.match(card, /<GameCover game=\{game\} ratio="square"/, '封面不是方形图')
+  // GameCover 的属性会随封面尺寸配置换行，测试只约束语义，不依赖 JSX 排版。
+  assert.match(card, /<GameCover\b[\s\S]*?\bratio="square"/, '封面不是方形图')
   assert.match(card, /genreLabel\(/, '右上角没画游戏类型')
 })
 
