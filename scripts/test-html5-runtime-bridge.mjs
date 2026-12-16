@@ -58,6 +58,54 @@ function boot() {
   return { api: win.EightBitGoBridge, advance, messages, failures }
 }
 
+function bootReadySelector({ initiallyReady = false, stallFrames = false } = {}) {
+  let clock = 0
+  let nextId = 1
+  let selectorMatches = initiallyReady
+  const timers = new Map()
+  const messages = []
+  const parent = { postMessage: (data, origin) => messages.push({ ...data, origin }) }
+  const doc = {
+    referrer: 'https://8bitgo.com/games/plants-vs-zombies-web',
+    visibilityState: 'visible',
+    currentScript: { dataset: { readySelector: 'body.game-mode canvas#canvas' }, getAttribute: () => '' },
+    documentElement: {},
+    querySelector: (selector) => selector === 'body.game-mode canvas#canvas' && selectorMatches ? {} : null,
+    addEventListener() {},
+    removeEventListener() {},
+  }
+  const win = {
+    parent,
+    document: doc,
+    performance: { now: () => clock },
+    setTimeout: (fn, ms) => { const id = nextId++; timers.set(id, { at: clock + ms, fn }); return id },
+    clearTimeout: (id) => timers.delete(id),
+    addEventListener() {},
+    removeEventListener() {},
+    requestAnimationFrame: stallFrames ? () => nextId++ : (fn) => win.setTimeout(fn, 16),
+  }
+  const ctx = vm.createContext({ window: win, document: doc, URL, Math, Number, Object, Date, Infinity })
+  vm.runInContext(source, ctx, { filename: '8bitgo-runtime-bridge.js' })
+  const advance = (ms) => {
+    const end = clock + ms
+    for (;;) {
+      let due = null
+      for (const [id, t] of timers) if (t.at <= end && (!due || t.at < due[1].at)) due = [id, t]
+      if (!due) break
+      timers.delete(due[0])
+      clock = due[1].at
+      due[1].fn()
+    }
+    clock = end
+  }
+  return {
+    api: win.EightBitGoBridge,
+    advance,
+    messages,
+    setSelectorMatches: (value) => { selectorMatches = value },
+  }
+}
+
 let passed = 0
 function test(name, fn) {
   try {
@@ -92,6 +140,24 @@ test('慢网一直在下载：每次报进度都重新给满，230 秒也不判�
   assert.ok(b.messages.some((m) => m.type === 'game-playable'))
   b.advance(300_000)
   assert.equal(b.failures().length, 0, '可玩之后不能再报超时')
+})
+
+test('显式就绪选择器即使错过 DOM 变化，也会被低频兜底探测到', () => {
+  const b = bootReadySelector()
+  b.advance(1_000)
+  b.setSelectorMatches(true)
+  b.advance(1_000)
+  assert.ok(b.messages.some((m) => m.type === 'game-playable'))
+  assert.equal(b.api.getState().playable, true)
+})
+
+test('游戏动画帧停滞时，有界计时器仍能确认持续存在的就绪节点', () => {
+  const b = bootReadySelector({ initiallyReady: true, stallFrames: true })
+  b.advance(499)
+  assert.equal(b.api.getState().playable, false)
+  b.advance(2)
+  assert.equal(b.api.getState().playable, true)
+  assert.ok(b.messages.some((m) => m.type === 'game-playable'))
 })
 
 test('进度停了：从最后一次进展算 120 秒才报失败', () => {

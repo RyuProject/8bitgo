@@ -48,10 +48,13 @@
   let remainingTimeout = READY_TIMEOUT_MS
   let inspectOnLoad = null
   let inspectTimer = 0
+  let readyPollTimer = 0
+  let readyConfirmTimer = 0
   let visibilityListener = null
   let firstInteractionListener = null
   let inspectScheduled = false
   let lastProgressForwardAt = -Infinity
+  let readyConfirmGeneration = 0
 
   const send = (type, detail) => {
     try {
@@ -76,6 +79,10 @@
     observer = null
     if (inspectTimer) window.clearTimeout(inspectTimer)
     inspectTimer = 0
+    if (readyPollTimer) window.clearTimeout(readyPollTimer)
+    readyPollTimer = 0
+    if (readyConfirmTimer) window.clearTimeout(readyConfirmTimer)
+    readyConfirmTimer = 0
     if (inspectOnLoad) window.removeEventListener('load', inspectOnLoad)
     inspectOnLoad = null
   }
@@ -180,14 +187,23 @@
   const reportReady = () => {
     if (ready) return
     ready = true
-    // 两帧后复查选择器，避免短暂加载节点被误认成可玩；确认前保留观察器与超时预算。
-    const requestFrame = window.requestAnimationFrame || ((callback) => window.setTimeout(callback, 16))
-    requestFrame(() => requestFrame(() => {
+    const generation = ++readyConfirmGeneration
+    let confirmed = false
+    const confirm = () => {
+      if (confirmed || generation !== readyConfirmGeneration) return
+      confirmed = true
+      if (readyConfirmTimer) window.clearTimeout(readyConfirmTimer)
+      readyConfirmTimer = 0
       if (state.failed || state.playable) return
+      if (isDocumentHidden()) {
+        ready = false
+        return
+      }
       try {
         if (!document.querySelector(selector)) {
           ready = false
           scheduleInspect()
+          scheduleReadyPoll()
           return
         }
       } catch {
@@ -195,7 +211,12 @@
         return
       }
       reportPlayable()
-    }))
+    }
+    // 两帧后复查选择器，避免短暂加载节点被误认成可玩；确认前保留观察器与超时预算。
+    const requestFrame = window.requestAnimationFrame || ((callback) => window.setTimeout(callback, 16))
+    requestFrame(() => requestFrame(confirm))
+    // 个别游戏会占住动画帧队列；明确的就绪节点仍需在有界时间内完成确认，不能一直卡在 ready=true。
+    if (!confirmed) readyConfirmTimer = window.setTimeout(confirm, 500)
   }
 
   const inspect = () => {
@@ -217,6 +238,17 @@
     }, 100)
   }
 
+  const scheduleReadyPoll = () => {
+    if (ready || readyPollTimer || !selector || state.playable || state.failed || isDocumentHidden()) return
+    // 有些渲染器会替换 body / canvas，使短暂的 MutationObserver 观察窗口漏掉就绪变化；
+    // 只对显式登记的窄选择器低频复查，确认后立即停，避免持续扫描游戏 DOM。
+    readyPollTimer = window.setTimeout(() => {
+      readyPollTimer = 0
+      inspect()
+      scheduleReadyPoll()
+    }, 500)
+  }
+
   observer = selector && typeof MutationObserver !== 'undefined'
     ? new MutationObserver(scheduleInspect)
     : null
@@ -233,11 +265,18 @@
       pauseTimeout()
       if (inspectTimer) window.clearTimeout(inspectTimer)
       inspectTimer = 0
+      if (readyPollTimer) window.clearTimeout(readyPollTimer)
+      readyPollTimer = 0
+      if (readyConfirmTimer) window.clearTimeout(readyConfirmTimer)
+      readyConfirmTimer = 0
+      readyConfirmGeneration++
+      ready = false
       inspectScheduled = false
     }
     else {
       armTimeout()
       scheduleInspect()
+      scheduleReadyPoll()
     }
   }
   document.addEventListener('visibilitychange', visibilityListener)
@@ -246,6 +285,7 @@
   inspectOnLoad = inspect
   window.addEventListener('load', inspectOnLoad, { once: true })
   inspect()
+  scheduleReadyPoll()
 
   if (!state.failed) {
     firstInteractionListener = () => reportFirstInteraction()

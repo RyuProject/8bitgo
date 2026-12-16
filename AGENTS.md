@@ -2862,6 +2862,11 @@ PvZ 自动加载片段的 `setProgress()` 按下载字节调用它。没接进�
 **改了桥必须重新构建并发布对应的 Pages 项目**（`npm run pages:web-games:build -- pvz` → 发布），只部署主站不生效。
 回归：`npm run test:html5-runtime-bridge`。
 
+**就绪选择器不能只靠 MutationObserver + `requestAnimationFrame` 确认**（2026-12-16，生产 PvZ 私有开局冒烟）：前台真实页面已经处于
+`body.game-mode` 且选择器匹配，桥脚本也返回 200，但 180 秒仍没有 `game-playable`。桥现在对显式登记的选择器每 500ms 有界复查，命中后
+双帧确认另有 500ms 计时器兜底；页面进后台时暂停，成功、失败或收尾时清掉定时器。只报告配置里明确认可的可玩节点，不拿 iframe load 或
+空白 canvas 冒充成功。改动仍须按上面流程发布 PvZ Pages。回归覆盖漏掉 DOM 变化和动画帧停滞：`npm run test:html5-runtime-bridge`。
+
 首次自动加载使用 `public/web/PvZ/pvz-loading.css` + `pvz-loading-scene.webp` 的 4:3 游戏启动画面，
 进度木牌读取的仍是 `setProgress()` 的真实下载 / WASM 写盘比例，不准换成与下载脱节的假动画。
 画面挂在 `#drop-zone.loading` 下，因此必需资源或引擎失败后移除 loading class 就会回到原资源选择页；
