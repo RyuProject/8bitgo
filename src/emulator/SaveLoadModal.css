@@ -170,7 +170,8 @@
 
 .save-modal-card-last {
   margin-top: -1px;
-  border-top: 0;
+  /* 负间距会让下卡片的白底盖住上卡片的底边，保留上边框作为两张卡的分隔线。 */
+  border-top: 1px solid #dfe4ea;
   border-radius: 0 0 16px 16px;
 }
 
