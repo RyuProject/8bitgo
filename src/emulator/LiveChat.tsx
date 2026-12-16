@@ -607,12 +607,8 @@ export function LiveChatBar({
   )
 }
 
-/** 详情页的联机按钮沿用原有立体样式；直播按钮单独匹配新版播放器底栏。 */
+/** 底栏的直播 / 联机操作共用 Figma 的 36px 白底细描边按钮。 */
 const PAGE_BAR_BUTTON =
-  'inline-flex h-8 shrink-0 items-center justify-center gap-2 rounded-2xl border-2 px-2.5 text-xs font-bold transition-[transform,box-shadow,background-color] duration-100 active:translate-y-[3px] active:shadow-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 sm:px-3'
-const PAGE_BAR_NEUTRAL = 'border-[#dfe4ea] bg-white text-fg shadow-[0_4px_0_0_#dfe4ea] hover:bg-surface-2'
-const PAGE_BAR_LIVE = 'border-[#f44527] bg-[#fdd1c9] text-[#f44527] shadow-[0_4px_0_0_#c03921] hover:bg-[#fcc3b8]'
-const PAGE_LIVE_BUTTON =
   'inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-[#dfdfdf] bg-white px-3 text-sm font-normal text-[#171717] shadow-[0_1px_3px_0_#0000000d] transition-colors duration-150 hover:bg-[#f7f7f7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand focus-visible:ring-offset-1 disabled:pointer-events-none disabled:opacity-50'
 
 /**
@@ -634,7 +630,7 @@ function PageLiveButton({ t, liveNowLabel }: { t: ChatBarLiveToggle; liveNowLabe
       title={t.hint}
       aria-label={broadcasting ? `${liveNowLabel} · ${t.label}` : t.label}
       aria-pressed={t.on}
-      className={PAGE_LIVE_BUTTON}
+      className={PAGE_BAR_BUTTON}
     >
       <img src={liveBroadcastIcon} alt="" aria-hidden width={15.25} height={14.836} draggable={false} />
       <span className="hidden sm:inline">{text}</span>
@@ -655,7 +651,7 @@ function PageToggleButton({ t, icon }: { t: ChatBarToggle; icon: ReactNode }) {
       title={t.hint}
       aria-label={t.label}
       aria-pressed={t.on}
-      className={cx(PAGE_BAR_BUTTON, t.on ? PAGE_BAR_LIVE : PAGE_BAR_NEUTRAL)}
+      className={PAGE_BAR_BUTTON}
     >
       <span aria-hidden className="grid place-items-center">{icon}</span>
       {/* 正在切换时无论宽窄都显示文字 —— 是个在变的状态，光一个符号说不清（同默认那一版） */}
