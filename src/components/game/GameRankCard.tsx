@@ -113,7 +113,15 @@ export function GameRankCard({ game, rank, metric, className, deferCover }: Prop
           游玩次数挂在封面标题**同一行的最右边**（GameCover 的 titleRight）。
           统计值缺省就不传：挂一个「0」会被读成「没人玩」，而真相是「还没统计到」。
         */}
-        <GameCover game={game} ratio="square" iconSize="md" still titleRight={metric} deferMedia={deferCover} />
+        <GameCover
+          game={game}
+          ratio="square"
+          iconSize="md"
+          still
+          titleRight={metric}
+          deferMedia={deferCover}
+          sizes="(max-width: 607px) calc(50vw - 24px), 240px"
+        />
       </div>
     </Link>
   )

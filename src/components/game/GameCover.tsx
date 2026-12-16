@@ -492,11 +492,12 @@ export function GameCover({
               懒加载图用 sizes="auto" 让浏览器按真实布局宽度挑档；不认 auto 的浏览器和首屏 eager 图
               默认退回 100vw。已知尺寸的卡片由调用方显式传 sizes，避免窄图误取大档。
             */
-            sizes={srcSet && !sourceMedia ? coverSizes || (priority || eager ? '100vw' : 'auto, 100vw') : undefined}
+            sizes={srcSet && !sourceMedia ? coverSizes || (priority || eager || deferMedia ? '100vw' : 'auto, 100vw') : undefined}
             alt={title}
             // 首屏那几张必须 eager：对着 LCP 图片加 loading="lazy"，
             // 等于让浏览器先跳过它、发现完别的资源再回头下，LCP 反而更慢
-            loading={priority || eager ? 'eager' : 'lazy'}
+            // deferMedia 已由视口观察器控制到预取范围；放行后若再套原生 lazy，会形成双重延迟，部分浏览器还要等下一次滚动才请求。
+            loading={priority || eager || deferMedia ? 'eager' : 'lazy'}
             fetchPriority={priority ? 'high' : 'auto'}
             // PSI 的 LCP 细分显示首屏图片主要耗在元素渲染延迟；仅优先图同步解码，普通封面保持异步。
             decoding={priority ? 'sync' : 'async'}
