@@ -11,6 +11,7 @@ import { appendChat } from './liveChatStore'
 // 详情页弹幕栏（设计稿）里的两枚图标：输入框左侧的「历史」、联机按钮
 import clockIcon from '@/assets/game-detail/clock.svg?no-inline'
 import netplayIcon from '@/assets/game-detail/netplay.svg?no-inline'
+import liveBroadcastIcon from '@/assets/game-detail/live-broadcast.svg?no-inline'
 
 /**
  * 直播弹幕。三块东西：
@@ -343,7 +344,7 @@ export function LiveChatBar({
   className?: string
   /**
    * 'page' = 游戏详情页新版设计稿：贴在画面正下方、和画面拼成一张卡（只留下圆角），
-   * 输入框左边是「弹幕记录」小钟、右边内嵌「发送」，直播 / 联机是两颗带底部实心阴影的按钮。
+   * 输入框左边是「弹幕记录」小钟，发送键与输入框拼成蓝色分段控件；右侧开播键是白底细描边。
    * 行为（发送、限流提示、还字、历史面板）两版完全共用，只换外观。
    */
   variant?: 'default' | 'page'
@@ -440,10 +441,10 @@ export function LiveChatBar({
     */
     const historyUsable = Boolean(history) && (Boolean(onSend) || Boolean(history?.length))
     return (
-      <div className={cx('rounded-b-2xl border border-t-0 border-[#dce3e8] bg-[#fcfcfc]', className)}>
-        <div className="flex items-center gap-2 px-2 py-2 sm:gap-3.5 sm:px-4">
+      <div className={cx('min-h-12 rounded-b-2xl border border-t-0 border-[#dce3e8] bg-[#fcfcfc] sm:min-h-[60px]', className)}>
+        <div className="flex items-center gap-2 px-2 py-2 sm:gap-3 sm:px-4 sm:py-3">
           {/* 发不了时的说明挂在外层：禁用的 <input> 在部分浏览器上不触发悬停，title 不会出现 */}
-          <div className="relative min-w-0 flex-1 sm:max-w-[576px]" title={onSend ? undefined : tt.chatIdleHint}>
+          <div className="relative flex min-w-0 flex-1 items-center sm:max-w-[465px]" title={onSend ? undefined : tt.chatIdleHint}>
             {historyUsable ? (
               <button
                 type="button"
@@ -457,15 +458,15 @@ export function LiveChatBar({
                   historyOpen && 'bg-surface-2',
                 )}
               >
-                <img src={clockIcon} alt="" width={17} height={17} draggable={false} />
+                <img src={clockIcon} alt="" width={14} height={14} draggable={false} />
               </button>
             ) : (
               <img
                 src={clockIcon}
                 alt=""
                 aria-hidden
-                width={17}
-                height={17}
+                width={14}
+                height={14}
                 draggable={false}
                 className="pointer-events-none absolute left-[13px] top-1/2 z-10 -translate-y-1/2 opacity-80"
               />
@@ -478,23 +479,24 @@ export function LiveChatBar({
               title={onSend ? undefined : tt.chatIdleHint}
               aria-label={tt.chatPlaceholderPage}
               placeholder={tt.chatPlaceholderPage}
-              className="h-10 w-full rounded-xl border border-[#dfe4ea] bg-white pl-10 pr-16 text-sm tracking-[-0.15px] text-fg placeholder:text-[#858891] focus:border-brand focus:outline-none focus:ring-2 focus:ring-brand/30 disabled:cursor-not-allowed"
+              className="h-9 min-w-0 flex-1 rounded-l-lg border border-r-0 border-[#dfdfdf] bg-white pl-10 pr-2 text-sm tracking-[-0.15px] text-fg placeholder:text-[#a1a1a1] shadow-[0_2px_10px_0_#0000001a] focus:z-[1] focus:border-brand focus:outline-none focus:ring-1 focus:ring-brand/30 disabled:cursor-not-allowed"
             />
             {remaining < 20 && (
-              <span className="pointer-events-none absolute right-16 top-1/2 -translate-y-1/2 text-[11px] tabular-nums text-dim">{remaining}</span>
+              <span className="pointer-events-none absolute right-12 top-1/2 -translate-y-1/2 text-[11px] tabular-nums text-dim">{remaining}</span>
             )}
             <button
               type="button"
               onClick={send}
               disabled={!onSend || !sanitizeChatText(text)}
               title={onSend ? undefined : tt.chatIdleHint}
-              className="absolute right-2 top-1/2 -translate-y-1/2 rounded-[7px] border border-[#bcc1cb] bg-white px-2 py-1 text-[10px] leading-[15px] text-dim transition hover:border-brand hover:text-brand-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand disabled:hover:border-[#bcc1cb] disabled:hover:text-dim"
+              aria-label={tt.chatSend}
+              className="z-[1] inline-flex h-9 w-10 shrink-0 items-center justify-center rounded-r-lg border border-[#0060e6] bg-[#007fff] text-sm font-bold leading-none text-white shadow-[inset_0_2px_0_0_#4ba0ff] transition-colors hover:bg-[#006fe6] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand focus-visible:ring-offset-1 disabled:cursor-not-allowed disabled:opacity-50"
             >
-              {tt.chatSend}
+              →
             </button>
           </div>
 
-          <div className="ml-auto flex shrink-0 items-center gap-2 sm:gap-3.5">
+          <div className="ml-auto flex shrink-0 items-center gap-2 sm:gap-3">
             {live?.quality && (
               <select
                 aria-label={live.quality.hint}
@@ -605,28 +607,24 @@ export function LiveChatBar({
   )
 }
 
-/** 详情页弹幕栏按钮的公共底样式：32px 高、2px 描边、底部 4px 同色实心阴影，按下下沉（设计稿 Link 按钮） */
+/** 详情页的联机按钮沿用原有立体样式；直播按钮单独匹配新版播放器底栏。 */
 const PAGE_BAR_BUTTON =
   'inline-flex h-8 shrink-0 items-center justify-center gap-2 rounded-2xl border-2 px-2.5 text-xs font-bold transition-[transform,box-shadow,background-color] duration-100 active:translate-y-[3px] active:shadow-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 sm:px-3'
 const PAGE_BAR_NEUTRAL = 'border-[#dfe4ea] bg-white text-fg shadow-[0_4px_0_0_#dfe4ea] hover:bg-surface-2'
-/** 设计稿「正在直播」：#f44527 描边与字、白底叠 25% 同色、#c03921 阴影 */
 const PAGE_BAR_LIVE = 'border-[#f44527] bg-[#fdd1c9] text-[#f44527] shadow-[0_4px_0_0_#c03921] hover:bg-[#fcc3b8]'
+const PAGE_LIVE_BUTTON =
+  'inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-[#dfdfdf] bg-white px-3 text-sm font-normal text-[#171717] shadow-[0_1px_3px_0_#0000000d] transition-colors duration-150 hover:bg-[#f7f7f7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand focus-visible:ring-offset-1 disabled:pointer-events-none disabled:opacity-50'
 
 /**
  * 详情页的直播按钮。
  *
- *   在播 / 重连中      红色「正在直播」+ 观众数（设计稿那一颗）
- *   开局前、会自动播   红色，字是「开局自动直播」—— 让玩家开局前就知道会公开，并能先点掉
- *   连接中             红框但不填底：还没真的播出去，不能和「正在直播」长得一样
- *   不公开 / 没播成     中性白底，信号格变灰
+ *   详情页各状态共用 Figma 的白底细描边样式；文字和无障碍提示负责说明当前状态。
  *
  * 文案一律用上游给的 label（它说的是此刻的真实状态）；只有「真的在播」时才换成「正在直播」，
  * 免得开局前或断流时按钮上写着「正在直播」—— 那是在对玩家说谎。
  */
 function PageLiveButton({ t, liveNowLabel }: { t: ChatBarLiveToggle; liveNowLabel: string }) {
   const broadcasting = t.on && (t.phase === 'live' || t.phase === 'reconnecting')
-  const armed = t.standby ? t.on : broadcasting
-  const connecting = !t.standby && t.on && !broadcasting
   const text = broadcasting ? liveNowLabel : t.label
   return (
     <button
@@ -636,24 +634,9 @@ function PageLiveButton({ t, liveNowLabel }: { t: ChatBarLiveToggle; liveNowLabe
       title={t.hint}
       aria-label={broadcasting ? `${liveNowLabel} · ${t.label}` : t.label}
       aria-pressed={t.on}
-      className={cx(
-        PAGE_BAR_BUTTON,
-        armed ? PAGE_BAR_LIVE : connecting ? 'border-[#f44527]/60 bg-white text-[#f44527] shadow-[0_4px_0_0_#f4452766]' : PAGE_BAR_NEUTRAL,
-      )}
+      className={PAGE_LIVE_BUTTON}
     >
-      <span aria-hidden className="flex items-end gap-0.5">
-        {[5, 9, 12].map((h, i) => (
-          <span
-            key={h}
-            style={{ height: h }}
-            className={cx(
-              'w-[3px] rounded-[22px]',
-              armed || connecting ? 'bg-[#3cdf00]' : 'bg-[#bcc1cb]',
-              connecting && i > 0 && 'animate-pulse',
-            )}
-          />
-        ))}
-      </span>
+      <img src={liveBroadcastIcon} alt="" aria-hidden width={15.25} height={14.836} draggable={false} />
       <span className="hidden sm:inline">{text}</span>
       {broadcasting && typeof t.viewers === 'number' && t.viewers > 0 && (
         <span className="hidden tabular-nums opacity-80 sm:inline">{t.viewers}</span>
