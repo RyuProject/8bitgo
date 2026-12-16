@@ -332,6 +332,30 @@ const unreadableResponse = (url, headers = { 'Content-Length': '4' }) => {
   return res
 }
 
+{
+  // iOS 16 WebView 会给出成功的 Fetch 响应，却没有 response.body；必须在碰 getReader 前走完整性校验的 XHR。
+  const asset = 'cores/mgba-legacy-wasm.data'
+  const manifest = coreContentManifest[asset]
+  const bytes = readFileSync(new URL(`../public/emulatorjs/${asset}`, import.meta.url))
+  const url = `https://8bitgo.test/emulatorjs/${asset}?v=${manifest.version}.range1`
+  assert.equal(bytes.byteLength, manifest.bytes, '测试核心必须与内容哈希清单一致')
+  const xhr = fakeXhr({
+    bytes: new Uint8Array(bytes),
+    responseHeaders: { 'content-length': String(bytes.byteLength), 'content-type': 'application/wasm' },
+  })
+  const fetchImpl = async (_requestUrl, init) => {
+    assert.equal(init.headers.get('Range'), 'bytes=0-', '核心初始请求仍使用版本化 Range')
+    const response = new Response(null, { status: 200, headers: { 'Content-Length': String(bytes.byteLength) } })
+    Object.defineProperty(response, 'url', { value: url })
+    return response
+  }
+  const { __classes } = makeContext({ fetchImpl, indexedDB: undefined, XMLHttpRequest: xhr.X })
+  const item = await new __classes.Downloader(null, null).downloadFile(url, 'Core', 'GET', {}, null, null, null, 30000, 'arraybuffer')
+  assert.deepEqual(xhr.opened, [['GET', url]], '无 body 的成功响应必须在 reader 初始化前通过同 URL XHR 重取')
+  assert.equal(xhr.requests[0].headers.range, undefined, '完整重取不能误带 Fetch 续传 Range')
+  assert.deepEqual([...item.files[0].bytes], [...bytes], '只有完整核心字节才能交给引擎与缓存')
+}
+
 function makeResponse(url, bytes, { status = 206, headers = {}, failAfterChunks = false } = {}) {
   const response = new Response(new ReadableStream({
     start(controller) {

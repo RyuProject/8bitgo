@@ -402,6 +402,16 @@ const CORE_FETCH_HEADER_FALLBACK_TO =
   'let __8bgResumePlan=__8bgCoreResume.plan(t,n,o,s);const __8bgFetchWithHeaderFallback=async(__8bgUrl,__8bgHeaders)=>{clearTimeout(V),f=new AbortController;let __8bgHeaderTimedOut=false,__8bgFetchStartedAt=performance.now();V=setTimeout(()=>{__8bgHeaderTimedOut=true;f.__8bgHeaderTimedOut=true;f.abort()},h);try{return await fetch(__8bgUrl,{method:n,headers:__8bgHeaders,body:o,signal:f.signal})}catch(__8bgFetchError){clearTimeout(V);if(!__8bgResumePlan)throw __8bgFetchError;let __8bgReadError;if(__8bgHeaderTimedOut)__8bgReadError="Fetch response headers timed out";else if(__8bgFetchError?.name==="TypeError"&&!f.signal.aborted&&__8bgCoreResume.fullCoreTransferObserved(__8bgUrl,__8bgFetchStartedAt))__8bgReadError="Fetch rejected after complete core transfer";else throw __8bgFetchError;console.warn("[EJS Download] "+(__8bgHeaderTimedOut?"Fetch 响应头超时":"Fetch 已传完核心但请求失败")+"，改用 XHR arraybuffer："+S);const __8bgHeaderResult=await __8bgCoreResume.xhrFallback({url:__8bgUrl,originalHeaders:s,state:null,offset:0,progress:r,readError:__8bgReadError,expectedBytes:__8bgCoreResume.expectedCoreBytes(__8bgUrl)});const __8bgResponse=new Response(__8bgHeaderResult.body,{status:200,headers:{"Content-Length":String(__8bgHeaderResult.body.byteLength)}});Object.defineProperty(__8bgResponse,"url",{value:__8bgUrl});f=new AbortController;return __8bgResponse}finally{clearTimeout(V)}};const __8bgFetchFull=async()=>__8bgFetchWithHeaderFallback(t,s);' +
   'if(y=await __8bgFetchWithHeaderFallback(t,__8bgResumePlan?__8bgResumePlan.headers:s),__8bgResumePlan){' +
   CORE_FETCH_TO.slice(CORE_FETCH_HEADER_ACCEPT_AT)
+/*
+ * iOS 16 WebView 的 Fetch 能返回成功响应，但 response.body 是 undefined。若等到后面的
+ * y.body.getReader() 才发现，异常在流读取 try/catch 之外，已有的 XHR 兜底根本进不去。
+ * 只对带内容哈希的核心、且 HTTP 成功但没有可读流时整包改用 XHR；仍由续传助手校验长度、MIME 和版本。
+ */
+const CORE_FETCH_BODY_FALLBACK_TO = CORE_FETCH_HEADER_FALLBACK_TO.replace(
+  'try{return await fetch(__8bgUrl,{method:n,headers:__8bgHeaders,body:o,signal:f.signal})}catch(__8bgFetchError){',
+  'try{const __8bgResponse=await fetch(__8bgUrl,{method:n,headers:__8bgHeaders,body:o,signal:f.signal});if(__8bgResumePlan&&__8bgResponse.ok&&(!__8bgResponse.body||typeof __8bgResponse.body.getReader!=="function")){clearTimeout(V);console.warn("[EJS Download] Fetch 响应体不可流式读取，改用 XHR arraybuffer："+S);const __8bgBodyFallback=await __8bgCoreResume.xhrFallback({url:__8bgUrl,originalHeaders:s,state:null,offset:0,progress:r,readError:"Fetch response body unavailable",expectedBytes:__8bgCoreResume.expectedCoreBytes(__8bgUrl)});const __8bgFallbackResponse=new Response(__8bgBodyFallback.body,{status:200,headers:{"Content-Length":String(__8bgBodyFallback.body.byteLength)}});Object.defineProperty(__8bgFallbackResponse,"url",{value:__8bgUrl});f=new AbortController;return __8bgFallbackResponse}return __8bgResponse}catch(__8bgFetchError){',
+)
+if (CORE_FETCH_BODY_FALLBACK_TO === CORE_FETCH_HEADER_FALLBACK_TO) throw new Error('核心无响应体 XHR 回退补丁未命中')
 const CORE_READER_INIT_FROM = 'const e=y.body.getReader();let i=0,n=[];let __8bgStall=0;'
 const CORE_READER_INIT_TO =
   'const e=y.body.getReader();let i=__8bgResumeState?.start||0,n=__8bgResumeState?.prefix||[],__8bgTarget=__8bgResumeState?.total?new Uint8Array(__8bgResumeState.total):null;if(__8bgTarget&&i){let __8bgPrefixOffset=0;for(const __8bgPart of n){__8bgTarget.set(__8bgPart,__8bgPrefixOffset);__8bgPrefixOffset+=__8bgPart.byteLength}n=[]}if(__8bgResumeState?.total)t=__8bgResumeState.total;if(i&&r)r("downloading",Math.min(99,Math.floor(i/t*100)),i,t);const __8bgWriter=__8bgCoreResume.writer(__8bgResumeState);let __8bgStall=0;'
@@ -876,6 +886,15 @@ const GROUPS = [
     ],
   },
   {
+    name: '核心响应体不可读改走 XHR',
+    patches: [[CORE_FETCH_HEADER_FALLBACK_TO, CORE_FETCH_BODY_FALLBACK_TO]],
+    hint: [
+      '仅对版本化核心的成功响应，在 body 缺失或没有 getReader() 时走一次 XHR arraybuffer；非核心、HTTP 错误和普通网络异常不触发。',
+      'XHR 继续走核心版本字节数、HTTP 状态、MIME 与完整性校验；失败仍交回原启动错误处理。',
+    ],
+    legacy: () => CORE_FETCH_HEADER_FALLBACK_TO_PREVIOUS,
+  },
+  {
     name: '核心数据流直写最终缓冲',
     patches: [
       [CORE_READER_INIT_TO, CORE_READER_STREAM_INIT_TO],
@@ -941,7 +960,8 @@ const GROUPS = [
 
 // 被后面各节在原地改写过的补丁：值是所有更新的写法
 const SUPERSEDED = new Map([
-  [CORE_FETCH_TO, [CORE_FETCH_HEADER_FALLBACK_TO_PREVIOUS, CORE_FETCH_HEADER_FALLBACK_TO]],
+  [CORE_FETCH_TO, [CORE_FETCH_HEADER_FALLBACK_TO_PREVIOUS, CORE_FETCH_HEADER_FALLBACK_TO, CORE_FETCH_BODY_FALLBACK_TO]],
+  [CORE_FETCH_HEADER_FALLBACK_TO, [CORE_FETCH_BODY_FALLBACK_TO]],
   [CORE_READER_INIT_TO, [CORE_READER_STREAM_INIT_TO]],
   [BODY_READ_RESUME_TO, [BODY_READ_HEADER_FALLBACK_TO, BODY_READ_HEADER_FALLBACK_TO_PREVIOUS, CORE_STREAM_BODY_TO, CORE_STREAM_BODY_ROM_XHR_TO]],
   [BODY_READ_TO, [BODY_READ_DIAGNOSTICS_TO, BODY_READ_FALLBACK_FROM, BODY_READ_FALLBACK_PREVIOUS, BODY_READ_FALLBACK_TO, BODY_READ_RESUME_TO, BODY_READ_RESUME_TO_PREVIOUS, BODY_READ_HEADER_FALLBACK_TO, BODY_READ_HEADER_FALLBACK_TO_PREVIOUS, BODY_READ_FALLBACK_BROKEN, CORE_STREAM_BODY_TO, CORE_STREAM_BODY_ROM_XHR_TO]],
