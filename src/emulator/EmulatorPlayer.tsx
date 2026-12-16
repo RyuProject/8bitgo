@@ -144,40 +144,12 @@ import languageDeviceIcon from '@/assets/ui/player-controls/language-device.svg?
 import immersionIcon from '@/assets/ui/player-controls/immersion.svg?no-inline'
 import fullscreenIcon from '@/assets/ui/player-controls/fullscreen.svg?no-inline'
 import toolbarChevronIcon from '@/assets/ui/player-controls/chevron.svg?no-inline'
-import toolbarPlayIcon from '@/assets/ui/player-controls/pause-play.svg?no-inline'
-import toolbarVolumeIcon from '@/assets/ui/player-controls/volume.svg?no-inline'
-import toolbarGamepadIcon from '@/assets/ui/player-controls/gamepad.svg?no-inline'
-import toolbarSaveIcon from '@/assets/ui/player-controls/save.svg?no-inline'
-import toolbarScreenshotIcon from '@/assets/ui/player-controls/screenshot.svg?no-inline'
-import toolbarRecordIcon from '@/assets/ui/player-controls/record.svg?no-inline'
 
 /**
  * 分享 / 下载按钮以 48×44 为命中框，边线和阴影由 Figma 导出的 SVG 原件绘制，避免浏览器重画造成边缘偏差。
  */
 const PAGE_ICON_BUTTON =
   'relative inline-grid h-11 w-12 shrink-0 place-items-center bg-transparent p-0 transition-[filter,transform] duration-100 hover:brightness-105 active:scale-[0.98] focus-visible:relative focus-visible:z-10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand focus-visible:ring-offset-2 focus-visible:ring-offset-black disabled:pointer-events-none disabled:opacity-65'
-
-function StandbyPlayerTools({ labels, canStart, onStart }: { labels: [string, string, string, string, string, string]; canStart: boolean; onStart: () => void }) {
-  const icons = [toolbarPlayIcon, toolbarVolumeIcon, toolbarGamepadIcon, toolbarSaveIcon, toolbarScreenshotIcon, toolbarRecordIcon]
-  return (
-    <div className="player-tools-figma" aria-label="播放器控制">
-      {icons.map((icon, index) => (
-        <button
-          key={labels[index]}
-          type="button"
-          disabled={index !== 0 || !canStart}
-          onClick={index === 0 ? onStart : undefined}
-          data-player-control={['pause', 'volume', 'gamepad', 'save', 'screenshot', 'record'][index]}
-          title={labels[index]}
-          aria-label={labels[index]}
-          className="player-figma-placeholder-control"
-        >
-          <img src={icon} alt="" aria-hidden draggable={false} width="46" height="42" className="player-figma-control-art" />
-        </button>
-      ))}
-    </div>
-  )
-}
 
 type Status = 'idle' | 'loading' | 'running' | 'error'
 type Mode = 'local' | 'online'
@@ -6311,7 +6283,10 @@ export function EmulatorPlayer({
                   ),
                   barHidden && 'pointer-events-none translate-y-0.5 opacity-0',
                 )
-              : 'relative border-t border-line bg-surface py-1.5 sm:py-2',
+              : cx(
+                  'relative bg-surface py-1.5 sm:py-2',
+                  status === 'running' && 'border-t border-line',
+                ),
             // 游玩布局：这一条压在视口最底下 —— 手指在上面一划不能把底下的页面滚走（touch-none），
             // 底边让出 iPhone 的 Home 指示条（safe-area），没有的设备上 max() 取回原来的 py
             playMode &&
@@ -6557,12 +6532,6 @@ export function EmulatorPlayer({
               )}
             />
           </Suspense>
-        ) : figmaDesktop && status === 'idle' ? (
-          <StandbyPlayerTools
-            labels={[t.player.start, t.player.tools.volume, t.player.tools.gamepad, t.player.tools.saveLoadTitle, t.player.tools.shot, t.player.tools.rec]}
-            canStart={engineReady && (!romChecking || online) && !joinBlocked}
-            onStart={() => primaryAction({ detail: 0 })}
-          />
         ) : null}
 
         {/*

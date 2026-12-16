@@ -19,12 +19,6 @@ import languageDeviceIcon from '@/assets/ui/player-controls/language-device.svg?
 import immersionIcon from '@/assets/ui/player-controls/immersion.svg?no-inline'
 import fullscreenIcon from '@/assets/ui/player-controls/fullscreen.svg?no-inline'
 import toolbarChevronIcon from '@/assets/ui/player-controls/chevron.svg?no-inline'
-import toolbarPlayIcon from '@/assets/ui/player-controls/pause-play.svg?no-inline'
-import toolbarVolumeIcon from '@/assets/ui/player-controls/volume.svg?no-inline'
-import toolbarGamepadIcon from '@/assets/ui/player-controls/gamepad.svg?no-inline'
-import toolbarSaveIcon from '@/assets/ui/player-controls/save.svg?no-inline'
-import toolbarScreenshotIcon from '@/assets/ui/player-controls/screenshot.svg?no-inline'
-import toolbarRecordIcon from '@/assets/ui/player-controls/record.svg?no-inline'
 import chatClockIcon from '@/assets/game-detail/clock.svg?no-inline'
 import type { PlatformId } from '@/types'
 import type { StartupEvent, StartupEventName } from '@/services/startupFunnel'
@@ -160,7 +154,7 @@ function DetailStageFrame({
             </div>
           </div>
           {/* 年龄门和分块等待仍只保留等高占位；详情页轻量壳会传入新版工具栏。 */}
-          {toolbar ?? <div aria-hidden className="h-[57px] shrink-0 border-t border-line bg-surface sm:h-[58px]" />}
+          {toolbar ?? <div aria-hidden className="h-[57px] shrink-0 bg-surface sm:h-[58px]" />}
         </div>
       </div>
       {/* 轻量壳不连接弹幕逻辑，但保留与新版弹幕栏相同的禁用输入框外观和尺寸。 */}
@@ -250,15 +244,6 @@ type LauncherAction = 'start' | 'download' | 'open'
 const PAGE_ICON_BUTTON =
   'relative inline-grid h-11 w-12 shrink-0 place-items-center bg-transparent p-0 transition-[filter,transform] duration-100 hover:brightness-105 active:scale-[0.98] focus-visible:relative focus-visible:z-10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand focus-visible:ring-offset-2 focus-visible:ring-offset-black disabled:pointer-events-none disabled:opacity-65'
 
-const STANDBY_CONTROL_ICONS = [
-  toolbarPlayIcon,
-  toolbarVolumeIcon,
-  toolbarGamepadIcon,
-  toolbarSaveIcon,
-  toolbarScreenshotIcon,
-  toolbarRecordIcon,
-]
-
 function toolbarText(label: string): string {
   const [glyph, ...rest] = label.split(' ')
   const text = rest.length > 0 && glyph.length <= 2 ? rest.join(' ') : label
@@ -267,26 +252,21 @@ function toolbarText(label: string): string {
 
 function DetailStageToolbar({
   t,
-  canStart,
-  onStart,
   romLangs,
   romLang,
   romLangSelection,
   onRomLangChange,
 }: {
   t: ReturnType<typeof useT>
-  canStart: boolean
-  onStart: () => void
   romLangs?: RomSlotLang[]
   romLang?: RomSlotLang | null
   romLangSelection?: RomSlotLang | null
   onRomLangChange?: (lang: RomSlotLang) => void
 }) {
-  const labels = [t.player.start, t.player.tools.volume, t.player.tools.gamepad, t.player.tools.saveLoadTitle, t.player.tools.shot, t.player.tools.rec]
   return (
     <div
       data-testid="emulator-toolbar"
-      className="player-figma-toolbar relative z-20 flex w-full shrink-0 flex-wrap items-center gap-2 border-t border-[#6b6b6e] bg-black px-2 py-2 text-xs sm:h-[58px] sm:flex-nowrap sm:gap-3 sm:px-3 sm:py-[11px]"
+      className="player-figma-toolbar relative z-20 flex w-full shrink-0 flex-wrap items-center gap-2 bg-black px-2 py-2 text-xs sm:h-[58px] sm:flex-nowrap sm:gap-3 sm:px-3 sm:py-[11px]"
     >
       <span
         data-player-status=""
@@ -297,23 +277,6 @@ function DetailStageToolbar({
         <span className="size-1.5 rounded-full bg-white/80" aria-hidden />
         <span className="max-sm:hidden">{t.player.statusIdle}</span>
       </span>
-
-      <div className="player-tools-figma ml-auto flex shrink-0 items-center" aria-label="播放器控制">
-        {STANDBY_CONTROL_ICONS.map((icon, index) => (
-          <button
-            key={labels[index]}
-            type="button"
-            disabled={index !== 0 || !canStart}
-            onClick={index === 0 ? onStart : undefined}
-            data-player-control={['pause', 'volume', 'gamepad', 'save', 'screenshot', 'record'][index]}
-            title={labels[index]}
-            aria-label={labels[index]}
-            className="player-figma-placeholder-control relative grid size-11 shrink-0 place-items-center border border-[#6b6b6e] bg-transparent p-0 sm:size-10"
-          >
-            <img src={icon} alt="" aria-hidden draggable={false} width="46" height="42" className="player-figma-control-art pointer-events-none" />
-          </button>
-        ))}
-      </div>
 
       <div className="player-toolbar-actions ml-auto flex shrink-0 items-center gap-1.5 sm:gap-3">
         {romLangs && romLangs.length > 1 && onRomLangChange && (
@@ -398,8 +361,6 @@ function PagePlayerLauncher({
       toolbar={(
         <DetailStageToolbar
           t={t}
-          canStart={romReady}
-          onStart={props.romUrl ? onStart : onOpenPlayer}
           romLangs={props.romLangs}
           romLang={props.romLang}
           romLangSelection={props.romLangSelection}
