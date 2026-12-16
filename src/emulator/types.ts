@@ -330,7 +330,7 @@ export interface MountOptions {
    *
    * onError 是**失败**：播放器会报红字，开局前还会原样自动重试几次。
    * 而这里说的是「同一份 ROM 换个引擎就能跑」，重试多少次都没用，
-   * 该做的是换引擎重开。目前只有 jsnes 用得上：它只实现了 21 个 mapper，
+   * 该做的是换引擎重开。目前只有 jsnes 用得上：它只实现了有限 mapper（本站补了 mapper 246），
    * 碰上 Konami VRC 那一族（忍者神龟 3 是 mapper 25）必然失败，
    * 而 EmulatorJS 的 FCEUmm 核心跑得好好的。见 nesMapper.ts。
    *

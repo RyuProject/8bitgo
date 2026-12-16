@@ -453,6 +453,13 @@ EmulatorJS 把 ROM 写在文件系统根目录（`callMain(["/" + fileName])`）
   （effect 里，避开 SSR 水合）用 `webglSupport.ts` 的 `canCreateWebgl()` 问一次，结论经 `webglUnavailable` 交给
   `preferredNesRuntime`：mapper 未明确不支持就选 jsnes，后台固定的 emulatorjs 也让路。
   回归：`npm run test:nes-mapper`。
+- **封神榜 mapper 246 必须在无 WebGL 的 jsnes 路径也能开局**（2026-12-13，诊断 #5247，Linux Chrome 156）：
+  玩家没有 WebGL，因此 EmulatorJS 不能渲染；ROM 是 iNES 1.0、C&E G0151-1，jsnes 原本没有 mapper 246，确定性失败。
+  `scripts/patch-jsnes-mapper246.mjs` 只给锁定的 jsnes 3.0.0 注册这块板，dev、测试和构建入口都会执行；
+  版本或源码锚点变化时必须失败关闭。实现四个 8 KiB PRG bank、四个 2 KiB CHR bank、$6800-$6FFF 2 KiB RAM，
+  以及 $FFE4/$FFEC/$FFF4/$FFFC 类向量读取临时拉高 PRG A17；NES 2.0 同号、无 CHR-ROM 和四屏镜像不放行。
+  目前不把这个实现扩展到其它 mapper 246 子板；回归：`npm run test:nes-mapper`、`npm run test:nes-mapper246`，
+  若能取得合法生产 ROM，额外用 `NES_MAPPER246_ROM=<本地临时 ROM> npm run test:nes-mapper246` 跑 120 帧。
 - **GB/GBC 建不出 WebGL 时改走 binjgb**：备用核心固定使用 Canvas 2D，不依赖 WebGL；有 WebGL 时仍使用 Gambatte。
   运行时先读 ROM，再载入自托管 `/binjgb/` 的 JS/WASM；支持 MBC1 / MBC1M / MMM01 / MBC2 / MBC3 / MBC5 / HuC1，
   其它卡带类型或损坏 ROM 明确报错。输入复用站内键盘、屏幕手柄和物理手柄；即时存档走 binjgb 状态格式，

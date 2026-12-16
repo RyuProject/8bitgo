@@ -2,7 +2,7 @@
  * 从 iNES / NES 2.0 文件头里读出 mapper 编号，并回答「jsnes 跑不跑得了」。
  *
  * 为什么需要它：受支持的 `.nes` 可交给 jsnes（纯 JS，不用下 WASM 核心，启动快），可它只实现了
- * 21 个 mapper。碰上没实现的，它在 `loadROM` 里抛一句
+ * 原本实现了 21 个 mapper；本站补了经过实测的 G0151-1 mapper 246。碰上其它没实现的，它在 `loadROM` 里抛一句
  * `Unsupported mapper: 25`，玩家看到的就是一条红字 —— 而同一份 ROM 在 EmulatorJS
  * 的 FCEUmm 核心里毫无问题。真实案例：忍者神龟 3（mapper 25 = Konami VRC4）。
  *
@@ -18,7 +18,7 @@
  * 所以宁可少写。
  */
 export const JSNES_MAPPERS: ReadonlySet<number> = new Set([
-  0, 1, 2, 3, 4, 5, 7, 9, 11, 34, 38, 66, 71, 79, 94, 118, 119, 140, 180, 240, 241,
+  0, 1, 2, 3, 4, 5, 7, 9, 11, 34, 38, 66, 71, 79, 94, 118, 119, 140, 180, 240, 241, 246,
 ])
 
 /**
@@ -146,6 +146,10 @@ export function analyzeJsnesCompatibility(
   if (!JSNES_MAPPERS.has(mapper)) {
     return { compatible: false, code: 'unsupported-mapper', message: `jsnes 未实现 mapper ${mapper}`, mapper }
   }
+  // 我们只实现了 iNES 1.0 的 C&E G0151-1；NES 2.0 同号不保证仍是这块板，不能误路由。
+  if (mapper === 246 && nes2) {
+    return { compatible: false, code: 'unsupported-mapper', message: 'jsnes mapper 246 只支持 iNES 1.0 的 G0151-1 板型', mapper }
+  }
 
   // jsnes 只跳过 trainer 的 512 字节，却没有按 iNES 约定把它装入 $7000-$71FF。
   // 这类 ROM 即便能开机，也可能在进入关卡后才读到错误数据，必须交给完整核心。
@@ -220,6 +224,14 @@ export function analyzeJsnesCompatibility(
 
   if (prgUnits <= 0) {
     return { compatible: false, code: 'invalid-prg-size', message: 'iNES 文件头没有声明 PRG-ROM', mapper }
+  }
+  if (mapper === 246 && (chrUnits <= 0 || (b[6] & 0x08) !== 0)) {
+    return {
+      compatible: false,
+      code: 'unsupported-mapper',
+      message: 'jsnes mapper 246 需要 G0151-1 的 CHR-ROM 与普通单双屏镜像',
+      mapper,
+    }
   }
 
   const expectedBytes = 16 + prgUnits * 16_384 + chrUnits * 8_192

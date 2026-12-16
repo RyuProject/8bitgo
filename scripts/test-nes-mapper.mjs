@@ -1,7 +1,7 @@
 /**
  * iNES / NES 2.0 文件头解析的回归测试。
  *
- * 盯的是这个坑：`.nes` 默认交给 jsnes（纯 JS、启动快），可它只实现了 21 个 mapper。
+ * 盯的是这个坑：`.nes` 默认交给 jsnes（纯 JS、启动快），可其余 mapper 并不都在引擎支持范围内。
  * 忍者神龟 3 是 mapper 25（Konami VRC4），jsnes 在 loadROM 里抛
  * `Unsupported mapper: 25`，玩家看到一条红字 —— 而同一份 ROM 在 EmulatorJS 的
  * FCEUmm 核心里毫无问题。现在适配器会在**构造引擎之前**读出 mapper，
@@ -143,6 +143,14 @@ for (const m of [0, 25, 256, 555, 4095]) {
   for (const m of JSNES_MAPPERS) {
     assert.equal(jsnesCanRun(header(m)), true, `mapper ${m} jsnes 实现了，不该被拦`)
   }
+  assert.equal(jsnesCanRun(header(246)), true, 'C&E G0151-1 的 mapper 246 已有专用实现')
+  assert.equal(analyzeJsnesCompatibility(header(246, { nes20: true })).code, 'unsupported-mapper', 'NES 2.0 同号板型不能套用 iNES G0151-1')
+  const noChrRom = header(246)
+  noChrRom[5] = 0
+  assert.equal(analyzeJsnesCompatibility(noChrRom).compatible, false, 'mapper 246 不能把未实现的 CHR-ROM 板误判成兼容')
+  const fourScreen = header(246)
+  fourScreen[6] |= 0x08
+  assert.equal(analyzeJsnesCompatibility(fourScreen).compatible, false, 'mapper 246 不支持四屏镜像板型')
   // jsnes 3.0.0 只接受 iNES；8BG / UNIF / FDS 不能再先做一次必败尝试。
   assert.equal(jsnesCanRun(new Uint8Array(4)), false, '认不出格式时交给 EmulatorJS')
 }
