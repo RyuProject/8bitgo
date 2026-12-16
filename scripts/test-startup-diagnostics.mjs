@@ -713,6 +713,47 @@ const read = (p) => readFileSync(new URL(`../${p}`, import.meta.url), 'utf8')
   assert.equal(xiyou('加载进度：阶段 assets，ROM 20.9MB/20.9MB（缓存），ROM 起于 0.3s，ROM 完成于 0.4s，最后进度 0.4s').signals[0],
     'stage.engine_assets', 'ROM 命中缓存时慢在别处')
 
+  const recoveredRomRouteSlowStart = diagnoseStartupFailure({
+    event: 'slow_start', runtime: 'emulatorjs', platform: 'arcade', elapsedMs: 60_000,
+    detail: '等待 game_playable 已超过 60 秒（下载已完成，正在启动）',
+    diagnostics: {
+      timeline: [
+        { t: 0, e: 'start_click' }, { t: 22_400, e: 'download_complete' }, { t: 60_000, e: 'slow_start' },
+      ],
+      logs: [
+        { t: 23_800, s: 'stage', l: 'info', m: '下载游戏核心' },
+        { t: 24_100, s: 'ejs', l: 'log', m: '[EJS Core] Data is already decompressed cache item' },
+        { t: 30_100, s: 'page', l: 'warn', m: '[download] rom.8bitgo.com 下载失败，切换到 download.8bitgo.com：下载卡住了：30 秒没有收到任何数据' },
+        { t: 60_000, s: 'snapshot', l: 'info', m: '加载进度：阶段 rom，ROM 16.5MB/16.5MB，ROM 起于 0.1s，ROM 完成于 22.4s，平均 6.2Mbps，最后进度 25.9s' },
+      ],
+      resources: [{ n: 'rom.8bitgo.com/roms/…/[ROM].zip', i: 'fetch', at: 121, d: 30_000, st: 0, sz: 0 }],
+    },
+  })
+  assert.deepEqual(
+    { code: recoveredRomRouteSlowStart.code, signal: recoveredRomRouteSlowStart.signals[0] },
+    { code: 'timeout', signal: 'event.timeout' },
+    'ROM 已完成后，迟到的线路切换告警不能把慢启动误标成 ROM 下载失败（#5349）',
+  )
+  const recoveredRomRouteWithLiveProgress = diagnoseStartupFailure({
+    event: 'slow_start', runtime: 'emulatorjs', platform: 'arcade', elapsedMs: 60_000,
+    diagnostics: {
+      logs: [
+        { t: 30_100, s: 'page', l: 'warn', m: '[download] ROM 线路失败，切换到备用线路重试' },
+        { t: 60_000, s: 'snapshot', l: 'info', m: '加载进度：阶段 rom，ROM 8MB/16MB，ROM 起于 0.1s，最后进度 59.9s' },
+      ],
+    },
+  })
+  assert.deepEqual(
+    { code: recoveredRomRouteWithLiveProgress.code, signal: recoveredRomRouteWithLiveProgress.signals[0] },
+    { code: 'rom_download', signal: 'progress.rom_downloading' },
+    'ROM 备用线路仍在传输时保留“正在下载”诊断，不把单一路线故障误报成终态失败',
+  )
+  assert.equal(diagnoseStartupFailure({
+    event: 'failed', runtime: 'emulatorjs', platform: 'arcade',
+    detail: 'ROM 下载失败：备用线路也未能读到完整文件',
+    diagnostics: { logs: [{ t: 30_100, s: 'page', l: 'warn', m: '[download] ROM 线路失败，切换到备用线路重试' }] },
+  }).code, 'rom_download', '终态失败仍须保留 ROM 网络错误分类')
+
   const jsdosAssetProgress = (lastProgress) => diagnoseStartupFailure({
     event: 'slow_start', runtime: 'jsdos', platform: 'dos', detail: '等待 game_playable 已超过 20 秒（仍在加载资源）',
     diagnostics: { logs: [{ t: 20_000, s: 'snapshot', l: 'info', m: `加载进度：阶段 assets，ROM 44.4MB/44.4MB，ROM 起于 1.1s，ROM 完成于 3.3s，最后进度 ${lastProgress}s` }] },

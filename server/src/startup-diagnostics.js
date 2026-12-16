@@ -245,6 +245,18 @@ export function diagnoseStartupFailure({ event, runtime, platform, detail, elaps
   const relevantLogs = downloadCompleteAtMs === null
     ? logs
     : logs.filter((row) => Number(row?.t) >= downloadCompleteAtMs)
+  // 慢启动现场里的“某线路失败，切到备用线路”只说明这一条连接失败；备用线路仍可能成功完成 ROM。
+  // #5349 的 ROM 已完整交给核心，随后迟到的 30 秒线路告警却抢在进度判断前把慢启动误标成 ROM 失败。
+  // 只在 slow_start 排除明确带恢复动作的 ROM 线路告警；终态 failed / timeout 仍保留全部原始错误。
+  const logsForDiagnosis = event === 'slow_start'
+    ? relevantLogs.filter((row) => {
+        const message = String(row?.m ?? '')
+        const recoveredRomRoute = row?.l === 'warn' &&
+          (row?.s === 'download' || /^\[download\]/i.test(message)) &&
+          /\brom\b/i.test(message) && /(?:切换|改走|改用|备用|救援|重下|retry|fallback)/i.test(message)
+        return !recoveredRomRoute
+      })
+    : relevantLogs
   const stageRow = [...relevantLogs].reverse().find((row) => row?.s === 'stage')
   const stageAtMs = Number.isFinite(Number(stageRow?.t)) ? Number(stageRow.t) : null
   // 失败包会带整局日志；旧的「下载核心」阶段不能代表十几分钟后的崩溃仍在下载。
@@ -256,7 +268,7 @@ export function diagnoseStartupFailure({ event, runtime, platform, detail, elaps
     diagnostics.timeline.some((row) =>
       (row?.e === 'game_playable' || row?.e === 'first_frame') &&
       (startedAtMs === null || !Number.isFinite(Number(row?.t)) || Number(row.t) <= startedAtMs))
-  const text = [detail, diagnostics?.reason, ...relevantLogs.filter((row) => row?.s !== 'stage').map((row) => row?.m), stage]
+  const text = [detail, diagnostics?.reason, ...logsForDiagnosis.filter((row) => row?.s !== 'stage').map((row) => row?.m), stage]
     .filter(Boolean).join('\n').slice(-12_000).toLowerCase()
   const combined = `${text}\n${resources.map((row) => row?.n).filter(Boolean).join('\n')}`
   const has = (pattern) => pattern.test(text)
