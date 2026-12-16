@@ -5003,6 +5003,12 @@ E32 头校验才运行它，否则运行 `<代号>`，不运行的那份不写 `
 
 `diagnoseSlowStartProgress()` 现在用漏斗事件的 `elapsedMs` 作为进度快照的时间基准；日志行 `t` 仍保留原样，避免改写现场。若旧记录没有 `elapsedMs`，才回退到快照行时间。不要用两个不同起点的相对秒数判断进度新旧，也不要为了修正历史归组重写或伪造现场。回归：`npm run test:startup-diagnostics`，并运行 `npm test`、`npm run build`；发布冒烟仍须实际确认 NES、CPS1 和 GBA 可开局。
 
+### 2.40.13 ROM 响应是网页时保留“下载响应异常”信号（2026-12-16）
+
+同一窗口《宝可梦 绿宝石》曾报 `ROM 地址返回了网页，不是游戏文件`，旧分类却给 `unknown / no_specific_signal`。后台导出的错误日志能确认收到 HTML，但跨源 Resource Timing 看不到 ROM 响应状态；复核该游戏当前 7 个配置地址都返回 ROM 类型和有效长度，因此现场不足以断言对象损坏，也不能虚构 HTTP 状态。
+
+现在服务端把这类中英文及常见本地化文案稳定归到 `rom_download / error.rom_html_response`，把“响应不是 ROM”与“对象损坏 / HTTP 错误”分开。没有 HTTP 状态或对象身份时，标签只描述响应内容，不猜源站或线路根因。回归在 `scripts/test-startup-diagnostics.mjs`。
+
 ### 2.41 分数识别：NES / SNES / GBA / 街机共用一套布局，后台智能识别生成（2026-12-14）
 
 旧 NES 分数榜从来没生效过：内置的超级马力欧兄弟配置 `romSha256` 为 null，服务端白名单要求 64 位哈希，永远匹配不上；

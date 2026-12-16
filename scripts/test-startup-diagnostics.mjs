@@ -416,6 +416,18 @@ const read = (p) => readFileSync(new URL(`../${p}`, import.meta.url), 'utf8')
   assert.notEqual(diagnoseStartupFailure({ event: 'failed', platform: 'gba', detail: 'Failed to load ROM from blob URL' }).code, 'storage',
     '普通 Blob URL 加载失败不能直接推断为浏览器存储故障')
   assert.equal(diagnoseStartupFailure({ event: 'failed', platform: 'gba', detail: 'NotReadableError while reading Blob' }).code, 'storage')
+  const romHtmlResponse = diagnoseStartupFailure({
+    event: 'failed', runtime: 'gbajs2', platform: 'gba', detail: 'ROM 地址返回了网页，不是游戏文件',
+  })
+  assert.deepEqual(
+    { code: romHtmlResponse.code, signal: romHtmlResponse.signals[0], confidence: romHtmlResponse.confidence },
+    { code: 'rom_download', signal: 'error.rom_html_response', confidence: 'medium' },
+    'ROM 请求收到 HTML 要明确归为下载响应异常，同时不能猜是对象损坏还是传输错误',
+  )
+  assert.equal(diagnoseStartupFailure({
+    event: 'failed', runtime: 'gbajs2', platform: 'gba',
+    detail: 'The game file could not be fetched (the server returned a web page instead of a ROM). Try again later, or report it to us',
+  }).signals[0], 'error.rom_html_response', '英文 UI 的 HTML ROM 响应也要有稳定机器信号')
   assert.deepEqual(
     { code: diagnoseStartupFailure({ event: 'failed', runtime: 'page', detail: 'TypeError: Importing a module script failed.' }).code,
       signal: diagnoseStartupFailure({ event: 'failed', runtime: 'page', detail: 'TypeError: Importing a module script failed.' }).signals[0] },

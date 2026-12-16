@@ -370,6 +370,9 @@ export function diagnoseStartupFailure({ event, runtime, platform, detail, elaps
       has(/sha-?256|integrity|完整性|校验失败/)) {
     return hit('rom_integrity', 'ROM / BIOS 响应为 0 字节，完整性校验已拦截', 'rom_download', 'high', 'error.rom_integrity_empty')
   }
+  if (has(/rom 地址返回了网页|rom 地址返回网页|服务器返回.{0,40}网页.{0,40}rom|伺服器回傳.{0,40}網頁.{0,40}rom|server returned a web page instead of a rom|page web au lieu d.{0,24}rom|webseite statt einer rom|página web en lugar de una rom|pagina web invece di una rom|ウェブページを返しました/i)) {
+    return hit('rom_download', 'ROM 响应是网页而不是游戏文件（对象或传输原因待确认）', 'rom_download', 'medium', 'error.rom_html_response')
+  }
   if (has(/invalid rom|corrupt rom|rom checksum|unknown mapper|unsupported mapper|rom.*(?:truncated|malformed)|rom.*(?:损坏|校验失败|格式错误)/)) {
     return hit('rom_invalid', 'ROM 内容或映射格式异常', 'content', 'high', 'error.rom_format')
   }
