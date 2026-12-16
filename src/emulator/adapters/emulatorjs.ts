@@ -120,15 +120,7 @@ import {
   FBNEO_ARCADE_AUDIO_LATENCY_MS,
   isLightArcadeCore,
 } from '../arcadePerformance'
-import {
-  GBA_ADDITIONAL_SHADERS,
-  GBA_DEFAULT_VIDEO_MODE,
-  configureGbaVideo,
-  gbaShaderForMode,
-  readGbaVideoMode,
-  writeGbaVideoMode,
-  type GbaVideoMode,
-} from '../gbaVideo'
+import { configureGbaVideo } from '../gbaVideo'
 import {
   NDS_CORE_OPTIONS_PATH,
   NDS_SYSTEM_DIRECTORY,
@@ -3243,28 +3235,13 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     options.netplay?.gameId ??
     (options.gameSlug && !options.gameSlug.startsWith('local:') ? gameIdFor(options.gameSlug) : undefined)
 
-  /**
-   * GBA 画质按游戏记忆。自己拖进来的 ROM 没有 slug，就退到文件显示名；这仍然比把一款
-   * 游戏选的 LCD 效果串到所有 GBA 游戏安全。localStorage 的 getter 本身也可能在隐私模式
-   * 抛 SecurityError，所以连“拿 storage”都放进 try 里。
-   */
-  const gbaVideoGame = options.gameSlug?.trim() || options.gameName.trim() || 'default'
-  let gbaVideoMode: GbaVideoMode = GBA_DEFAULT_VIDEO_MODE
-  if (options.platform === 'gba') {
-    try {
-      gbaVideoMode = readGbaVideoMode(window.localStorage, gbaVideoGame)
-    } catch {
-      gbaVideoMode = GBA_DEFAULT_VIDEO_MODE
-    }
-  }
-
   const coreDefaultOptionsFor = (forCore: string): Record<string, string> => ({
     ...arcadePerformanceDefaultOptions(
       options.platform,
       forCore,
       options.gameSlug,
     ),
-    ...(options.platform === 'gba' ? { shader: gbaShaderForMode(gbaVideoMode) } : {}),
+    ...(options.platform === 'gba' ? { shader: 'disabled' } : {}),
     // 红白机 FCEUmm 的连发（X / Y）。引擎方案里没有这两颗，开局后由 repairEjsSeats 补回键位
     ...ejsInputDefaultOptions(options.platform, forCore),
   })
@@ -3346,22 +3323,16 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
   const canvasOf = (): HTMLCanvasElement | null =>
     emuOf()?.canvas ?? iframe.contentDocument?.querySelector('canvas') ?? null
 
-  /**
-   * 即时切换 GBA shader。EmulatorJS 的 changeSettingOption 只更新设置值，菜单平时还会再走
-   * menuOptionChanged → enableShader；站内藏掉了那套菜单，所以这里把真正生效的后半步补齐。
-   * 第三参传 true：记忆由我们按游戏单独存，不能再让引擎的通用 shader 设置污染其它平台。
-   */
-  const applyGbaVideoMode = (emu: EjsEmulator | undefined, mode: GbaVideoMode) => {
+  /** GBA 只用清晰像素；开局后再固定一次，覆盖旧版留下的模拟器滤镜设置。 */
+  const applyGbaPixelMode = (emu: EjsEmulator | undefined) => {
     if (!emu || options.platform !== 'gba') return
-    const shader = gbaShaderForMode(mode)
     try {
-      emu.changeSettingOption?.('shader', shader, true)
-      emu.enableShader?.(shader)
-      emu.gameManager?.setVariable?.('shader', shader)
-      console.info(`[emulatorjs] GBA 画质：${mode}（${shader}）`)
+      emu.changeSettingOption?.('shader', 'disabled', true)
+      emu.enableShader?.('disabled')
+      emu.gameManager?.setVariable?.('shader', 'disabled')
     } catch (e) {
-      // Shader 是增强项；编译失败时核心画面仍能正常输出，不能为了画质把整局拆掉。
-      console.warn(`[emulatorjs] GBA 画质切换失败，保留当前画面：${mode}`, e)
+      // 默认像素画面无法写回时保留引擎当前画面，不让显示增强影响游戏启动。
+      console.warn('[emulatorjs] 固定 GBA 清晰像素设置失败', e)
     }
   }
 
@@ -5378,9 +5349,8 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     } catch {
       /* 引擎换了实现：只是少一道过滤 */
     }
-    // 默认配置会在引擎建菜单时应用一次；这里在核心与 shader 文件系统都就绪后再核对一次，
-    // 同时压过历史版本可能留下的 EmulatorJS 通用 shader 设置。
-    if (options.platform === 'gba') applyGbaVideoMode(win.EJS_emulator as EjsEmulator | undefined, gbaVideoMode)
+    // 历史版本可能在 EmulatorJS 自己的设置里留下 shader；开局后重新固定推荐的清晰像素效果。
+    applyGbaPixelMode(emuOf())
     options.onReady?.()
     options.onStart?.()
     stopNdsPerformanceWatch?.()
@@ -6233,12 +6203,10 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
           */
           EJS_defaultControls: options.platform === 'arcade' ? EJS_ARCADE_DEFAULT_CONTROLS : EJS_DEFAULT_CONTROLS,
           /*
-            GBA 默认保持原始锐利像素；用户选过 ScaleHQ / LCD 后按游戏恢复。
+            GBA 固定保持原始锐利像素，确保所有游戏开局都有清晰像素效果。
 
             不能给所有平台统一塞 shader：PS1 / 街机 / NDS 的源分辨率和画面结构完全不同，
-            2xScaleHQ 在 GBA 小字号上合适，不代表在双屏或 3D 内容上也合适。
-            LCD 是我们的一次采样轻量 shader，通过 EJS_shaders 合进引擎自带清单；ScaleHQ
-            直接复用当前自托管引擎内置资源，不多一次网络请求。
+            其它平滑或 LCD 效果可能模糊小字号，也会增加 shader 编译与 GPU 负担。
           */
           // 按**最终**核心算：改版包指纹可能在上面把 mame2003 等纠正成 fbneo，挂载时那份
           // coreDefaultOptions 还是旧核心的键，FBNeo 的 CPU 时钟 / 采样默认值就会整套丢失。
@@ -6246,7 +6214,6 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
             const defaults = core === coreDefaultOptionsCore ? coreDefaultOptions : coreDefaultOptionsFor(core)
             return Object.keys(defaults).length ? { EJS_defaultOptions: defaults } : {}
           })(),
-          ...(options.platform === 'gba' ? { EJS_shaders: GBA_ADDITIONAL_SHADERS } : {}),
           EJS_color: '#0078f2',
           EJS_backgroundColor: '#0b0b0f',
           // 跟着站点语言走。切语言是整页跳转（见 services/lang.ts 的 setLang），
@@ -7120,22 +7087,6 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     },
     // EmulatorJS 默认 0.6，工具栏滑块要跟它对上
     volume,
-    ...(options.platform === 'gba'
-      ? {
-          get gbaVideoMode() {
-            return gbaVideoMode
-          },
-          setGbaVideoMode(mode: GbaVideoMode) {
-            gbaVideoMode = mode
-            try {
-              writeGbaVideoMode(window.localStorage, gbaVideoGame, mode)
-            } catch {
-              // localStorage getter 被禁用时也必须让本局即时切换。
-            }
-            applyGbaVideoMode(emuOf(), mode)
-          },
-        }
-      : {}),
     engineLog: () => errorTap?.lines.slice() ?? [],
     focus: () => focusEngine(),
     gamepads: () => frameGamepads(iframe),
