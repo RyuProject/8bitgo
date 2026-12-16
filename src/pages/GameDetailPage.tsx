@@ -551,11 +551,8 @@ export function GameDetailPage() {
               {t.game.hotfixNotice[hotfix.notice]}
             </p>
           )}
-          {/*
-            设计稿里播放器比下面的资料栏向左多占 8px，右边缘仍与右栏对齐。
-            只扩展播放器和年龄门，避免改变正文列宽或让直播 / 联机布局错位。
-          */}
-          <div className={cx(!twoColumn && 'xl:-ml-2 xl:w-[calc(100%+8px)]')}>
+          {/* 播放器和年龄门沿用正文列的左边距，和顶栏搜索栏保持一致。 */}
+          <div className="w-full">
           <GameAgeGuard
                 /*
                   门卫拦下来时画的也是个 16:9 的框，得和播放器一样宽 ——
@@ -1169,7 +1166,7 @@ function DetailSkeleton({ platformId }: { platformId?: PlatformId }) {
       */}
       <div className="grid grid-cols-1 gap-x-6 gap-y-5 xl:gap-y-[21px] xl:grid-cols-[minmax(0,1fr)_341px]">
         <div className="w-full xl:col-span-2">
-          <div className="xl:-ml-2 xl:w-[calc(100%+8px)]">
+          <div className="w-full">
             <SkeletonBlock className={cx(mobileAspect, 'rounded-t-2xl border border-line sm:aspect-[2/1] xl:aspect-[286/141] lg:max-h-[calc(100dvh-10rem)]')} />
             <div className="h-[57px] rounded-b-2xl border border-t-0 border-[#dce3e8] bg-[#fcfcfc]" />
           </div>
