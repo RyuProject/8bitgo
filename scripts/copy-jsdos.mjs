@@ -662,6 +662,24 @@ function patchPerSessionJspi(file) {
   writeFileSync(file, code)
 }
 
+/**
+ * Sockdrive 扇区存档由 DOSBox worker 在启动时解析。官方解析器只挂在主页面的 window，
+ * worker 是独立 realm；worker 收到非 ZIP 存档层时直接调用那个全局会 ReferenceError。
+ * 在每个实际运行的 worker 脚本内放一个有边界检查的同格式解析器，避免依赖跨 realm 全局。
+ */
+function patchSockdriveChangeParser(file) {
+  let code = readFileSync(file, 'utf8')
+  const call = 'traverseSockdriveChanges(bytes,'
+  const callCount = code.split(call).length - 1
+  if (callCount !== 1) fail(`Sockdrive worker 解析器调用点期望 1 处，实际 ${callCount} 处：${file}`)
+  const anchor = 'function emsc_extract_bundle_to_fs(){'
+  const anchorCount = code.split(anchor).length - 1
+  if (anchorCount !== 1) fail(`Sockdrive worker 解析器插入点期望 1 处，实际 ${anchorCount} 处：${file}`)
+  const helper = 'function __8bitgoTraverseSockdriveChanges(e,t){const n=new TextDecoder;let i=0;const o=[];while(i<e.length){if(i+4>e.length)return!1;const r=(e[i]|e[i+1]<<8|e[i+2]<<16|e[i+3]<<24)>>>0;i+=4;if(r>4096||i+r+4>e.length)return!1;const a=n.decode(e.slice(i,i+r));if(!a.startsWith("http://")&&!a.startsWith("https://"))return!1;i+=r;const l=(e[i]|e[i+1]<<8|e[i+2]<<16|e[i+3]<<24)>>>0;i+=4;if(l>e.length-i)return!1;o.push([a,e.slice(i,i+l)]);i+=l}for(const[e,n]of o)t(e,n);return!0}'
+  code = code.replace(anchor, `${helper}${anchor}`).replace(call, '__8bitgoTraverseSockdriveChanges(bytes,')
+  writeFileSync(file, code)
+}
+
 const mainJs = join(out, 'js-dos.js')
 patchIpxPort(mainJs)
 patchIpxNetworkModuleLoader(mainJs)
@@ -679,7 +697,10 @@ patchSockdriveSequentialReadAhead(join(emulatorsDir, 'emulators.js'))
 patchLazyIpxCommandInterface(join(emulatorsDir, 'emulators.js'))
 for (const core of readdirSync(emulatorsDir).filter((name) => /^wdosbox(?:-x)?(?:-jspi|-dbg)?\.js$/.test(name))) {
   patchSyncSleep(join(emulatorsDir, core))
-  if (!/-dbg\./.test(core)) patchLazyIpxWorker(join(emulatorsDir, core))
+  if (!/-dbg\./.test(core)) {
+    patchLazyIpxWorker(join(emulatorsDir, core))
+    patchSockdriveChangeParser(join(emulatorsDir, core))
+  }
 }
 // 所有会改动 WASM 的补丁都必须先完成，完整性摘要才绑定到最终可执行字节。
 patchDosboxMouseWasm(join(emulatorsDir, 'wdosbox.wasm'))

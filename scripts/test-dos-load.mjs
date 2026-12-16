@@ -29,6 +29,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
+import { runInNewContext } from 'node:vm'
 import { fileURLToPath } from 'node:url'
 import { canRestartInPlace } from '@/emulator/sessionRestart'
 import { dosLoadLimits } from '@/emulator/dosLoadLimits'
@@ -967,6 +968,48 @@ check('DOS 触屏键鼠失焦 / 卸载会松开，取消触控不会误点，短
   assert.match(mouse, /onPointerUp=\{\(e\) => onEnd\(e, true\)\}/)
   assert.match(mouse, /onPointerCancel=\{\(e\) => onEnd\(e, false\)\}/)
   assert.match(mouse, /onLostPointerCapture=\{\(e\) => onEnd\(e, false\)\}/)
+})
+
+check('Sockdrive 存档解析器随 DOSBox worker 自带，不依赖主页面 window 全局', () => {
+  const assetVersion = read('src/emulator/paths.ts').match(/JSDOS_ASSET_VERSION = '([^']+)'/)?.[1]
+  assert.ok(assetVersion, '找不到 js-dos 资源版本')
+  const runtimes = ['wdosbox.js', 'wdosbox-x.js', 'wdosbox-x-jspi.js']
+  const encodeUint32 = (value) => [value & 255, (value >>> 8) & 255, (value >>> 16) & 255, (value >>> 24) & 255]
+  const encodeEntry = (url, payload) => {
+    const urlBytes = new TextEncoder().encode(url)
+    return Uint8Array.from([
+      ...encodeUint32(urlBytes.length), ...urlBytes,
+      ...encodeUint32(payload.length), ...payload,
+    ])
+  }
+  const payloads = [Uint8Array.from([1, 2, 3]), Uint8Array.from([9, 8])]
+  const bundle = new Uint8Array([
+    ...encodeEntry('https://assets.8bitgo.com/dos/game-a/', payloads[0]),
+    ...encodeEntry('http://assets.8bitgo.com/dos/game-b/', payloads[1]),
+  ])
+
+  for (const runtimeName of runtimes) {
+    const runtime = read(`public/jsdos/v${assetVersion}/emulators/${runtimeName}`)
+    const helperStart = runtime.indexOf('function __8bitgoTraverseSockdriveChanges(')
+    const helperEnd = runtime.indexOf('function emsc_extract_bundle_to_fs()', helperStart)
+    assert.ok(helperStart >= 0 && helperEnd > helperStart, `${runtimeName} 缺少 worker 本地解析器`)
+    assert.match(runtime, /__8bitgoTraverseSockdriveChanges\(bytes,/)
+    assert.doesNotMatch(runtime, /\btraverseSockdriveChanges\(bytes,/)
+
+    // 只给 worker 标准内置对象，不提供 window 或主线程导出的解析器。
+    const workerRealm = { TextDecoder, Uint8Array }
+    runInNewContext(`${runtime.slice(helperStart, helperEnd)};globalThis.parseSockdrive = __8bitgoTraverseSockdriveChanges`, workerRealm)
+    const restored = []
+    assert.equal(workerRealm.parseSockdrive(bundle, (url, changes) => restored.push([url, [...changes]])), true)
+    assert.deepEqual(restored, [
+      ['https://assets.8bitgo.com/dos/game-a/', [...payloads[0]]],
+      ['http://assets.8bitgo.com/dos/game-b/', [...payloads[1]]],
+    ])
+    const malformed = []
+    assert.equal(workerRealm.parseSockdrive(new Uint8Array([...bundle, 4, 0, 0]), (url) => malformed.push(url)), false)
+    assert.deepEqual(malformed, [], '损坏层不能只回放一部分扇区差异')
+    assert.equal(workerRealm.parseSockdrive(encodeEntry('file:///unsafe', payloads[0]), () => assert.fail('非 HTTP URL 不能恢复')), false)
+  }
 })
 
 console.log('')
