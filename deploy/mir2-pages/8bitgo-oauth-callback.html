@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="referrer" content="no-referrer" />
+    <title>8BitGo 登录完成</title>
+    <style>body{font:16px system-ui,sans-serif;background:#171813;color:#eee9d8;display:grid;min-height:100vh;place-items:center;margin:0}main{max-width:30rem;padding:2rem;text-align:center}</style>
+  </head>
+  <body>
+    <main><h1 id="status">正在返回游戏…</h1><p>完成后可以关闭此窗口。</p></main>
+    <script>
+      (() => {
+        const params = new URLSearchParams(location.search);
+        const state = params.get("state") || "";
+        const code = params.get("code") || "";
+        const error = params.get("error") || "";
+        const description = params.get("error_description") || "";
+        history.replaceState(null, "", location.pathname);
+        const validState = /^[A-Za-z0-9_-]{43}$/.test(state);
+        const validCode = code.length >= 16 && code.length <= 512;
+        if (!validState || (!validCode && !error)) {
+          document.querySelector("#status").textContent = "登录回调无效，请关闭窗口并重试。";
+          return;
+        }
+        const payload = {source:"8bitgo-oauth-callback", state, code:validCode ? code : "", error, error_description:description};
+        // 独立打开游戏时回到打开它的游戏页；targetOrigin 固定为已登记的当前游戏来源。
+        try { if (window.opener && window.opener !== window) window.opener.postMessage(payload, location.origin); } catch {}
+        // 站内弹窗回调若落到游戏源，父页只接受当前授权 iframe 与匹配 state。
+        if (window.parent !== window) {
+          for (const origin of ["https://8bitgo.com", "https://www.8bitgo.com", "https://cn.8bitgo.com", "https://tv.8bitgo.com"]) {
+            try { window.parent.postMessage(payload, origin); } catch {}
+          }
+        }
+        try {
+          const channel = new BroadcastChannel(`8bitgo-oauth-${state}`);
+          channel.postMessage(payload);
+          channel.close();
+        } catch {}
+        document.querySelector("#status").textContent = error ? "登录未完成，请返回游戏重试。" : "登录成功，请返回游戏。";
+        setTimeout(() => window.close(), 700);
+      })();
+    </script>
+  </body>
+</html>

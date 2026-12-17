@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#171714" />
+    <title>热血传奇 · 8BitGo</title>
+    <link rel="preconnect" href="https://mir2-ws.ggemu.cn" crossorigin />
+    <link rel="preload" as="fetch" href="./manifest.json?v=mir2-sso-20261217-r13" crossorigin="anonymous" />
+    <link rel="stylesheet" href="./style.css?v=mir2-sso-20261214-r7" />
+  </head>
+  <body>
+    <main id="app" aria-live="polite">
+      <header class="topbar"><strong>热血传奇</strong><span id="connection-state">尚未连接</span></header>
+      <section id="login-screen" class="screen">
+        <section class="card">
+          <h1>进入玛法大陆</h1>
+          <p class="hint">使用 8BitGo 账号登录。首次登录会自动创建游戏账号，角色和进度保存在热血传奇服务器。</p>
+          <button id="login-8bitgo" type="button">使用 8BitGo 账号登录</button>
+          <p id="login-error" class="error" role="status"></p>
+        </section>
+      </section>
+      <section id="character-screen" class="screen hidden">
+        <div class="card character-card">
+          <h1>选择角色</h1>
+          <div id="character-list"></div>
+          <form id="create-form" class="create-form">
+            <input id="character-name" placeholder="新角色名称" maxlength="12" required />
+            <select id="character-job" aria-label="职业"><option value="0">战士</option><option value="1">法师</option><option value="2">道士</option></select>
+            <button type="submit">创建角色</button>
+          </form>
+          <p id="character-error" class="error" role="status"></p>
+        </div>
+      </section>
+      <section id="game-screen" class="screen hidden game-screen">
+        <canvas id="game" width="960" height="640" aria-label="热血传奇游戏画面"></canvas>
+        <div class="game-hud"><span id="game-status">正在加载地图…</span><span>方向键 / WASD 移动 · 空格攻击 · 触屏可用屏幕按钮</span></div>
+        <div class="touch-pad" aria-label="触屏控制">
+          <button data-direction="7" aria-label="左上">↖</button><button data-direction="0" aria-label="上">↑</button><button data-direction="1" aria-label="右上">↗</button>
+          <button data-direction="6" aria-label="左">←</button><span></span><button data-direction="2" aria-label="右">→</button>
+          <button data-direction="5" aria-label="左下">↙</button><button data-direction="4" aria-label="下">↓</button><button data-direction="3" aria-label="右下">↘</button>
+          <button id="touch-attack">攻击</button>
+        </div>
+      </section>
+    </main>
+    <script src="./config.js?v=mir2-sso-20261217-r10"></script>
+    <script defer src="https://8bitgo.com/html5-api/8bitgo-game-sdk.min.js?v=2f151905d2ce0dce"></script>
+    <script type="module" src="./src/app.js?v=mir2-sso-20261217-r26"></script>
+  </body>
+</html>

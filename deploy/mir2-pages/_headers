@@ -1,0 +1,11 @@
+/
+  ! Cache-Control
+  Cache-Control: no-store
+
+/index.html
+  ! Cache-Control
+  Cache-Control: no-store
+
+/8bitgo-oauth-callback.html
+  ! Cache-Control
+  Cache-Control: no-store
