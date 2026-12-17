@@ -194,9 +194,12 @@ export class MapRenderer {
       const cell = m.cellAt(x, y);
       if (!cell) continue;
       if (cell.front < 0) continue;
-      const image = this.frontImage(cell);
+      const index = this.#frontIndex(cell);
+      const image = this.frontImage(cell, index);
       if (!image) continue;
-      const item = {image, x, y};
+      // 这组前景帧是黑底光效；用加色混合才能让黑底透明、亮部叠加到地图上。
+      const additive = Boolean(cell.aniFrame & 0x80) && index >= 2723 && index <= 2732;
+      const item = {image, x, y, additive};
       if (!(cell.aniFrame & 0x80) && image.width === TILE_W && image.height === TILE_H) smallFront.push(item);
       else largeFront.push(item);
     }
@@ -213,10 +216,9 @@ export class MapRenderer {
     ctx.fillText(`坐标 ${p.x}, ${p.y}`, 24, 32); ctx.fillText("ESC 断开连接", 24, 51);
   }
 
-  frontImage(cell) {
+  frontImage(cell, index = this.#frontIndex(cell)) {
     const wil = this.#objectsFile(cell.area);
     if (!wil) return null;
-    const index = this.#frontIndex(cell);
     const image = wil.images.get(index);
     if (!image && !this.failedImages.has(`${wil.url}:${index}`)) this.requestImage(wil, index);
     return image || null;
@@ -243,7 +245,14 @@ export class MapRenderer {
   drawFrontImage(item, camX, camY) {
     const {image, x, y} = item;
     const dx = x * TILE_W - camX, dy = y * TILE_H - camY - image.height + TILE_H;
+    if (!item.additive) {
+      this.ctx.drawImage(image.canvas, dx, dy);
+      return;
+    }
+    this.ctx.save();
+    this.ctx.globalCompositeOperation = "lighter";
     this.ctx.drawImage(image.canvas, dx, dy);
+    this.ctx.restore();
   }
 
   requestImage(wil, index) {

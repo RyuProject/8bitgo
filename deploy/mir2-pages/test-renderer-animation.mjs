@@ -29,6 +29,23 @@ const cachedWil = {url:"test.wil", images:new Map([[4, {canvas:cachedCanvas}]])}
 assert.equal(renderer.drawImage(cachedWil, 4, 12, 24), undefined, "drawing a cached tile stays synchronous without allocating a Promise");
 assert.deepEqual(paintedImages, [[cachedCanvas, 12, 24]], "cached tile images are drawn at the requested position");
 
+const blendedImages = [];
+const blendStack = [];
+const blendCtx = {
+  globalCompositeOperation:"source-over",
+  save() { blendStack.push(this.globalCompositeOperation); },
+  restore() { this.globalCompositeOperation = blendStack.pop(); },
+  drawImage(canvas, x, y) { blendedImages.push({mode:this.globalCompositeOperation, canvas, x, y}); },
+};
+const blendRenderer = Object.create(MapRenderer.prototype);
+blendRenderer.ctx = blendCtx;
+const glowCanvas = {};
+blendRenderer.drawFrontImage({image:{canvas:glowCanvas, width:32, height:32}, x:2, y:3, additive:true}, 4, 6);
+blendRenderer.drawFrontImage({image:{canvas:cachedCanvas, width:32, height:32}, x:2, y:3, additive:false}, 4, 6);
+assert.equal(blendedImages[0].mode, "lighter", "black-background map glow frames use additive blending");
+assert.equal(blendedImages[1].mode, "source-over", "ordinary foreground sprites keep normal blending");
+assert.equal(blendCtx.globalCompositeOperation, "source-over", "additive blending is restored after each glow draw");
+
 const animationRenderer = Object.create(MapRenderer.prototype);
 animationRenderer.animationFrame = null;
 animationRenderer.lastAnimationFrameAt = -Infinity;
