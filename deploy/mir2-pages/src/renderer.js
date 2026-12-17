@@ -75,6 +75,7 @@ export class MapRenderer {
     if (message.ident === 34 || message.ident === 27) actor.dead = false;
     if (bodyBytes?.length >= 4) {
       const feature = new DataView(bodyBytes.buffer, bodyBytes.byteOffset, bodyBytes.byteLength).getUint32(0, true);
+      actor.featureHex = Array.from(bodyBytes.subarray(0, 4), value => value.toString(16).padStart(2, "0")).join("");
       actor.race = feature & 0xff;
       actor.raceImg = (feature >>> 8) & 0xff;
       actor.appearance = (feature >>> 16) & 0xffff;
@@ -94,6 +95,7 @@ export class MapRenderer {
     if (!actor || bodyBytes?.length < 8) return;
     const view = new DataView(bodyBytes.buffer, bodyBytes.byteOffset, bodyBytes.byteLength);
     const feature = view.getUint32(0, true), extra = view.getUint32(4, true);
+    actor.featureHex = Array.from(bodyBytes.subarray(0, 4), value => value.toString(16).padStart(2, "0")).join("");
     actor.race = feature & 0xff;
     actor.raceImg = (feature >>> 8) & 0xff;
     actor.appearance = (feature >>> 16) & 0xffff;
@@ -225,6 +227,7 @@ export class MapRenderer {
       for (const actor of visibleActors) if (actor.y === y) this.drawActor(actor, camX, camY, actor === p);
       for (const item of largeFront) if (item.y === y) this.drawFrontImage(item, camX, camY);
     }
+    if (new URLSearchParams(location.search).get("mir2Debug") === "actors") this.#drawActorDebug(visibleActors);
     ctx.fillStyle = "#0009"; ctx.fillRect(12, 12, 170, 48);
     ctx.fillStyle = "#e5d19a"; ctx.font = "14px sans-serif";
     ctx.fillText(`坐标 ${p.x}, ${p.y}`, 24, 32); ctx.fillText("ESC 断开连接", 24, 51);
@@ -369,6 +372,25 @@ export class MapRenderer {
       this.actorResourceLoads.delete(name);
       this.actorResourceFailures.add(name);
     });
+  }
+
+  #drawActorDebug(actors) {
+    const ctx = this.ctx;
+    const rows = actors.slice(0, 12).map(actor => {
+      const sprite = actorSprite(actor);
+      if (!sprite) return `id${actor.id ?? "P"} race=${actor.race ?? "?"} appr=${actor.appearance ?? "?"} ${actor.type} sprite=none bytes=${actor.featureHex ?? "?"}`;
+      const wil = this.actorResources.get(sprite.file);
+      const image = wil?.images.get(sprite.index);
+      const state = wil ? (image ? `image=${image.width}x${image.height}` : "image=pending")
+        : this.actorResourceFailures.has(sprite.file) ? "resource=failed"
+          : this.actorResourceLoads.has(sprite.file) ? "resource=loading" : "resource=idle";
+      return `id${actor.id ?? "P"} race=${actor.race ?? "?"} appr=${actor.appearance ?? "?"} ${actor.type} ${sprite.file}#${sprite.index}/${wil?.count ?? "?"} ${state} bytes=${actor.featureHex ?? "?"}`;
+    });
+    const height = 28 + rows.length * 18;
+    ctx.fillStyle = "#000d"; ctx.fillRect(this.canvas.width - 430, 12, 418, height);
+    ctx.fillStyle = "#fff"; ctx.font = "11px monospace";
+    ctx.fillText(`actor debug · ${actors.length} visible · NPC ${this.actorResources.get("Npc.wil")?.count ?? (this.actorResourceLoads.has("Npc.wil") ? "loading" : "missing")}`, this.canvas.width - 420, 28);
+    rows.forEach((row, index) => ctx.fillText(row.slice(0, 74), this.canvas.width - 420, 48 + index * 18));
   }
 
   drawActorImage(image, worldX, worldY) {
