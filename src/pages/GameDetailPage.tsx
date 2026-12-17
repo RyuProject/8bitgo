@@ -515,7 +515,8 @@ export function GameDetailPage() {
   const stagePoster = <GameCover game={game} ratio="square" showTitle={false} showBadge={false} still priority sizes="111px" className="h-full w-full" />
 
   return (
-    <div className="container-x py-6 sm:py-8 lg:pt-[22px]">
+    {/* 搜索框在 64px 顶栏内垂直居中；普通桌面页去掉顶部留白，让播放器与搜索框相隔 8px。 */}
+    <div className={cx('container-x py-6 sm:py-8', immersive ? 'lg:pt-[22px]' : 'md:pt-0 md:-mt-px')}>
       {/*
         ⚠️ 可见的面包屑在 2026-09-07 按站长要求去掉了（这一页的主角是播放器，
         顶上那行小字只是把画面往下推）。
@@ -1158,7 +1159,7 @@ function plainText(source: string): string {
 function DetailSkeleton({ platformId }: { platformId?: PlatformId }) {
   const mobileAspect = platformId ? mobileScreenAspect(platformId) : 'aspect-video'
   return (
-    <div className="container-x py-6 sm:py-8 lg:pt-[22px]" aria-busy="true">
+    <div className="container-x py-6 sm:py-8 md:pt-0 md:-mt-px" aria-busy="true">
       {/*
         和真页面同一套版位：播放器整行**铺满内容列**、桌面外框 1144×564、高度到视口就停（同 stageHeightCap），
         下面紧贴一条和弹幕栏等高的占位；资料区与右栏在 xl 以上分两栏。
