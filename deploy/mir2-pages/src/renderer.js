@@ -73,18 +73,7 @@ export class MapRenderer {
     actor.action = {kind:actions[message.ident] || "stand", startedAt:performance.now()};
     if (message.ident === 32) actor.dead = true;
     if (message.ident === 34 || message.ident === 27) actor.dead = false;
-    if (bodyBytes?.length >= 4) {
-      const feature = new DataView(bodyBytes.buffer, bodyBytes.byteOffset, bodyBytes.byteLength).getUint32(0, true);
-      actor.featureHex = Array.from(bodyBytes.subarray(0, 4), value => value.toString(16).padStart(2, "0")).join("");
-      actor.race = feature & 0xff;
-      actor.raceImg = (feature >>> 8) & 0xff;
-      actor.appearance = (feature >>> 16) & 0xffff;
-      actor.weapon = actor.race === 0 ? actor.raceImg : 0;
-      actor.hair = actor.race === 0 ? (actor.appearance & 0xff) : 0;
-      actor.dress = actor.race === 0 ? (actor.appearance >>> 8) : 0;
-      actor.sex = actor.hair & 1;
-      actor.type = actor.race === 0 ? "human" : (actor.race === 10 || actor.race === 11 || actor.race === 12 ? "npc" : "monster");
-    }
+    applyActorFeature(actor, bodyBytes);
     this.actors.set(message.recog, actor);
     this.#ensureActorResources();
     this.requestDraw();
@@ -94,16 +83,8 @@ export class MapRenderer {
     const actor = this.actors.get(id);
     if (!actor || bodyBytes?.length < 8) return;
     const view = new DataView(bodyBytes.buffer, bodyBytes.byteOffset, bodyBytes.byteLength);
-    const feature = view.getUint32(0, true), extra = view.getUint32(4, true);
-    actor.featureHex = Array.from(bodyBytes.subarray(0, 4), value => value.toString(16).padStart(2, "0")).join("");
-    actor.race = feature & 0xff;
-    actor.raceImg = (feature >>> 8) & 0xff;
-    actor.appearance = (feature >>> 16) & 0xffff;
-    actor.weapon = actor.race === 0 ? actor.raceImg : 0;
-    actor.hair = actor.race === 0 ? (actor.appearance & 0xff) : 0;
-    actor.dress = actor.race === 0 ? (actor.appearance >>> 8) : 0;
-    actor.sex = actor.hair & 1;
-    actor.type = actor.race === 0 ? "human" : (actor.race === 10 || actor.race === 11 || actor.race === 12 ? "npc" : "monster");
+    applyActorFeature(actor, bodyBytes);
+    const extra = view.getUint32(4, true);
     actor.onHorse = Boolean(extra & 0xff);
     actor.action = {kind:"stand", startedAt:performance.now()};
     this.#ensureActorResources();
@@ -331,12 +312,10 @@ export class MapRenderer {
       this.#ensureActorResource(sprite.file);
       const wil = this.actorResources.get(sprite.file);
       if (wil) {
-        let index = sprite.index;
-        if (index >= wil.count) index = sprite.base;
-        if (index < wil.count) {
+        for (const index of sprite.candidates) {
+          if (index < 0 || index >= wil.count) continue;
           const image = wil.images.get(index);
-          if (!image) this.requestImage(wil, index);
-          if (image) {
+          if (image && image.width > 4 && image.height > 4) {
             const worldX = actor.x * TILE_W - camX, worldY = actor.y * TILE_H - camY;
             if (actor.dead) ctx.globalAlpha = 0.45;
             this.drawActorImage(image, worldX, worldY);
@@ -344,6 +323,7 @@ export class MapRenderer {
             ctx.globalAlpha = 1;
             return;
           }
+          if (!image) this.requestImage(wil, index);
         }
       }
     }
@@ -378,13 +358,13 @@ export class MapRenderer {
     const ctx = this.ctx;
     const rows = actors.slice(0, 12).map(actor => {
       const sprite = actorSprite(actor);
-      if (!sprite) return `id${actor.id ?? "P"} race=${actor.race ?? "?"} appr=${actor.appearance ?? "?"} ${actor.type} sprite=none bytes=${actor.featureHex ?? "?"}`;
+      if (!sprite) return `id${actor.id ?? "P"} R${actor.race ?? "?"} I${actor.raceImg ?? "?"} A${actor.appearance ?? "?"} ${actor.type} sprite=none`;
       const wil = this.actorResources.get(sprite.file);
-      const image = wil?.images.get(sprite.index);
+      const image = sprite.candidates.map(index => wil?.images.get(index)).find(Boolean);
       const state = wil ? (image ? `image=${image.width}x${image.height}` : "image=pending")
         : this.actorResourceFailures.has(sprite.file) ? "resource=failed"
           : this.actorResourceLoads.has(sprite.file) ? "resource=loading" : "resource=idle";
-      return `id${actor.id ?? "P"} race=${actor.race ?? "?"} appr=${actor.appearance ?? "?"} ${actor.type} ${sprite.file}#${sprite.index}/${wil?.count ?? "?"} ${state} bytes=${actor.featureHex ?? "?"}`;
+      return `id${actor.id ?? "P"} R${actor.race ?? "?"} I${actor.raceImg ?? "?"} A${actor.appearance ?? "?"} ${sprite.file}#${sprite.index}/${wil?.count ?? "?"} ${state}`;
     });
     const height = 28 + rows.length * 18;
     ctx.fillStyle = "#000d"; ctx.fillRect(this.canvas.width - 430, 12, 418, height);
@@ -408,7 +388,8 @@ function actorSprite(actor) {
     const base = actor.appearance * 60;
     // NPC 每个外观占 60 张图，每个方向 6 张；只取四张有效动作帧。
     const step = Math.floor(elapsed / 240) % 4;
-    return {file:"Npc.wil", base, index:base + direction * 6 + step};
+    const index = base + direction * 6 + step;
+    return {file:"Npc.wil", base, index, candidates:[index, base + direction * 6, base]};
   }
   if (actor.type !== "monster") return null;
   const appearance = actor.appearance;
@@ -418,17 +399,37 @@ function actorSprite(actor) {
   const base = monsterFrameGroupStart(fileNumber, slot);
   if (base < 0) return null;
   const action = actor.action?.kind || "stand";
-  const layout = action === "walk" ? {start:40, count:6, interval:110}
-    : action === "attack" ? {start:100, count:10, interval:90}
-      : action === "death" ? {start:220, count:10, interval:120}
-        : {start:0, count:4, interval:220};
+  const standard = fileNumber !== 1 && fileNumber !== 2;
+  const layout = action === "walk" ? {start:standard ? 64 : 40, count:6, stride:standard ? 8 : 6, interval:110}
+    : action === "attack" ? {start:standard ? 128 : 100, count:10, stride:standard ? 12 : 10, interval:90}
+      : action === "death" ? {start:standard ? 256 : 220, count:10, stride:standard ? 12 : 10, interval:120}
+        : {start:0, count:4, stride:standard ? 8 : 4, interval:220};
   const elapsedFrames = Math.floor(elapsed / layout.interval);
   if (action !== "stand" && action !== "death" && elapsedFrames >= layout.count) {
     actor.action = {kind:"stand", startedAt:performance.now()};
     return actorSprite(actor);
   }
   const step = action === "death" ? Math.min(layout.count - 1, elapsedFrames) : elapsedFrames % layout.count;
-  return {file:`Mon${fileNumber}.wil`, base, index:base + layout.start + direction * layout.count + step};
+  const directionalStart = base + layout.start + direction * layout.stride;
+  const index = directionalStart + step;
+  const candidates = [index, directionalStart, base + layout.start, base];
+  return {file:`Mon${fileNumber}.wil`, base, index, candidates:[...new Set(candidates)]};
+}
+
+function applyActorFeature(actor, bodyBytes) {
+  if (bodyBytes?.length < 4) return;
+  const feature = new DataView(bodyBytes.buffer, bodyBytes.byteOffset, bodyBytes.byteLength).getUint32(0, true);
+  const first = feature & 0xff, second = (feature >>> 8) & 0xff;
+  actor.featureHex = Array.from(bodyBytes.subarray(0, 4), value => value.toString(16).padStart(2, "0")).join("");
+  actor.race = first === 0 ? 0 : second;
+  actor.raceImg = first === 0 ? 0 : first;
+  actor.appearance = (feature >>> 16) & 0xffff;
+  actor.weapon = first === 0 ? second : 0;
+  actor.hair = first === 0 ? (actor.appearance & 0xff) : 0;
+  actor.dress = first === 0 ? (actor.appearance >>> 8) : 0;
+  actor.sex = actor.hair & 1;
+  // 怪物字段按 RaceImg、Race、Appr 打包；不能把攻击图号当成 NPC 类型。
+  actor.type = first === 0 ? "human" : ([10, 11, 12].includes(second) ? "npc" : "monster");
 }
 
 function monsterFrameGroupStart(fileNumber, slot) {
