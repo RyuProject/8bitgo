@@ -22,6 +22,7 @@ export class MapRenderer {
     this.objectLoads = new Set();
     this.actorResources = new Map();
     this.actorResourceLoads = new Set();
+    this.actorResourceFailures = new Set();
     this.frame = 0;
     this.animationFrame = null;
     this.pendingDrawFrame = null;
@@ -75,12 +76,13 @@ export class MapRenderer {
     if (bodyBytes?.length >= 4) {
       const feature = new DataView(bodyBytes.buffer, bodyBytes.byteOffset, bodyBytes.byteLength).getUint32(0, true);
       actor.race = feature & 0xff;
-      actor.weapon = (feature >>> 8) & 0xff;
-      actor.hair = (feature >>> 16) & 0xff;
-      actor.dress = (feature >>> 24) & 0xff;
+      actor.raceImg = (feature >>> 8) & 0xff;
+      actor.appearance = (feature >>> 16) & 0xffff;
+      actor.weapon = actor.race === 0 ? actor.raceImg : 0;
+      actor.hair = actor.race === 0 ? (actor.appearance & 0xff) : 0;
+      actor.dress = actor.race === 0 ? (actor.appearance >>> 8) : 0;
       actor.sex = actor.hair & 1;
       actor.type = actor.race === 0 ? "human" : (actor.race === 10 || actor.race === 11 || actor.race === 12 ? "npc" : "monster");
-      if (actor.type !== "human") actor.appearance = (feature >>> 16) & 0xffff;
     }
     this.actors.set(message.recog, actor);
     this.#ensureActorResources();
@@ -93,9 +95,11 @@ export class MapRenderer {
     const view = new DataView(bodyBytes.buffer, bodyBytes.byteOffset, bodyBytes.byteLength);
     const feature = view.getUint32(0, true), extra = view.getUint32(4, true);
     actor.race = feature & 0xff;
-    actor.weapon = (feature >>> 8) & 0xff;
-    actor.hair = (feature >>> 16) & 0xff;
-    actor.dress = (feature >>> 24) & 0xff;
+    actor.raceImg = (feature >>> 8) & 0xff;
+    actor.appearance = (feature >>> 16) & 0xffff;
+    actor.weapon = actor.race === 0 ? actor.raceImg : 0;
+    actor.hair = actor.race === 0 ? (actor.appearance & 0xff) : 0;
+    actor.dress = actor.race === 0 ? (actor.appearance >>> 8) : 0;
     actor.sex = actor.hair & 1;
     actor.type = actor.race === 0 ? "human" : (actor.race === 10 || actor.race === 11 || actor.race === 12 ? "npc" : "monster");
     actor.onHorse = Boolean(extra & 0xff);
@@ -319,6 +323,27 @@ export class MapRenderer {
         return;
       }
     }
+    const sprite = actorSprite(actor);
+    if (sprite) {
+      this.#ensureActorResource(sprite.file);
+      const wil = this.actorResources.get(sprite.file);
+      if (wil) {
+        let index = sprite.index;
+        if (index >= wil.count) index = sprite.base;
+        if (index < wil.count) {
+          const image = wil.images.get(index);
+          if (!image) this.requestImage(wil, index);
+          if (image) {
+            const worldX = actor.x * TILE_W - camX, worldY = actor.y * TILE_H - camY;
+            if (actor.dead) ctx.globalAlpha = 0.45;
+            this.drawActorImage(image, worldX, worldY);
+            if (actor.name) { ctx.fillStyle = "#fff3c9"; ctx.font = "12px sans-serif"; ctx.textAlign = "center"; ctx.fillText(actor.name, x, y - Math.max(24, image.height / 2), 160); ctx.textAlign = "start"; }
+            ctx.globalAlpha = 1;
+            return;
+          }
+        }
+      }
+    }
     ctx.fillStyle = actor.type === "npc" ? "#648c50" : actor.type === "monster" ? "#8a483f" : "#7b321f";
     ctx.fillRect(x - 7, y - 2, 14, 12);
     ctx.fillStyle = actor.type === "npc" ? "#c5d887" : "#d6b363"; ctx.beginPath(); ctx.arc(x, y - 7, 6, 0, Math.PI * 2); ctx.fill();
@@ -328,14 +353,22 @@ export class MapRenderer {
 
   #ensureActorResources() {
     for (const name of ["Hum.wil", "Hair.wil", "Weapon.wil"]) {
-      if (this.actorResources.has(name) || this.actorResourceLoads.has(name)) continue;
-      this.actorResourceLoads.add(name);
-      this.catalog.resolveWil(name).then(wil => {
-        if (wil) this.actorResources.set(name, wil);
-        this.actorResourceLoads.delete(name);
-        this.requestDraw();
-      }).catch(() => this.actorResourceLoads.delete(name));
+      this.#ensureActorResource(name);
     }
+  }
+
+  #ensureActorResource(name) {
+    if (this.actorResources.has(name) || this.actorResourceLoads.has(name) || this.actorResourceFailures.has(name)) return;
+    this.actorResourceLoads.add(name);
+    this.catalog.resolveWil(name).then(wil => {
+      if (wil) this.actorResources.set(name, wil);
+      else this.actorResourceFailures.add(name);
+      this.actorResourceLoads.delete(name);
+      this.requestDraw();
+    }).catch(() => {
+      this.actorResourceLoads.delete(name);
+      this.actorResourceFailures.add(name);
+    });
   }
 
   drawActorImage(image, worldX, worldY) {
@@ -344,6 +377,56 @@ export class MapRenderer {
 }
 
 const DIRS = [[0,-1],[1,-1],[1,0],[1,1],[0,1],[-1,1],[-1,0],[-1,-1]];
+
+function actorSprite(actor) {
+  if (!Number.isInteger(actor.appearance) || actor.appearance < 0) return null;
+  const direction = ((actor.direction || 0) % 8 + 8) % 8;
+  const elapsed = Math.max(0, performance.now() - (actor.action?.startedAt || 0));
+  if (actor.type === "npc") {
+    const base = actor.appearance * 60;
+    // NPC 每个外观占 60 张图，每个方向 6 张；只取四张有效动作帧。
+    const step = Math.floor(elapsed / 240) % 4;
+    return {file:"Npc.wil", base, index:base + direction * 6 + step};
+  }
+  if (actor.type !== "monster") return null;
+  const appearance = actor.appearance;
+  const fileNumber = Math.floor(appearance / 10) + 1;
+  if (fileNumber < 1 || fileNumber > 28) return null;
+  const slot = appearance % 10;
+  const base = monsterFrameGroupStart(fileNumber, slot);
+  if (base < 0) return null;
+  const action = actor.action?.kind || "stand";
+  const layout = action === "walk" ? {start:40, count:6, interval:110}
+    : action === "attack" ? {start:100, count:10, interval:90}
+      : action === "death" ? {start:220, count:10, interval:120}
+        : {start:0, count:4, interval:220};
+  const elapsedFrames = Math.floor(elapsed / layout.interval);
+  if (action !== "stand" && action !== "death" && elapsedFrames >= layout.count) {
+    actor.action = {kind:"stand", startedAt:performance.now()};
+    return actorSprite(actor);
+  }
+  const step = action === "death" ? Math.min(layout.count - 1, elapsedFrames) : elapsedFrames % layout.count;
+  return {file:`Mon${fileNumber}.wil`, base, index:base + layout.start + direction * layout.count + step};
+}
+
+function monsterFrameGroupStart(fileNumber, slot) {
+  const special = {
+    19:[0,520,950,1574,1934,2294,2654,3014],
+    20:[0,370,810,1250,1630,2010,2390],
+    21:[0,360,720,1080,1440,1800,2350,3060],
+    22:[0,460,820,1180,1540,1900,2440,2570,2700],
+    23:[0,430,1290,1810],
+  };
+  if (special[fileNumber]) return special[fileNumber][slot] ?? slot * 360;
+  if (fileNumber === 1) return slot * 280;
+  if (fileNumber === 2) return slot * 230;
+  if (fileNumber === 5 && slot === 1) return 600;
+  if (fileNumber === 6) return slot * 430;
+  if (fileNumber === 7) return slot * 440;
+  if (fileNumber === 18) return slot === 2 ? 920 : slot * 350;
+  return slot * 360;
+}
+
 function actorFrame(player) {
   const action = player.action || {kind:"stand", startedAt:performance.now()};
   let start, count, skip, frameTime;

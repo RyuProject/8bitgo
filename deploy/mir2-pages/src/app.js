@@ -1,7 +1,7 @@
 import {AssetCatalog} from "./assets.js?v=mir2-sso-20261217-r13";
 import {Mir2Connection} from "./network.js?v=mir2-sso-20261216-r14";
 import {MovementRepeater} from "./movement.js?v=mir2-sso-20261216-r9";
-import {MapRenderer} from "./renderer.js?v=mir2-sso-20261216-r20";
+import {MapRenderer} from "./renderer.js?v=mir2-sso-20261217-r21";
 
 const config = window.MIR2_CONFIG || {};
 const websocketUrl = config.websocketUrl || `wss://${location.host}/ws`;
