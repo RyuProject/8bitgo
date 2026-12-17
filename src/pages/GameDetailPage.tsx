@@ -515,7 +515,6 @@ export function GameDetailPage() {
   const stagePoster = <GameCover game={game} ratio="square" showTitle={false} showBadge={false} still priority sizes="111px" className="h-full w-full" />
 
   return (
-    {/* 搜索框在 64px 顶栏内垂直居中；普通桌面页去掉顶部留白，让播放器与搜索框相隔 8px。 */}
     <div className={cx('container-x py-6 sm:py-8', immersive ? 'lg:pt-[22px]' : 'md:pt-0 md:-mt-px')}>
       {/*
         ⚠️ 可见的面包屑在 2026-09-07 按站长要求去掉了（这一页的主角是播放器，
