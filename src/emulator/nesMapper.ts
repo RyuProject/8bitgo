@@ -40,6 +40,7 @@ export type JsnesCompatibilityCode =
   | 'unsupported-submapper'
   | 'unsupported-console'
   | 'unsupported-timing'
+  | 'unsupported-nvram'
   | 'unsupported-trainer'
   | 'unsupported-size-encoding'
   | 'rom-too-large'
@@ -183,6 +184,19 @@ export function analyzeJsnesCompatibility(
         message: `jsnes mapper ${mapper} 不区分 submapper ${submapper}`,
         mapper,
         submapper,
+      }
+    }
+
+    // jsnes 只提供一个 PRG 存储区，不能区分同卡带上的易失 / 非易失 RAM，
+    // 也没有独立的 CHR 非易失区。开机正常不代表游戏内保存能留下。
+    const prgNvShift = b[10] >> 4
+    const prgNvBytes = prgNvShift ? 64 * 2 ** prgNvShift : 0
+    if ((b[11] & 0xf0) || (prgNvBytes && ((b[10] & 0x0f) || prgNvBytes > (mapper === 5 ? 0x10000 : 0x2000)))) {
+      return {
+        compatible: false,
+        code: 'unsupported-nvram',
+        message: 'jsnes 无法完整保存这份 NES 2.0 卡带的非易失内存',
+        mapper,
       }
     }
 

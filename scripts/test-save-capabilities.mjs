@@ -133,7 +133,7 @@ ok(/saveMetadata\?\.format === 'eka2l1-game-files-v1'[\s\S]*?EKA2L1_SAVE_MAX_BYT
 ok(!/WINDOWS_GUEST_SAVE_MAX_BYTES|assertWindowsGuestSaveSize/.test(windowsSave), 'Windows 客体本地文件存档没有应用层大小上限')
 ok(/idbGet\(key\)/.test(ekaSave) && /queuedIdbPut\(key, copy\)/.test(ekaSave) && /volatileStores/.test(ekaSave), 'EKA2L1 先保留旧 IndexedDB 档，写入失败时跨本页重启暂存')
 ok(/s\.runtime === 'jsnes' \|\| s\.runtime === 'binjgb' \|\| s\.runtime === 'gbajs2' \|\| s\.runtime === 'jsdos'/.test(cloudSaves), '云存档列表把 gbajs2 与 binjgb 的语言变体链接回正确游戏')
-ok(/s\.runtime === 'emulatorjs' \|\| s\.runtime === 'binjgb' \|\| s\.runtime === 'play'/.test(cloudSaves), '云存档列表把 binjgb slot 9 标为游戏内电池存档')
+ok(/s\.runtime === 'emulatorjs' \|\| s\.runtime === 'jsnes' \|\| s\.runtime === 'binjgb' \|\| s\.runtime === 'play'\) && s\.slot === BATTERY_SAVE_SLOT/.test(cloudSaves), '云存档列表把 NES 等运行时的 slot 9 标为游戏内电池存档')
 
 ok(
   /blocked === 'too-large'[\s\S]*?saveCloudTooLarge/.test(tools)

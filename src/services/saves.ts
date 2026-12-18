@@ -235,7 +235,7 @@ async function ensureCloudRevision(
 ): Promise<{ revision: string; adopted: boolean }> {
   assertCloudOwner(owner)
   const cacheKey = revisionKey(key, owner)
-  const known = cloudRevisions.get(cacheKey) || hint
+  const known = hint || cloudRevisions.get(cacheKey)
   if (known) {
     cloudRevisions.set(cacheKey, known)
     return { revision: known, adopted: false }
@@ -473,6 +473,8 @@ export async function fetchCloudSave(
 export interface PushedSave {
   ok: boolean
   where: SaveWhere | null
+  /** 自动同步只继续使用自己刚确认的云端版本。 */
+  revision?: string
   error?: string
   /** 自动同步据此暂停有确定性问题的版本，不能让后续游戏内保存绕过冲突保护。 */
   blocked?: 'conflict' | 'too-large' | 'quota'
@@ -755,7 +757,7 @@ async function uploadCloudEntry(
       )
       // 只清「我自己推上去的那一份」的标记，别人的不动。
       await idbMark(key, false, stamp, revision, { cloudRevision, syncBlocked: undefined })
-      return { ok: true, where: 'cloud' }
+      return { ok: true, where: 'cloud', revision: cloudRevision }
     }
 
     if (res.status === 409 && response.code === 'save_conflict') {
@@ -815,11 +817,11 @@ export async function pushSave(
    */
   target: Exclude<SaveTarget, 'download'> = effectiveSaveTarget(),
   metadata?: SaveArchiveDetails,
-  options: { automatic?: boolean } = {},
+  options: { automatic?: boolean; expectedCloudRevision?: string } = {},
 ): Promise<PushedSave> {
   if (data.length === 0) return { ok: false, where: null, error: 'empty' }
   const key = localKey(runtime, gameSlug, slot)
-  return serializePush(key, () => pushOne(key, runtime, gameSlug, data, slot, target, metadata, options.automatic === true))
+  return serializePush(key, () => pushOne(key, runtime, gameSlug, data, slot, target, metadata, options.automatic === true, options.expectedCloudRevision))
 }
 
 async function pushOne(
@@ -831,6 +833,7 @@ async function pushOne(
   target: Exclude<SaveTarget, 'download'>,
   metadata?: SaveArchiveDetails,
   automatic = false,
+  expectedCloudRevision?: string,
 ): Promise<PushedSave> {
   // 选了云端但此刻没登录（退出 / 令牌过期）就只能落本地，界面会照实说
   const owner = currentCloudOwner()
@@ -859,7 +862,7 @@ async function pushOne(
   const revision = newSaveRevision()
   const previous = await idbGet(key)
   const cloudOwner = wantedCloud ? owner ?? undefined : undefined
-  const cloudRevision = (owner ? cloudRevisions.get(revisionKey(key, owner)) : undefined) || (
+  const cloudRevision = expectedCloudRevision || (owner ? cloudRevisions.get(revisionKey(key, owner)) : undefined) || (
     previous && previous.cloudOwner === cloudOwner ? previous.cloudRevision : undefined
   )
   const localOk = await idbPut(key, data, stamp, toCloud || wantedCloud, revision, {

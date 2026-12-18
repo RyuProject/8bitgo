@@ -10,6 +10,7 @@ import { useT, fmt } from '@/services/i18n'
 import { useLang } from '@/services/lang'
 import type { Lang } from '@/config/languages'
 import type { SaveTarget } from '@/services/saveTarget'
+import type { BatterySaveBackup } from './types'
 import cloudDownloadIcon from '@/assets/ui/save-modal/cloud-download.svg'
 import gamepadIcon from '@/assets/ui/save-modal/gamepad.svg'
 import shiftLoadIcon from '@/assets/ui/save-modal/shift-load.svg'
@@ -53,6 +54,7 @@ interface Props {
   busy?: boolean
   hint?: string
   legacyRecovery?: { description: string; button: string; onRecover: () => void }
+  batteryRecovery?: { backups: BatterySaveBackup[]; label: string; onRecover: (id: string) => void; blocked?: boolean }
 }
 
 type ToolsT = ReturnType<typeof useT>['player']['tools']
@@ -118,10 +120,11 @@ function HotkeyCaps({
   )
 }
 
-export function SaveLoadModal({ cards, onClose, busy, hint, legacyRecovery }: Props) {
+export function SaveLoadModal({ cards, onClose, busy, hint, legacyRecovery, batteryRecovery }: Props) {
   const t = useT()
   const tt = t.player.tools
   const lang = useLang()
+  const [backupId, setBackupId] = useState('')
   const boxRef = useRef<HTMLDivElement>(null)
   const [mounted, setMounted] = useState(false)
   const [keys, setKeys] = useState(() => getHotkeys())
@@ -343,6 +346,34 @@ export function SaveLoadModal({ cards, onClose, busy, hint, legacyRecovery }: Pr
               <p>{legacyRecovery.description}</p>
               <button type="button" disabled={busy} onClick={legacyRecovery.onRecover}>
                 {legacyRecovery.button}
+              </button>
+            </div>
+          )}
+
+          {batteryRecovery && batteryRecovery.backups.length > 0 && (
+            <div className="save-modal-recovery">
+              <p>{batteryRecovery.label}</p>
+              <select
+                aria-label={batteryRecovery.label}
+                value={batteryRecovery.backups.some((b) => b.id === backupId) ? backupId : batteryRecovery.backups[0].id}
+                onChange={(event) => setBackupId(event.target.value)}
+                disabled={busy || batteryRecovery.blocked}
+                className="rounded-md border border-line bg-surface px-2 py-1 text-fg"
+              >
+                {batteryRecovery.backups.map((backup, index) => (
+                  <option key={backup.id} value={backup.id}>
+                    {index + 1} · {new Date(backup.createdAt).toLocaleString(lang)}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                disabled={busy || batteryRecovery.blocked}
+                onClick={() => batteryRecovery.onRecover(
+                  batteryRecovery.backups.some((b) => b.id === backupId) ? backupId : batteryRecovery.backups[0].id,
+                )}
+              >
+                {tt.load}
               </button>
             </div>
           )}

@@ -229,16 +229,16 @@ export async function decodeSaveArchive(
  * 旧实现先把整份归档读成 ArrayBuffer，再 slice 出同样大的 payload；PSP / Dolphin
  * 的大状态会同时占两份内存，移动设备因此可能在读档前就被浏览器杀掉。
  */
-export async function decodeSaveArchiveBlob(
+async function readArchiveHeaderBlob(
   archive: Blob,
   expected?: Partial<SaveArchiveCoordinate>,
   expectedDetails?: Pick<SaveArchiveDetails, 'core' | 'format' | 'romFingerprint'>,
-): Promise<DecodedSaveArchive> {
+): Promise<{ header: SaveArchiveHeader; payloadOffset: number } | null> {
   if (!archive.size) throw new Error('存档是空的')
   if (!Number.isSafeInteger(archive.size)) throw new Error('存档文件大小无效')
 
   const prefix = new Uint8Array(await archive.slice(0, PREFIX_BYTES).arrayBuffer())
-  if (!hasMagic(prefix)) return { payload: new Uint8Array(await archive.arrayBuffer()), header: null }
+  if (!hasMagic(prefix)) return null
   if (prefix.byteLength < PREFIX_BYTES) throw new Error('存档文件头不完整')
 
   const headerLength = new DataView(prefix.buffer, prefix.byteOffset, prefix.byteLength)
@@ -249,7 +249,21 @@ export async function decodeSaveArchiveBlob(
   const headerBytes = new Uint8Array(headerEnd)
   headerBytes.set(prefix)
   headerBytes.set(new Uint8Array(await archive.slice(PREFIX_BYTES, headerEnd).arrayBuffer()), PREFIX_BYTES)
-  const parsed = parseArchiveHeader(headerBytes, archive.size, expected, expectedDetails)
+  return parseArchiveHeader(headerBytes, archive.size, expected, expectedDetails)
+}
+
+/** 只读文件头以选择恢复方式，正文仍须由解码器校验。 */
+export async function inspectSaveArchiveBlob(archive: Blob): Promise<SaveArchiveHeader | null> {
+  return (await readArchiveHeaderBlob(archive))?.header ?? null
+}
+
+export async function decodeSaveArchiveBlob(
+  archive: Blob,
+  expected?: Partial<SaveArchiveCoordinate>,
+  expectedDetails?: Pick<SaveArchiveDetails, 'core' | 'format' | 'romFingerprint'>,
+): Promise<DecodedSaveArchive> {
+  const parsed = await readArchiveHeaderBlob(archive, expected, expectedDetails)
+  if (!parsed) return { payload: new Uint8Array(await archive.arrayBuffer()), header: null }
   const payload = new Uint8Array(await archive.slice(parsed.payloadOffset).arrayBuffer())
   await verifyPayload(payload, parsed.header)
   return { payload, header: parsed.header }

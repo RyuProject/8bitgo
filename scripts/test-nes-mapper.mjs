@@ -205,6 +205,19 @@ for (const m of [0, 25, 256, 555, 4095]) {
   dendy20[12] = 3
   assert.equal(analyzeJsnesCompatibility(dendy20).code, 'unsupported-timing')
 
+  const prgNv = header(4, { nes20: true })
+  prgNv[10] = 0x70 // 8 KiB 非易失 PRG RAM
+  assert.equal(analyzeJsnesCompatibility(prgNv).compatible, true)
+  prgNv[10] = 0x71 // 同时存在独立的易失 RAM，jsnes 无法分开
+  assert.equal(analyzeJsnesCompatibility(prgNv).code, 'unsupported-nvram')
+  prgNv[10] = 0x80 // 16 KiB 超出普通 PRG 窗口
+  assert.equal(analyzeJsnesCompatibility(prgNv).code, 'unsupported-nvram')
+  const mmc5Nv = header(5, { nes20: true })
+  mmc5Nv[10] = 0xa0 // MMC5 的 64 KiB PRG RAM 可分银行保存
+  assert.equal(analyzeJsnesCompatibility(mmc5Nv).compatible, true)
+  mmc5Nv[11] = 0x10 // 独立 CHR 非易失 RAM 必须交给完整核心
+  assert.equal(analyzeJsnesCompatibility(mmc5Nv).code, 'unsupported-nvram')
+
   const vsSystem = header(4, { nes20: true })
   vsSystem[7] |= 1
   assert.equal(analyzeJsnesCompatibility(vsSystem).code, 'unsupported-console')

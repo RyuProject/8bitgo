@@ -20,7 +20,8 @@ import { installPadKeyboard } from '../padKeyboard'
 import type { PadAction, Seat } from '@/services/padKeys'
 import { JsnesNetplay, encodeInput, jsnesRomFingerprint, NETPLAY_ACTIONS, releaseNetplaySeatInputs } from '../jsnesNetplay'
 import type { JsnesNetplaySession } from '../types'
-import { JsnesStateRestoreError, restoreJsnesState } from '../jsnesState'
+import { JsnesStateRestoreError, MAX_JSNES_STATE_BYTES, restoreJsnesState, snapshotJsnesState } from '../jsnesState'
+import { prepareJsnesBattery, type JsnesBattery, type JsnesBatteryCore, type JsnesBatteryIssue } from '../jsnesBattery'
 import { hashBytes, memoizedRomHash } from '../scoreMemory'
 
 /**
@@ -85,7 +86,7 @@ function toBinaryString(buf: ArrayBuffer): string {
  * jsnes 的 Browser 实例，比它的类型声明多不少东西。
  * 下划线开头的是它的实现细节，用之前都做了存在性判断。
  */
-interface JsnesNes {
+interface JsnesNes extends JsnesBatteryCore {
   /** CPU 地址空间；$0000–$07FF 是 2 KiB 工作内存（写镜像地址时 jsnes 会落到这里）。 */
   cpu?: { mem?: Uint8Array }
   toJSON: () => unknown
@@ -204,6 +205,18 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
    */
   const aborter = new AbortController()
   let browser: JsnesBrowser | null = null
+  let battery: JsnesBattery | null = null
+  let peerStateApplied = false
+  const batteryWarning = (issue: JsnesBatteryIssue) => {
+    const messages = {
+      storage: rt.jsnesBatteryStorage,
+      'local-conflict': rt.jsnesBatteryLocalConflict,
+      'cloud-conflict': rt.jsnesBatteryConflict,
+      'cloud-unavailable': rt.jsnesBatteryCloud,
+      peer: rt.jsnesBatteryPeer,
+    }
+    options.onSaveWarning?.(messages[issue])
+  }
   /** onReady 发过没有 —— 之后的引擎错误不能再拆会话，见 Browser 的 onError */
   let readyFired = false
   /** 摘掉「点一下唤醒声音」那组一次性监听。没挂过就是 null */
@@ -254,6 +267,19 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
 
   const onResize = () => browser?.fitInParent?.()
 
+  // 快照里也有 APU 采样率，它属于保存时的设备；读档后按本机声卡重算，
+  // 否则从 44.1 kHz 设备读到 48 kHz 设备时会持续欠载或变速。
+  const alignAudioRate = () => {
+    const nes = browser?.nes
+    const rate = browser?._speakers?.audioCtx?.sampleRate ?? nes?.opts?.sampleRate
+    if (!nes?.papu || !nes.opts || !rate || !Number.isFinite(rate) || rate <= 0) return
+    if (nes.papu.sampleRate !== rate || nes.opts.sampleRate !== rate) {
+      nes.opts.sampleRate = rate
+      nes.papu.sampleRate = rate
+      nes.setFramerate?.(60)
+    }
+  }
+
   /**
    * 按键总入口。屏幕手柄（TouchPad）、物理手柄（gamepadInput）、键盘（padKeyboard）
    * 三条路最后都落到这里 —— 一处代码决定「按下去发生什么」。
@@ -296,6 +322,8 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
 
   /** 启动中途失败时也要收掉 Browser 已经建立的全局监听、轮询和音频上下文。 */
   const cleanupBrowserResources = () => {
+    battery?.stop()
+    battery = null
     try { unlockAudio?.() } catch { /* 清理一个失效的手势监听不能挡住后续资源释放 */ }
     unlockAudio = null
     window.removeEventListener('resize', onResize)
@@ -715,6 +743,8 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     resetNetplayLoop()
     if (!destroyed) setSoloPauseAvailable(true)
     if (!resumeSolo || destroyed) return
+    if (peerStateApplied) batteryWarning('peer')
+    else battery?.resume()
     // 联机期间音频一直运行；这里只重启被初始状态同步停掉的模拟帧时钟。
     resumeSoloFrameClock()
   }
@@ -736,14 +766,18 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
         if (!nes) throw new Error('模拟器尚未准备好')
         clearCatchup()
         stopSoloFrameClock()
-        return nes.toJSON()
+        return snapshotJsnesState(nes)
       },
       applyInitialState: (state) => {
         const nes = browser?.nes
         if (!nes || !state || typeof state !== 'object') throw new Error('房主状态不可用')
         clearCatchup()
         stopSoloFrameClock()
-        nes.fromJSON(state)
+        // 对端的卡带 RAM 不能写回本机自己的卡带档。
+        peerStateApplied = Boolean(battery)
+        battery?.stop()
+        restoreJsnesState(nes, state)
+        alignAudioRate()
       },
       onReady: () => {
         if (destroyed || netplay !== np || !browser) return
@@ -771,6 +805,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     })
     // 必须在第一个 await 之前占住这格：否则玩家连点两次会并发开两条 WebSocket、留下幽灵房。
     netplay = np
+    battery?.suspend()
     try {
       await np.connect()
     } catch (e) {
@@ -826,6 +861,18 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
       const startupError = probeJsnesStartup(NES, romData)
       if (startupError) {
         options.onUnsupported?.(`jsnes 开局自检失败：${startupError.message}`)
+        return
+      }
+      try {
+        battery = await prepareJsnesBattery(
+          new Uint8Array(buf), compatibility.mapper, netplayGameId, options.gameSlug, batteryWarning,
+        )
+      } catch {
+        batteryWarning('storage')
+      }
+      if (destroyed) {
+        battery?.stop()
+        battery = null
         return
       }
 
@@ -894,6 +941,8 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
         }
         throw e
       }
+      // loadROM 启动的首帧在下一次事件循环；先恢复卡带 RAM，游戏才能读到旧进度。
+      battery?.start(() => browser?.nes)
 
       // 帧时钟要在 loadROM() 之后接管：loadROM() 内部会调 start()，那之前 _frameTimer
       // 还没开始跑。换掉的是实例属性 onAnimationFrame，而 requestAnimationFrame() 每次
@@ -949,10 +998,31 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
   const canvas = () => browser?._screen?.canvas ?? (host.querySelector('canvas') as HTMLCanvasElement | null)
   const scoreRomSha256 = memoizedRomHash(() => scoreRomBytes ? hashBytes(scoreRomBytes) : Promise.resolve(null))
 
+  const importBatterySave = async (data: Uint8Array, format: string | undefined) => {
+    if (destroyed || netplay || netplayActive || !battery || format !== `battery:jsnes/${netplayGameId}.srm`) {
+      throw new Error(rt.stateBad)
+    }
+    const wasPaused = soloPaused
+    // 读入卡带档需要重开。先停帧，避免导入期间游戏继续改变正在备份的进度。
+    soloPaused = true
+    clearCatchup()
+    browser?.stop?.()
+    gain = null
+    if (!(await battery.importSave(data))) {
+      if (!destroyed && !wasPaused && !netplay && !netplayActive) {
+        soloPaused = false
+        browser?.start?.()
+      }
+      throw new Error(rt.jsnesBatteryStorage)
+    }
+  }
+
   return {
     caps,
     volume,
-    saveMetadata: { core: 'jsnes', build: '3.0.0', format: 'jsnes-state' },
+    get saveMetadata() {
+      return { core: 'jsnes', build: '3.0.0', format: 'jsnes-state', romFingerprint: netplayGameId ? `jsnes-${netplayGameId}` : undefined }
+    },
     // jsnes 的 2 KiB 工作内存与 FCEUmm 的 system RAM 是同一块 $0000–$07FF，分数配置两边通用。
     scoreMemory: {
       platform: 'nes',
@@ -999,6 +1069,13 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     closeNetplay: () => {
       leaveNetplay()
     },
+    importBatterySave,
+    listBatteryBackups: () => battery?.listBackups() ?? Promise.resolve([]),
+    restoreBatteryBackup: async (id) => {
+      const data = await battery?.readBackup(id)
+      if (!data) throw new Error(rt.stateBad)
+      await importBatterySave(data, `battery:jsnes/${netplayGameId}.srm`)
+    },
     screenshot: async () => {
       const c = canvas()
       return c ? canvasToBlob(c) : null
@@ -1006,12 +1083,12 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     saveState: async () => {
       const nes = browser?.nes
       if (!nes) return null
-      const state = nes.toJSON() as unknown
+      const state = snapshotJsnesState(nes)
       // toJSON 拿不到东西时 JSON.stringify 返回的是 undefined，new Blob([undefined])
       // 会生成一个 9 字节、内容是「undefined」的文件 —— 工具栏只判 !blob，
       // 那份垃圾会被当成存档推上云端，盖掉玩家上一份好的
       if (!state || typeof state !== 'object') return null
-      const json = JSON.stringify({ tag: STATE_TAG, game: options.gameName, state })
+      const json = JSON.stringify({ tag: STATE_TAG, game: options.gameName, romFingerprint: `jsnes-${netplayGameId}`, state })
       if (!json) return null
       return new Blob([json], { type: 'application/json' })
     },
@@ -1020,6 +1097,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
       if (!nes) return
       // 单边读档会把锁步双方的 CPU/PPU 状态分开；任何一侧都必须先离开房间。
       if (netplay || netplayActive) throw new Error(rt.stateLoadMultiplayerBlocked)
+      if (data.byteLength > MAX_JSNES_STATE_BYTES) throw new Error(rt.stateBad)
       let file: unknown
       try {
         file = JSON.parse(new TextDecoder().decode(data))
@@ -1032,7 +1110,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
        * 进去，等于把 CPU 寄存器和内存写成 undefined：画面变雪花，而工具栏还报「读档完成」，
        * 正在玩的进度当场没了。
        */
-      const wrapped = file as { tag?: string; game?: string; state?: unknown } | null
+      const wrapped = file as { tag?: string; game?: string; romFingerprint?: unknown; state?: unknown } | null
       const state =
         wrapped && wrapped.tag === STATE_TAG
           ? wrapped.state
@@ -1051,11 +1129,16 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
        * 老档没有 game 字段，放行保持兼容。
        */
       const from = wrapped?.tag === STATE_TAG ? wrapped.game : undefined
-      if (from && options.gameName && from !== options.gameName) {
+      const fingerprint = wrapped?.tag === STATE_TAG ? wrapped.romFingerprint : undefined
+      if (fingerprint !== undefined && fingerprint !== `jsnes-${netplayGameId}`) throw new Error(rt.stateRomMismatch)
+      // 老档只有游戏名；新档按 ROM 内容识别，改名或同名汉化版都不会串档。
+      if (fingerprint === undefined && from && options.gameName && from !== options.gameName) {
         throw new Error(fmt(rt.stateForeign, { game: from }))
       }
       try {
         restoreJsnesState(nes, state)
+        alignAudioRate()
+        battery?.capture()
       } catch (error) {
         if (error instanceof JsnesStateRestoreError) {
           if (error.reason === 'invalid') throw new Error(rt.stateShapeBad)

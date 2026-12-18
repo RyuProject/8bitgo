@@ -165,6 +165,62 @@ export async function idbPut(
 }
 
 /**
+ * 卡带存档可能同时被两个标签页写入。检查版本与写入放在同一个事务里，
+ * 否则较旧的一局退出时会把另一页刚保存的进度覆盖掉。
+ */
+export function idbPutIfRevision(
+  key: string,
+  data: Uint8Array,
+  expectedRevision: string | null,
+  revision: string,
+): Promise<'written' | 'conflict' | 'unavailable'> {
+  const copy = new Uint8Array(data)
+  return new Promise((resolve) => {
+    let finished = false
+    let transaction: IDBTransaction | undefined
+    const finish = (result: 'written' | 'conflict' | 'unavailable') => {
+      if (finished) return
+      finished = true
+      clearTimeout(timer)
+      resolve(result)
+    }
+    // 某些浏览器的数据库会一直挂起；超时后停止事务，下一次仍用版本检查。
+    const timer = setTimeout(() => {
+      try { transaction?.abort() } catch { /* 事务可能已经结束 */ }
+      finish('unavailable')
+    }, 5000)
+    void openDb().then((db) => {
+      if (finished) return
+      if (!db) return finish('unavailable')
+      try {
+        transaction = db.transaction(STORE, 'readwrite')
+        const store = transaction.objectStore(STORE)
+        const read = store.get(key) as IDBRequest<unknown>
+        let result: 'written' | 'conflict' | 'unavailable' = 'unavailable'
+        read.onsuccess = () => {
+          const current = read.result as { revision?: unknown } | undefined
+          if (expectedRevision === null ? current !== undefined : current?.revision !== expectedRevision) {
+            result = 'conflict'
+            return
+          }
+          try {
+            const write = store.put({ data: copy, revision, updatedAt: Date.now(), dirty: false }, key)
+            write.onsuccess = () => { result = 'written' }
+          } catch {
+            try { transaction?.abort() } catch { /* 已结束 */ }
+          }
+        }
+        transaction.oncomplete = () => finish(result)
+        transaction.onabort = () => finish('unavailable')
+        transaction.onerror = () => finish('unavailable')
+      } catch {
+        finish('unavailable')
+      }
+    }).catch(() => finish('unavailable'))
+  })
+}
+
+/**
  * 只改同步状态，不重写数据。
  *
  * 用在「先写本地、再推云端」这个顺序里：数据落地的那一刻还不知道云端会不会成功，

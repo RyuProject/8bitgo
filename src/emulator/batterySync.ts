@@ -160,6 +160,8 @@ export function createBatterySync(saveSlug: string, partial: Partial<BatterySync
   let ready = false
   let stopped = false
   let lastHash = readLast()
+  /** 本局只可覆盖开局读到的版本，之后仅跟随自己成功上传的版本。 */
+  let cloudRevision: string | undefined
   let chain: Promise<unknown> = Promise.resolve()
   let failures = 0
   let oversizeWarned = false
@@ -169,7 +171,10 @@ export function createBatterySync(saveSlug: string, partial: Partial<BatterySync
         const ctrl = typeof AbortController === 'function' ? new AbortController() : undefined
         let timer: ReturnType<typeof setTimeout> | undefined
         return Promise.race([
-          deps.fetch(deps.runtime, saveSlug, BATTERY_SAVE_SLOT, ctrl?.signal).then((got) => ({ ok: true as const, got })),
+          deps.fetch(deps.runtime, saveSlug, BATTERY_SAVE_SLOT, ctrl?.signal).then((got) => {
+            cloudRevision = got?.revision ?? 'none'
+            return { ok: true as const, got }
+          }),
           new Promise<{ ok: false }>((resolve) => {
             timer = setTimeout(() => {
               ctrl?.abort()
@@ -186,6 +191,7 @@ export function createBatterySync(saveSlug: string, partial: Partial<BatterySync
     async apply(fs) {
       if (!on) return 'off'
       const result = await pulled
+      if (stopped) return 'pull-failed'
       if (deps.owner() !== ownerAtStart) {
         deps.log('同步期间账号已切换，本局不应用其他账号的电池存档')
         return 'pull-failed'
@@ -227,7 +233,8 @@ export function createBatterySync(saveSlug: string, partial: Partial<BatterySync
           deps.log(`本地与云端的游戏内存档都改过，保留本地，云端那份另存为 ${rel}.cloud-*.bak`)
         }
         if (decision !== 'use-cloud' && decision !== 'conflict') deps.log(`开局决定：${decision}`)
-        ready = true
+        // 两份进度都变过时保留本地和云端副本，由玩家决定，不能随后自动覆盖云端。
+        ready = decision !== 'conflict'
         return decision
       } catch (e) {
         deps.log(`应用云端游戏内存档失败：${e instanceof Error ? e.message : String(e)}`)
@@ -236,19 +243,21 @@ export function createBatterySync(saveSlug: string, partial: Partial<BatterySync
     },
 
     push(fs, savePath, core) {
+      if (!on || !ready || stopped || deps.owner() !== ownerAtStart) return Promise.resolve(stopped ? 'stopped' : 'skipped')
+      if (!deps.enabled()) return Promise.resolve('skipped')
+      const rel = batteryRelOf(savePath)
+      if (!rel || !savePath) return Promise.resolve('skipped')
+      let data: Uint8Array
+      try {
+        if (!fs.analyzePath(savePath).exists) return Promise.resolve('skipped')
+        // 退出时引擎可能先被拆掉；排队前取独立快照，已排队的上传无需再访问 iframe。
+        // readFile 必须返回独立快照，避免再复制体积较大的记忆卡。
+        data = fs.readFile(savePath)
+      } catch {
+        return Promise.resolve('skipped')
+      }
       const run = async () => {
-        if (!on || !ready || stopped || deps.owner() !== ownerAtStart) return stopped ? 'stopped' : 'skipped'
-        if (!deps.enabled()) return 'skipped'
-        const rel = batteryRelOf(savePath)
-        if (!rel || !savePath) return 'skipped'
-        let data: Uint8Array
-        try {
-          if (!fs.analyzePath(savePath).exists) return 'skipped'
-          // BatteryFs.readFile 已承诺返回独立快照；大型 PS2 记忆卡包不再额外复制整份数据。
-          data = fs.readFile(savePath)
-        } catch {
-          return 'skipped'
-        }
+        if (!ready || !cloudRevision || deps.owner() !== ownerAtStart || !deps.enabled()) return 'skipped'
         if (!data.length) return 'skipped'
         if (data.length > MAX_CLOUD_SAVE_BYTES) {
           if (!oversizeWarned) {
@@ -261,12 +270,16 @@ export function createBatterySync(saveSlug: string, partial: Partial<BatterySync
         if (hash === lastHash) return 'unchanged'
         // automatic：开局读到的 revision 丢了（比如中途换了账号）时，服务端版本不能直接拿来当基线覆盖，
         // 由 saves.ts 按冲突停下；pushSave 收到 target='cloud' 时也会把这份待同步档记到当前账号名下。
-        const r = await deps.push(deps.runtime, saveSlug, data, BATTERY_SAVE_SLOT, 'cloud', { format: `${FORMAT_PREFIX}${rel}`, core }, { automatic: true })
+        const r = await deps.push(deps.runtime, saveSlug, data, BATTERY_SAVE_SLOT, 'cloud', { format: `${FORMAT_PREFIX}${rel}`, core }, {
+          automatic: true, expectedCloudRevision: cloudRevision,
+        })
         if (deps.owner() !== ownerAtStart) return 'skipped'
         if (r.where === 'cloud') {
+          cloudRevision = r.revision
           lastHash = hash
           writeLast(hash)
           failures = 0
+          if (!cloudRevision) ready = false
           return 'pushed'
         }
         /*
@@ -274,6 +287,11 @@ export function createBatterySync(saveSlug: string, partial: Partial<BatterySync
           断网下次刷存档时自然再试；连续失败几次就停手，别每 30 秒打一次注定失败的请求。
           下次开局会按规则重新比较。
         */
+        if (r.blocked) {
+          ready = false
+          deps.log('游戏内存档存在冲突或超出限制，本局停止上传，本地副本保留')
+          return 'failed'
+        }
         if (++failures >= MAX_PUSH_FAILURES) {
           ready = false
           deps.log(`游戏内存档连续 ${failures} 次没传上云端（${r.error ?? '未知原因'}），本局停止上传`)

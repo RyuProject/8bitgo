@@ -305,6 +305,8 @@ export interface MountOptions {
    * 仍是网络层失败（断网 / 连接重置 / 卡死），可原地重试，之后只许切同语言的备用源，不走其它语言。
    */
   onError?: (message: string, scope?: 'runtime' | 'content' | 'config' | 'deterministic' | 'network') => void
+  /** 游戏仍可继续时提示存档问题，避免把存储失败当成开局失败。 */
+  onSaveWarning?: (message: string) => void
   /** EmulatorJS 核心发生 WASM 陷阱；NDS 用于兼容核心回退，GBA 8BG 用于一次缓存刷新恢复。 */
   onCoreCrash?: (core: string, message: string) => void
   /** NDS 持续掉帧但当前核心没有已验证的运行时降档项时，提示玩家下次开局尝试性能核心。 */
@@ -588,6 +590,12 @@ export interface CaptureSources {
  * 现在返回一个句柄：能力是异步就绪的（引擎要先加载），所以 caps 是可变集合，
  * 拿到新能力时调 MountOptions.onCaps 通知播放器重新渲染。
  */
+/** 本机卡带备份只在创建它的账号和游戏内列出。 */
+export interface BatterySaveBackup {
+  id: string
+  createdAt: number
+}
+
 export interface RuntimeHandle {
   destroy: () => void
   /** 当前可用的能力 */
@@ -682,6 +690,10 @@ export interface RuntimeHandle {
    * data 是这次读档专用的独占 buffer；适配器可转移给 iframe，调用方不会再读取它。
    */
   loadState?: (data: ArrayBuffer) => Promise<string | void>
+  /** 游戏内电池档需要在下一次开局时装入，导入成功后调用方应立即重开。 */
+  importBatterySave?: (data: Uint8Array, format: string | undefined) => Promise<void>
+  listBatteryBackups?: () => Promise<BatterySaveBackup[]>
+  restoreBatteryBackup?: (id: string) => Promise<void>
   /** 音量 0~1 */
   /** 引擎当前音量（0~1），工具栏用它初始化滑块，避免显示 100% 实际却是 60% */
   volume?: number

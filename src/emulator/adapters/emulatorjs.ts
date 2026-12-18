@@ -6910,6 +6910,8 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
      * 玩家看不到这段延迟。
      */
     flushSaveFiles()
+    // 最后一份已在调用时复制，后续不再从即将拆掉的 iframe 读取。
+    batterySync?.stop()
     /**
      * ⚠️ 先把核心停住再拆。
      *

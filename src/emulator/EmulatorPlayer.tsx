@@ -3137,6 +3137,9 @@ export function EmulatorPlayer({
         rememberPsxMemoryFailure()
         return nextCore
       },
+      onSaveWarning: (message) => {
+        if (isCurrent()) setNotice(message)
+      },
       onError: (message: string, errorScope?: 'runtime' | 'content' | 'config' | 'deterministic' | 'network') => {
         if (!isCurrent()) return
         const attempt = session.retryAttempt ?? 0

@@ -262,7 +262,7 @@ await check('玩家存了档 → 带 format 推到 slot 9；推成功后同内�
   const pushes = []
   const sync = createBatterySync('pokemon-firered', deps({
     fetch: async () => null,
-    push: async (...a) => { pushes.push(a); return { ok: true, where: 'cloud' } },
+    push: async (...a) => { pushes.push(a); return { ok: true, where: 'cloud', revision: `r${pushes.length}` } },
   }))
   const fs = fakeFs({ [P]: bytes(1) })
   // 云端没有时不知道核心目录，FS 不动，只是允许之后上传
@@ -271,10 +271,33 @@ await check('玩家存了档 → 带 format 推到 slot 9；推成功后同内�
   assert.equal(pushes[0][3], BATTERY_SAVE_SLOT)
   assert.equal(pushes[0][4], 'cloud')
   assert.deepEqual(pushes[0][5], { format: 'battery:mGBA/pokemon-firered.srm', core: 'mgba' })
+  assert.equal(pushes[0][6].expectedCloudRevision, 'none')
   assert.equal(await sync.push(fs, P), 'unchanged')
   fs.writeFile(P, bytes(2))
   assert.equal(await sync.push(fs, P), 'pushed')
   assert.equal(pushes.length, 2)
+  assert.equal(pushes[1][6].expectedCloudRevision, 'r1', '只接续本局自己成功上传的版本')
+})
+
+await check('排队后拆播放器仍上传独立快照，且始终钉住开局版本', async () => {
+  const pushes = []
+  const sync = createBatterySync('g', deps({
+    fetch: async () => ({ data: bytes(1), revision: 'boot-r1', updatedAt: 1, format: 'battery:mGBA/g.srm' }),
+    push: async (...args) => { pushes.push(args); return { where: 'cloud', revision: 'own-r2' } },
+  }))
+  const path = '/data/saves/mGBA/g.srm'
+  const live = bytes(1)
+  const fs = fakeFs({ [path]: live })
+  fs.readFile = (p) => new Uint8Array(fs.map.get(p))
+  assert.equal(await sync.apply(fs), 'in-sync')
+  live[0] = 7
+  const queued = sync.push(fs, path)
+  live[0] = 9
+  sync.stop()
+  assert.equal(await queued, 'pushed')
+  assert.deepEqual([...pushes[0][2]], [7])
+  assert.equal(pushes[0][6].expectedCloudRevision, 'boot-r1')
+  assert.equal(await sync.push(fs, path), 'stopped')
 })
 
 await check('运行时隔离：Play! 记忆卡也走 slot 9，但不读写 EmulatorJS 的云档命名空间', async () => {

@@ -7,7 +7,7 @@
  * 录像有硬上限 60 秒，录完当场下载到本地，全程不经过服务器。
  */
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
-import type { Capability, RuntimeHandle, RuntimeId, ScreenLayoutState } from './types'
+import type { BatterySaveBackup, Capability, RuntimeHandle, RuntimeId, ScreenLayoutState } from './types'
 import type { PlatformId } from '@/types'
 import { layoutToken, showsTouchScreen } from './dualScreen'
 import { canRecord, downloadBlob, mediaFileName, startRecording, MAX_RECORD_MS, type Recorder } from './recorder'
@@ -32,7 +32,8 @@ import { installHotkeys } from './hotkeyBridge'
 import type { HotkeyAction } from '@/services/hotkeys'
 import { cx } from '@/lib/format'
 import { DOS_MOUSE_SENSITIVITY_DEFAULT, dosMouseSpeedMultiplier } from './dosMouse'
-import { decodeSaveArchiveBlob, encodeSaveArchive, encodeSaveArchiveBlob } from './saveEnvelope'
+import { decodeSaveArchiveBlob, encodeSaveArchive, encodeSaveArchiveBlob, inspectSaveArchiveBlob } from './saveEnvelope'
+import { MAX_JSNES_STATE_BYTES } from './jsnesState'
 import { saveStateArrayBuffer } from './saveBuffer'
 import { fetchScoreBoard, fetchScoreBoardConfigured, scoreBoardAvailable, submitScore, type ScoreBoardResult } from '@/services/scoreBoard'
 import { decodeScore, normalizeScoreProfile, SCORE_PLATFORMS, type DecodedScore, type ScorePlatform } from '../../shared/score-profile.js'
@@ -357,6 +358,7 @@ function ReadyEmulatorTools({ handle, caps, droppedSaveRequest, onDroppedSaveFil
   handleRef.current = handle
   /** 存档面板（三张卡：云端 / 这个浏览器 / 文件）。见 SaveLoadModal.tsx */
   const [saveModal, setSaveModal] = useState(false)
+  const [batteryBackups, setBatteryBackups] = useState<BatterySaveBackup[]>([])
   const seenSaveRequest = useRef(saveRequest)
   /** DOS「固化存档」正在飞：按钮压住，别让连点把 lastPush 判断搞反（见 doFsSave） */
   /** 正在存 / 正在读。防连点用，见 doSave 里的注释 */
@@ -440,6 +442,10 @@ function ReadyEmulatorTools({ handle, caps, droppedSaveRequest, onDroppedSaveFil
     if (!Number.isSafeInteger(file.size) || file.size <= 0) {
       throw new Error('存档文件为空或大小无效')
     }
+    // 在读取文件之前拦住异常大的 JSON，避免移动端先分配整份文件再发现无法载入。
+    if (runtimeId === 'jsnes' && file.size > MAX_JSNES_STATE_BYTES + SAVE_HEADER_MAX_BYTES) {
+      throw new Error('NES 即时存档超过 8 MiB 上限')
+    }
     // EKA2L1 会同时展开归档和回滚副本，先用文件元信息挡住异常大包，避免手机 OOM。
     if (handle.saveMetadata?.format === 'eka2l1-game-files-v1' && file.size > EKA2L1_SAVE_MAX_BYTES + SAVE_HEADER_MAX_BYTES) {
       throw new Error('EKA2L1 存档超过 64 MiB 安全上限')
@@ -451,6 +457,16 @@ function ReadyEmulatorTools({ handle, caps, droppedSaveRequest, onDroppedSaveFil
     window.clearTimeout(msgTimer.current)
     msgTimer.current = window.setTimeout(() => setMsg(''), 4000)
   }, [])
+
+  useEffect(() => {
+    setBatteryBackups([])
+    if (!saveModal || !handle.listBatteryBackups) return
+    let active = true
+    void handle.listBatteryBackups().then((items) => {
+      if (active) setBatteryBackups(items)
+    }).catch(() => {})
+    return () => { active = false }
+  }, [saveModal, handle])
 
   useEffect(() => {
     setScoreBoardConfigured(false)
@@ -865,6 +881,25 @@ function ReadyEmulatorTools({ handle, caps, droppedSaveRequest, onDroppedSaveFil
     else window.location.reload()
   }
 
+  const restoreBatteryBackup = async (id: string) => {
+    if (manualStateLoadBlockedRef.current || saveBusyRef.current || !handle.restoreBatteryBackup) return
+    if (!window.confirm(t.runtime.jsnesBatteryRestoreConfirm)) return
+    saveBusyRef.current = true
+    setSaving(true)
+    try {
+      await handle.restoreBatteryBackup(id)
+      if (handleRef.current === handle) {
+        setSaveModal(false)
+        restartNow()
+      }
+    } catch (e) {
+      say(fmt(tt.loadFail, { msg: e instanceof Error ? e.message : String(e) }))
+    } finally {
+      saveBusyRef.current = false
+      setSaving(false)
+    }
+  }
+
   /**
    * 从文件导入。
    *
@@ -1010,6 +1045,22 @@ function ReadyEmulatorTools({ handle, caps, droppedSaveRequest, onDroppedSaveFil
     setSaving(true)
     try {
       assertImportFileSize(file)
+      if (runtimeId === 'jsnes' && handle.importBatterySave && archiveGameKey) {
+        // 云端下载的第九格是游戏内存档，不能当成即时快照灌入运行中的核心。
+        const header = await inspectSaveArchiveBlob(file)
+        if (header?.slot === 9) {
+          if (header.payloadBytes > 0x10000) throw new Error(t.runtime.stateBad)
+          const decoded = await decodeSaveArchiveBlob(
+            file, { runtime: 'jsnes', gameSlug: archiveGameKey, slot: 9 },
+            { core: 'jsnes', romFingerprint: handle.saveMetadata?.romFingerprint },
+          )
+          if (manualStateLoadBlockedRef.current || handleRef.current !== handle) return
+          if (!window.confirm(t.runtime.jsnesBatteryRestoreConfirm)) return
+          await handle.importBatterySave(decoded.payload, decoded.header?.format)
+          if (handleRef.current === handle) restartNow()
+          return
+        }
+      }
       const decoded = await decodeSaveArchiveBlob(
         file,
         saveRuntime && archiveGameKey
@@ -1789,6 +1840,12 @@ function ReadyEmulatorTools({ handle, caps, droppedSaveRequest, onDroppedSaveFil
           cards={saveCards}
           busy={saving}
           hint={runtimeId === 'ruffle' ? t.runtime.flashSaveHint : undefined}
+          batteryRecovery={handle.restoreBatteryBackup ? {
+            backups: batteryBackups,
+            label: t.runtime.jsnesBatteryBackups,
+            blocked: manualStateLoadBlocked,
+            onRecover: (id) => void restoreBatteryBackup(id),
+          } : undefined}
           legacyRecovery={handle.hasLegacyFlashSave?.() ? {
             description: t.runtime.flashLegacyRecovery,
             button: t.runtime.flashLegacyRecover,
