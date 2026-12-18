@@ -55,6 +55,7 @@ interface RemoteDiscDescriptor {
 }
 
 interface PPSSPPFrameWindow extends Window {
+  __8bitgoPspShutdown?: () => Promise<boolean>
   Module?: {
     __ppssppAudio?: {
       context?: AudioContext
@@ -485,6 +486,10 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
       lastPerformance = (message as BridgeMessage & { sample?: unknown }).sample ?? null
       return
     }
+    if (message.type === 'save-warning') {
+      if (message.error) options.onSaveWarning?.(message.error)
+      return
+    }
     if (message.type === 'runtime-error') {
       if (message.diagnostics) diagLog('ppsspp', 'error', '运行时 worker 调用栈', message.diagnostics)
       reportFatal(message.error || 'PPSSPP 运行时发生致命错误')
@@ -696,7 +701,23 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
       stopSnapshot()
       window.removeEventListener('message', onMessage)
       rejectPending('PPSSPP 会话已经关闭')
-      iframe.remove()
+      // 移除 iframe 会销毁它的 IndexedDB 回调，先给记忆棒一次有限时的冲刷机会。
+      const shutdown = (iframe.contentWindow as PPSSPPFrameWindow | null)?.__8bitgoPspShutdown
+      if (!shutdown) {
+        iframe.remove()
+        return
+      }
+      iframe.style.display = 'none'
+      const deadline = window.setTimeout(() => iframe.remove(), 6000)
+      try {
+        void Promise.resolve(shutdown()).catch(() => false).finally(() => {
+          window.clearTimeout(deadline)
+          iframe.remove()
+        })
+      } catch {
+        window.clearTimeout(deadline)
+        iframe.remove()
+      }
     },
   }
 }

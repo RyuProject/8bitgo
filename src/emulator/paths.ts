@@ -469,10 +469,11 @@ export const PPSSPP_PATH: string = asDir(import.meta.env.VITE_PPSSPP_PATH)
   2026-11-28 v30：移动浏览器明确打开 PPSSPP 触控键、关闭闲置自动隐藏并设置竖屏布局；手机开局最多一条预读、慢速实测后保持单路，首块与低速分片至少允许 120 秒。
   2026-11-28 v33：Chromium 的 DedicatedWorker 没有 SharedWorker 构造器，而且 BroadcastChannel 不能传 pthread 的 SharedArrayBuffer；页面 Broker 通过 Emscripten load 消息给每个 pthread 分发独立 MessagePort，合并同一 Range。
   2026-12-07 v34：Safari 在 WebGL context 丢失/恢复时可能让 getParameter(VIEWPORT) 返回 null；尺寸探测跳过空值，避免游戏运行中被 resize 回调崩溃。
+  2026-12-18 v35：即时槽跟踪原生写入，记忆棒保留其它标签页的更新。
 */
-export const PPSSPP_RUNTIME_GENERATION = 'v34'
+export const PPSSPP_RUNTIME_GENERATION = 'v35'
 /** PPSSPP 核心胶水、Wasm、data 与桥同代原子发布，防止弱网重试时混用不同读盘实现。 */
-export const PPSSPP_CORE_ASSET_GENERATION = 'v34'
+export const PPSSPP_CORE_ASSET_GENERATION = 'v35'
 export const PPSSPP_RUNTIME_PATH: string = PPSSPP_PATH
   ? asDir(`${PPSSPP_PATH}${PPSSPP_RUNTIME_GENERATION}`)
   : ''
@@ -488,7 +489,7 @@ export const PPSSPP_CORE_ASSET_PATH: string = PPSSPP_PATH
  * Cloudflare 对这套运行时忽略查询串，因此核心数据仍复用同一份边缘缓存；这里的查询参数
  * 只用于让浏览器放弃旧的“入口 HTML”缓存。改动入口协议时递增它，不能拿来改 Wasm/data。
  */
-export const PPSSPP_FRAME_REVISION = '4'
+export const PPSSPP_FRAME_REVISION = '5'
 /*
   大陆访客在 iframe 地址上加 `edge=cn`：桥据此把两份大文件（PPSSPPSDL.wasm 18MB、PPSSPPSDL.data br 后 9MB）
   改从 EdgeOne 取，取不到当场回同源（public/ppsspp/.../v17/host.js）。入口、胶水 JS、各类 Worker 必须同源，

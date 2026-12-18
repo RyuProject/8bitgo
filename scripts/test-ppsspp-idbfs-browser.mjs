@@ -1,0 +1,289 @@
+#!/usr/bin/env node
+// 用真实浏览器加载发布的 PPSSPP 核心，验证 IDBFS 在多标签页写入时的行为。
+import { createServer } from 'node:http'
+import { spawn } from 'node:child_process'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { extname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const root = resolve(fileURLToPath(new URL('..', import.meta.url)))
+const runtime = join(root, 'public/ppsspp/v0dbfaca/v35')
+const chrome = process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+const fixture = process.env.PSP_TEST_DISC ? readFileSync(process.env.PSP_TEST_DISC) : null
+
+// 这个函数在浏览器里执行，使用核心实际暴露的 FS 和 IndexedDB。
+function browserMain() {
+  const report = (result) => fetch('/result', { method: 'POST', body: JSON.stringify(result) })
+  const fail = (error) => { void report({ ok: false, error: String(error?.stack || error) }) }
+  window.addEventListener('error', (event) => fail(`${event.message || '脚本错误'} ${event.filename || ''}:${event.lineno || 0}:${event.colno || 0}\n${event.error?.stack || ''}`))
+  window.addEventListener('unhandledrejection', (event) => fail(event.reason))
+  const assert = (value, message) => { if (!value) throw new Error(message) }
+  const sync = (populate) => new Promise((resolve, reject) => FS.syncfs(populate, (error) => error ? reject(error) : resolve()))
+  const getRecord = (db, path) => new Promise((resolve, reject) => {
+    const request = db.transaction(IDBFS.DB_STORE_NAME).objectStore(IDBFS.DB_STORE_NAME).get(path)
+    request.onsuccess = () => resolve(request.result)
+    request.onerror = () => reject(request.error)
+  })
+  const putRecord = (db, path, entry) => new Promise((resolve, reject) => {
+    const transaction = db.transaction(IDBFS.DB_STORE_NAME, 'readwrite')
+    transaction.objectStore(IDBFS.DB_STORE_NAME).put(entry, path)
+    transaction.oncomplete = resolve
+    transaction.onerror = () => reject(transaction.error)
+    transaction.onabort = () => reject(transaction.error)
+  })
+  const testNative = async () => {
+    const info = await (await fetch('/fixture-info')).json()
+    const frame = document.createElement('iframe')
+    frame.setAttribute('allow', 'cross-origin-isolated; autoplay')
+    frame.style.cssText = 'position:fixed;inset:0;width:100vw;height:100vh;border:0'
+    const messages = []
+    const logs = []
+    let saved
+    let slotPath
+    const checkOriginal = () => {
+      const fs = frame.contentWindow.FS
+      const values = [slotPath, slotPath.replace('.ppst', '.undo.ppst'), slotPath.replace('.ppst', '.jpg')].map((path) => fs.readFile(path)[0])
+      if (values.join(',') !== '61,62,63') {
+        throw new Error('网页存读档覆盖了原生槽位、撤销槽或缩略图 ' + values.join(','))
+      }
+    }
+    const send = (type, requestId, extra = {}) => frame.contentWindow.postMessage({
+      source: '8bitgo-ppsspp-bridge', version: 1, type, requestId, ...extra,
+    }, location.origin)
+    const persistedSlot = () => new Promise((resolve, reject) => {
+      const open = indexedDB.open('/home/web_user/.config/ppsspp')
+      open.onupgradeneeded = () => { open.transaction.abort(); reject(new Error('记忆棒数据库尚未创建')) }
+      open.onerror = () => reject(open.error)
+      open.onsuccess = () => {
+        const db = open.result
+        const request = db.transaction('FILE_DATA').objectStore('FILE_DATA').getAllKeys()
+        request.onsuccess = () => { db.close(); resolve(request.result.some((path) => /_0\.ppst$/i.test(String(path)))) }
+        request.onerror = () => { db.close(); reject(request.error) }
+      }
+    })
+    return await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        const status = frame.contentDocument?.getElementById('status')?.textContent
+        const canvas = frame.contentDocument?.getElementById('canvas')
+        reject(new Error(`原生存档测试超时 ${status} 画布 ${canvas?.width}×${canvas?.height} 核心 ${frame.contentWindow?.Module?.calledRun} ` + messages.slice(-8).join(' | ') + '\n' + logs.slice(-35).join('\n')))
+      }, 35_000)
+      const listener = (event) => {
+        if (event.source !== frame.contentWindow || event.origin !== location.origin) return
+        const message = event.data
+        if (message?.source !== '8bitgo-ppsspp-bridge') return
+        const finish = (error) => {
+          clearTimeout(timer)
+          window.removeEventListener('message', listener)
+          if (error) reject(error)
+          else resolve({ bytes: saved?.byteLength || 0 })
+        }
+        if (message.type === 'performance') {
+          messages.push(`performance:${JSON.stringify(message.sample)}`)
+          if (messages.length > 30) messages.shift()
+        } else messages.push(`${message.type}:${message.requestId || ''}:${message.error || ''}`)
+        if (message.type === 'host-ready') {
+          const childConsole = frame.contentWindow.console
+          for (const method of ['log', 'info', 'warn', 'error']) {
+            const original = childConsole[method]
+            childConsole[method] = (...args) => {
+              logs.push(args.map((value) => String(value)).join(' '))
+              if (logs.length > 100) logs.shift()
+              original.apply(childConsole, args)
+            }
+          }
+          send('mount-remote', 1, {
+            stateId: 'cube-test', remote: { url: location.origin + '/fixture.iso', name: 'cube.iso', size: info.size },
+          })
+        }
+        if (message.type === 'runtime-error') finish(new Error(message.error))
+        if (message.type !== 'response') return
+        if (message.requestId === 3) {
+          if (message.ok) return finish(new Error('损坏的即时存档被接受'))
+          send('load-state', 4, { data: saved })
+          return
+        }
+        if (!message.ok) return finish(new Error(`请求 ${message.requestId} ${message.error} ${message.diagnostics || ''}`))
+        if (message.requestId === 1) send('save-state', 2)
+        else if (message.requestId === 2) {
+          saved = message.payload?.data
+          if (!(saved instanceof ArrayBuffer) || !saved.byteLength) return finish(new Error('原生即时存档为空'))
+          const headerSize = new DataView(saved).getUint32(8, true)
+          const header = JSON.parse(new TextDecoder().decode(new Uint8Array(saved, 12, headerSize)))
+          slotPath = '/home/web_user/.config/ppsspp/PSP/PPSSPP_STATE/' + header.file
+          frame.contentWindow.FS.writeFile(slotPath, new Uint8Array([61]))
+          frame.contentWindow.FS.writeFile(slotPath.replace('.ppst', '.undo.ppst'), new Uint8Array([62]))
+          frame.contentWindow.FS.writeFile(slotPath.replace('.ppst', '.jpg'), new Uint8Array([63]))
+          send('save-state', 6)
+        } else if (message.requestId === 6) {
+          try { checkOriginal() } catch (error) { return finish(error) }
+          const corrupt = saved.slice(0)
+          new Uint8Array(corrupt)[corrupt.byteLength - 1] ^= 1
+          send('load-state', 3, { data: corrupt })
+        } else if (message.requestId === 4) send('save-state', 5)
+        else if (message.requestId === 5) {
+          if (!(message.payload?.data instanceof ArrayBuffer) || !message.payload.data.byteLength) return finish(new Error('读档后再次保存失败'))
+          void (async () => {
+            checkOriginal()
+            if (!await frame.contentWindow.__8bitgoPspShutdown()) throw new Error('关闭时记忆棒同步失败')
+            if (!await persistedSlot()) throw new Error('关闭后 IndexedDB 中没有原生槽位')
+          })().then(() => finish(), finish)
+        }
+      }
+      window.addEventListener('message', listener)
+      frame.src = '/runtime/index.html'
+      document.body.append(frame)
+    }).finally(() => frame.remove())
+  }
+  window.startPspBrowserTest = async (bridge) => {
+    try {
+      const mount = '/test-memstick'
+      const dir = mount + '/PSP/PPSSPP_STATE'
+      const slot = dir + '/GAME_0.ppst'
+      const warnings = []
+      assert(FS && IDBFS, '核心没有暴露 FS / IDBFS')
+      assert(bridge.installPspIdbfsGuard(IDBFS, (message) => warnings.push(message)), '安装保护失败')
+      FS.mkdirTree(mount)
+      FS.mount(IDBFS, {}, mount)
+      await sync(true)
+      FS.mkdirTree(dir)
+      FS.writeFile(slot, new Uint8Array([1, 2, 3]))
+      await sync(false)
+      const db = await new Promise((resolve, reject) => IDBFS.getDB(mount, (error, db) => error ? reject(error) : resolve(db)))
+      const first = await getRecord(db, slot)
+      assert(first?.contents?.[0] === 1, '首次写入没有到达 IndexedDB')
+
+      const tracker = bridge.trackPspNativeSlot(FS, mount, 1024)
+      FS.writeFile(dir + '/temporary', new Uint8Array([4, 5, 6]))
+      FS.rename(dir + '/temporary', slot)
+      assert(tracker.path() === slot, '没有捕获原生重命名的槽位')
+      tracker.restore()
+      assert(FS.readFile(slot)[0] === 1, '槽位没有恢复')
+
+      // 模拟读取本地快照后，另一个标签页抢先提交新进度。
+      const newer = { ...first, timestamp: new Date(Date.now() + 60_000), contents: new Uint8Array([9, 8, 7]) }
+      const getLocalSet = IDBFS.getLocalSet
+      IDBFS.getLocalSet = (mount, callback) => getLocalSet(mount, (error, snapshot) => {
+        IDBFS.getLocalSet = getLocalSet
+        if (error) return callback(error)
+        void putRecord(db, slot, newer).then(() => callback(null, snapshot), callback)
+      })
+      FS.writeFile(slot, new Uint8Array([6, 6, 6]))
+      await sync(false)
+      assert((await getRecord(db, slot))?.contents?.[0] === 9, '旧标签页覆盖了新进度')
+      assert(warnings.length > 0, '没有报告存档冲突')
+      FS.writeFile(slot, new Uint8Array([5, 5, 5]))
+      FS.utime(slot, new Date(), new Date(Date.now() + 120_000))
+      await sync(false)
+      assert((await getRecord(db, slot))?.contents?.[0] === 9, '较晚的旧副本覆盖了新进度')
+      FS.unlink(slot)
+      await sync(false)
+      assert((await getRecord(db, slot))?.contents?.[0] === 9, '旧标签页删除了新进度')
+
+      FS.unmount(mount)
+      FS.mount(IDBFS, {}, mount)
+      await sync(true)
+      assert(FS.readFile(slot)[0] === 9, '重新挂载没有读到新进度')
+
+      // 游戏内存档通常由同一目录里的多份文件构成。
+      const saveDir = mount + '/PSP/SAVEDATA/TEST00001DATA'
+      FS.mkdirTree(saveDir)
+      FS.writeFile(saveDir + '/DATA.BIN', new Uint8Array([11, 12]))
+      FS.writeFile(saveDir + '/PARAM.SFO', new Uint8Array([13, 14]))
+      await sync(false)
+      assert((await getRecord(db, saveDir + '/DATA.BIN'))?.contents?.[0] === 11, '游戏内存档没有写入')
+      FS.rename(saveDir + '/DATA.BIN', saveDir + '/NEW.BIN')
+      await sync(false)
+      assert(!await getRecord(db, saveDir + '/DATA.BIN'), '旧文件没有删除')
+      assert((await getRecord(db, saveDir + '/NEW.BIN'))?.contents?.[0] === 11, '重命名后的文件没有写入')
+      FS.unmount(mount)
+      FS.mount(IDBFS, {}, mount)
+      await sync(true)
+      assert(FS.readFile(saveDir + '/NEW.BIN')[0] === 11 && FS.readFile(saveDir + '/PARAM.SFO')[0] === 13,
+        '游戏内存档没有完整恢复')
+      const native = window.testNativePsp ? await testNative() : null
+      await report({ ok: true, native })
+    } catch (error) { fail(error) }
+  }
+  const script = document.createElement('script')
+  script.src = '/runtime/PPSSPPSDL.js'
+  script.onerror = () => fail('核心脚本加载失败')
+  document.head.append(script)
+}
+
+const html = `<!doctype html><html><head><meta charset="utf-8"><script>
+window.testNativePsp = ${Boolean(fixture)};
+var Module = { noInitialRun: true, locateFile: (name) => '/runtime/' + name,
+  onRuntimeInitialized() { window.startPspBrowserTest(window.pspBridge) },
+  onAbort(reason) { fetch('/result', {method:'POST', body:JSON.stringify({ok:false,error:String(reason)})}) } };
+import('/bridge.js').then((bridge) => { window.pspBridge = bridge; (${browserMain.toString()})() })
+  .catch((error) => fetch('/result', {method:'POST', body:JSON.stringify({ok:false,error:String(error)})}));
+</script></head><body><canvas id="canvas"></canvas></body></html>`
+const types = { '.html': 'text/html', '.js': 'text/javascript', '.wasm': 'application/wasm', '.data': 'application/octet-stream' }
+let finish
+const result = new Promise((resolve) => { finish = resolve })
+const server = createServer((request, response) => {
+  response.setHeader('Cross-Origin-Opener-Policy', 'same-origin')
+  response.setHeader('Cross-Origin-Embedder-Policy', 'require-corp')
+  response.setHeader('Cross-Origin-Resource-Policy', 'same-origin')
+  const path = new URL(request.url, 'http://localhost').pathname
+  if (path === '/result' && request.method === 'POST') {
+    let body = ''
+    request.on('data', (chunk) => { body += chunk })
+    request.on('end', () => {
+      response.end('ok')
+      try { finish(JSON.parse(body)) } catch { finish({ ok: false, error: '无效测试结果' }) }
+    })
+    return
+  }
+  try {
+    if (path === '/') { response.setHeader('Content-Type', 'text/html'); response.end(html); return }
+    if (path === '/fixture-info' && fixture) { response.setHeader('Content-Type', 'application/json'); response.end(JSON.stringify({ size: fixture.length })); return }
+    if (path === '/fixture.iso' && fixture) {
+      const match = /^bytes=(\d+)-(\d+)$/.exec(request.headers.range || '')
+      response.setHeader('Accept-Ranges', 'bytes')
+      response.setHeader('Content-Type', 'application/octet-stream')
+      if (match) {
+        const start = Number(match[1]), end = Math.min(Number(match[2]), fixture.length - 1)
+        if (start > end) { response.writeHead(416).end(); return }
+        response.writeHead(206, { 'Content-Range': `bytes ${start}-${end}/${fixture.length}`, 'Content-Length': end - start + 1 })
+        response.end(fixture.subarray(start, end + 1))
+      } else { response.setHeader('Content-Length', fixture.length); response.end(fixture) }
+      return
+    }
+    const name = path.startsWith('/runtime/') ? path.slice('/runtime/'.length) : ''
+    const file = path === '/bridge.js' ? join(root, 'vendor/ppsspp/web-save-bridge.js') :
+      /^[\w.-]+$/.test(name) ? join(runtime, name) : null
+    if (!file) { response.writeHead(404).end(); return }
+    const type = types[extname(file)] || 'application/octet-stream'
+    response.setHeader('Content-Type', type === 'text/javascript' ? type + '; charset=utf-8' : type)
+    response.end(readFileSync(file))
+  } catch { response.writeHead(404).end() }
+})
+const profile = mkdtempSync(join(tmpdir(), '8bitgo-psp-browser-'))
+let child, timer, stderr = ''
+try {
+  await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve) })
+  child = spawn(chrome, ['--headless=new', ...(fixture ? ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] : ['--disable-gpu']), '--no-first-run', '--no-default-browser-check',
+    '--disable-background-networking', '--disable-extensions', '--disable-sync', '--remote-debugging-port=0',
+    `--user-data-dir=${profile}`, `http://127.0.0.1:${server.address().port}/`], { stdio: ['ignore', 'ignore', 'pipe'], detached: true })
+  child.stderr.on('data', (chunk) => { stderr = (stderr + chunk).slice(-4000) })
+  child.on('error', (error) => finish({ ok: false, error: String(error) }))
+  child.on('exit', (code) => finish({ ok: false, error: `浏览器提前退出 ${code}` }))
+  timer = setTimeout(() => finish({ ok: false, error: '浏览器测试超时' }), fixture ? 150_000 : 90_000)
+  const outcome = await result
+  if (!outcome.ok) throw new Error(`${outcome.error}\n${stderr}`)
+  console.log('✓ PPSSPP 真实浏览器 IDBFS' + (fixture ? `及原生即时存读档（${outcome.native?.bytes || 0} 字节）` : '') + '检查通过')
+} finally {
+  clearTimeout(timer)
+  if (child && child.exitCode === null && child.signalCode === null && child.pid) {
+    const exited = new Promise((resolve) => child.once('exit', resolve))
+    // 渲染进程也会写临时目录，必须一起退出。
+    try { process.kill(-child.pid, 'SIGTERM') } catch { child.kill() }
+    await exited
+  }
+  await new Promise((resolve) => { server.close(resolve); server.closeAllConnections() })
+  await new Promise((resolve) => setTimeout(resolve, 500))
+  try { rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }) }
+  catch (error) { console.warn(`临时浏览器目录清理失败 ${profile} ${error.code || error.message}`) }
+}

@@ -8,8 +8,8 @@ import { fileURLToPath } from 'node:url'
 
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)))
 const VERSION = '0dbfaca'
-const RUNTIME_GENERATION = 'v34'
-const CORE_ASSET_GENERATION = 'v34'
+const RUNTIME_GENERATION = 'v35'
+const CORE_ASSET_GENERATION = 'v35'
 const useDist = process.argv.includes('--dist')
 const sourceOnly = process.argv.includes('--source-only')
 const publicDir = join(root, 'public', 'ppsspp', `v${VERSION}`, RUNTIME_GENERATION)
@@ -34,6 +34,11 @@ const localDiscWorker = need(join(runtimeDir, 'local-disc-sw.js')).toString('utf
 const adapter = need(join(root, 'src', 'emulator', 'adapters', 'ppsspp.ts')).toString('utf8')
 const prewarm = need(join(root, 'src', 'emulator', 'prewarm.ts')).toString('utf8')
 const paths = need(join(root, 'src', 'emulator', 'paths.ts')).toString('utf8')
+const saveHelper = need(join(root, 'vendor', 'ppsspp', 'web-save-bridge.js')).toString('utf8').replace(/^export /gm, '')
+if (!host.includes(saveHelper)) fail('发布的 PSP 存档桥与源码不一致，请生成新的运行时目录')
+for (const marker of ['installPspIdbfsGuard', '__8bitgoPspShutdown', "'visibilitychange'", 'createPspSaveOperations']) {
+  if (!host.includes(marker)) fail(`PSP 存档桥缺少 ${marker}`)
+}
 for (const marker of [
   '8bitgo-ppsspp-bridge',
   'mount-remote',
@@ -75,8 +80,8 @@ const expectedHostIntegrity = `sha256-${createHash('sha256').update(host).digest
 if (!hostScriptIntegrity || hostScriptIntegrity !== expectedHostIntegrity) {
   fail('v34 index.html 的 host.js SRI 缺失或与实际脚本不匹配')
 }
-if (!/PPSSPP_RUNTIME_GENERATION = 'v34'/.test(paths) || !/PPSSPP_CORE_ASSET_GENERATION = 'v34'/.test(paths) || !/PPSSPP_FRAME_REVISION = '4'/.test(paths) || !/ppssppFrameUrl/.test(adapter)) {
-  fail('PPSSPP iframe 没有使用 v34 MessagePort Broker Range 运行时')
+if (!/PPSSPP_RUNTIME_GENERATION = 'v35'/.test(paths) || !/PPSSPP_CORE_ASSET_GENERATION = 'v35'/.test(paths) || !/PPSSPP_FRAME_REVISION = '5'/.test(paths) || !/ppssppFrameUrl/.test(adapter)) {
+  fail('PPSSPP iframe 没有使用 v35 存档运行时')
 }
 if (!host.includes('__8bitgoPspRangeUrls') || !adapter.includes('alternateRomUrls')) {
   fail('PPSSPP 远程光盘没有在 Range 探测和核心读取阶段配置备用线路')
@@ -231,6 +236,9 @@ for (const marker of [
 }
 
 const manifest = JSON.parse(need(join(runtimeDir, 'runtime.json')).toString('utf8'))
+if (manifest.savePersistenceProfile !== 'tracked-slots-and-idbfs-v1') {
+  fail('runtime.json 没有声明 PSP 槽位跟踪及记忆棒事务保护')
+}
 if (manifest.runtimeErrorSaveFlush !== 'idbfs-flush-before-report-1500ms-v1') {
   fail('runtime.json 没有声明运行时故障前冲刷 PPSSPP 电池存档')
 }
