@@ -7,7 +7,7 @@ const STALE_IMPORT_MS = 6 * 60 * 60 * 1000
 const MAX_IMPORT_FILES = 20000
 // 资源直连授权分发主机；仅本站 HTTPS 主域与子域能启动远端分发。
 const DISTRIBUTION_MANIFEST_URL = '/web/undertale/distribution-manifest.v2.json'
-const DISTRIBUTION_RESOURCE_BASE = 'https://download.8bitgo.com/undertale/'
+const DISTRIBUTION_RESOURCE_BASE = 'https://html5.8bitgo.com/undertale/'
 const DISTRIBUTION_ALLOWED_PAGE_ORIGINS = ['https://8bitgo.com', 'https://*.8bitgo.com', 'https://8bitgo-undertale.pages.dev']
 // 每段 close() 后都会真正落进 OPFS；中断时下一次从已提交的文件长度继续取 Range。
 const DISTRIBUTION_CHUNK_BYTES = 8 * 1024 * 1024

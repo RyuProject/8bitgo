@@ -3,6 +3,12 @@ import { readFileSync } from 'node:fs'
 import { html5SaveBridgeOrigin, isManagedStoneAgeEntry, isManagedSubwayLiveEntry, versionHtml5Entry } from '../src/emulator/adapters/html5.ts'
 
 const main = 'https://8bitgo.com/games/pvz'
+const undertale = new URL(versionHtml5Entry('https://undertale.8bitgo.com/web/undertale/?lang=es#resume', main))
+assert.equal(undertale.searchParams.get('lang'), 'es')
+assert.equal(undertale.searchParams.get('shell'), '2026-12-19-1')
+assert.equal(undertale.hash, '#resume')
+assert.equal(versionHtml5Entry(undertale.href, main), undertale.href)
+assert.equal(versionHtml5Entry('https://example.com/web/undertale/', main), 'https://example.com/web/undertale/')
 assert.equal(html5SaveBridgeOrigin('/web/PvZ/cn', main), 'https://8bitgo.com')
 assert.equal(html5SaveBridgeOrigin('https://pvz.8bitgo.com/web/PvZ/cn/', main), 'https://pvz.8bitgo.com')
 assert.equal(html5SaveBridgeOrigin('https://pvz.8bitgo.com/web/PvZ/de/', main), 'https://pvz.8bitgo.com')

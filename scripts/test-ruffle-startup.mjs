@@ -139,7 +139,7 @@ try {
 console.log('── 适配器：挂载即预热、阶段进诊断包 ──')
 const adapter = read('src/emulator/adapters/ruffle.ts')
 const mountAt = adapter.indexOf('export function mount(')
-const warmCall = adapter.indexOf('void warmRuffleCore(ruffleRoot, aborter.signal)')
+const warmCall = adapter.indexOf('const coreWarmTask = warmRuffleCore(ruffleRoot, aborter.signal)')
 assert.ok(warmCall > mountAt, '挂载时必须预热 Ruffle 核心')
 assert.ok(warmCall < adapter.indexOf("script.src = `${ruffleRoot}ruffle.js`"), '核心预热不能等到 ruffle.js 之后')
 assert.ok(warmCall < adapter.indexOf('const gameBytes = loadGameBytes('), '核心预热要和 SWF 下载同时开始')

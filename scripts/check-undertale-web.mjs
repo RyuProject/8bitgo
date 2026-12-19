@@ -73,7 +73,7 @@ assert.ok(serviceWorker.includes('cache.put(request, response.clone())'),
   'Service Worker 必须在联网访问成功后缓存游戏脚本和存档桥')
 const appScript = index.match(/<script type="module" src="\/web\/undertale\/app\.js\?v=([0-9-]+)"><\/script>/)
 assert.ok(appScript, '游戏启动脚本必须带换代参数，避免旧 Service Worker 缓存旧语言清单校验逻辑')
-assert.equal(appScript[1], '2026-12-14-4', '游戏启动脚本缓存版本必须与当前发布一致')
+assert.equal(appScript[1], '2026-12-19-1', '游戏启动脚本缓存版本必须与当前发布一致')
 assert.match(app, /updateViaCache: 'none'/, '旧浏览器启动时必须跳过 service worker 脚本的 HTTP 缓存')
 assert.match(app, /registration\.update\(\)/, '每次打开页面都要主动检查 service worker 更新')
 assert.match(serviceWorker, /event\.waitUntil\(self\.skipWaiting\(\)\)/, '新 Service Worker 必须立即接管旧页面')
@@ -124,7 +124,7 @@ assert.match(keydownHandler, /event\.key === 'Escape' \|\| event\.keyCode === 27
 assert.match(keydownHandler, /runtime\._onKeyDown\(keyCode\)/,
   '映射后的确认键必须传给游戏运行端')
 assert.equal(distribution.format, '8bitgo.undertale.distribution.v1')
-assert.equal(distribution.resourceBase, 'https://download.8bitgo.com/undertale/')
+assert.equal(distribution.resourceBase, 'https://html5.8bitgo.com/undertale/')
 assert.deepEqual(distribution.allowedPageOrigins, ['https://8bitgo.com', 'https://*.8bitgo.com', 'https://8bitgo-undertale.pages.dev'])
 assert.match(distribution.sourceArchiveSha256, /^[0-9a-f]{64}$/)
 assert.ok(distribution.excludedFiles?.some((item) => item.path === 'splash.png'), '未说明分发包中不需要的桌面启动图')
@@ -170,8 +170,9 @@ for (const language of ['es', 'fr', 'de', 'zh-Hans']) {
     `${language} 授权资源必须记录有效文件大小`)
   assert.match(variant.crc32, /^[0-9a-f]{8}$/, `${language} 授权资源必须记录 CRC-32`)
 }
-assert.equal(distributionV2.resourceBase, 'https://download.8bitgo.com/undertale/')
-assert.match(app, /DISTRIBUTION_RESOURCE_BASE = 'https:\/\/download\.8bitgo\.com\/undertale\//)
+assert.equal(distributionV2.resourceBase, distribution.resourceBase, '两版清单必须使用同一授权资源入口')
+assert.equal(distributionV2.resourceBase, 'https://html5.8bitgo.com/undertale/')
+assert.match(app, /DISTRIBUTION_RESOURCE_BASE = 'https:\/\/html5\.8bitgo\.com\/undertale\//)
 assert.match(app, /DISTRIBUTION_ALLOWED_PAGE_ORIGINS = \['https:\/\/8bitgo\.com', 'https:\/\/\*\.8bitgo\.com', 'https:\/\/8bitgo-undertale\.pages\.dev'\]/)
 assert.match(app, /host === '8bitgo\.com' \|\| host\.endsWith\('\.8bitgo\.com'\) \|\| host === '8bitgo-undertale\.pages\.dev'/,
   '只允许主站、本站 HTTPS 子域和固定 UNDERTALE Pages 项目启动远端授权包')
@@ -191,8 +192,8 @@ assert.match(app, /installFogUniformPrecisionCompat\(\)\s*initialize\(\)\.catch\
   'WebGL 精度兼容层必须在页面初始化与运行端预热之前安装')
 assert.doesNotMatch(app, /https?:\/\/(?:steamrip|dos\.zone|github\.com\/ThePenguin-developer)/i,
   '本地运行端不得含第三方游戏数据或未授权仓库地址')
-assert.doesNotMatch(app, /https?:\/\/(?!(?:download\.8bitgo\.com\/undertale\/|html5\.8bitgo\.com\/undertale\/|8bitgo-undertale\.pages\.dev(?:\/|')))[^'"\s]*undertale/i,
-  '授权游戏数据只能从下载优选域或固定 UNDERTALE Pages 项目读取')
+assert.doesNotMatch(app, /https?:\/\/(?!(?:html5\.8bitgo\.com\/undertale\/|8bitgo-undertale\.pages\.dev(?:\/|')))[^'"\s]*undertale/i,
+  '授权游戏数据只能从已核验的资源域或固定 UNDERTALE Pages 项目读取')
 
 assert.match(serviceWorker, /distribution-manifest\.json/, 'Service Worker 应缓存小型资源清单，离线时仍可启动本机副本')
 assert.ok(serviceWorker.includes("if (url.pathname === `${BASE}distribution-manifest.json`)") &&

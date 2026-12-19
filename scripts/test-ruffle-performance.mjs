@@ -465,7 +465,7 @@ const bytesAt = adapter.indexOf('const gameBytes = loadGameBytes')
 const scriptAt = adapter.indexOf("script.src = `${ruffleRoot}ruffle.js`")
 const awaitAt = adapter.indexOf('Promise.all([gameBytes, flashOnlineSave, sfsRuffleConfig])')
 assert.ok(bytesAt > 0 && bytesAt < scriptAt && scriptAt < awaitAt, 'SWF、桥配置和 Ruffle 必须并行启动')
-assert.match(adapter, /prepareSfsRuffleConfig\(options\.gameSlug\)/)
+assert.match(adapter, /prepareSfsRuffleConfig\(typeof options\.game === .string. \? flashCatalogSlug : undefined\)/)
 assert.match(adapter, /waitForRuffleMetadata\(player, aborter\.signal\)/)
 assert.match(adapter, /Promise\.resolve\(\)\.then\(\(\) => api!\.load\(loadOptions\)\)/,
   'load 与元数据等待必须由同一个 Promise.all 接管，避免销毁时出现未处理 rejection')

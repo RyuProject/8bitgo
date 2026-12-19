@@ -33,6 +33,7 @@ const GAME_SDK_VERSION = 1
 const GAME_SDK_TIMEOUT_MS = 15_000
 const MIR2_GAME_OAUTH_APP_ID = 'app_507e83d33d48eec5a4bb0fdb'
 const PVZ_SHELL_VERSION = '20261213-html5-data-route-120s-stall'
+const UNDERTALE_SHELL_VERSION = '2026-12-19-1'
 const FIRST_PARTY_SITE_HOSTS = new Set(['8bitgo.com', 'www.8bitgo.com', 'cn.8bitgo.com', 'tv.8bitgo.com'])
 const BROTATO_PAGES_HOST = '8bitgo-brotato.pages.dev'
 const SUBWAY_SURFERS_PAGES_HOST = '8bitgo-subway-surfers.pages.dev'
@@ -265,6 +266,12 @@ export function versionHtml5Entry(value: string, base = location.href): string {
     if (managedMinecraftHost && minecraftShell) {
       url.pathname = '/web/Minecraft/eaglercraft/index.html'
       migrated = true
+    }
+    // 独立 Pages 的入口也会缓存；换代后旧启动脚本不会继续请求已失效的资源域。
+    if (url.protocol === 'https:' && url.hostname.toLowerCase() === 'undertale.8bitgo.com' &&
+      /^\/web\/undertale(?:\/index\.html)?\/?$/.test(url.pathname)) {
+      url.searchParams.set('shell', UNDERTALE_SHELL_VERSION)
+      return url.href
     }
     const managedPvz = url.protocol === 'https:' && ['pvz.8bitgo.com', '8bitgo-pvz.pages.dev'].includes(url.hostname.toLowerCase())
     if ((url.origin !== baseUrl.origin && !managedPvz) || !/^\/web\/PvZ\/(?:cn|en|de|fr|es|it)\/?$/.test(url.pathname)) return migrated ? url.href : value

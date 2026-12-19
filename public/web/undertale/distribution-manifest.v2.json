@@ -2,7 +2,7 @@
   "format": "8bitgo.undertale.distribution.v2",
   "packageVersion": "authorized-v1.08-2026-11-16",
   "sourceArchiveSha256": "3a1c3d10773016a4100d571e378ebaeef6d70156bc824599ef0939cad1b38639",
-  "resourceBase": "https://download.8bitgo.com/undertale/",
+  "resourceBase": "https://html5.8bitgo.com/undertale/",
   "allowedPageOrigins": [
     "https://8bitgo.com",
     "https://*.8bitgo.com",
