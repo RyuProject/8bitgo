@@ -32,6 +32,16 @@ class Req {
     this.onupgradeneeded = null
     this.onblocked = null
     this.result = undefined
+    this.listeners = new Map()
+  }
+  addEventListener(type, listener) {
+    const listeners = this.listeners.get(type) ?? []
+    listeners.push(listener)
+    this.listeners.set(type, listeners)
+  }
+  dispatch(type) {
+    for (const listener of this.listeners.get(type) ?? []) listener()
+    this[`on${type}`]?.()
   }
 }
 function objectStore(db, name, transaction, pendingWrites) {
@@ -42,10 +52,11 @@ function objectStore(db, name, transaction, pendingWrites) {
     transaction.pending++
     queueMicrotask(() => {
       try {
+        if (transaction.completed) return
         req.result = run()
-        req.onsuccess?.()
+        req.dispatch('success')
       } catch {
-        req.onerror?.()
+        req.dispatch('error')
       } finally {
         transaction.pending--
         transaction.completeWhenIdle()
@@ -54,6 +65,7 @@ function objectStore(db, name, transaction, pendingWrites) {
     return req
   }
   return {
+    transaction,
     get: (k) => request(() => m.has(k) ? structuredClone(m.get(k)) : undefined),
     put: (v, k) => request(() => (pendingWrites.push(() => m.set(k, structuredClone(v))), k)),
     delete: (k) => request(() => (pendingWrites.push(() => m.delete(k)), undefined)),
@@ -69,6 +81,12 @@ function makeTransaction(db) {
     oncomplete: null,
     onerror: null,
     onabort: null,
+    abort() {
+      if (transaction.completed) return
+      transaction.completed = true
+      pendingWrites.length = 0
+      queueMicrotask(() => transaction.onabort?.())
+    },
     completeWhenIdle() {
       if (transaction.pending || transaction.completeScheduled || transaction.completed) return
       transaction.completeScheduled = true
@@ -99,6 +117,7 @@ globalThis.indexedDB = {
       objectStoreNames: { contains: (s) => db.stores.has(s) },
       createObjectStore: (s) => (db.stores.set(s, new Map()), {}),
       transaction: () => makeTransaction(db),
+      close: () => {},
     }
     queueMicrotask(() => {
       if (fresh) req.onupgradeneeded?.()
@@ -117,8 +136,9 @@ const responseHeaders = (values = {}) => ({
 /** 可编排的假云端：plan 按 PUT 顺序消费，能让某一次慢、某一次失败 */
 const cloud = {
   puts: [], plan: [], deletes: [], deletePlan: [], stored: null, revision: null,
+  deletionSequence: 0,
   metaPlan: [], metaRequests: [], onMetaStart: null, onPutStart: null,
-  listStatus: 200, listRows: [],
+  listStatus: 200, listRows: [], getStatus: null,
 }
 globalThis.fetch = async (url, init = {}) => {
   if (String(url).endsWith('/api/saves')) {
@@ -174,9 +194,16 @@ globalThis.fetch = async (url, init = {}) => {
         json: async () => ({ error: step.error ?? 'delete failed' }),
       }
     }
-    cloud.stored = null
-    cloud.revision = null
-    return { ok: true, status: step.status ?? 200, headers: responseHeaders(), json: async () => ({ ok: true }) }
+    const current = cloud.revision ?? 'none'
+    if (cloud.stored !== null && expected && expected !== current) {
+      return { ok: false, status: 409, headers: responseHeaders(), json: async () => ({ error: '云端版本已变化' }) }
+    }
+    if (!cloud.revision?.startsWith('deleted:')) {
+      cloud.stored = null
+      cloud.revision = `deleted:test-${++cloud.deletionSequence}`
+    }
+    const revision = cloud.revision
+    return { ok: true, status: step.status ?? 200, headers: responseHeaders({ 'x-save-revision': revision }), json: async () => ({ ok: true, revision }) }
   }
   if (String(url).includes('/meta?')) {
     const step = cloud.metaPlan.shift() ?? {}
@@ -184,7 +211,12 @@ globalThis.fetch = async (url, init = {}) => {
     cloud.onMetaStart?.()
     if (step.wait) await step.wait
     else if (step.delay) await later(step.delay)
-    if (cloud.stored === null) return { ok: true, status: 204, headers: responseHeaders(), json: async () => ({}) }
+    if (cloud.stored === null) {
+      const revision = cloud.revision
+      return revision
+        ? { ok: true, status: 200, headers: responseHeaders({ 'x-save-revision': revision }), json: async () => ({ size: 0, revision, deleted: true }) }
+        : { ok: true, status: 204, headers: responseHeaders(), json: async () => ({}) }
+    }
     return {
       ok: true,
       status: 200,
@@ -192,12 +224,24 @@ globalThis.fetch = async (url, init = {}) => {
       json: async () => ({ size: cloud.stored.length, updatedAt: Date.now(), revision: cloud.revision }),
     }
   }
-  if (cloud.stored === null) return { ok: false, status: 404, headers: responseHeaders(), json: async () => ({}) }
+  if (cloud.getStatus !== null) {
+    const status = cloud.getStatus
+    return { ok: status >= 200 && status < 300, status, headers: responseHeaders(), json: async () => ({}) }
+  }
+  if (cloud.stored === null) {
+    const revision = cloud.revision ?? 'none'
+    return { ok: false, status: 404, headers: responseHeaders(), json: async () => ({ revision }) }
+  }
   const buf = cloud.stored
   return {
     ok: true,
     status: 200,
-    headers: responseHeaders({ 'x-save-revision': cloud.revision, 'x-save-updated-at': String(Date.now()) }),
+    headers: responseHeaders({
+      'content-type': 'application/octet-stream',
+      'x-save-revision': cloud.revision,
+      'x-save-updated-at': String(Date.now()),
+    }),
+    body: new Blob([buf]).stream(),
     arrayBuffer: async () => buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength),
   }
 }
@@ -205,7 +249,7 @@ globalThis.fetch = async (url, init = {}) => {
 /* ---------------- 真模块 ---------------- */
 
 const { idbGet, idbPut, idbMark } = await import('../src/lib/idb.ts')
-const { deleteCloudSave, deleteSave, installSaveAutoSync, listCloudSaves, MAX_CLOUD_SAVE_BYTES, pushSave, pullSave, retryPendingSaves, saveInfo } = await import('../src/services/saves.ts')
+const { deleteCloudSave, deleteSave, installSaveAutoSync, listCloudSaves, MAX_CLOUD_SAVE_BYTES, fetchCloudSaveStrict, prepareCloudSaveAutoSync, pushSave, pullSave, retryPendingSaves, saveInfo } = await import('../src/services/saves.ts')
 const { TOKEN_CHANGED_EVENT } = await import('../src/services/api.ts')
 const { RequestTimeoutError, withRequestTimeout } = await import('../src/services/requestTimeout.ts')
 const { decodeSaveArchive } = await import('../src/emulator/saveEnvelope.ts')
@@ -232,6 +276,8 @@ const reset = () => {
   cloud.plan = []
   cloud.deletes = []
   cloud.deletePlan = []
+  cloud.deletionSequence = 0
+  cloud.getStatus = null
   cloud.stored = null
   cloud.revision = null
   cloud.listStatus = 200
@@ -717,6 +763,85 @@ console.log('\n── ⭐⭐ 明确写云端（电池存档）时待同步档必
   ok(retried.synced === 1, '补传队列能把它传上去')
   setSaveTarget('cloud')
 }
+
+console.log('\n── 慢网中后续进度也要立即写入本机 ──')
+{
+  reset()
+  let release
+  let started
+  const began = new Promise((resolve) => { started = resolve })
+  const held = new Promise((resolve) => { release = resolve })
+  cloud.onPutStart = started
+  cloud.plan = [{ wait: held, ok: true }, { delay: 0, ok: true }]
+  const first = pushSave('ruffle', 'slow-cloud', bytes(0xa), 0, 'cloud')
+  await began
+  const second = pushSave('ruffle', 'slow-cloud', bytes(0xb), 0, 'cloud')
+  try {
+    await later(10)
+    const local = await idbGet('ruffle:slow-cloud:0')
+    ok(local?.data[0] === 0xb && local.dirty, '前一次上传还没结束时，后一次进度已在本机待同步')
+  } finally {
+    release()
+  }
+  await Promise.all([first, second])
+  const local = await idbGet('ruffle:slow-cloud:0')
+  ok(await storedTag() === 0xb && local?.dirty === false, '慢网恢复后按父版本顺序上传最新进度')
+}
+
+
+console.log('\n── 删除版本与首次同步 ──')
+{
+  reset()
+  setSaveTarget('cloud')
+  store.set('8bitgo.token', tokenFor('user-a'))
+  cloud.revision = 'deleted:other-device'
+  const auto = await pushSave('html5', 'deleted-unknown-auto', bytes(0x31), 0, 'cloud', undefined, { automatic: true })
+  ok(auto.blocked === 'conflict' && cloud.puts.length === 0, '未知删除版本时自动同步不会复活旧档')
+  const manual = await pushSave('html5', 'deleted-unknown-manual', bytes(0x32), 0, 'cloud')
+  ok(manual.where === 'cloud' && cloud.puts.at(-1)?.parent === 'deleted:other-device', '手动保存可基于删除版本创建新档')
+  cloud.stored = null
+  cloud.revision = 'deleted:read-back'
+  const restored = await prepareCloudSaveAutoSync('html5', 'deleted-read')
+  const fresh = await pushSave('html5', 'deleted-read', bytes(0x33), 0, 'cloud', undefined, { automatic: true, expectedCloudRevision: restored.revision })
+  ok(restored.data === null && restored.revision === 'deleted:read-back' && fresh.where === 'cloud' && cloud.puts.at(-1)?.parent === 'deleted:read-back', '读到删除版本后可保存新的游戏进度')
+}
+
+
+console.log('\n── 持续运行的游戏使用自己的云端版本基线 ──')
+{
+  reset()
+  setSaveTarget('cloud')
+  store.set('8bitgo.token', tokenFor('user-a'))
+  const initial = await pushSave('emulatorjs', 'nds-game', bytes(1), 9, 'cloud')
+  const firstRevision = initial.revision
+  cloud.revision = 'other-device-revision'
+  await fetchCloudSaveStrict('emulatorjs', 'nds-game', 9)
+  const stale = await pushSave('emulatorjs', 'nds-game', bytes(2), 9, 'cloud', undefined, {
+    automatic: true,
+    expectedCloudRevision: firstRevision,
+  })
+  ok(Boolean(firstRevision) && cloud.puts.at(-1)?.parent === firstRevision, '其它界面读到新版本后，旧游戏仍使用自己的版本')
+  ok(stale.blocked === 'conflict' && cloud.revision === 'other-device-revision', '旧游戏不能覆盖另一设备的新进度')
+}
+
+// 网页游戏的自动快照也要沿用开局版本；手动面板读到的新档不能替旧局授权覆盖。
+{
+  reset()
+  setSaveTarget('cloud')
+  store.set('8bitgo.token', tokenFor('user-a'))
+  const initial = await pushSave('html5', 'plants-vs-zombies', bytes(3), 0, 'cloud')
+  const opening = await prepareCloudSaveAutoSync('html5', 'plants-vs-zombies')
+  cloud.revision = 'newer-pvz-revision'
+  await fetchCloudSaveStrict('html5', 'plants-vs-zombies')
+  const stale = await pushSave('html5', 'plants-vs-zombies', bytes(4), 0, 'cloud', undefined, {
+    automatic: true,
+    expectedCloudRevision: opening.revision,
+  })
+  ok(Boolean(initial.revision) && opening.revision === initial.revision && cloud.puts.at(-1)?.parent === initial.revision,
+    '网页游戏自动快照使用开局版本')
+  ok(stale.blocked === 'conflict' && cloud.revision === 'newer-pvz-revision', '网页游戏旧局不会覆盖另一设备的新进度')
+}
+
 
 console.log(`\n${failed ? '❌' : '✅'} 存档同步：${n} 项通过，${failed} 项失败`)
 process.exit(failed ? 1 : 0)

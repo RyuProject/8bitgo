@@ -11,10 +11,12 @@ const DB_NAME = '8bitgo'
 const STORE = 'saves'
 
 let dbPromise: Promise<IDBDatabase | null> | null = null
+const OPEN_TIMEOUT_MS = 8_000
+const TRANSACTION_TIMEOUT_MS = 30_000
 
 function openDb(): Promise<IDBDatabase | null> {
   if (dbPromise) return dbPromise
-  dbPromise = new Promise((resolve) => {
+  const pending = new Promise<IDBDatabase | null>((resolve) => {
     // 无痕模式、禁用了站点数据、SSR —— 这些情况下直接当作「没有本地存储」，不要抛错
     if (typeof indexedDB === 'undefined') return resolve(null)
     let req: IDBOpenDBRequest
@@ -23,16 +25,35 @@ function openDb(): Promise<IDBDatabase | null> {
     } catch {
       return resolve(null)
     }
+    let settled = false
+    const finish = (db: IDBDatabase | null) => {
+      if (settled) { db?.close(); return }
+      settled = true
+      clearTimeout(timer)
+      resolve(db)
+    }
+    // 部分浏览器打开请求既不成功也不报错；超时后允许下一次重新连接。
+    const timer = setTimeout(() => finish(null), OPEN_TIMEOUT_MS)
     req.onupgradeneeded = () => {
+      if (settled) { req.transaction?.abort(); return }
       const db = req.result
       if (!db.objectStoreNames.contains(STORE)) db.createObjectStore(STORE)
     }
-    req.onsuccess = () => resolve(req.result)
-    req.onerror = () => resolve(null)
+    req.onsuccess = () => {
+      const db = req.result
+      db.onversionchange = () => {
+        db.close()
+        if (dbPromise === pending) dbPromise = null
+      }
+      finish(db)
+    }
+    req.onerror = () => finish(null)
     // 有的浏览器在别的标签页占着旧版本时会一直卡在 blocked，给个上限别让调用方永远等
-    req.onblocked = () => resolve(null)
+    req.onblocked = () => finish(null)
   })
-  return dbPromise
+  dbPromise = pending
+  void pending.then((db) => { if (!db && dbPromise === pending) dbPromise = null })
+  return pending
 }
 
 function tx<T>(mode: IDBTransactionMode, run: (store: IDBObjectStore) => IDBRequest<T>): Promise<T | null> {
@@ -44,13 +65,19 @@ function tx<T>(mode: IDBTransactionMode, run: (store: IDBObjectStore) => IDBRequ
         let requestSucceeded = false
         let requestFailed = false
         let settled = false
+        let timer: ReturnType<typeof setTimeout> | undefined
         const finish = (value: T | null) => {
           if (settled) return
           settled = true
+          if (timer !== undefined) clearTimeout(timer)
           resolve(value)
         }
         try {
           const transaction = db.transaction(STORE, mode)
+          timer = setTimeout(() => {
+            try { transaction.abort() } catch { /* 事务可能已经结束 */ }
+            finish(null)
+          }, TRANSACTION_TIMEOUT_MS)
           const request = run(transaction.objectStore(STORE))
           request.onsuccess = () => {
             result = request.result
@@ -134,10 +161,26 @@ export async function idbGet(key: string): Promise<IdbEntry | null> {
 }
 
 export interface IdbPutOptions {
+  /** 调用方已持有不会再修改的独立副本时，省去一次整档复制。 */
+  ownedSnapshot?: boolean
   cloudRevision?: string
   cloudOwner?: string
   syncBlocked?: IdbEntry['syncBlocked']
   saveMetadata?: Record<string, string>
+  /** 提供时只覆盖刚读到的版本，防止另一个标签页在读写之间写入新进度。 */
+  expected?: Pick<IdbEntry, 'revision' | 'updatedAt' | 'dirty' | 'cloudOwner' | 'cloudRevision' | 'syncBlocked'> | null
+}
+
+type IdbVersion = NonNullable<IdbPutOptions['expected']>
+
+function matchesIdbVersion(raw: unknown, expected: IdbVersion | null): boolean {
+  if (expected === null) return raw === undefined
+  if (!raw || typeof raw !== 'object') return false
+  const current = raw as Partial<IdbEntry>
+  return (typeof current.revision === 'string' ? current.revision : undefined) === expected.revision &&
+    (typeof current.updatedAt === 'number' ? current.updatedAt : 0) === expected.updatedAt &&
+    (current.dirty === true) === expected.dirty && current.cloudOwner === expected.cloudOwner &&
+    current.cloudRevision === expected.cloudRevision && current.syncBlocked === expected.syncBlocked
 }
 
 export async function idbPut(
@@ -150,8 +193,8 @@ export async function idbPut(
 ): Promise<boolean> {
   // 存进去的必须是自己的副本：调用方可能复用同一段 buffer，
   // 而 IndexedDB 是异步落盘的，直接存原引用有可能存到被改过的数据
-  const copy = new Uint8Array(data)
-  const r = await tx<IDBValidKey>('readwrite', (s) => s.put({
+  const copy = options.ownedSnapshot ? data : new Uint8Array(data)
+  const entry = {
     data: copy,
     updatedAt,
     dirty,
@@ -160,7 +203,24 @@ export async function idbPut(
     cloudOwner: options.cloudOwner,
     syncBlocked: options.syncBlocked,
     saveMetadata: options.saveMetadata,
-  }, key))
+  }
+  if (options.expected !== undefined) {
+    const expected = options.expected
+    const result = await tx<unknown>('readwrite', (store) => {
+      const request = store.get(key) as IDBRequest<unknown>
+      request.addEventListener('success', () => {
+        try {
+          if (matchesIdbVersion(request.result, expected)) store.put(entry, key)
+          else store.transaction.abort()
+        } catch {
+          try { store.transaction.abort() } catch { /* 事务可能已经结束 */ }
+        }
+      })
+      return request
+    })
+    return result !== null
+  }
+  const r = await tx<IDBValidKey>('readwrite', (s) => s.put(entry, key))
   return r !== null
 }
 
@@ -249,9 +309,8 @@ export async function idbMark(
     另一条不需要任何失败的变体：两个 PUT 都成功但到达顺序反了，云端留下更旧的 A，
     而本地 B 已被标成 clean，同样丢 B。
 
-    带上推送时的版本之后，「这份已经不是我推的那份了」不能清标记。还有一个更隐蔽的
-    到达顺序：后来者 B 已经上传并标成 clean，旧请求 A 才最后回 200；这时云端又可能被 A
-    覆盖，所以必须把 B 重新标成 dirty。否则本地虽然保住了 B，下次读档仍会拿云端的 A。
+    带上推送时的版本之后，「这份已经不是我推的那份了」不能改标记。
+    服务端按父版本条件写入，旧请求不能把新本地档改成待上传。
 
     这里还必须把 get + put 放进**同一个 readwrite 事务**。若先读、事务结束、再开一个事务写，
     另一个标签页可以恰好在两者之间写入 B；本页随后仍会把刚读到的 A 整份写回去，
@@ -263,13 +322,19 @@ export async function idbMark(
   return new Promise<boolean>((resolve) => {
     let settled = false
     let operationOk = false
+    let timer: ReturnType<typeof setTimeout> | undefined
     const finish = (ok: boolean) => {
       if (settled) return
       settled = true
+      if (timer !== undefined) clearTimeout(timer)
       resolve(ok)
     }
     try {
       const transaction = db.transaction(STORE, 'readwrite')
+      timer = setTimeout(() => {
+        try { transaction.abort() } catch { /* 事务可能已经结束 */ }
+        finish(false)
+      }, TRANSACTION_TIMEOUT_MS)
       const store = transaction.objectStore(STORE)
       const request = store.get(key) as IDBRequest<unknown>
       request.onerror = () => {
@@ -297,12 +362,11 @@ export async function idbMark(
           // 新写入都有 revision；老数据没有时仍靠 updatedAt 保持兼容。
           (expectRevision !== undefined && cur.revision !== expectRevision)
         if (versionChanged) {
-          if (!dirty && cur.dirty !== true) {
-            // 旧上传晚到会把云端倒退；把较新的本地档重新标成待同步，至少保证下次读档不倒退。
+          // 没有版本信息的旧式上传仍可能倒序到达，保留本地待同步标记。
+          if (!dirty && cur.dirty !== true && !Object.prototype.hasOwnProperty.call(updates, 'cloudRevision')) {
             const put = store.put({ ...cur, dirty: true }, key)
             put.onsuccess = () => { operationOk = false }
             put.onerror = () => { operationOk = false }
-            return
           }
           return
         }
@@ -332,7 +396,22 @@ export async function idbMark(
   })
 }
 
-export async function idbDelete(key: string): Promise<boolean> {
+export async function idbDelete(key: string, expected?: IdbVersion | null): Promise<boolean> {
+  if (expected !== undefined) {
+    const result = await tx<unknown>('readwrite', (store) => {
+      const request = store.get(key) as IDBRequest<unknown>
+      request.addEventListener('success', () => {
+        try {
+          if (matchesIdbVersion(request.result, expected)) store.delete(key)
+          else store.transaction.abort()
+        } catch {
+          try { store.transaction.abort() } catch { /* 事务可能已经结束 */ }
+        }
+      })
+      return request
+    })
+    return result !== null
+  }
   const result = await tx<undefined>('readwrite', (s) => s.delete(key))
   return result !== null
 }

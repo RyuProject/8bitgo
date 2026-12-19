@@ -1,4 +1,5 @@
 import { Router } from 'express'
+import { isDeepStrictEqual } from 'node:util'
 import { query, queryOne, withTransaction } from '../db.js'
 import { requireUser, tokenVersionOf } from '../auth.js'
 import { take } from '../rateLimit.js'
@@ -77,24 +78,41 @@ async function flashSaveUsedBytes(run, userId) {
 /** 代次表里的槽键：AGI1 是 "0"~"2"，AGI2 是 "slot1"~"slot3" */
 const seqKeyOf = (slot) => String(slot)
 
+/** MySQL 连接可能将 JSON 返回为字符串或对象，重放比较前统一成 JSON 值。 */
+function parsedSaveJson(value) {
+  if (typeof value !== 'string') return value
+  try { return JSON.parse(value) } catch { return undefined }
+}
+
 async function readSaveSeq(run, userId, gameSlug, saveKey) {
   const rows = await run(
     'SELECT revision, last_op_id FROM flash_save_seqs WHERE user_id = ? AND game_slug = ? AND save_key = ?',
     [userId, gameSlug, saveKey],
   )
-  return { revision: Number(rows[0]?.revision || 0), lastOpId: rows[0]?.last_op_id ?? null }
+  if (rows[0]) return { revision: Number(rows[0].revision), lastOpId: rows[0].last_op_id ?? null }
+  // 代次表上线前已经存在的存档也有版本。首次写入必须接着该版本递增。
+  const agi2 = flashSaveProtocol(gameSlug) === 'agi2'
+  const old = await run(
+    agi2
+      ? 'SELECT revision FROM flash_save_kv WHERE user_id = ? AND game_slug = ? AND save_key = ?'
+      : 'SELECT revision FROM flash_save_slots WHERE user_id = ? AND game_slug = ? AND slot = ?',
+    [userId, gameSlug, agi2 ? saveKey : Number(saveKey)],
+  )
+  return { revision: old[0] ? Math.max(1, Number(old[0].revision) || 1) : 0, lastOpId: null }
 }
 
 /** 推进一格并记下这次的操作 ID，返回新版本号 */
-async function bumpSaveSeq(run, userId, gameSlug, saveKey, opId) {
+async function bumpSaveSeq(run, userId, gameSlug, saveKey, opId, previousRevision) {
+  // 调用方已在同一事务内锁住账号并读取代次，复用结果避免重复查询。
+  const currentRevision = previousRevision ?? (await readSaveSeq(run, userId, gameSlug, saveKey)).revision
   await run(
     `INSERT INTO flash_save_seqs (user_id, game_slug, save_key, revision, last_op_id, updated_at)
-       VALUES (?, ?, ?, 1, ?, CURRENT_TIMESTAMP)
+       VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
      ON DUPLICATE KEY UPDATE
        revision = revision + 1,
-       last_op_id = COALESCE(VALUES(last_op_id), last_op_id),
+       last_op_id = VALUES(last_op_id),
        updated_at = CURRENT_TIMESTAMP`,
-    [userId, gameSlug, saveKey, opId],
+    [userId, gameSlug, saveKey, currentRevision + 1, opId],
   )
   const rows = await run(
     'SELECT revision FROM flash_save_seqs WHERE user_id = ? AND game_slug = ? AND save_key = ?',
@@ -111,9 +129,28 @@ async function bumpSaveSeq(run, userId, gameSlug, saveKey, opId) {
  *
  * 抛出 HttpProblem(409, stale_write) —— 客户端基于的版本已经不是最新（迟到的旧请求）
  */
-async function checkSaveWrite(run, { userId, gameSlug, saveKey, opId, expectedRevision }) {
+async function checkSaveWrite(run, { userId, gameSlug, saveKey, opId, expectedRevision, payload }) {
   const seq = await readSaveSeq(run, userId, gameSlug, saveKey)
-  if (opId && seq.lastOpId === opId) return { replay: true, revision: seq.revision }
+  if (opId && seq.lastOpId === opId) {
+    // 删除保留最后一次写入 ID。此时重放旧请求应报冲突，不能把已删除的槽当作写入成功。
+    const agi2 = flashSaveProtocol(gameSlug) === 'agi2'
+    const rows = await run(
+      agi2
+        ? 'SELECT revision, value_json FROM flash_save_kv WHERE user_id = ? AND game_slug = ? AND save_key = ?'
+        : 'SELECT revision, profile_json, data_json FROM flash_save_slots WHERE user_id = ? AND game_slug = ? AND slot = ?',
+      [userId, gameSlug, agi2 ? saveKey : Number(saveKey)],
+    )
+    const row = rows[0]
+    // 同一操作 ID 只有在原内容也相同时才算重试；桥误用了 ID 时不能假报保存成功。
+    const same = row && (agi2
+      ? isDeepStrictEqual(parsedSaveJson(row.value_json), parsedSaveJson(payload.valueJson))
+      : isDeepStrictEqual(parsedSaveJson(row.profile_json), parsedSaveJson(payload.profileJson)) &&
+        isDeepStrictEqual(parsedSaveJson(row.data_json), parsedSaveJson(payload.dataJson)))
+    if (same && (expectedRevision === null || expectedRevision === seq.revision - 1 || expectedRevision === seq.revision)) {
+      return { replay: true, revision: seq.revision }
+    }
+    throw new HttpProblem(409, 'stale_write', '存档已变化或操作 ID 被重复使用，请重新读取', { currentRevision: seq.revision })
+  }
   /*
     比的是「客户端以为的版本」和「当前版本」，不相等就拒。
     ⚠️ 这里不能用单调比较（`expectedRevision > 当前` 也放行）：客户端手上的版本比服务端新，
@@ -145,10 +182,10 @@ async function checkSaveWrite(run, { userId, gameSlug, saveKey, opId, expectedRe
  * ⚠️ 表不存在时**只降级、不报错**：老库还没迁移到 flash_save_seqs 时，读档本身不该失败，
  * 只是客户端拿不到代次、无法做条件更新（写入那边会因为缺少这张表而报错，迁移是必须的）。
  */
-async function saveRevisions(userId, gameSlug) {
+async function saveRevisions(userId, gameSlug, run = query) {
   let rows = []
   try {
-    rows = await query(
+    rows = await run(
       'SELECT save_key, revision FROM flash_save_seqs WHERE user_id = ? AND game_slug = ?',
       [userId, gameSlug],
     )
@@ -157,6 +194,18 @@ async function saveRevisions(userId, gameSlug) {
   }
   const revisions = Object.create(null)
   for (const row of rows) revisions[String(row.save_key)] = Number(row.revision || 0)
+  // 兼容代次表建立前的旧档，读出的内容和版本必须对应。
+  const agi2 = flashSaveProtocol(gameSlug) === 'agi2'
+  const existing = await run(
+    agi2
+      ? 'SELECT save_key, revision FROM flash_save_kv WHERE user_id = ? AND game_slug = ?'
+      : 'SELECT slot AS save_key, revision FROM flash_save_slots WHERE user_id = ? AND game_slug = ?',
+    [userId, gameSlug],
+  )
+  for (const row of existing) {
+    const key = String(row.save_key)
+    if (revisions[key] === undefined) revisions[key] = Math.max(1, Number(row.revision) || 1)
+  }
   return revisions
 }
 
@@ -253,60 +302,48 @@ async function requireFlashSession(req, res, next) {
 
 flashSavesRouter.post('/:gameSlug/read', requireFlashSession, async (req, res, next) => {
   try {
-    const { userId, gameSlug } = req.flashSaveSession
+    const { userId, gameSlug, tokenVersion } = req.flashSaveSession
     const rawKey = req.body?.key
-    /**
-     * AGI2 的读：一次取回全部槽时给 keys 对象；指定 key 时也给 keys 对象，只是里面只有一个。
-     * ⚠️ 形状和下面 AGI1 的 `data` 不一样，是两套桥各自约定的 —— 所以这里先按方言分流，
-     * 不要试图把两种形状揉进同一个字段。
-     */
-    if (flashSaveProtocol(gameSlug) === 'agi2') {
-      if (rawKey !== undefined && rawKey !== null && rawKey !== '') {
-        const key = agi2SaveKey(rawKey)
-        if (!key) return fail(res, 400, 'invalid_request', '存档键不合法')
-        const row = await queryOne(
-          'SELECT save_key, value_json FROM flash_save_kv WHERE user_id = ? AND game_slug = ? AND save_key = ?',
-          [userId, gameSlug, key],
-        )
-        // agi2SaveMap 会把不认识的键和不完整的行滤掉：槽不存在时自然就是空对象
-        return res.json({
-          success: true,
-          keys: agi2SaveMap(row ? [row] : []),
-          revisions: await saveRevisions(userId, gameSlug),
-        })
+    const agi2 = flashSaveProtocol(gameSlug) === 'agi2'
+    const hasKey = rawKey !== undefined && rawKey !== null && rawKey !== ''
+    const key = hasKey ? (agi2 ? agi2SaveKey(rawKey) : flashSaveKey(rawKey)) : null
+    if (hasKey && !key) return fail(res, 400, 'invalid_request', '存档键不合法')
+    /*
+      内容与代次必须来自同一时刻。写入也锁用户行，读档持同一把锁，
+      避免读到旧内容后恰好拿到新代次，下一次保存覆盖另一设备的进度。
+    */
+    const result = await withTransaction(async (run) => {
+      const users = await run('SELECT id, status, token_version FROM users WHERE id = ? FOR UPDATE', [userId])
+      const user = users[0]
+      if (!user || user.status === 'banned' || tokenVersionOf(user) !== tokenVersion) {
+        throw new HttpProblem(401, 'invalid_session', '在线存档会话已失效')
       }
-      const rows = await query(
-        'SELECT save_key, value_json FROM flash_save_kv WHERE user_id = ? AND game_slug = ? ORDER BY save_key',
+      const revisions = await saveRevisions(userId, gameSlug, run)
+      if (agi2) {
+        const rows = hasKey
+          ? await run('SELECT save_key, value_json FROM flash_save_kv WHERE user_id = ? AND game_slug = ? AND save_key = ?', [userId, gameSlug, key])
+          : await run('SELECT save_key, value_json FROM flash_save_kv WHERE user_id = ? AND game_slug = ? ORDER BY save_key', [userId, gameSlug])
+        return { success: true, keys: agi2SaveMap(rows), revisions }
+      }
+      if (hasKey) {
+        const rows = await run(
+          'SELECT profile_json, data_json FROM flash_save_slots WHERE user_id = ? AND game_slug = ? AND slot = ?',
+          [userId, gameSlug, key.slot],
+        )
+        const row = rows[0]
+        const value = row?.profile_json != null && row?.data_json != null
+          ? (key.kind === 'profile' ? row.profile_json : row.data_json) : null
+        return { success: true, data: typeof value === 'string' ? JSON.parse(value) : value, revisions }
+      }
+      const rows = await run(
+        'SELECT slot, profile_json, data_json FROM flash_save_slots WHERE user_id = ? AND game_slug = ? ORDER BY slot',
         [userId, gameSlug],
       )
-      return res.json({ success: true, keys: agi2SaveMap(rows), revisions: await saveRevisions(userId, gameSlug) })
-    }
-    if (rawKey !== undefined && rawKey !== null && rawKey !== '') {
-      const key = flashSaveKey(rawKey)
-      if (!key) return fail(res, 400, 'invalid_request', '存档键不合法')
-      const row = await queryOne(
-        `SELECT profile_json, data_json
-           FROM flash_save_slots WHERE user_id = ? AND game_slug = ? AND slot = ?`,
-        [userId, gameSlug, key.slot],
-      )
-      if (!row || !row.profile_json || !row.data_json) {
-        return res.json({ success: true, data: null, revisions: await saveRevisions(userId, gameSlug) })
-      }
-      const value = key.kind === 'profile' ? row.profile_json : row.data_json
-      return res.json({
-        success: true,
-        data: typeof value === 'string' ? JSON.parse(value) : value,
-        revisions: await saveRevisions(userId, gameSlug),
-      })
-    }
-    const rows = await query(
-      `SELECT slot, profile_json, data_json
-         FROM flash_save_slots WHERE user_id = ? AND game_slug = ? ORDER BY slot`,
-      [userId, gameSlug],
-    )
-    // revisions 是给桥用的（顶层字段，游戏侧不看）：它拿这些版本号做后续写入的条件更新
-    res.json({ success: true, data: legacyFlashSaveMap(rows), revisions: await saveRevisions(userId, gameSlug) })
+      return { success: true, data: legacyFlashSaveMap(rows), revisions }
+    })
+    res.json(result)
   } catch (error) {
+    if (error instanceof HttpProblem) return problem(res, error)
     next(error)
   }
 })
@@ -334,6 +371,7 @@ async function writeAgi2Slot(req, res, next) {
         saveKey: seqKeyOf(checked.key),
         opId: options.opId,
         expectedRevision: options.expectedRevision,
+        payload: checked,
       })
       if (decision.replay) {
         const rows = await run(
@@ -352,7 +390,7 @@ async function writeAgi2Slot(req, res, next) {
       const totals = await flashSaveUsedBytes(run, userId)
       const quota = flashSaveQuotaError(totals, Number(oldRows[0]?.size || 0), checked.size)
       if (quota) throw new HttpProblem(quota.status, quota.code, quota.message)
-      const revision = await bumpSaveSeq(run, userId, gameSlug, seqKeyOf(checked.key), options.opId)
+      const revision = await bumpSaveSeq(run, userId, gameSlug, seqKeyOf(checked.key), options.opId, decision.revision)
       await run(
         `INSERT INTO flash_save_kv
            (user_id, game_slug, save_key, value_json, size, revision, created_at, updated_at)
@@ -400,6 +438,7 @@ flashSavesRouter.post('/:gameSlug/write-slot', requireFlashSession, async (req, 
         saveKey,
         opId: options.opId,
         expectedRevision: options.expectedRevision,
+        payload: checked,
       })
       if (decision.replay) {
         /*
@@ -421,7 +460,7 @@ flashSavesRouter.post('/:gameSlug/write-slot', requireFlashSession, async (req, 
       const quota = flashSaveQuotaError(totals, Number(oldRows[0]?.size || 0), checked.size)
       if (quota) throw new HttpProblem(quota.status, quota.code, quota.message)
       // 版本号来自代次表，而不是本行的 revision + 1 —— 删除会把行删掉，版本号必须活得比它久
-      const revision = await bumpSaveSeq(run, userId, gameSlug, saveKey, options.opId)
+      const revision = await bumpSaveSeq(run, userId, gameSlug, saveKey, options.opId, decision.revision)
       await run(
         `INSERT INTO flash_save_slots
            (user_id, game_slug, slot, profile_json, data_json, size, revision, created_at, updated_at)
@@ -475,9 +514,12 @@ flashSavesRouter.post('/:gameSlug/delete-slot', requireFlashSession, async (req,
       if (!user || user.status === 'banned' || tokenVersionOf(user) !== tokenVersion) {
         throw new HttpProblem(401, 'invalid_session', '在线存档会话已失效')
       }
-      if (options.expectedRevision !== null) {
-        await checkSaveWrite(run, { userId, gameSlug, saveKey: seqKeyOf(target), opId: null, expectedRevision: options.expectedRevision })
+      const previous = await readSaveSeq(run, userId, gameSlug, seqKeyOf(target))
+      if (options.expectedRevision !== null && options.expectedRevision !== previous.revision) {
+        throw new HttpProblem(409, 'stale_write', '这次保存基于的版本已经过期，新存档不会被它覆盖', { currentRevision: previous.revision })
       }
+      // 先推进代次，才能读到尚未迁入代次表的旧档版本。
+      const revision = await bumpSaveSeq(run, userId, gameSlug, seqKeyOf(target), previous.lastOpId, previous.revision)
       await run(
         isAgi2
           ? 'DELETE FROM flash_save_kv WHERE user_id = ? AND game_slug = ? AND save_key = ?'
@@ -485,12 +527,12 @@ flashSavesRouter.post('/:gameSlug/delete-slot', requireFlashSession, async (req,
         [userId, gameSlug, target],
       )
       /*
-        删档也要推进代次。opId 传 null 时 bumpSaveSeq 会**保留**最近一次写入的重放标记：
-        否则一次已经成功、但响应在网络里超时的旧写请求，可能在删档后重放，把档复活。
+        删档推进代次并保留最近写入的重放标记。旧请求重试时会发现槽已删除，
+        返回冲突，不能把已删除的档当作仍然存在而返回成功。
         不推进的话：删掉 → 再存（版本号又从 1 开始）→ 一个基于旧版本 1 的迟到请求
         恰好又能通过条件更新，把新档盖掉。这就是 ABA —— 代次必须活得比存档行长。
       */
-      return bumpSaveSeq(run, userId, gameSlug, seqKeyOf(target), null)
+      return revision
     })
     /*
       回传删除后的版本号：客户端（桥）本地还记着删除**之前**的版本，

@@ -191,6 +191,8 @@ export interface MountOptions {
    * 不传就没有存档能力。
    */
   gameSlug?: string
+  /** 目录标识用于 Flash 存档隔离，和本地 ROM 的存档键分开。 */
+  catalogSlug?: string
   /**
    * P2P 联机会话（EmulatorJS netplay）：游戏在房主自己的浏览器里跑，
    * 画面经 WebRTC 直推给其他玩家，不经过服务器。这是默认的联机方案（兜底）。
@@ -267,11 +269,13 @@ export interface MountOptions {
     data: Uint8Array | null
     paused?: boolean
     reason?: string
+    revision?: string
   }>
   /** HTML5 游戏的本地存档变更后交给主站落盘并上传；游戏页本身永远拿不到账号令牌。 */
-  onHtml5AutoSaveSnapshot?: (data: Uint8Array) => Promise<
-    'saved' | 'queued' | 'conflict' | 'blocked' | 'disabled' | 'failed'
-  >
+  onHtml5AutoSaveSnapshot?: (data: Uint8Array, revision?: string) => Promise<{
+    status: 'saved' | 'queued' | 'conflict' | 'blocked' | 'disabled' | 'failed'
+    revision?: string
+  }>
   /**
    * 运行时的外壳已经可见，可以撤掉加载遮罩，但这不代表游戏能玩。
    * 当前只给 HTML5 iframe 用：跨域页面没有接就绪桥时，至少不能让整页一直盖着黑幕。
@@ -636,13 +640,17 @@ export interface RuntimeHandle {
   saveSlot?: number
   /** 运行时实际使用的存档键；Sockdrive 把磁盘版本指纹写进去，避免跨版本套用扇区差异。 */
   saveArchiveKey?: string
+  /** 旧版 Flash 单个档位，仅用于明确的迁移操作。 */
+  legacySaveArchiveKey?: string
+  /** 无法稳定识别本地影片时，读档前提示玩家确认。 */
+  saveIdentityUncertain?: boolean
   /** 写进通用存档文件头，供兼容性排查；需要硬隔离的运行时还应把构建写进 saveArchiveKey。 */
   saveMetadata?: SaveArchiveDetails
   /** 这份游戏目录存档写入磁盘后需要重启模拟器，游戏才会重新读取。 */
   saveRequiresRestartOnLoad?: boolean
   saveState?: () => Promise<Blob | null>
   /** 玩家在统一面板选了云端 / 本地后，通知接入自动快照协议的 HTML5 iframe 开启或关闭后续同步。 */
-  setCloudAutoSaveMode?: (enabled: boolean, paused?: boolean, clearPaused?: boolean) => void
+  setCloudAutoSaveMode?: (enabled: boolean, paused?: boolean, clearPaused?: boolean, revision?: string) => void
   /** 旧 srcdoc 路径的 Flash 存档无法自动辨认游戏，只在玩家明确选择时恢复。 */
   hasLegacyFlashSave?: () => boolean
   recoverLegacyFlashSave?: () => Promise<string | void>

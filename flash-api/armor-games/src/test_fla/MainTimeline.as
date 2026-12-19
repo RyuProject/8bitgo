@@ -30,11 +30,18 @@ package test_fla
       private var gameAccepted:Boolean = false;
       /** 一局只弹一次：游戏可能会紧接着调 submit / delete，不能连弹两层登录框。 */
       private var loginPromptSent:Boolean = false;
+      private var pendingLoginCallbacks:Array = [];
+      private var loginWaitTimer:Timer = null;
+      /** 会话变化时丢弃旧请求的迟到结果，避免它们修改当前局的槽版本。 */
+      private var sessionGeneration:int = 0;
       private var pendingPairs:Object = {};
       private var queues:Object = {};
       private var busy:Object = {};
       /** 所有已接收但尚未完成的写/删任务；读档屏障不能只看正在发出的 HTTP 请求。 */
       private var pendingMutations:int = 0;
+      /** 读请求发出后若又发生保存，旧响应不能替游戏回退进度。 */
+      private var mutationGeneration:int = 0;
+      private var readFailed:Boolean = false;
       private var drainWaiters:Array = [];
       private static const MAX_PENDING_MUTATIONS:int = 12;
       /** 这个槽已经排着一个删除任务，用来合并游戏连发的那两次 deleteUserData */
@@ -60,6 +67,50 @@ package test_fla
       public function MainTimeline()
       {
          super();
+         try
+         {
+            if(ExternalInterface.available)
+            {
+               ExternalInterface.addCallback("eightbitgoSetSession",setSessionFromHost);
+               ExternalInterface.addCallback("eightbitgoLoginSettled",settleLoginFromHost);
+            }
+         }
+         catch(error:Error) {}
+      }
+
+      /** 登录后继续当前局；切换会话时，旧请求不能更新新会话的进度。 */
+      public function setSessionFromHost(token:String, name:String = "", avatar:String = "", mode:String = "authenticated") : Boolean
+      {
+         // 子影片构造早于游戏调用 init；未读到配置前让播放器稍后重试。
+         if(endpoint.length == 0 || !gameAccepted) return false;
+         var nextToken:String = stringValue(token);
+         var changed:Boolean = nextToken != sessionToken;
+         if(changed)
+         {
+            sessionGeneration++;
+            mutationGeneration++;
+            revisions = {};
+            readFailed = false;
+            sessionId = newSessionId();
+            opCounter = 0;
+         }
+         sessionToken = nextToken;
+         username = nextToken.length > 0 ? stringValue(name) : "";
+         avatarUrl = nextToken.length > 0 ? stringValue(avatar) : "";
+         saveMode = nextToken.length > 0 ? "authenticated" : (mode == "unavailable" ? "unavailable" : "guest");
+         loggedIn = gameAccepted && endpoint.length > 0 && nextToken.length > 0;
+         loginPromptSent = false;
+         if(changed) failQueuedForSessionChange();
+         flushLoginCallbacks();
+         return true;
+      }
+
+      /** 登录框关闭时结束等待，避免游戏一直等回调。 */
+      public function settleLoginFromHost() : Boolean
+      {
+         loginPromptSent = false;
+         flushLoginCallbacks();
+         return true;
       }
 
       /** devKey 只为兼容旧签名；身份只认父页面下发的短期会话令牌。 */
@@ -97,13 +148,44 @@ package test_fla
 
       public function showLogin(callback:Function) : void
       {
-         if(!loggedIn) notifyLoginRequired();
-         callOnce(callback, {
-            "success":true,
-            "loggedIn":loggedIn,
-            "username":username,
-            "avatar_url":avatarUrl
-         });
+         if(!loggedIn)
+         {
+            loginPromptSent = false;
+            notifyLoginRequired();
+            if(loginPromptSent && callback != null)
+            {
+               if(pendingLoginCallbacks.length < 64) pendingLoginCallbacks.push(callback);
+               else callOnce(callback,loginResult());
+               if(loginWaitTimer == null)
+               {
+                  loginWaitTimer = new Timer(600000,1);
+                  loginWaitTimer.addEventListener(TimerEvent.TIMER_COMPLETE,function(event:TimerEvent):void {
+                     loginPromptSent = false;
+                     flushLoginCallbacks();
+                  });
+                  loginWaitTimer.start();
+               }
+               return;
+            }
+         }
+         callOnce(callback,loginResult());
+      }
+
+      private function loginResult() : Object
+      {
+         return {"success":true,"loggedIn":loggedIn,"username":username,"avatar_url":avatarUrl};
+      }
+
+      private function flushLoginCallbacks() : void
+      {
+         if(loginWaitTimer != null)
+         {
+            loginWaitTimer.stop();
+            loginWaitTimer = null;
+         }
+         var callbacks:Array = pendingLoginCallbacks.splice(0,pendingLoginCallbacks.length);
+         var result:Object = loginResult();
+         for each(var callback:Function in callbacks) callOnce(callback,result);
       }
 
       /**
@@ -124,6 +206,17 @@ package test_fla
             callOnce(callback,{"success":false,"error":"invalid_key"});
             return;
          }
+         try
+         {
+            // 游戏可能继续修改传入对象；配对和网络排队都应使用提交时的值。
+            data = JSON.parse(JSON.stringify(data));
+         }
+         catch(error:Error)
+         {
+            callOnce(callback,{"success":false,"error":"invalid_value"});
+            return;
+         }
+         mutationGeneration++;
          var slot:int = int(parsed.slot);
          var state:Object = pendingPairs[slot];
          if(!state)
@@ -182,17 +275,46 @@ package test_fla
             callOnce(callback,{"success":false,"data":null,"error":"invalid_key"});
             return;
          }
+         var readSession:int = sessionGeneration;
          // 先等完整队列和未配对的 profile/data 都结束；超时就明确失败，绝不把旧档伪装成成功。
          waitForWrites(function():void {
+            if(readSession != sessionGeneration)
+            {
+               callOnce(callback,{"success":false,"data":null,"error":"session_changed"});
+               return;
+            }
             var body:Object = {"sessionToken":sessionToken};
+            var readGeneration:int = mutationGeneration;
             if(key != null) body.key = key;
             post("/read",body,function(result:Object):void {
+               if(readSession != sessionGeneration)
+               {
+                  callOnce(callback,{"success":false,"data":null,"error":"session_changed"});
+                  return;
+               }
+               if(readGeneration != mutationGeneration)
+               {
+                  callOnce(callback,{"success":false,"data":null,"error":"save_in_progress"});
+                  return;
+               }
+               readFailed = result == null || result.success !== true || result.revisions == null;
                // 先把槽版本对齐，再交给游戏 —— 后续写入要用它做条件更新
-               mergeRevisions(result);
+               if(key == null) mergeRevisions(result);
+               else
+               {
+                  // 单槽读取不能替未读取的其它槽更新版本，否则会误覆盖另一设备的进度。
+                  var parsedKey:Object = parseKey(key);
+                  if(result != null && result.success === true && result.revisions != null && parsedKey)
+                  {
+                     var slotKey:String = String(parsedKey.slot);
+                     revisions[slotKey] = result.revisions[slotKey] == null ? 0 : Number(result.revisions[slotKey]);
+                  }
+               }
                callOnce(callback,result);
             });
          },function():void {
-            callOnce(callback,{"success":false,"data":null,"error":"timeout"});
+            if(readSession == sessionGeneration) readFailed = true;
+            callOnce(callback,{"success":false,"data":null,"error":readSession == sessionGeneration ? "timeout" : "session_changed"});
          });
       }
 
@@ -249,6 +371,22 @@ package test_fla
          {
             params = {};
          }
+         try
+         {
+            // Loader 不一定把桥加入舞台。运行中可能已登录或登出，以播放器当前会话为准。
+            if(ExternalInterface.available)
+            {
+               var current:Object = ExternalInterface.call("__eightbitgoFlashSession");
+               if(current != null)
+               {
+                  params.eightbitgo_save_token = current.eightbitgo_save_token;
+                  params.eightbitgo_username = current.eightbitgo_username;
+                  params.eightbitgo_avatar_url = current.eightbitgo_avatar_url;
+                  params.eightbitgo_save_mode = current.eightbitgo_save_mode;
+               }
+            }
+         }
+         catch(error:Error) {}
          endpoint = stringValue(params.eightbitgo_save_endpoint);
          sessionToken = stringValue(params.eightbitgo_save_token);
          username = stringValue(params.eightbitgo_username);
@@ -318,6 +456,7 @@ package test_fla
          try
          {
             if(result == null || result.revisions == null) return;
+            revisions = {};
             for(var key:String in result.revisions)
             {
                var value:Number = Number(result.revisions[key]);
@@ -354,8 +493,45 @@ package test_fla
          notifyDrainWaiters();
       }
 
+      /** 先移走旧队列再回调，防止游戏在回调中创建的新任务被一起清掉。 */
+      private function failQueuedForSessionChange() : void
+      {
+         var abandoned:Array = [];
+         for(var slot:String in queues)
+         {
+            var queue:Array = queues[slot] as Array;
+            if(queue)
+            {
+               abandoned = abandoned.concat(queue);
+               pendingMutations -= queue.length;
+               queues[slot] = [];
+            }
+         }
+         deleteQueued = {};
+         resync = {};
+         var oldPairs:Object = pendingPairs;
+         pendingPairs = {};
+         for(var pairSlot:String in oldPairs)
+         {
+            var pair:Object = oldPairs[pairSlot];
+            if(pair) failPair(int(pairSlot),pair,"session_changed");
+         }
+         for each(var task:Object in abandoned) rejectTask(task,"session_changed");
+         notifyDrainWaiters();
+      }
+
+      private function rejectTask(task:Object, reason:String) : void
+      {
+         if(task.callbacks)
+         {
+            for each(var callback:Function in task.callbacks)
+               callOnce(callback,{"success":false,"error":reason});
+         }
+      }
+
       private function enqueue(slot:int, task:Object) : Boolean
       {
+         task.sessionGeneration = sessionGeneration;
          if(!queues[slot]) queues[slot] = [];
          var queue:Array = queues[slot] as Array;
          var i:int = 0;
@@ -369,7 +545,7 @@ package test_fla
             {
                pending = queue[i];
                if(pending.kind == "delete") break;
-               if(pending.kind == "write")
+               if(pending.kind == "write" && pending.sessionGeneration == task.sessionGeneration)
                {
                   pending.profile = task.profile;
                   pending.data = task.data;
@@ -399,6 +575,7 @@ package test_fla
          if(task.kind == "write") deleteQueued[slot] = false;
          queue.push(task);
          pendingMutations++;
+         mutationGeneration++;
          pump(slot);
          return true;
       }
@@ -410,26 +587,45 @@ package test_fla
          if(!queue || queue.length == 0) return;
          busy[slot] = true;
          var task:Object = queue.shift();
+         if(task.sessionGeneration != sessionGeneration)
+         {
+            rejectTask(task,"session_changed");
+            finishTask(slot);
+            return;
+         }
          if(task.kind == "write")
          {
             submitWrite(slot,task,0);
          }
          else
          {
-            post("/delete-slot",{"sessionToken":sessionToken,"slot":slot},function(result:Object):void {
+            if(readFailed)
+            {
+               deleteQueued[slot] = false;
+               finishTask(slot);
+               return;
+            }
+            var deleteSession:int = sessionGeneration;
+            post("/delete-slot",{
+                  "sessionToken":sessionToken,
+                  "slot":slot,
+                  "expectedRevision":revisions[slot] == null ? 0 : revisions[slot]
+               },function(result:Object):void {
+               if(deleteSession != sessionGeneration)
+               {
+                  finishTask(slot);
+                  return;
+               }
                /*
                  删除也会推进服务端的版本号。把它记下来，否则删档之后的第一次正常保存
                  会带着删除前的版本撞条件更新，白丢一次（游戏忽略错误，玩家只看到「刚才那关没存上」）。
-                 删除失败时本地版本同样不可信，直接丢掉 —— 下一次保存退回无保护写入。
+                 删除失败时保留原版本，重新读取之前不能覆盖另一端的新进度。
                */
                if(result != null && result.success === true && result.data != null && result.data.revision != null)
                {
                   revisions[slot] = Number(result.data.revision);
                }
-               else
-               {
-                  delete revisions[slot];
-               }
+               // 失败时保留旧代次；重新读档前不能把删除降级成无条件操作。
                // 删除任务结束（成功或失败）就清标记，之后单独的一次删除还能正常发出去
                deleteQueued[slot] = false;
                finishTask(slot);
@@ -509,6 +705,19 @@ package test_fla
        */
       private function submitWrite(slot:int, task:Object, attempt:int) : void
       {
+         if(task.sessionGeneration != sessionGeneration)
+         {
+            rejectTask(task,"session_changed");
+            finishTask(slot);
+            return;
+         }
+         if(readFailed)
+         {
+            for each(var rejected:Function in task.callbacks)
+               callOnce(rejected,{"success":false,"error":"read_failed"});
+            finishTask(slot);
+            return;
+         }
          var body:Object = {
             "sessionToken":sessionToken,
             "slot":slot,
@@ -520,13 +729,15 @@ package test_fla
             不再写一遍。没有它的话，一次超时重试就会变成两次写入（写和读之间还可能被别的东西插进来）。
          */
          if(task.opId != null) body.opId = task.opId;
-         /*
-            条件更新：服务端当前版本就是我们知道的这个才允许落库。
-            不知道（这次会话还没读过档、或者服务端没下发 revisions）就不带 —— 退化成原来的
-            「谁来谁覆盖」。这条降级路径是给旧库 / 旧响应的，正常路径一定会带上。
-         */
-         if(revisions[slot] != null) body.expectedRevision = revisions[slot];
+         // 尚未读档时只允许写入从未使用过的槽，已有进度必须先读取。
+         body.expectedRevision = revisions[slot] == null ? 0 : revisions[slot];
          post("/write-slot",body,function(result:Object):void {
+            if(task.sessionGeneration != sessionGeneration)
+            {
+               rejectTask(task,"session_changed");
+               finishTask(slot);
+               return;
+            }
             var ok:Boolean = result != null && result.success === true;
             if(ok && result.data != null && result.data.revision != null)
             {
@@ -534,21 +745,7 @@ package test_fla
             }
             else if(result != null && errorCode(result) == "stale_write")
             {
-               /*
-                  版本对不上：这个槽已经被推到更新的版本（另一次保存、或另一台设备），
-                  而这次写入基于一份旧状态 —— 被拒掉是对的。
-                  新服务端把当前代次一起返回，直接对齐后续条件更新。只有旧服务端没有这个字段时
-                  才删除本地值；不能一律删掉，否则下一次保存会退化成无条件覆盖，等于把保护拆了。
-               */
-               if(result.error != null && result.error.currentRevision != null &&
-                  !isNaN(Number(result.error.currentRevision)))
-               {
-                  revisions[slot] = Number(result.error.currentRevision);
-               }
-               else
-               {
-                  delete revisions[slot];
-               }
+               // 冲突响应的代次属于另一份进度。保留本局旧代次，直到游戏重新读档。
                trace("[8bitgo-flash-save] 槽 " + slot + " 的保存基于旧版本，已丢弃");
             }
             if(!ok && loggedIn && attempt < 1 && retriable(result))
@@ -600,6 +797,7 @@ package test_fla
 
       private function post(path:String, body:Object, callback:Function) : void
       {
+         var requestSession:int = sessionGeneration;
          var loader:URLLoader = new URLLoader();
          var timer:Timer = new Timer(12000,1);
          var finished:Boolean = false;
@@ -637,7 +835,7 @@ package test_fla
               不摘的话它一直显示「可以存」，玩家以为进度在云上，其实每一条都被服务端拒掉 ——
               这是这个桥在「游戏忽略回调里的 error」这一前提下唯一能给出的可见反馈。
             */
-            if(result != null && result.success === false && errorCode(result) == "invalid_session")
+            if(requestSession == sessionGeneration && result != null && result.success === false && errorCode(result) == "invalid_session")
             {
                loggedIn = false;
             }

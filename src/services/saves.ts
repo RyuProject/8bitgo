@@ -27,7 +27,7 @@ import { RequestTimeoutError, withRequestTimeout } from './requestTimeout'
 export { getSaveTarget, setSaveTarget, type SaveTarget }
 
 /** 存档属于哪个引擎。格式不通用，所以必须分开存 */
-export type SaveRuntime = 'emulatorjs' | 'jsdos' | 'cloudgame' | 'jsnes' | 'binjgb' | 'gbajs2' | 'eka2l1' | 'ruffle' | 'webretro' | 'j2me' | 'html5' | 'ppsspp' | 'dolphin' | 'play'
+export type SaveRuntime = 'emulatorjs' | 'jsdos' | 'cloudgame' | 'jsnes' | 'jssnes' | 'binjgb' | 'gbajs2' | 'iodinegba' | 'eka2l1' | 'ruffle' | 'awayfl' | 'webretro' | 'j2me' | 'html5' | 'ppsspp' | 'dolphin' | 'play'
 
 /** 存档存在哪儿 */
 export type SaveWhere = 'cloud' | 'local'
@@ -55,10 +55,13 @@ const SAVE_RUNTIMES: ReadonlySet<string> = new Set([
   'jsdos',
   'cloudgame',
   'jsnes',
+  'jssnes',
   'binjgb',
   'gbajs2',
+  'iodinegba',
   'eka2l1',
   'ruffle',
+  'awayfl',
   'webretro',
   'j2me',
   'html5',
@@ -232,10 +235,11 @@ async function ensureCloudRevision(
   slot: number,
   owner: string,
   hint?: string,
+  useCachedRevision = true,
 ): Promise<{ revision: string; adopted: boolean }> {
   assertCloudOwner(owner)
   const cacheKey = revisionKey(key, owner)
-  const known = hint || cloudRevisions.get(cacheKey)
+  const known = hint || (useCachedRevision ? cloudRevisions.get(cacheKey) : undefined)
   if (known) {
     cloudRevisions.set(cacheKey, known)
     return { revision: known, adopted: false }
@@ -248,17 +252,18 @@ async function ensureCloudRevision(
       signal,
     })
     assertCloudOwner(owner)
-    if (res.status === 204 || res.status === 404) return { revision: NO_CLOUD_REVISION, adopted: false }
+    if (res.status === 204 || res.status === 404) return { revision: headerOf(res, 'x-save-revision') || NO_CLOUD_REVISION, adopted: false }
     if (!res.ok) throw new Error(`HTTP ${res.status}`)
-    const meta = await res.json().catch(() => ({})) as { revision?: string }
+    const meta = await res.json().catch(() => ({})) as { revision?: string; deleted?: boolean }
     assertCloudOwner(owner)
+    if (meta.deleted === true) return { revision: meta.revision || NO_CLOUD_REVISION, adopted: true }
     // 只是观察到的云端版本，不代表这台浏览器同步过它；不能写进 cloudRevisions。
     const revision = meta.revision?.trim() || headerOf(res, 'x-save-revision') || LEGACY_CLOUD_REVISION
     return { revision, adopted: true }
   })
   assertCloudOwner(owner)
   if (!result.adopted) {
-    cloudRevisions.set(cacheKey, NO_CLOUD_REVISION)
+    cloudRevisions.set(cacheKey, result.revision)
     return result
   }
   // 只是观察到的云端版本，不代表这台浏览器同步过它；不写进 cloudRevisions，
@@ -294,6 +299,7 @@ export async function fetchCloudSaveStrict(
   slot: number,
   signal?: AbortSignal,
   timeoutMs = CLOUD_READ_TIMEOUT_MS,
+  onRevision?: (revision: string) => void,
 ): Promise<{ data: Uint8Array; revision: string; updatedAt: number; format?: string } | null> {
   if (!cloudSavesEnabled()) throw new Error('not signed in')
   const owner = currentCloudOwner()
@@ -308,7 +314,11 @@ export async function fetchCloudSaveStrict(
     assertCloudOwner(owner)
     const key = localKey(runtime, gameSlug, slot)
     if (res.status === 404 || res.status === 204) {
-      cloudRevisions.set(revisionKey(key, owner), NO_CLOUD_REVISION)
+      const missing = res.status === 404 ? await res.json().catch(() => ({})) as { revision?: string } : {}
+      assertCloudOwner(owner)
+      const revision = headerOf(res, 'x-save-revision') || missing.revision || NO_CLOUD_REVISION
+      cloudRevisions.set(revisionKey(key, owner), revision)
+      onRevision?.(revision)
       return null
     }
     if (!res.ok) throw new Error(`HTTP ${res.status}`)
@@ -318,6 +328,7 @@ export async function fetchCloudSaveStrict(
       cloudRevisions.set(revisionKey(key, owner), NO_CLOUD_REVISION)
       return null
     }
+    onRevision?.(got.revision)
     return { data: got.data, revision: got.revision, updatedAt: got.updatedAt, format: got.format }
   }, signal)
 }
@@ -398,7 +409,7 @@ export async function prepareCloudSaveAutoSync(
   runtime: SaveRuntime,
   gameSlug: string,
   slot = 0,
-): Promise<{ enabled: boolean; data: Uint8Array | null; paused: boolean; reason?: string; pending?: boolean }> {
+): Promise<{ enabled: boolean; data: Uint8Array | null; paused: boolean; reason?: string; pending?: boolean; revision?: string }> {
   if (getSaveTarget() !== 'cloud' || !cloudSavesEnabled()) {
     return { enabled: false, data: null, paused: false }
   }
@@ -415,12 +426,13 @@ export async function prepareCloudSaveAutoSync(
       }
     }
     // pending：这份是本站待补传的本机快照，不是云端那份；游戏页据此不把它当「另一台设备的进度」。
-    return { enabled: true, data: visibleLocal.data, paused: false, pending: true }
+    return { enabled: true, data: visibleLocal.data, paused: false, pending: true, revision: visibleLocal.cloudRevision }
   }
 
   // 404 才能确认云端确实没有存档；网络错误原样抛给调用方，避免把旧本地档推上去覆盖云端。
-  const cloud = await fetchCloudSaveStrict(runtime, gameSlug, slot, undefined, CLOUD_BOOT_READ_TIMEOUT_MS)
-  return { enabled: true, data: cloud?.data ?? null, paused: false }
+  let revision: string | undefined
+  const cloud = await fetchCloudSaveStrict(runtime, gameSlug, slot, undefined, CLOUD_BOOT_READ_TIMEOUT_MS, (value) => { revision = value })
+  return { enabled: true, data: cloud?.data ?? null, paused: false, revision }
 }
 
 /**
@@ -508,6 +520,14 @@ export interface PushedSave {
  * 链尾会自己从 Map 里摘掉，所以这个 Map 不会随游戏数无界增长。
  */
 const pushChains = new Map<string, Promise<void>>()
+const localSaveChains = new Map<string, Promise<void>>()
+interface PendingCloudSave {
+  revision: string
+  owner: string
+  parent?: string
+  result: Promise<PushedSave>
+}
+const pendingCloudSaves = new Map<string, PendingCloudSave>()
 let revisionSequence = 0
 let pendingSyncTimer: number | null = null
 let pendingSyncRunning: Promise<PendingSaveSyncResult> | null = null
@@ -529,16 +549,20 @@ function newSaveRevision(): string {
 }
 
 function serializePush<T>(key: string, run: () => Promise<T>): Promise<T> {
-  const prev = pushChains.get(key) ?? Promise.resolve()
-  // 前一个失败也要继续排下一个 —— 用同一个 run 接住两条分支
+  return serializeSaveOperation(pushChains, key, run)
+}
+
+function serializeSaveOperation<T>(chains: Map<string, Promise<void>>, key: string, run: () => Promise<T>): Promise<T> {
+  const prev = chains.get(key) ?? Promise.resolve()
+  // 前一个失败也继续排下一个，避免一个坏请求永久堵住存档位。
   const result = prev.then(run, run)
   const tail = result.then(
     () => {},
     () => {},
   )
-  pushChains.set(key, tail)
+  chains.set(key, tail)
   void tail.then(() => {
-    if (pushChains.get(key) === tail) pushChains.delete(key)
+    if (chains.get(key) === tail) chains.delete(key)
   })
   return result
 }
@@ -695,6 +719,7 @@ async function uploadCloudEntry(
   owner: string,
   parentHint?: string,
   automatic = false,
+  expectedCloudRevision?: string,
 ): Promise<PushedSave> {
   const runtime = coordinate.runtime as SaveRuntime
   let parent: string | undefined
@@ -704,7 +729,9 @@ async function uploadCloudEntry(
       await idbMark(key, true, stamp, revision, { syncBlocked: 'too-large' })
       return { ok: true, where: 'local', error: 'too-large', cloudFailed: true, blocked: 'too-large' }
     }
-    const base = await ensureCloudRevision(key, runtime, coordinate.gameSlug, coordinate.slot, owner, parentHint)
+    const base = expectedCloudRevision === undefined
+      ? await ensureCloudRevision(key, runtime, coordinate.gameSlug, coordinate.slot, owner, parentHint, !automatic)
+      : { revision: expectedCloudRevision, adopted: false }
     parent = base.revision
     if (base.adopted && automatic) {
       // 不知道这台浏览器上次同步的是哪一版，而云端已经有存档：可能是另一台设备的新进度。
@@ -817,11 +844,22 @@ export async function pushSave(
    */
   target: Exclude<SaveTarget, 'download'> = effectiveSaveTarget(),
   metadata?: SaveArchiveDetails,
-  options: { automatic?: boolean; expectedCloudRevision?: string } = {},
+  options: { automatic?: boolean; expectedCloudRevision?: string; ownedSnapshot?: boolean } = {},
 ): Promise<PushedSave> {
   if (data.length === 0) return { ok: false, where: null, error: 'empty' }
+
   const key = localKey(runtime, gameSlug, slot)
-  return serializePush(key, () => pushOne(key, runtime, gameSlug, data, slot, target, metadata, options.automatic === true, options.expectedCloudRevision))
+  // 排队和上传期间调用方可能继续修改缓冲区或切换账号；入队时固定这次操作的内容和归属。
+  // 只有调用方已持有独立且不再修改的缓冲区时才省略复制。
+  const snapshot = options.ownedSnapshot ? data : new Uint8Array(data)
+  const owner = currentCloudOwner()
+  const details = metadata ? { ...metadata } : undefined
+  const automatic = options.automatic === true
+  const expectedRevision = options.expectedCloudRevision
+  const wantedCloud = target === 'cloud' || getSaveTarget() === 'cloud'
+  const staged = await serializeSaveOperation(localSaveChains, key, () =>
+    pushOne(key, runtime, gameSlug, snapshot, slot, target, owner, wantedCloud, details, automatic, expectedRevision))
+  return staged.result
 }
 
 async function pushOne(
@@ -831,13 +869,14 @@ async function pushOne(
   data: Uint8Array,
   slot: number,
   target: Exclude<SaveTarget, 'download'>,
+  owner: string | null,
+  wantedCloud: boolean,
   metadata?: SaveArchiveDetails,
   automatic = false,
   expectedCloudRevision?: string,
-): Promise<PushedSave> {
+): Promise<{ result: PushedSave | Promise<PushedSave> }> {
   // 选了云端但此刻没登录（退出 / 令牌过期）就只能落本地，界面会照实说
-  const owner = currentCloudOwner()
-  const toCloud = target === 'cloud' && cloudSavesEnabled() && Boolean(owner)
+  const toCloud = target === 'cloud' && cloudSavesEnabled() && Boolean(owner) && currentCloudOwner() === owner
   /**
    * 「待同步」只给**真打算上云**的那一份。
    * 游客、以及明确选了「只存本地」的玩家都不算 —— 他们没打算往云端存，
@@ -856,26 +895,50 @@ async function pushOne(
    */
   // 调用方明确要上云（电池存档同步、面板里点「云端」）也算：否则这份 dirty 记录没有 owner，
   // retryPendingSaves 永远不补传它，而且对每个登录的账号都可见。
-  const wantedCloud = target === 'cloud' || getSaveTarget() === 'cloud'
   // 时间戳给界面显示；revision 才是凭证 —— 两个标签页可能在同一毫秒各存一次。
   const stamp = Date.now()
   const revision = newSaveRevision()
-  const previous = await idbGet(key)
+  let previous = await idbGet(key)
+  if (previous?.dirty && previous.cloudOwner && previous.cloudOwner !== owner) {
+    // 同一浏览器切换账号后，旧账号还有唯一一份待同步进度。让界面改为下载本次存档，保留旧档。
+    return { result: { ok: false, where: null, error: '本机仍有另一个账号的待同步存档，请先用原账号处理' } }
+  }
   const cloudOwner = wantedCloud ? owner ?? undefined : undefined
-  const cloudRevision = expectedCloudRevision || (owner ? cloudRevisions.get(revisionKey(key, owner)) : undefined) || (
-    previous && previous.cloudOwner === cloudOwner ? previous.cloudRevision : undefined
-  )
-  const localOk = await idbPut(key, data, stamp, toCloud || wantedCloud, revision, {
+  const previousCloudRevision = previous && previous.cloudOwner === cloudOwner ? previous.cloudRevision : undefined
+  const cachedCloudRevision = owner ? cloudRevisions.get(revisionKey(key, owner)) : undefined
+  // 自动保存只能沿用这份进度自己的基线，不能借用其它读档操作观察到的新版本。
+  let cloudRevision = expectedCloudRevision ?? (automatic
+    ? previousCloudRevision
+    : cachedCloudRevision || previousCloudRevision)
+  const writeOptions = {
     cloudRevision,
     cloudOwner,
     syncBlocked: automatic ? previous?.syncBlocked : undefined,
     saveMetadata: metadataForStorage(metadata),
-  })
+    expected: previous,
+    ownedSnapshot: true as const,
+  }
+  let localOk = await idbPut(key, data, stamp, toCloud || wantedCloud, revision, writeOptions)
+  if (!localOk && previous) {
+    // 旧上传可能恰好在读本地与写本地之间只更新同步标记。数据版本未变时可重试，
+    // 遇到另一个标签页写入的新版本则保留它，交给调用方提示。
+    const refreshed = await idbGet(key)
+    if (refreshed && refreshed.revision === previous.revision && refreshed.updatedAt === previous.updatedAt &&
+      refreshed.cloudOwner === previous.cloudOwner && refreshed.cloudRevision !== undefined &&
+      !refreshed.syncBlocked) {
+      previous = refreshed
+      writeOptions.expected = refreshed
+      cloudRevision = expectedCloudRevision ?? refreshed.cloudRevision ?? cloudRevision
+      writeOptions.cloudRevision = cloudRevision
+      writeOptions.syncBlocked = automatic ? refreshed.syncBlocked : undefined
+      localOk = await idbPut(key, data, stamp, toCloud || wantedCloud, revision, writeOptions)
+    }
+  }
 
   // 后台待补传可能刚检测到另一设备更新；后续游戏内存档仍保在本地，但不能趁新 revision
   // 自动越过冲突保护。只有玩家再次手动选择云端保存，才允许确认覆盖。
   if (automatic && previous?.syncBlocked) {
-    return {
+    return { result: {
       ok: localOk,
       where: localOk ? 'local' : null,
       error: previous.syncBlocked === 'conflict'
@@ -883,25 +946,45 @@ async function pushOne(
         : previous.syncBlocked,
       cloudFailed: true,
       blocked: previous.syncBlocked,
-    }
+    } }
   }
 
   if (!toCloud) {
     if (wantedCloud) schedulePendingSaveSync()
-    return { ok: localOk, where: localOk ? 'local' : null }
+    if (localOk && target === 'cloud' && owner && currentCloudOwner() !== owner) {
+      return { result: { ok: true, where: 'local', cloudFailed: true, error: '账号已切换，进度保留在本机' } }
+    }
+    return { result: { ok: localOk, where: localOk ? 'local' : null, error: localOk ? undefined : '本机存档写入失败或已被其他标签页更新' } }
   }
-  if (!localOk) return { ok: false, where: null, error: 'local' }
-  return uploadCloudEntry(
-    key,
-    { runtime, gameSlug, slot },
-    data,
-    stamp,
-    revision,
-    metadata,
-    owner!,
-    cloudRevision,
-    automatic,
-  )
+  if (!localOk) return { result: { ok: false, where: null, error: '本机存档写入失败或已被其他标签页更新' } }
+  const predecessor = pendingCloudSaves.get(key)
+  const follows = predecessor && predecessor.owner === owner && predecessor.revision === previous?.revision &&
+    (expectedCloudRevision === undefined || expectedCloudRevision === predecessor.parent) ? predecessor : undefined
+  const result = serializePush(key, async () => {
+    let parent = cloudRevision
+    if (follows) {
+      const earlier = await follows.result
+      if (earlier.blocked && automatic) {
+        await idbMark(key, true, stamp, revision, { cloudRevision: parent, syncBlocked: earlier.blocked })
+        return { ...earlier, ok: true, where: 'local' as const }
+      }
+      if (earlier.where === 'cloud' && earlier.revision) {
+        parent = earlier.revision
+        // 新档已先落盘。把已确认的父版本也写回，刷新后仍能安全补传。
+        await idbMark(key, true, stamp, revision, { cloudRevision: parent })
+      }
+    }
+    return uploadCloudEntry(key, { runtime, gameSlug, slot }, data, stamp, revision, metadata,
+      owner!, parent, automatic, follows ? undefined : expectedCloudRevision)
+  })
+  const pending: PendingCloudSave = { revision, owner: owner!, parent: cloudRevision, result }
+  pendingCloudSaves.set(key, pending)
+  void result.then(() => {
+    if (pendingCloudSaves.get(key) === pending) pendingCloudSaves.delete(key)
+  }, () => {
+    if (pendingCloudSaves.get(key) === pending) pendingCloudSaves.delete(key)
+  })
+  return { result }
 }
 
 /**
@@ -920,32 +1003,45 @@ export async function recordAutoSaveConflict(
   const owner = currentCloudOwner()
   if (!owner) return false
   const key = localKey(runtime, gameSlug, slot)
-  return serializePush(key, async () => {
+  const snapshot = new Uint8Array(data)
+  const details = metadata ? { ...metadata } : undefined
+  return serializeSaveOperation(localSaveChains, key, () => serializePush(key, async () => {
     const previous = await idbGet(key)
-    return idbPut(key, data, Date.now(), true, newSaveRevision(), {
-      cloudRevision: cloudRevisions.get(revisionKey(key, owner)) || (previous?.cloudOwner === owner ? previous.cloudRevision : undefined),
+    if (previous?.dirty && previous.cloudOwner && previous.cloudOwner !== owner) return false
+    return idbPut(key, snapshot, Date.now(), true, newSaveRevision(), {
+      cloudRevision: (previous?.cloudOwner === owner ? previous.cloudRevision : undefined) || cloudRevisions.get(revisionKey(key, owner)),
       cloudOwner: owner,
       syncBlocked: 'conflict',
-      saveMetadata: metadataForStorage(metadata),
+      saveMetadata: metadataForStorage(details),
+      expected: previous,
+      ownedSnapshot: true,
     })
-  })
+  }))
 }
 
 /** 删存档：两边都删。游戏里「清空存档」用这个 —— 玩家的意思是这份进度不要了 */
 export async function deleteSave(runtime: SaveRuntime, gameSlug: string, slot = 0): Promise<void> {
   const key = localKey(runtime, gameSlug, slot)
   const owner = currentCloudOwner()
-  return serializePush(key, async () => {
+  return serializeSaveOperation(localSaveChains, key, () => serializePush(key, async () => {
+    const local = await idbGet(key)
+    if (local?.dirty && local.cloudOwner && local.cloudOwner !== owner) {
+      throw new Error('本机存档属于另一个账号，请先切回原账号处理')
+    }
     // 删除和自动存档共用队列：避免空基线的旧 PUT 在删除返回后才写入，复活已清空的云档。
     const removeCloudCopy = cloudSavesEnabled()
-    if (removeCloudCopy) await deleteCloudSaveNow(runtime, gameSlug, slot, owner)
-    if (!await idbDelete(key)) {
+    if (removeCloudCopy) {
+      // 本机记录的云版本可在页面重载后恢复；没有已知版本时只允许删除空槽。
+      const localRevision = local?.cloudOwner === owner ? local.cloudRevision : undefined
+      await deleteCloudSaveNow(runtime, gameSlug, slot, owner, localRevision)
+    }
+    if (!await idbDelete(key, local)) {
       throw new Error(removeCloudCopy
         ? '云端存档已删除，但本机副本没有删除成功；请刷新后检查本地存档'
         : '本机存档没有删除成功；请刷新后重试')
     }
-    if (owner) cloudRevisions.delete(revisionKey(key, owner))
-  })
+    // 删除后的版本留在缓存，下一次写入须基于它，不能再用首次保存的 none。
+  }))
 }
 
 /**
@@ -963,7 +1059,8 @@ export async function deleteCloudSave(
 ): Promise<void> {
   const key = localKey(runtime, gameSlug, slot)
   const owner = currentCloudOwner()
-  return serializePush(key, () => deleteCloudSaveNow(runtime, gameSlug, slot, owner, expectedRevision))
+  return serializeSaveOperation(localSaveChains, key, () =>
+    serializePush(key, () => deleteCloudSaveNow(runtime, gameSlug, slot, owner, expectedRevision)))
 }
 
 async function deleteCloudSaveNow(
@@ -977,13 +1074,11 @@ async function deleteCloudSaveNow(
   const owner = expectedOwner
   assertCloudOwner(owner)
   const key = localKey(runtime, gameSlug, slot)
-  const knownRevision = expectedRevision || cloudRevisions.get(revisionKey(key, owner))
+  const knownRevision = expectedRevision || cloudRevisions.get(revisionKey(key, owner)) || NO_CLOUD_REVISION
   const headers = authHeaders()
-  // 老存档 / 没打开过列表的会话没有 revision，保留旧客户端的无条件删除兼容；
-  // 正常管理页与已读取过的游戏都会带这一头，避免过期页面删除另一台设备的新进度。
-  if (knownRevision && knownRevision !== NO_CLOUD_REVISION) {
-    headers['x-save-delete-revision'] = knownRevision
-  }
+  // 空槽也带版本基线，避免旧页面无条件删除另一台设备刚建立的进度。
+  headers['x-save-delete-revision'] = knownRevision
+  let deletedRevision = NO_CLOUD_REVISION
   await withCloudRequestTimeout(CLOUD_WRITE_TIMEOUT_MS, async (signal) => {
     assertCloudOwner(owner)
     const res = await fetch(cloudUrl(runtime, gameSlug, slot), { method: 'DELETE', headers, signal })
@@ -993,9 +1088,13 @@ async function deleteCloudSaveNow(
       const body = await res.json().catch(() => ({})) as { error?: string }
       throw new Error(body.error || `HTTP ${res.status}`)
     }
+    if (res.ok) {
+      const body = await res.json().catch(() => ({})) as { revision?: string }
+      deletedRevision = headerOf(res, 'x-save-revision') || body.revision || NO_CLOUD_REVISION
+    }
   })
   assertCloudOwner(owner)
-  cloudRevisions.set(revisionKey(key, owner), NO_CLOUD_REVISION)
+  cloudRevisions.set(revisionKey(key, owner), deletedRevision)
 }
 
 /**
@@ -1036,6 +1135,7 @@ export async function saveInfo(
         if (res.status === 204 || !res.ok) return null
         const j = (await res.json()) as { size: number; updatedAt: number; revision?: string }
         assertCloudOwner(owner)
+        if (j.size <= 0) return null
         return { meta: j, revision: j.revision || headerOf(res, 'x-save-revision') }
       })
       assertCloudOwner(owner)

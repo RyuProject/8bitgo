@@ -81,6 +81,9 @@ package
       private var sessionId:String = "";
       /** 登录账号变化是队列边界；迟到的旧账号回包不能污染新账号的代次或读档结果。 */
       private var sessionGeneration:int = 0;
+      private var mutationGeneration:int = 0;
+      /** 最近一次读取失败后必须重新读档，避免游戏用空白状态覆盖云端。 */
+      private var readFailed:Boolean = false;
       private var opCounter:int = 0;
 
       /**
@@ -197,6 +200,7 @@ package
             {
                this.sessionGeneration++;
                this.revisions = {};
+               this.readFailed = false;
             }
             this.sessionToken = "";
             this.username = "";
@@ -214,6 +218,7 @@ package
          {
             this.sessionGeneration++;
             this.revisions = {};
+            this.readFailed = false;
          }
          this.sessionToken = safeToken;
          this.username = this.stringValue(nextUsername);
@@ -458,6 +463,16 @@ package
             });
             return;
          }
+         try
+         {
+            // 排队期间游戏可能继续修改原对象，先固定这次提交的完整快照。
+            value = this.decodeJson(this.encodeJson(value,0));
+         }
+         catch(error:Error)
+         {
+            this.callOnce(callback,{"success":false,"error":{"code":"invalid_value"}});
+            return;
+         }
          this.enqueue({
             "kind":"write",
             "key":key,
@@ -590,6 +605,19 @@ package
             // 子桥 URL 的 query 是专门给 AGI2 的参数副本，优先于主影片里同名的旧值。
             for(var bridgeName:String in bridgeParams) params[bridgeName] = bridgeParams[bridgeName];
          }
+         try
+         {
+            // 桥可能晚于登录才加载，旧 FlashVars 已经过时；从播放器取当前会话。
+            var current:Object = ExternalInterface.available ? ExternalInterface.call("__eightbitgoFlashSession") : null;
+            if(current != null)
+            {
+               params.eightbitgo_save_token = current.eightbitgo_save_token;
+               params.eightbitgo_username = current.eightbitgo_username;
+               params.eightbitgo_avatar_url = current.eightbitgo_avatar_url;
+               params.eightbitgo_save_mode = current.eightbitgo_save_mode;
+            }
+         }
+         catch(error:Error) {}
          this.endpoint = this.stringValue(params.eightbitgo_save_endpoint);
          this.sessionToken = this.stringValue(params.eightbitgo_save_token);
          this.username = this.stringValue(params.eightbitgo_username);
@@ -633,6 +661,8 @@ package
          try
          {
             if(result == null || result.revisions == null) return;
+            // 全量读取包含已删除槽的代次，替换旧表避免保留过期版本。
+            this.revisions = {};
             for(var key:String in result.revisions)
             {
                var value:Number = Number(result.revisions[key]);
@@ -670,6 +700,8 @@ package
          var pending:Object = null;
          var failure:Object = null;
          task.sessionGeneration = this.sessionGeneration;
+         // 正在读取时若游戏又提交了进度，旧读响应不能回退游戏状态。
+         if(task.kind == "write" || task.kind == "delete") this.mutationGeneration++;
          // 相邻的读可以共用一次全量读取；它本身是全局顺序边界，不能跨读合并写入。
          if(task.kind == "read" && this.queue.length > 0 &&
             this.queue[this.queue.length - 1].kind == "read" &&
@@ -769,10 +801,18 @@ package
          }
          else
          {
+            if(this.readFailed)
+            {
+               this.callTaskCallback(task,{"success":false,"error":{"code":"read_failed"}});
+               this.busy = false;
+               this.pump();
+               return;
+            }
             var deleteGeneration:int = task.sessionGeneration;
             this.post("/delete-slot",{
                "sessionToken":this.sessionToken,
-               "key":task.key
+               "key":task.key,
+               "expectedRevision":this.revisions[task.key] == null ? 0 : this.revisions[task.key]
             },function(result:Object):void
             {
                if(deleteGeneration != sessionGeneration)
@@ -783,10 +823,7 @@ package
                {
                   revisions[task.key] = Number(result.data.revision);
                }
-               else
-               {
-                  delete revisions[task.key];
-               }
+               // 删除失败时保留原代次，重新读取前不能覆盖其它进度。
                callTaskCallback(task,Boolean(result) && Boolean(result.success) ? {"success":true} : {
                   "success":false,
                   "error":errorCode(result)
@@ -800,6 +837,7 @@ package
       private function readTask(task:Object) : void
       {
          var readGeneration:int = task.sessionGeneration;
+         var readMutation:int = this.mutationGeneration;
          this.post("/read",{"sessionToken":this.sessionToken},function(result:Object):void
          {
             if(readGeneration != sessionGeneration)
@@ -809,10 +847,19 @@ package
                pump();
                return;
             }
+            if(readMutation != mutationGeneration)
+            {
+               readFailed = true;
+               callTaskCallback(task,{"success":false,"keys":{},"error":{"code":"save_in_progress"}});
+               busy = false;
+               pump();
+               return;
+            }
             // 空账号由服务端回 keys:{}；再兜底一次，避免旧游戏对 null 做 for-in。
             if(result == null) result = {"success":false,"error":{"code":"network_error"}};
             if(result.keys == null) result.keys = {};
-            mergeRevisions(result);
+            readFailed = result.success !== true || result.revisions == null;
+            if(!readFailed) mergeRevisions(result);
             callTaskCallback(task,result);
             busy = false;
             pump();
@@ -842,6 +889,7 @@ package
 
       private function appendTaskCallback(task:Object, callback:Function) : void
       {
+         if(callback == null) return;
          if(!(task.callbacks is Array))
          {
             task.callbacks = [];
@@ -892,6 +940,13 @@ package
             this.pump();
             return;
          }
+         if(this.readFailed)
+         {
+            this.callTaskCallback(task,{"success":false,"error":{"code":"read_failed"}});
+            this.busy = false;
+            this.pump();
+            return;
+         }
          var body:Object = {
             "sessionToken":this.sessionToken,
             "key":task.key,
@@ -899,8 +954,8 @@ package
          };
          // 同一次逻辑保存的重试复用 opId，避免超时后已成功的请求被再写一遍。
          if(task.opId != null) body.opId = task.opId;
-         // 只在先读过该槽、知道服务端代次时做条件更新；老响应没代次时保留兼容降级。
-         if(this.revisions[task.key] != null) body.expectedRevision = this.revisions[task.key];
+         // 未读过的槽只允许从未使用过的版本，避免覆盖已有进度。
+         body.expectedRevision = this.revisions[task.key] == null ? 0 : this.revisions[task.key];
          var writeGeneration:int = task.sessionGeneration;
          this.post("/write-slot",body,function(result:Object):void
          {
@@ -918,17 +973,7 @@ package
             }
             else if(result != null && String(errorCode(result).code) == "stale_write")
             {
-               // 新服务端会返回当前代次；继续做条件更新，不能降级成无条件覆盖。
-               if(result.error != null && result.error.currentRevision != null &&
-                  !isNaN(Number(result.error.currentRevision)))
-               {
-                  revisions[task.key] = Number(result.error.currentRevision);
-               }
-               else
-               {
-                  // 兼容还没下发 currentRevision 的旧服务端。
-                  delete revisions[task.key];
-               }
+               // 冲突响应的代次属于另一份进度；重新读档前保留本局旧代次。
                trace("[8bitgo-flash-save] " + task.key + " 的保存基于旧版本，已丢弃");
             }
             if(!ok && loggedIn && attempt < 1 && retriable(result))

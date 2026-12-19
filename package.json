@@ -162,7 +162,7 @@
     "test:ruffle-saves": "node --experimental-strip-types --import ./scripts/helpers/ts-register.mjs scripts/test-ruffle-saves.mjs",
     "test:ruffle-runtime": "node scripts/check-ruffle.mjs && node scripts/test-ruffle-execution-limit.mjs && node --experimental-strip-types --import ./scripts/helpers/ts-register.mjs scripts/test-ruffle-integrity.mjs && node --experimental-strip-types --import ./scripts/helpers/ts-register.mjs scripts/test-ruffle-performance.mjs && node --experimental-strip-types --import ./scripts/helpers/ts-register.mjs scripts/test-flash-stage3d.mjs && node --experimental-strip-types --import ./scripts/helpers/ts-register.mjs scripts/test-ruffle-startup.mjs",
     "test:flash-compatibility": "node --experimental-strip-types --import ./scripts/helpers/ts-register.mjs scripts/test-flash-compatibility.mjs",
-    "test:flash-online-save": "node scripts/check-flash-save-bridge.mjs && node scripts/test-flash-save-consistency.mjs && node --experimental-strip-types --import ./scripts/helpers/ts-register.mjs scripts/test-flash-login-redirect.mjs && npm --prefix server run test:flash-saves",
+    "test:flash-online-save": "node scripts/check-flash-save-bridge.mjs && node scripts/test-flash-save-consistency.mjs && node --experimental-strip-types --import ./scripts/helpers/ts-register.mjs scripts/test-flash-login-redirect.mjs && npm --prefix server run test:flash-saves && npm --prefix server run test:flash-cloud-routes",
     "test:gamepad": "node --experimental-strip-types --import ./scripts/helpers/ts-register.mjs scripts/test-gamepad-input.mjs",
     "test:chat-send": "node --experimental-strip-types --import ./scripts/helpers/ts-register.mjs scripts/test-chat-send.mjs",
     "test:avatar": "node scripts/test-avatar.mjs",
@@ -228,7 +228,7 @@
     "play:arcade-bundle": "node scripts/create-play-arcade-bundle.mjs",
     "test:save-target": "node --experimental-strip-types --import ./scripts/helpers/ts-register.mjs scripts/test-save-target.mjs",
     "test:save-sync": "node --experimental-strip-types --import ./scripts/helpers/ts-register.mjs scripts/test-save-sync.mjs",
-    "test:critical-regressions": "npm run test:saves-smoke && npm run test:netplay-request-lifecycle && npm run test:jsdos-ipx && npm run test:live-stream-client && npm --prefix server run test:netplay:hardening && npm --prefix server run test:ipx && npm --prefix server run test:jsnes-netplay && npm --prefix server run test:live",
+    "test:critical-regressions": "npm run test:awayfl-saves && npm run test:saves-smoke && npm run test:netplay-request-lifecycle && npm run test:jsdos-ipx && npm run test:live-stream-client && npm --prefix server run test:netplay:hardening && npm --prefix server run test:ipx && npm --prefix server run test:jsnes-netplay && npm --prefix server run test:live",
     "test:save-envelope": "node --experimental-strip-types --import ./scripts/helpers/ts-register.mjs scripts/test-save-envelope.mjs",
     "test:save-buffer": "node scripts/test-save-buffer.mjs",
     "test:save-capabilities": "node --experimental-strip-types --import ./scripts/helpers/ts-register.mjs scripts/test-save-capabilities.mjs && npm --prefix server run test:save-quota",
@@ -362,7 +362,9 @@
     "prestart": "node scripts/patch-jsnes-mapper246.mjs",
     "pretest:nes-mapper": "node scripts/patch-jsnes-mapper246.mjs",
     "test:nes-mapper246": "node --experimental-strip-types --import ./scripts/helpers/ts-register.mjs scripts/test-jsnes-mapper246.mjs",
-    "pretest:nes-mapper246": "node scripts/patch-jsnes-mapper246.mjs"
+    "pretest:nes-mapper246": "node scripts/patch-jsnes-mapper246.mjs",
+    "test:awayfl-saves": "node --experimental-strip-types --import ./scripts/helpers/ts-register.mjs scripts/test-awayfl-saves.mjs",
+    "test:flash-browser-saves": "node scripts/test-flash-browser-saves.mjs"
   },
   "dependencies": {
     "@bokuweb/zstd-wasm": "^0.0.27",

@@ -2648,6 +2648,7 @@ export function EmulatorPlayer({
       // 存档按 slug 归档。玩家自己拖进来的 ROM 不能用页面的 slug ——
       // 那会把他那份存档写到本页官方 ROM 的档位上（见 saveSlugOf）
       gameSlug: saveSlugOf(session),
+      catalogSlug: session.platform === 'flash' && typeof session.game === 'string' ? gameSlugRef.current : undefined,
       netplay: session.netplay,
       cloud: session.cloud,
       live: session.live,
@@ -2714,12 +2715,17 @@ export function EmulatorPlayer({
           return { enabled: false, data: null, paused: true, reason }
         }
         if ((localSave?.byteLength ?? 0) > MAX_CLOUD_SAVE_BYTES) {
-          const reason = '本机游戏存档超过云端容量上限；已保留本机进度并暂停自动上传'
+          const reason = `本机游戏存档超过云端单份 ${cloudSaveLimitLabel()} 上限；已保留本机进度并暂停自动上传`
           if (isCurrent()) setNotice(fmt(t.player.tools.saveCloudFailed, { msg: reason }))
           return { enabled: false, data: null, paused: true, reason }
         }
         try {
           const result = await prepareCloudSaveAutoSync('html5', saveGameSlug, 0)
+          // 云端主动删除后，旧浏览器的本地副本仍可游玩。自动上传会把旧档复活，须让玩家手动决定。
+          if (result.revision?.startsWith('deleted:') && (localSave?.byteLength ?? 0) > 0) {
+            if (isCurrent()) setNotice(fmt(t.player.tools.saveCloudFailed, { msg: '云端存档已删除，本地进度已保留，请在存档面板手动处理' }))
+            return { ...result, paused: true, reason: 'conflict' }
+          }
           if (result.paused && isCurrent()) {
             const reason = result.reason === 'conflict'
               ? '云存档在另一台设备上已有更新；本地进度已保留，请在存档面板手动处理'
@@ -2733,7 +2739,7 @@ export function EmulatorPlayer({
           return { enabled: false, data: null, paused: true, reason }
         }
       },
-      onHtml5AutoSaveSnapshot: async (data) => {
+      onHtml5AutoSaveSnapshot: async (data, revision) => {
         const saveGameSlug = saveSlugOf(session)
         /*
           不看 isCurrent()：换局 / 拆播放器时适配器会请旧 iframe 交最后一份快照，那一刻会话代次已经前进；
@@ -2742,7 +2748,7 @@ export function EmulatorPlayer({
         */
         if (!saveGameSlug || session.runtime.id !== 'html5' || !['plants-vs-zombies', 'gamblers-table', 'undertale'].includes(saveGameSlug) ||
           getSaveTarget() !== 'cloud' || !cloudSavesEnabled()) {
-          return 'disabled'
+          return { status: 'disabled' }
         }
         try {
           const result = await pushSave(
@@ -2757,32 +2763,28 @@ export function EmulatorPlayer({
                 ? '8bitgo-undertale-opfs-v1'
                 : saveGameSlug === 'gamblers-table' ? '8bitgo-gamblers-table-idbfs-v1' : 'pvzsave.zip',
             },
-            { automatic: true },
+            { automatic: true, expectedCloudRevision: revision },
           )
-          if (result.where === 'cloud' && !result.cloudFailed) return 'saved'
+          if (result.where === 'cloud' && !result.cloudFailed) return { status: 'saved', revision: result.revision }
           if (result.blocked === 'conflict') {
             const reason = result.error || '云存档在另一台设备上已有更新；本地进度已保留'
             if (isCurrent()) setNotice(fmt(t.player.tools.saveCloudFailed, { msg: reason }))
-            return 'conflict'
+            return { status: 'conflict' }
           }
           if (result.blocked) {
-            if (isCurrent()) {
-              setNotice(result.blocked === 'too-large'
-                ? fmt(t.player.tools.saveCloudTooLarge, { max: cloudSaveLimitLabel() })
-                : fmt(t.player.tools.saveCloudFailed, { msg: result.error || result.blocked }))
-            }
-            return 'blocked'
+            if (isCurrent()) setNotice(fmt(t.player.tools.saveCloudFailed, { msg: result.error || result.blocked }))
+            return { status: 'blocked' }
           }
           if (result.ok && result.where === 'local' && result.cloudFailed) {
             if (isCurrent()) setNotice(fmt(t.player.tools.saveCloudFailed, { msg: result.error || '网络暂不可用，已加入待同步队列' }))
-            return 'queued'
+            return { status: 'queued' }
           }
           if (isCurrent()) setNotice(fmt(t.player.tools.saveCloudFailed, { msg: result.error || '存档无法写入' }))
-          return 'failed'
+          return { status: 'failed' }
         } catch (error) {
           const reason = error instanceof Error ? error.message : String(error)
           if (isCurrent()) setNotice(fmt(t.player.tools.saveCloudFailed, { msg: reason }))
-          return 'failed'
+          return { status: 'failed' }
         }
       },
       onIframeLoaded: () => {

@@ -4,12 +4,14 @@ package test_fla
    import flash.events.Event;
    import flash.events.IOErrorEvent;
    import flash.events.SecurityErrorEvent;
+   import flash.events.TimerEvent;
    import flash.external.ExternalInterface;
    import flash.net.URLLoader;
    import flash.net.URLLoaderDataFormat;
    import flash.net.URLRequest;
    import flash.net.URLRequestMethod;
    import flash.utils.setTimeout;
+   import flash.utils.Timer;
 
    /**
     * SAS3 所依赖的 Banana.swf 最小兼容层。
@@ -34,6 +36,13 @@ package test_fla
       private var revision:Number = 0;
       private var opCounter:int = 0;
       private var loginPromptSent:Boolean = false;
+      /** 同一槽的读写按顺序完成，避免快速保存时旧请求最后到达。 */
+      private var writes:Array = [];
+      private var busy:Boolean = false;
+      private var pendingRead:Boolean = false;
+      private var readGeneration:int = 0;
+      private var sessionGeneration:int = 0;
+      private static const MAX_WRITES:int = 12;
 
       public function MainTimeline()
       {
@@ -52,6 +61,15 @@ package test_fla
       {
          this.readParameters();
          this.loggedIn = this.saveMode == "authenticated" && this.endpoint.length > 0 && this.sessionToken.length > 0;
+         try
+         {
+            if(ExternalInterface.available)
+            {
+               ExternalInterface.addCallback("eightbitgoSetSession",this.setSessionFromHost);
+               ExternalInterface.addCallback("eightbitgoLoginSettled",this.settleLoginFromHost);
+            }
+         }
+         catch(error:Error) {}
          // Loader 的 COMPLETE 与游戏侧监听器在同一轮事件里安装；延后一拍，避免连接事件抢跑。
          setTimeout(this.announceConnection,0);
       }
@@ -60,6 +78,41 @@ package test_fla
       {
          dispatchEvent(new Event("connected",true));
          dispatchEvent(new Event(this.loggedIn ? "logged in" : "logged out",true));
+      }
+
+      /** 登录后原地换会话，避免重新载入游戏丢掉尚未保存的波次。 */
+      public function setSessionFromHost(token:String, name:String = "", avatar:String = "", mode:String = "authenticated") : Boolean
+      {
+         if(this.endpoint.length == 0) return false;
+         var nextToken:String = this.stringValue(token);
+         var wasLoggedIn:Boolean = this.loggedIn;
+         var changed:Boolean = nextToken != this.sessionToken;
+         if(changed)
+         {
+            this.sessionGeneration++;
+            this.readGeneration++;
+            this.pendingRead = false;
+            this.cloudReady = false;
+            this.revision = 0;
+            this.writes = [];
+         }
+         this.sessionToken = nextToken;
+         this.username = nextToken.length > 0 ? name : "";
+         this.saveMode = nextToken.length > 0 ? "authenticated" : mode;
+         this.loggedIn = nextToken.length > 0 && this.saveMode == "authenticated";
+         this.loginPromptSent = false;
+         if(wasLoggedIn != this.loggedIn || changed)
+         {
+            dispatchEvent(new Event(this.loggedIn ? "logged in" : "logged out",true));
+            if(this.loggedIn && this.dataHandler != null) this.setDataHandler(this.dataHandler);
+         }
+         return true;
+      }
+
+      public function settleLoginFromHost() : Boolean
+      {
+         this.loginPromptSent = false;
+         return true;
       }
 
       private function readParameters() : void
@@ -75,6 +128,18 @@ package test_fla
          {
             params = {};
          }
+         try
+         {
+            // 游戏可能在登录后才加载 Banana；读取播放器当前会话，避免沿用开局时的游客态。
+            var current:Object = ExternalInterface.available ? ExternalInterface.call("__eightbitgoFlashSession") : null;
+            if(current != null)
+            {
+               params.eightbitgo_save_token = current.eightbitgo_save_token;
+               params.eightbitgo_username = current.eightbitgo_username;
+               params.eightbitgo_save_mode = current.eightbitgo_save_mode;
+            }
+         }
+         catch(error:Error) {}
          this.endpoint = this.stringValue(params.eightbitgo_save_endpoint);
          this.sessionToken = this.stringValue(params.eightbitgo_save_token);
          this.username = this.stringValue(params.eightbitgo_username);
@@ -111,49 +176,127 @@ package test_fla
       {
          this.dataHandler = callback;
          if(callback == null || !this.loggedIn) return;
+         this.readGeneration++;
+         this.pendingRead = true;
+         this.pump();
+      }
+
+      private function readSlot() : void
+      {
+         var generation:int = this.readGeneration;
+         var session:int = this.sessionGeneration;
+         this.pendingRead = false;
+         this.cloudReady = false;
          this.post("/read",{"sessionToken":this.sessionToken,"key":SAVE_KEY},function(result:Object):void
          {
-            if(result != null && result.success === true)
+            if(session != sessionGeneration)
             {
-               cloudReady = true;
+               busy = false;
+               pump();
+               return;
+            }
+            var slotRevision:Number = result != null && result.revisions != null && result.revisions[SAVE_KEY] != null
+               ? Number(result.revisions[SAVE_KEY]) : 0;
+            if(generation == readGeneration && result != null && result.success === true && result.keys != null && result.revisions != null &&
+               isFinite(slotRevision) && slotRevision >= 0 && Math.floor(slotRevision) == slotRevision)
+            {
                mergeRevision(result);
+               cloudReady = true;
                var value:Object = result.keys != null && result.keys[SAVE_KEY] != null ? result.keys[SAVE_KEY] : {};
                callOnce(dataHandler,value);
             }
-            else
+            else if(generation == readGeneration)
             {
                cloudReady = false;
                callOnce(dataHandler,{});
             }
+            busy = false;
+            pump();
          });
       }
 
       /** 游戏每次保存给的是完整对象，所以直接覆盖 slot1，不存在半份档拼错的问题。 */
       public function save(data:Object, force:Boolean = false) : void
       {
-         if(!this.loggedIn || !this.cloudReady || data == null)
+         if(!this.loggedIn || !this.cloudReady || this.pendingRead || data == null || this.writes.length >= MAX_WRITES)
          {
             dispatchEvent(new Event("save error",true));
             return;
          }
+         try
+         {
+            // 游戏可能继续修改传入对象；入队时固定本次完整快照。
+            this.writes.push({"value":JSON.parse(JSON.stringify(data)),"opId":this.nextOpId()});
+         }
+         catch(error:Error)
+         {
+            dispatchEvent(new Event("save error",true));
+            return;
+         }
+         this.pump();
+      }
+
+      private function pump() : void
+      {
+         if(this.busy) return;
+         if(this.writes.length > 0)
+         {
+            var task:Object = this.writes.shift();
+            if(!this.cloudReady)
+            {
+               dispatchEvent(new Event("save error",true));
+               this.pump();
+               return;
+            }
+            this.busy = true;
+            this.writeSlot(task,0);
+         }
+         else if(this.pendingRead)
+         {
+            this.busy = true;
+            this.readSlot();
+         }
+      }
+
+      private function writeSlot(task:Object, attempt:int) : void
+      {
+         var generation:int = this.sessionGeneration;
          var body:Object = {
             "sessionToken":this.sessionToken,
             "key":SAVE_KEY,
-            "value":data,
-            "opId":this.nextOpId(),
+            "value":task.value,
+            "opId":task.opId,
             "expectedRevision":this.revision
          };
          this.post("/write-slot",body,function(result:Object):void
          {
-            if(result != null && result.success === true)
+            if(generation != sessionGeneration)
             {
-               if(result.data != null && !isNaN(Number(result.data.revision))) revision = Number(result.data.revision);
+               busy = false;
+               pump();
+               return;
+            }
+            if(result != null && result.success === true && result.data != null && result.data.revision != null &&
+               !isNaN(Number(result.data.revision)))
+            {
+               revision = Number(result.data.revision);
                dispatchEvent(new Event("save ok",true));
             }
             else
             {
+               var code:String = result != null && result.error != null ? String(result.error.code) : "network_error";
+               if(attempt < 1 && (code == "network_error" || code == "timeout" || code == "invalid_response"))
+               {
+                  // 重试沿用同一个操作 ID 和版本，响应丢失时服务端可识别已完成的写入。
+                  writeSlot(task,attempt + 1);
+                  return;
+               }
+               // 结果未知或版本冲突时必须重新读档，不能继续用不确定的基线写入。
+               cloudReady = false;
                dispatchEvent(new Event("save error",true));
             }
+            busy = false;
+            pump();
          });
       }
 
@@ -216,40 +359,49 @@ package test_fla
 
       private function post(path:String, body:Object, callback:Function) : void
       {
-         var request:URLRequest = new URLRequest(this.endpoint + path);
-         request.method = URLRequestMethod.POST;
-         request.contentType = "application/json";
-         request.data = JSON.stringify(body);
          var loader:URLLoader = new URLLoader();
          loader.dataFormat = URLLoaderDataFormat.TEXT;
+         var timer:Timer = new Timer(12000,1);
          var done:Boolean = false;
+         var parseResponse:Function = function():Object
+         {
+            try { return JSON.parse(String(loader.data)); }
+            catch(error:Error) { return null; }
+         };
          var finish:Function = function(result:Object):void
          {
             if(done) return;
             done = true;
+            timer.stop();
+            loader.removeEventListener(Event.COMPLETE,onComplete);
+            loader.removeEventListener(IOErrorEvent.IO_ERROR,onFailure);
+            loader.removeEventListener(SecurityErrorEvent.SECURITY_ERROR,onFailure);
             callOnce(callback,result);
          };
-         loader.addEventListener(Event.COMPLETE,function(event:Event):void
+         var onComplete:Function = function(event:Event):void
          {
-            try
-            {
-               finish(JSON.parse(String(loader.data)));
-            }
-            catch(error:Error)
-            {
-               finish({"success":false,"error":{"code":"invalid_response"}});
-            }
-         });
-         loader.addEventListener(IOErrorEvent.IO_ERROR,function(event:IOErrorEvent):void
+            finish(parseResponse() || {"success":false,"error":{"code":"invalid_response"}});
+         };
+         var onFailure:Function = function(event:Event):void
          {
-            finish({"success":false,"error":{"code":"network_error"}});
-         });
-         loader.addEventListener(SecurityErrorEvent.SECURITY_ERROR,function(event:SecurityErrorEvent):void
+            // 错误响应可能带着版本冲突信息，不能一律当成网络错误重试。
+            finish(parseResponse() || {"success":false,"error":{"code":"network_error"}});
+         };
+         timer.addEventListener(TimerEvent.TIMER_COMPLETE,function(event:TimerEvent):void
          {
-            finish({"success":false,"error":{"code":"security_error"}});
+            try { loader.close(); } catch(error:Error) {}
+            finish({"success":false,"error":{"code":"timeout"}});
          });
+         loader.addEventListener(Event.COMPLETE,onComplete);
+         loader.addEventListener(IOErrorEvent.IO_ERROR,onFailure);
+         loader.addEventListener(SecurityErrorEvent.SECURITY_ERROR,onFailure);
          try
          {
+            var request:URLRequest = new URLRequest(this.endpoint + path);
+            request.method = URLRequestMethod.POST;
+            request.contentType = "application/json";
+            request.data = JSON.stringify(body);
+            timer.start();
             loader.load(request);
          }
          catch(error:Error)
@@ -262,10 +414,7 @@ package test_fla
       {
          try
          {
-            if(result != null && result.revisions != null && !isNaN(Number(result.revisions[SAVE_KEY])))
-            {
-               this.revision = Number(result.revisions[SAVE_KEY]);
-            }
+            this.revision = result.revisions[SAVE_KEY] == null ? 0 : Number(result.revisions[SAVE_KEY]);
          }
          catch(error:Error)
          {

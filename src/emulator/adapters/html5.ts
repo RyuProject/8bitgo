@@ -14,7 +14,7 @@ import { dispatchHtml5RuntimeSignal, html5CanvasHasFrame, html5RuntimeSignal } f
 import { html5PopupMayEscapeSandbox } from '../html5PopupPolicy'
 import { gameOAuthAuthorizeUrl, normalizeGameOAuthStart } from '../html5OAuthBridge'
 import { api, getToken } from '@/services/api'
-import { cloudSaveAccountTag, recordAutoSaveConflict } from '@/services/saves'
+import { cloudSaveAccountTag, cloudSaveOwnerId, recordAutoSaveConflict } from '@/services/saves'
 import { coverCdnHint, onCnSite } from '@/services/cnHost'
 import { hotfixFlags } from '@/services/hotfixFlags'
 import { cnEdgeOrigin } from '../../../shared/cover-cdn-hint.js'
@@ -355,6 +355,8 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
   let saveBridgeWindow: Window | null = null
   let objectUrl = ''
   let saveBridgeReady = false
+  let autoCloudRevision: string | undefined
+  let autoCloudOwner: string | null = null
   // 必须先迁移入口再确定消息来源；否则旧的同源 PvZ 入口会被导航到 Pages，
   // 但存档桥仍只接受主站 origin，表现为游戏能玩却永远没有云存档按钮。
   const pagesEntry = typeof options.game === 'string' ? versionHtml5Entry(options.game) : null
@@ -543,6 +545,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     if (message.type === 'auto-restore-request' && Number.isInteger(message.requestId)) {
       if (!saveBridgeReady || !isManagedAutoSaveEntry()) return
       void (async () => {
+        const owner = cloudSaveOwnerId()
         try {
           const localSaveBytes = Number.isSafeInteger(message.localSaveBytes) &&
             Number(message.localSaveBytes) >= 0 && Number(message.localSaveBytes) <= 256 * 1024 * 1024
@@ -553,6 +556,9 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
             pausedByUserChoice: message.pausedByUserChoice === true,
           }) ?? { enabled: false, data: null }
           if (destroyed || saveBridgeFinalizing) return
+          if (owner !== cloudSaveOwnerId()) throw new Error('恢复存档期间账号已切换')
+          autoCloudOwner = result.enabled ? owner : null
+          autoCloudRevision = result.revision
           const data = result.data
           let buffer: ArrayBuffer | null = null
           if (data instanceof Uint8Array) {
@@ -594,7 +600,14 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
           if (!(message.data instanceof ArrayBuffer) || message.data.byteLength === 0) {
             status = 'blocked'
           } else if (options.onHtml5AutoSaveSnapshot) {
-            status = await options.onHtml5AutoSaveSnapshot(new Uint8Array(message.data))
+            if (!autoCloudOwner || autoCloudOwner !== cloudSaveOwnerId()) {
+              status = 'disabled'
+            } else {
+              const owner = autoCloudOwner
+              const result = await options.onHtml5AutoSaveSnapshot(new Uint8Array(message.data), autoCloudRevision)
+              status = result.status
+              if (owner === autoCloudOwner && owner === cloudSaveOwnerId() && result.revision) autoCloudRevision = result.revision
+            }
           }
         } catch (error) {
           console.warn('[html5] HTML5 自动云存档失败', error)
@@ -620,7 +633,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
             options.gameSlug) {
             const bytes = new Uint8Array(message.data)
             await recordAutoSaveConflict('html5', options.gameSlug, bytes, 0, { core: 'html5-bridge', format: saveFormatId })
-            if (options.onHtml5AutoSaveSnapshot) status = await options.onHtml5AutoSaveSnapshot(bytes)
+            // 冲突已单独记为待处理，不再作为自动快照上传。
           }
         } catch (error) {
           console.warn('[html5] 记录 HTML5 云存档冲突失败', error)
@@ -1451,8 +1464,10 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
       if (!(data instanceof ArrayBuffer) || data.byteLength === 0) throw new Error('网页游戏返回了空存档')
       return new Blob([data], { type: saveFormat.mime })
     },
-    setCloudAutoSaveMode(enabled, paused = false, clearPaused = false) {
+    setCloudAutoSaveMode(enabled, paused = false, clearPaused = false, revision) {
       if (!isManagedAutoSaveEntry() || !saveBridgeReady || !saveBridgeOrigin || !iframe.contentWindow) return
+      autoCloudOwner = enabled ? cloudSaveOwnerId() : null
+      autoCloudRevision = enabled ? revision : undefined
       iframe.contentWindow.postMessage({
         source: SAVE_BRIDGE_SOURCE,
         version: SAVE_BRIDGE_VERSION,

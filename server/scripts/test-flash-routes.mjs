@@ -24,12 +24,12 @@ async function run(sql,p=[]) {
  if(s.startsWith('INSERT INTO flash_save_')) {
   const old=table.get(identity(p))
   // 存档行和代次行都会显式带上 revision（删掉再存也不能回到 1），只有代次表的自增是真自增
-  const revision=s.includes('revision = VALUES(revision)')?Number(p[p.length-1]):(old?.revision||0)+1
+  const revision=table===seqs ? (old?.revision || Number(p[3])-1)+1 : Number(p[p.length-1])
   const row={user_id:p[0],game_slug:p[1],revision,updated_at:new Date()}
   if(table===seqs)Object.assign(row,{
    save_key:p[2],
-   // 删除推进代次时传 null，但 SQL 用 COALESCE 保留最后一次写入 ID，防止超时重放把删掉的档复活
-   last_op_id:p[3]??(s.includes('COALESCE(VALUES(last_op_id), last_op_id)')?old?.last_op_id:null)??null,
+   // 删除保留最后一次写入 ID，服务端据此拒绝删除前的旧请求重放。
+   last_op_id:p[4]??(s.includes('COALESCE(VALUES(last_op_id), last_op_id)')?old?.last_op_id:null)??null,
   })
   else if(table===kv)Object.assign(row,{save_key:p[2],value_json:JSON.parse(p[3]),size:p[4]})
   else Object.assign(row,{slot:p[2],profile_json:JSON.parse(p[3]),data_json:JSON.parse(p[4]),size:p[5]})
@@ -128,9 +128,19 @@ test('R01: retry of a successful write cannot resurrect a slot after delete',asy
  const body=pair(0,11,{opId:'op-delete-replay-0001'})
  const first=await post(AGI1,'write-slot',body);assert.equal(first.status,200)
  assert.equal((await post(AGI1,'delete-slot',{slot:0})).status,200)
- const replay=await post(AGI1,'write-slot',body);assert.equal(replay.status,200)
+ const replay=await post(AGI1,'write-slot',body);assert.equal(replay.status,409)
+ assert.equal(replay.body.error.code,'stale_write')
  const read=await post(AGI1,'read',{key:'dataonline0'})
  assert.equal(read.body.data,null,'已成功过的旧写重放不能把删除的档复活')
+})
+
+test('R01: a deleted AGI2 slot rejects a replay of its last write',async()=>{
+ const body={key:'slot2',value:{score:12},opId:'op-agi2-delete-0001'}
+ assert.equal((await post(cases[1].slug,'write-slot',body)).status,200)
+ assert.equal((await post(cases[1].slug,'delete-slot',{key:'slot2'})).status,200)
+ const replay=await post(cases[1].slug,'write-slot',body)
+ assert.equal(replay.status,409);assert.equal(replay.body.error.code,'stale_write')
+ assert.deepEqual((await post(cases[1].slug,'read',{key:'slot2'})).body.keys,{})
 })
 
 test('R01: a retry that reuses the opId is applied once, not twice',async()=>{
@@ -140,11 +150,35 @@ test('R01: a retry that reuses the opId is applied once, not twice',async()=>{
   assert.equal(a.body.data.revision,b.body.data.revision,'重试不该再推进版本号')
 })
 
+test('R01: an operation ID cannot acknowledge different data as a successful save',async()=>{
+ const first=pair(1,81,{opId:'op-content-check-0001'})
+ const saved=await post(AGI1,'write-slot',first);assert.equal(saved.status,200)
+ const changed=await post(AGI1,'write-slot',pair(1,82,{opId:first.opId,expectedRevision:saved.body.data.revision}))
+ assert.equal(changed.status,409)
+ assert.equal((await post(AGI1,'read',{key:'dataonline1'})).body.data.v,81)
+ const agi2={key:'slot2',value:{score:81},opId:'op-content-check-0002'}
+ const other=await post(cases[1].slug,'write-slot',agi2);assert.equal(other.status,200)
+ assert.equal((await post(cases[1].slug,'write-slot',{...agi2,value:{score:82}})).status,409)
+})
+
 test('R01: delete advances the generation, so a pre-delete write cannot resurrect the slot',async()=>{
   const w=await post(AGI1,'write-slot',pair(0,5));const before=w.body.data.revision
   assert.equal((await post(AGI1,'delete-slot',{slot:0})).status,200)
   const late=await post(AGI1,'write-slot',pair(0,5,{expectedRevision:before}))
   assert.equal(late.status,409,'删除之后版本号必须继续往前走（ABA）')
+})
+
+test('R01: deleting an empty slot rejects a delayed initial write',async()=>{
+ for(const c of cases){
+  const target=c.protocol==='AGI1'?{slot:2}:{key:'slot3'}
+  const write=c.protocol==='AGI1'?pair(2,1,{expectedRevision:0}):{key:'slot3',value:{score:1},expectedRevision:0}
+  const token=tok(c.slug,'u2')
+  const deleted=await post(c.slug,'delete-slot',{...target,expectedRevision:0},token)
+  assert.equal(deleted.status,200)
+  const late=await post(c.slug,'write-slot',write,token)
+  assert.equal(late.status,409)
+  assert.equal(late.body.error.currentRevision,deleted.body.data.revision)
+ }
 })
 
 test('R01: reads hand the current revisions to the bridge',async()=>{

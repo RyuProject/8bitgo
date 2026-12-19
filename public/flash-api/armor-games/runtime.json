@@ -1,9 +1,9 @@
 {
   "version": 1,
-  "bytes": 6635,
-  "swfSha256": "a6e1569cca01a5311e7387a8f20142e76e57910dfd2913664a52ebe9a1f5b8d9",
-  "sourceSha256": "026a4a7e58a3f869a48ea15635dd4a62da46fe06de3d6a104299a57c7a7aa43e",
+  "bytes": 8090,
+  "swfSha256": "73a03894444347e33a07045cfbcecf12fd8db7f8c147ae71384b1ab682cdedec",
+  "sourceSha256": "ab04fa0ab13d6003cf78ccd31f48b61447896893a8783c75eaa40d001dfb2579",
   "template": {
-    "url": "https://raw.githubusercontent.com/ruffle-rs/ruffle/a4f5b5256e245693bc9077ef6c6b6abc95490e7f/tests/tests/swfs/avm2/array_access/test.swf"
+    "seed": "public/flash-api/armor-games/20261106-r01/AGI.swf"
   }
 }

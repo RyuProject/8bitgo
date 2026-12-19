@@ -774,7 +774,7 @@ function ReadyEmulatorTools({ handle, caps, droppedSaveRequest, onDroppedSaveFil
           handle.setCloudAutoSaveMode?.(false)
         } else if (target === 'cloud') {
           const canContinue = Boolean(r.where === 'cloud' || (r.where === 'local' && r.cloudFailed && !r.blocked))
-          handle.setCloudAutoSaveMode?.(canContinue, Boolean(r.blocked || !canContinue), canContinue)
+          handle.setCloudAutoSaveMode?.(canContinue, Boolean(r.blocked || !canContinue), canContinue, r.revision)
         }
         if (r.ok && r.where) {
           sayStored(r.where, r.cloudFailed ? r.error : undefined, r.blocked)
@@ -1839,7 +1839,7 @@ function ReadyEmulatorTools({ handle, caps, droppedSaveRequest, onDroppedSaveFil
         <SaveLoadModal
           cards={saveCards}
           busy={saving}
-          hint={runtimeId === 'ruffle' ? t.runtime.flashSaveHint : undefined}
+          hint={runtimeId === 'ruffle' || runtimeId === 'awayfl' ? t.runtime.flashSaveHint : undefined}
           batteryRecovery={handle.restoreBatteryBackup ? {
             backups: batteryBackups,
             label: t.runtime.jsnesBatteryBackups,

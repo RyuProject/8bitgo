@@ -252,7 +252,7 @@ export function markRuffleEdgeFailed(): void {
 /** AwayFL 官方嵌入包版本；宿主页单独版本化，改动时需换 host-vN。 */
 export const AWAYFL_VERSION = '0.1.4'
 export const AWAYFL_PATH = `/awayfl/v${AWAYFL_VERSION}/`
-export const AWAYFL_HOST_PATH = '/awayfl/host-v1/'
+export const AWAYFL_HOST_PATH = '/awayfl/host-v2/'
 
 /**
  * js-dos 的 JS、DOSBox 和 DOSBox-X wasm 必须来自同一批产物。

@@ -36,7 +36,7 @@ export const MAX_TOTAL_BYTES = envNumber('SAVE_MAX_TOTAL_BYTES', 64 * 1024 * 102
 const MAX_SLOT = 9
 
 /** 只认已知的引擎名，别让人往库里塞任意字符串 */
-const RUNTIMES = new Set(['emulatorjs', 'jsdos', 'cloudgame', 'jsnes', 'binjgb', 'gbajs2', 'eka2l1', 'ruffle', 'webretro', 'j2me', 'html5', 'ppsspp', 'dolphin', 'play'])
+const RUNTIMES = new Set(['emulatorjs', 'jsdos', 'cloudgame', 'jsnes', 'jssnes', 'binjgb', 'gbajs2', 'iodinegba', 'eka2l1', 'ruffle', 'awayfl', 'webretro', 'j2me', 'html5', 'ppsspp', 'dolphin', 'play'])
 const REVISION_RE = /^[A-Za-z0-9._:-]{1,80}$/
 
 /** null 是旧客户端；新客户端必须同时给“新版本”和“我基于哪个旧版本”。 */
@@ -58,12 +58,30 @@ export function saveRevisionHeaders(headers) {
 export function saveDeleteRevisionHeader(headers) {
   const revision = String(headers?.['x-save-delete-revision'] || '').trim()
   if (!revision) return { ok: true, revision: null }
-  if (!REVISION_RE.test(revision) || revision === 'none') return { ok: false }
+  if (!REVISION_RE.test(revision)) return { ok: false }
   return { ok: true, revision }
 }
 
 /** 旧行还没有 revision；用稳定哨兵让第一次新版覆盖同样能做条件写。 */
 const currentRevision = (row) => row ? String(row.revision || 'legacy') : 'none'
+
+/** 零字节行只记录删除版本，读取列表和配额时忽略，防止迟到的首次保存复活已删除进度。 */
+export const isDeletedSave = (row) => Boolean(row && Number(row.size) === 0)
+const deletedSaveRevision = () => `deleted:${randomUUID()}`
+
+/** 删除也占用一个版本，直到下次保存覆盖。空行不计入玩家存档数量或空间。 */
+export async function markSaveDeleted(run, coordinates, parent) {
+  const [userId, runtime, slug, slot] = coordinates
+  const revision = deletedSaveRevision()
+  await run(
+    `INSERT INTO saves (user_id, runtime, game_slug, slot, size, data, revision, parent_revision)
+     VALUES (?, ?, ?, ?, 0, ?, ?, ?)
+     ON DUPLICATE KEY UPDATE size = 0, data = VALUES(data), revision = VALUES(revision),
+                             parent_revision = VALUES(parent_revision), updated_at = CURRENT_TIMESTAMP`,
+    [userId, runtime, slug, slot, Buffer.alloc(0), revision, parent],
+  )
+  return revision
+}
 
 /**
  * 同版本重试只有在「父版本也相同、字节也完全相同」时才是幂等重放。
@@ -164,7 +182,7 @@ savesRouter.get('/', async (req, res, next) => {
   try {
     const rows = await query(
       `SELECT runtime, game_slug, slot, size, revision, created_at, updated_at
-         FROM saves WHERE user_id = ? ORDER BY updated_at DESC`,
+         FROM saves WHERE user_id = ? AND size > 0 ORDER BY updated_at DESC`,
       [req.user.id],
     )
     res.json(
@@ -205,6 +223,10 @@ savesRouter.get('/:runtime/:slug/meta', async (req, res, next) => {
     )
     // 204：问到了，答案是「没有」。别用 404 —— 见上面注释
     if (!row) return res.status(204).end()
+    if (isDeletedSave(row)) {
+      res.setHeader('x-save-revision', currentRevision(row))
+      return res.json({ size: 0, revision: currentRevision(row), deleted: true })
+    }
     res.json({
       size: row.size,
       revision: row.revision || 'legacy',
@@ -222,10 +244,13 @@ savesRouter.get('/:runtime/:slug', async (req, res, next) => {
     const c = coords(req, res)
     if (!c) return
     const row = await queryOne(
-      'SELECT data, revision, updated_at FROM saves WHERE user_id = ? AND runtime = ? AND game_slug = ? AND slot = ?',
+      'SELECT data, size, revision, updated_at FROM saves WHERE user_id = ? AND runtime = ? AND game_slug = ? AND slot = ?',
       [req.user.id, c.runtime, c.slug, c.slot],
     )
-    if (!row) return res.status(404).json({ error: '没有存档' })
+    if (!row || isDeletedSave(row)) {
+      if (row) res.setHeader('x-save-revision', currentRevision(row))
+      return res.status(404).json({ error: '没有存档', revision: row ? currentRevision(row) : 'none' })
+    }
     res.setHeader('content-type', 'application/octet-stream')
     res.setHeader('x-save-updated-at', String(new Date(row.updated_at).getTime()))
     res.setHeader('x-save-revision', row.revision || 'legacy')
@@ -289,21 +314,28 @@ savesRouter.put(
 
         // 份数 + 总字节一起查，判定交给 saveQuotaError（纯函数，规则写在它头上）
         const existing = (await run(
-          'SELECT size, revision, parent_revision, data FROM saves WHERE user_id = ? AND runtime = ? AND game_slug = ? AND slot = ?',
+          'SELECT size, revision, parent_revision FROM saves WHERE user_id = ? AND runtime = ? AND game_slug = ? AND slot = ?',
           [req.user.id, c.runtime, c.slug, c.slot],
         ))[0]
         const current = currentRevision(existing)
         if (revisions.versioned) {
           // 响应丢失后的同版本重试必须幂等；否则客户端会把“其实已经成功”误报成冲突。
-          if (isSaveReplay(existing, revisions, req.body)) {
-            return { denied: null, revision: current, idempotent: true, size: Number(existing?.size ?? req.body.length) }
+          if (existing && current === revisions.revision && String(existing.parent_revision || '') === revisions.parent) {
+            // 普通覆盖只读元信息；仅疑似重放时取出旧二进制比较，减少每次存档的数据库传输。
+            const rows = await run(
+              'SELECT data FROM saves WHERE user_id = ? AND runtime = ? AND game_slug = ? AND slot = ?',
+              [req.user.id, c.runtime, c.slug, c.slot],
+            )
+            if (isSaveReplay({ ...existing, data: rows[0]?.data }, revisions, req.body)) {
+              return { denied: null, revision: current, idempotent: true, size: Number(existing.size) }
+            }
           }
           if (revisions.parent !== current) {
             return { denied: null, conflict: true, revision: current }
           }
         }
         const used = (await run(
-          'SELECT COUNT(*) AS n, COALESCE(SUM(size), 0) AS bytes FROM saves WHERE user_id = ?',
+          'SELECT COUNT(*) AS n, COALESCE(SUM(size), 0) AS bytes FROM saves WHERE user_id = ? AND size > 0',
           [req.user.id],
         ))[0]
         const denied = saveQuotaError(
@@ -359,22 +391,17 @@ savesRouter.delete('/:runtime/:slug', async (req, res, next) => {
       // 与 PUT 共用 users 行锁：不让“查版本 → 删除”穿过另一台设备的保存事务。
       await run('SELECT id FROM users WHERE id = ? FOR UPDATE', [req.user.id])
       const existing = (await run(
-        'SELECT revision FROM saves WHERE user_id = ? AND runtime = ? AND game_slug = ? AND slot = ?',
+        'SELECT size, revision FROM saves WHERE user_id = ? AND runtime = ? AND game_slug = ? AND slot = ?',
         [req.user.id, c.runtime, c.slug, c.slot],
       ))[0]
       const current = currentRevision(existing)
-      if (expected.revision && existing && expected.revision !== current) {
+      if (isDeletedSave(existing)) return { conflict: false, revision: current }
+      if (expected.revision && expected.revision !== current) {
         return { conflict: true, revision: current }
       }
-      if (existing) {
-        await run('DELETE FROM saves WHERE user_id = ? AND runtime = ? AND game_slug = ? AND slot = ?', [
-          req.user.id,
-          c.runtime,
-          c.slug,
-          c.slot,
-        ])
-      }
-      return { conflict: false }
+      // 即使槽尚未创建，也要记录删除，阻止在途的首次保存随后复活它。
+      const revision = await markSaveDeleted(run, [req.user.id, c.runtime, c.slug, c.slot], current)
+      return { conflict: false, revision }
     })
     if (result.conflict) {
       return res.status(409).json({
@@ -383,7 +410,8 @@ savesRouter.delete('/:runtime/:slug', async (req, res, next) => {
         currentRevision: result.revision,
       })
     }
-    res.json({ ok: true })
+    res.setHeader('x-save-revision', result.revision)
+    res.json({ ok: true, revision: result.revision })
   } catch (e) {
     next(e)
   }

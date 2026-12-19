@@ -20,18 +20,25 @@ import { isTyping } from '../hotkeyBridge'
 import { installAudioTap, type AudioTap } from '../audioTap'
 import {
   FLASH_SAVE_FORMAT, LEGACY_FLASH_PREFIX, flashLegacySavePrefixes, flashMovieUrl, flashSavePrefix, flashSaveSwfName,
-  readFlashEntries, readLegacyFlashEntries, restoreFlashEntries, validFlashEntries,
+  FLASH_REPLACED_MARKER,
+  matchesFlashStorageSnapshot, readFlashEntries, restoreFlashEntries, restoreFlashStorageSnapshot,
+  snapshotFlashStorage, validFlashEntries,
 } from '../ruffleSaves'
-import { installFlashStorageScope, moveFlashEntries, type FlashStorageScope } from '../ruffleStorageScope'
+import {
+  hasFlashRecoveryEntries, installFlashStorageScope, moveFlashEntries, readFlashRecoveryEntries,
+  matchesFlashStorageSession, readFlashSessionEntries, refreshFlashStorageSession, retryFlashStorageWrites,
+  type FlashStorageScope, type FlashStorageSession,
+} from '../ruffleStorageScope'
 import { getT, fmt } from '@/services/i18n'
 import {
   FLASH_SAVE_LOGIN_CALLBACK,
+  FLASH_SAVE_SESSION_CALLBACK,
   flashOnlineSaveRuffleConfig,
   prepareFlashOnlineSave,
 } from '@/services/flashOnlineSave'
 import { prepareSfsRuffleConfig } from '@/services/sfs'
 import { getToken, TOKEN_CHANGED_EVENT } from '@/services/api'
-import { settleAgi2BridgeLogin, updateAgi2BridgeSession } from '../flashBridgeSession.js'
+import { settleFlashBridgeLogin, updateFlashBridgeSession } from '../flashBridgeSession.js'
 import { subscribeAuthModal } from '@/services/authModal'
 import {
   createRuffleAdaptiveController,
@@ -54,6 +61,10 @@ import { installRuffleWordShortcutGuard } from '../ruffleWordShortcutGuard'
 import { warmRuffleCore } from '../ruffleWarm'
 import { subscribeHttpWarmActivity } from '../httpWarm'
 import { diagLog, registerDiagnosticSnapshot, watchFramePerformance } from '@/services/startupDiagnostics'
+import { flashLocalSaveIdentity } from '../flashSaveIdentity'
+import { FlashMemoryStorage } from '../flashMemoryStorage'
+import { FLASH_SAVE_MAX_BYTES, flashSaveBlob, matchesFlashEntriesChecksumAsync } from '../flashSaveIntegrity'
+import { RequestTimeoutError, withRequestTimeout } from '@/services/requestTimeout'
 
 
 /**
@@ -208,6 +219,7 @@ interface FlashSaveFile {
   game?: string
   slug?: string
   savedAt?: string
+  checksum?: string
   /** v1 是完整 localStorage 键；v2 是当前游戏路径下的槽名。 */
   entries: Record<string, string>
 }
@@ -217,28 +229,36 @@ interface FlashSaveFile {
  * 不等 `loadeddata` 就宣布 ready，会偶发先撤加载层、再露出黑框，截图 / 直播能力也会因为
  * 当时还没有 canvas 而整局缺失。超时只放行不报错：老 SWF 的首帧脚本确实可能很慢。
  */
-function waitForRuffleMetadata(player: RufflePlayerElement, signal: AbortSignal): Promise<void> {
-  if ((player.readyState ?? 0) >= 2) return Promise.resolve()
+function waitForRuffleMetadata(player: RufflePlayerElement, signal: AbortSignal, fresh = false): Promise<void> {
+  if (signal.aborted) return Promise.reject(new DOMException('已取消', 'AbortError'))
+  if (!fresh && (player.readyState ?? 0) >= 2) return Promise.resolve()
   return new Promise((resolve, reject) => {
     let timer = 0
+    let frame = 0
+    let settleTimer = 0
     const cleanup = () => {
       window.clearTimeout(timer)
+      if (settleTimer) window.clearTimeout(settleTimer)
+      if (frame) cancelAnimationFrame(frame)
       player.removeEventListener('loadedmetadata', onLoaded)
       player.removeEventListener('loadeddata', onLoaded)
       signal.removeEventListener('abort', onAbort)
     }
     const onLoaded = () => {
-      cleanup()
+      window.clearTimeout(timer)
+      player.removeEventListener('loadedmetadata', onLoaded)
+      player.removeEventListener('loadeddata', onLoaded)
       // 再让浏览器合成一帧，避免事件到了但 canvas 还没挂进 shadow DOM。
       // 隐藏标签页可能完全停掉 rAF，所以同时放一个短定时兜底，直播后台启动不能卡死。
       let finished = false
       const finish = () => {
         if (finished) return
         finished = true
+        cleanup()
         resolve()
       }
-      requestAnimationFrame(finish)
-      window.setTimeout(finish, 120)
+      frame = requestAnimationFrame(finish)
+      settleTimer = window.setTimeout(finish, 120)
     }
     const onAbort = () => {
       cleanup()
@@ -249,8 +269,10 @@ function waitForRuffleMetadata(player: RufflePlayerElement, signal: AbortSignal)
     signal.addEventListener('abort', onAbort, { once: true })
     timer = window.setTimeout(() => {
       cleanup()
-      resolve()
-    }, 8000)
+      // 开局可兼容不发元数据的旧影片；读档必须等到新实例就绪才能报告成功。
+      if (fresh) reject(new Error('Flash 读档后重新加载超时'))
+      else resolve()
+    }, fresh ? 30_000 : 8000)
   })
 }
 
@@ -377,17 +399,18 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     stopCoreActivity?.()
     stopCoreActivity = null
   }
-  void warmRuffleCore(ruffleRoot, aborter.signal).then((warm) => {
+  const coreWarmTask = warmRuffleCore(ruffleRoot, aborter.signal)
+  const coreWarmCompletion = coreWarmTask.then(async (warm) => {
     coreWarmFile = warm.wasm
-    return warm.done.then((succeeded) => {
-      if (succeeded) {
-        coreWarmMs = Date.now() - mountedAt
-        if (!destroyed && warm.wasm) diagLog('ruffle', 'info', `核心 ${warm.wasm} 预热完成 (+${coreWarmMs}ms)`)
-      } else {
-        coreWarmFailed = true
-        if (!destroyed) diagLog('ruffle', 'warn', 'Ruffle 核心预热未完成；正式加载仍由播放器重试')
-      }
-    })
+    const succeeded = await warm.done
+    if (succeeded) {
+      coreWarmMs = Date.now() - mountedAt
+      if (!destroyed && warm.wasm) diagLog('ruffle', 'info', `核心 ${warm.wasm} 预热完成 (+${coreWarmMs}ms)`)
+    } else {
+      coreWarmFailed = true
+      if (!destroyed) diagLog('ruffle', 'warn', 'Ruffle 核心预热未完成；正式加载将重新请求')
+    }
+    return succeeded
   })
   let swfInfo = ''
   let stopFramePerf: (() => void) | null = null
@@ -396,7 +419,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     return [
       `Ruffle 现场：${startupDone ? '已启动' : `卡在「${startupStage}」${Math.round((now - startupStageAt) / 100) / 10}s`}`,
       `挂载后 ${Math.round((now - mountedAt) / 100) / 10}s`,
-      `线路 ${ruffleRoot === RUFFLE_PATH ? '同源' : '加速'}`,
+      `线路 ${isRuffleEdge() ? '加速' : '同源'}`,
       `SWF ${swfInfo || '未到'}`,
       `核心预热 ${coreWarmMs >= 0 ? `${coreWarmMs}ms` : coreWarmFailed ? '失败；正式加载仍会重试' : coreWarmFile ? '进行中' : '未开始/失败'}`,
       `页面${document.hidden ? '在后台' : '在前台'}`,
@@ -418,7 +441,8 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
    * 这款游戏读哪几个键。Flash 没有统一手柄，只能逐游戏配（见 flashKeys.ts）。
    * null = 表里没有这款 —— 不画屏幕手柄，也不注入任何按键。
    */
-  const keys = flashKeysFor(options.gameSlug, options.flashControls)
+  const flashCatalogSlug = options.catalogSlug ?? options.gameSlug
+  const keys = flashKeysFor(flashCatalogSlug, options.flashControls)
   const gamepadButtonMapping = (() => {
     if (!keys) return undefined
     const mapping: Record<string, number> = {}
@@ -489,17 +513,30 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
   /** iframe 里的 localStorage 已换成按本局前缀翻译键名的 Proxy（见 ruffleStorageScope.ts） */
   let storageScoped = false
   let storageScope: FlashStorageScope | null = null
+  const flashStorageSession: FlashStorageSession = { scope: null, values: new Map() }
+  let memoryStorage: FlashMemoryStorage | null = null
+  let restoreInProgress = false
+  let freezeFlashStorage = false
+  let rollbackActiveRestore: (() => void) | null = null
+  let restoreAborter: AbortController | null = null
+  const failedStorageWrites = new Map<string, string | undefined>()
   /** 默认等比居中；少数依赖 Ruffle 原始整框布局的游戏可在后台逐款退回 */
   const fitStage = options.flashControls?.displayMode !== 'ruffle'
   let lastLoadOptions: Record<string, unknown> | null = null
-  const saveId = options.gameSlug || (typeof options.game === 'string' ? options.game : `local:${options.game.name}`)
+  const legacyLocalSaveId = typeof options.game === 'string'
+    ? options.catalogSlug && options.catalogSlug !== options.gameSlug ? options.catalogSlug : undefined
+    : options.gameSlug || `local:${options.game.name}`
+  let saveId = options.gameSlug || (typeof options.game === 'string' ? options.game : `local:${options.game.name}`)
+  const legacyLocalPrefixes = new Set<string>()
+  let localFingerprint: string | undefined
+  let localIdentityUncertain = false
   const initialFlashAuthToken = getToken()
   // 会话申请与 iframe / Ruffle 初始化同时开始；普通 Flash 游戏会立刻得到 null，不增加请求。
-  const flashOnlineSave = prepareFlashOnlineSave(options.gameSlug)
+  const flashOnlineSave = prepareFlashOnlineSave(typeof options.game === 'string' ? flashCatalogSlug : undefined)
   // 只有 SAS3 会请求这份旁路配置，普通 Flash 直接得到空对象，见 services/sfs.ts。
-  const sfsRuffleConfig = prepareSfsRuffleConfig(options.gameSlug)
+  const sfsRuffleConfig = prepareSfsRuffleConfig(typeof options.game === 'string' ? flashCatalogSlug : undefined)
   const storage = (): Storage => {
-    try { return localStorage } catch { throw new Error(rt.flashStorageUnavailable) }
+    try { return memoryStorage ?? localStorage } catch { throw new Error(rt.flashStorageUnavailable) }
   }
 
   /** 元素和门面上都可能有这些成员，挨个找第一个有的 */
@@ -536,6 +573,33 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
   let restoreRuntimeIntegrity: (() => void) | null = null
 
   const iframe = document.createElement('iframe')
+  /** Ruffle 在 pagehide 时把内存里的 SharedObject 刷到浏览器存储。导出前也要先刷一次。 */
+  const flushFlashObjects = () => {
+    try {
+      const win = iframe.contentWindow as (Window & typeof globalThis) | null
+      if (win) {
+        const event = typeof win.PageTransitionEvent === 'function'
+          ? new win.PageTransitionEvent('pagehide', { persisted: false })
+          : new win.Event('pagehide')
+        win.dispatchEvent(event)
+      }
+    } catch { /* 播放框可能已销毁；调用方仍能读取已经落盘的存档 */ }
+    retryPendingFlashWrites()
+  }
+  const onFlashPageHide = () => {
+    if (!restoreInProgress) return flushFlashObjects()
+    // 页面关闭或进入往返缓存时也会触发 pagehide；不能把尚未完成的导入当成成功。
+    freezeFlashStorage = true
+    try {
+      restoreAborter?.abort()
+      rollbackActiveRestore?.()
+    } catch (error) {
+      options.onSaveWarning?.(rt.flashSaveStorageFailed)
+      console.warn('[ruffle] 离页时回滚读档失败：', error)
+    }
+    // 取消后的重载会移除新实例并恢复旧实例；在此之前继续冻结写入。
+  }
+  window.addEventListener('pagehide', onFlashPageHide)
   iframe.title = fmt(rt.flashTitle, { name: options.gameName })
   iframe.style.cssText = 'width:100%;height:100%;border:0;display:block;background:#0b0b0f;contain:strict'
   iframe.setAttribute('allow', 'fullscreen; autoplay; clipboard-write; gamepad')
@@ -545,6 +609,28 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
   // 127.0.0.1/flash-frames/smoke/save-smoke.swf/slot1；旧版则是 /srcdoc/slot1。
 
   let destroyed = false
+  let pendingWriteTimer = 0
+  let pendingWriteDelay = 5_000
+  // 配额或临时存储错误恢复后自动补写；退避避免永久满额时反复扫描浏览器存储。
+  const schedulePendingFlashWrites = () => {
+    if (destroyed || !failedStorageWrites.size || pendingWriteTimer) return
+    pendingWriteTimer = window.setTimeout(() => {
+      pendingWriteTimer = 0
+      pendingWriteDelay = Math.min(120_000, pendingWriteDelay * 2)
+      retryPendingFlashWrites()
+      schedulePendingFlashWrites()
+    }, pendingWriteDelay)
+  }
+  const retryPendingFlashWrites = () => {
+    if (destroyed || restoreInProgress || !failedStorageWrites.size) return
+    try { retryFlashStorageWrites(storage(), flashStorageSession, failedStorageWrites) } catch { /* 存储暂不可用 */ }
+    if (!failedStorageWrites.size) {
+      if (pendingWriteTimer) window.clearTimeout(pendingWriteTimer)
+      pendingWriteTimer = 0
+      pendingWriteDelay = 5_000
+    } else schedulePendingFlashWrites()
+  }
+  window.addEventListener('focus', retryPendingFlashWrites)
   let runtimeFatalReported = false
   let gameBytesFailureScope: 'network' | 'content' | null = null
   let manuallyPaused = false
@@ -770,7 +856,37 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     })
     audioTap = installAudioTap(win as unknown as Window & Record<string, unknown>)
     // 同样要赶在 ruffle.js 之前：Ruffle 建实例时取一次 window.localStorage。scope 在拿到 SWF 后才填。
-    storageScoped = installFlashStorageScope(win, () => storageScope)
+    let lastStorageWarning = 0
+    let lastConflictWarning = 0
+    const installStorageScope = (backing: Storage) => installFlashStorageScope(win, () => storageScope, (_key, _value, conflict) => {
+      schedulePendingFlashWrites()
+      // Ruffle 的存储写入失败可能只记在游戏控制台，玩家会误以为进度已保存。
+      const now = Date.now()
+      if (conflict && now - lastConflictWarning > 30_000) {
+        lastConflictWarning = now
+        options.onSaveWarning?.(rt.flashSaveConflict)
+      } else if (!conflict && now - lastStorageWarning > 30_000) {
+        lastStorageWarning = now
+        options.onSaveWarning?.(rt.flashSaveStorageFailed)
+      }
+    }, (key, clearedScope) => {
+      if (clearedScope) {
+        for (const pending of failedStorageWrites.keys()) if (pending.startsWith(key)) failedStorageWrites.delete(pending)
+      } else failedStorageWrites.delete(key)
+    }, failedStorageWrites, flashStorageSession, backing, () => freezeFlashStorage)
+    const initialStorage = (() => {
+      try {
+        const store = localStorage
+        store.getItem('8bitgo.flash.storage-check')
+        return store
+      } catch {
+        memoryStorage = new FlashMemoryStorage()
+        return memoryStorage
+      }
+    })()
+    storageScoped = installStorageScope(initialStorage)
+    if (memoryStorage) options.onSaveWarning?.(rt.flashSaveStorageFailed)
+    if (!storageScoped) options.onSaveWarning?.(rt.flashSaveStorageFailed)
     // Ruffle 的 build 清单只在构建机核对不够：浏览器还要对动态核心 JS 用 SRI、对 WASM 验 SHA-256。
     // 根目录可在 EdgeOne 故障时切换；两条线路都必须返回同一份经清单锁定的字节。
     restoreRuntimeIntegrity?.()
@@ -789,15 +905,6 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
         markRuffleEdgeFailed()
         ruffleRoot = mainRuffleRoot
         markStage('等待 Ruffle 核心', '加速线路失败，改走主站')
-      },
-      (streamError, byteError) => {
-        diagLog(
-          'ruffle',
-          byteError ? 'error' : 'warn',
-          byteError
-            ? `WASM 流式编译失败（${streamError}），字节编译也失败（${byteError}）`
-            : `WASM 流式编译失败（${streamError}），改用字节编译成功`,
-        )
       },
     )
     /*
@@ -886,6 +993,17 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
 
         markStage('等 SWF 与存档会话')
         const [loaded, initialOnlineSave, sfsConfig] = await Promise.all([gameBytes, flashOnlineSave, sfsRuffleConfig])
+        if (typeof options.game !== 'string') {
+          // 同名本地 SWF 可能是完全不同的游戏。按解包后的内容固定档位，改名后仍能读回原档。
+          // 旧的文件名档无法确认归属，只在玩家确认后恢复。
+          legacyLocalPrefixes.add(flashSavePrefix(flashMovieUrl(win.location.href, loaded.name)))
+          const identity = await flashLocalSaveIdentity(loaded.data, globalThis.crypto?.subtle, aborter.signal)
+          if (destroyed) return
+          saveId = identity.id
+          localFingerprint = identity.fingerprint
+          localIdentityUncertain = identity.uncertain
+          win.history.replaceState(null, '', `/flash-frames/${encodeURIComponent(saveId)}/frame.html`)
+        }
         markStage('检查 SWF')
         let onlineSave = initialOnlineSave
         /*
@@ -909,7 +1027,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
         const [legacyRuleSpecs, renderer] = await Promise.all([
           flashLegacyBundleRules(
             loaded.data,
-            options.gameSlug,
+            flashCatalogSlug,
             bundleBaseUrl,
           ),
           ruffleRendererPreference(loaded.data, win.navigator, ruffleGpuFailedRecently()).catch((): RuffleRendererPreference => ({ stage3D: false })),
@@ -934,6 +1052,19 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
           这时弹登录框会让用户白登一遍，还把真故障藏起来。
         */
         const frameGlobals = win as unknown as Record<string, unknown>
+        if (onlineSave) {
+          // 旧桥可能从未加入舞台，读不到主影片参数。让它在 init 时取当前会话，
+          // 避免把令牌放进子影片地址，也避免登录早于桥加载时丢失更新。
+          frameGlobals[FLASH_SAVE_SESSION_CALLBACK] = () => {
+            const params = onlineSave?.parameters || {}
+            return {
+              eightbitgo_save_token: params.eightbitgo_save_token || '',
+              eightbitgo_username: params.eightbitgo_username || '',
+              eightbitgo_avatar_url: params.eightbitgo_avatar_url || '',
+              eightbitgo_save_mode: params.eightbitgo_save_mode || 'guest',
+            }
+          }
+        }
         const configureFlashLogin = (enabled: boolean) => {
           if (enabled) {
             frameGlobals[FLASH_SAVE_LOGIN_CALLBACK] = () => {
@@ -1015,22 +1146,39 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
           ...fontConfig(),
           // 只对 Stage3D 内容改；建 WebGPU 失败时 Ruffle 自己退回 wgpu-webgl
           ...(renderer.preferredRenderer ? { preferredRenderer: renderer.preferredRenderer } : {}),
-          ...ruffleExecutionLimitFor(options.gameSlug),
+          ...ruffleExecutionLimitFor(flashCatalogSlug),
         }
         /*
           存档路径：Proxy 装上时按 ROM 地址推稳定名，并把旧文件名路径下的槽搬过来；
           装不上就维持 Ruffle 原生的「按本次文件名」路径，导出 / 导入也跟着它走。
         */
+        const previousSwfName = typeof options.game === 'string' ? flashSaveSwfName(options.game, loaded.name) : loaded.name
+        // 官方游戏的下载地址和文件名也会变化，主影片存档路径只跟游戏标识走。
+        // 旧地址推导出的名字仍作为迁移候选，升级时不丢已有进度。
         const saveSwfName = storageScoped
-          ? flashSaveSwfName(typeof options.game === 'string' ? options.game : null, loaded.name)
+          ? typeof options.game !== 'string' ? 'main.swf' : options.gameSlug ? `${saveId}.swf` : previousSwfName
           : loaded.name
         movieUrl = flashMovieUrl(win.location.href, saveSwfName)
         if (storageScoped) {
+          if (typeof options.game === 'string' && legacyLocalSaveId) {
+            // 旧版语言共用一个档位。保留旧档供玩家确认恢复，无法自动判定属于哪种语言。
+            const oldFrame = new URL(`/flash-frames/${encodeURIComponent(legacyLocalSaveId)}/frame.html`, win.location.href)
+            for (const name of [`${legacyLocalSaveId}.swf`, flashSaveSwfName(options.game, loaded.name), loaded.name]) {
+              legacyLocalPrefixes.add(flashSavePrefix(flashMovieUrl(oldFrame.href, name)))
+            }
+          }
           const savePrefix = flashSavePrefix(movieUrl)
+          const unmigratedPrefixes: string[] = []
+          const moviePrefixes = [...new Set([
+            savePrefix,
+            ...flashLegacySavePrefixes(win.location.href, saveSwfName),
+            ...flashLegacySavePrefixes(win.location.href, previousSwfName),
+            ...flashLegacySavePrefixes(win.location.href, loaded.name),
+          ])]
           try {
             const store = storage()
-            for (const legacy of flashLegacySavePrefixes(win.location.href, loaded.name)) {
-              if (legacy !== savePrefix) moveFlashEntries(store, legacy, savePrefix)
+            for (const legacy of moviePrefixes) {
+              if (legacy !== savePrefix) moveFlashEntries(store, legacy, savePrefix, () => unmigratedPrefixes.push(legacy))
             }
           } catch (error) {
             console.warn('[ruffle] 旧路径存档迁移失败，本局仍可读到旧键：', error)
@@ -1039,6 +1187,23 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
             hostPrefix: `${movieUrl.hostname}/`,
             gameDir: new URL('.', win.location.href).pathname.replace(/^\//, ''),
             savePrefix,
+            // 子 SWF 的默认 localPath 可能与主影片同目录。保留其完整路径，避免同名槽互相覆盖。
+            moviePrefixes,
+            unmigratedPrefixes,
+          }
+          // 从启动时固定各槽版本，避免另一标签页在游戏首次读取前写入后被误认为本局原档。
+          try {
+            refreshFlashStorageSession(storage(), storageScope, flashStorageSession)
+          } catch {
+            // 存储对象可访问时，实际枚举或读取仍可能失败。保留原档并让本局使用内存。
+            memoryStorage ??= new FlashMemoryStorage()
+            storageScope.unmigratedPrefixes = []
+            storageScoped = installStorageScope(memoryStorage)
+            if (!storageScoped) throw new Error(rt.flashStorageUnavailable)
+            flashStorageSession.scope = null
+            flashStorageSession.values.clear()
+            refreshFlashStorageSession(memoryStorage, storageScope, flashStorageSession)
+            options.onSaveWarning?.(rt.flashSaveStorageFailed)
           }
         }
         const isFile = typeof options.game !== 'string'
@@ -1066,29 +1231,32 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
 
         api = typeof player.ruffle === 'function' ? player.ruffle() : typeof player.load === 'function' ? (player as RufflePlayerApi) : null
         if (!api) throw new Error(rt.ruffleNoApi)
-        let syncInitialAgi2Session = () => {}
-        if (onlineSave?.parameters.eightbitgo_save_protocol === 'agi2') {
+        let syncInitialFlashSession = () => {}
+        if (onlineSave) {
           /*
-            站内登录会在同一标签页触发 TOKEN_CHANGED_EVENT。AGI2 桥只在 connect() 时读取 FlashVars，
+            站内登录会在同一标签页触发 TOKEN_CHANGED_EVENT。在线存档桥首次只在初始化时读取 FlashVars，
             过去会把当时的游客态永久留在当前局里；现在直接更新子 SWF 暴露的窄回调，既保留当前波次，
             也不必把完整站点 JWT 交给游戏。短期会话申请失败时照常禁用云槽，但不阻断游玩。
           */
           let refreshGeneration = 0
           let activeAuthToken = initialFlashAuthToken
           const deliverWhenBridgeReady = async (parameters: Record<string, string>, generation: number) => {
-            for (let attempt = 0; attempt < 20; attempt++) {
+            let wait = 250
+            for (let attempt = 0; attempt < 8; attempt++) {
               if (destroyed || generation !== refreshGeneration) return false
-              if (updateAgi2BridgeSession(api, parameters)) return true
-              await new Promise((resolve) => window.setTimeout(resolve, 250))
+              if (updateFlashBridgeSession(api, parameters)) return true
+              // 已初始化的桥短暂重试；更晚加载的桥会在 init 时主动取当前会话。
+              await new Promise((resolve) => window.setTimeout(resolve, wait))
+              wait = Math.min(wait * 2, 2000)
             }
             return false
           }
-          syncInitialAgi2Session = () => {
+          syncInitialFlashSession = () => {
             if (onlineSave?.mode !== 'authenticated') return
             const generation = refreshGeneration
             void deliverWhenBridgeReady(onlineSave.parameters, generation).then((applied) => {
               if (!applied && !destroyed && generation === refreshGeneration) {
-                console.warn('[flash-save] AGI2 没有收到已登录会话；主影片 FlashVars 仍保留兼容读取路径')
+                console.warn('[flash-save] 存档桥没有收到已登录会话；主影片 FlashVars 仍保留兼容读取路径')
               }
             })
           }
@@ -1098,54 +1266,57 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
             const sameAccount = currentToken === activeAuthToken
             if (!currentToken) {
               const parameters = {
-                ...(onlineSave?.parameters || {}),
+                ...onlineSave?.parameters,
                 eightbitgo_save_token: '',
                 eightbitgo_username: '',
                 eightbitgo_avatar_url: '',
                 eightbitgo_save_mode: 'guest',
               }
-              void deliverWhenBridgeReady(parameters, generation).then((applied) => {
-                if (!applied || destroyed || generation !== refreshGeneration) return
-                onlineSave = { ...onlineSave!, mode: 'guest', expiresAt: 0, parameters }
-                activeAuthToken = ''
-                configureFlashLogin(true)
-                options.onFlashSaveSession?.(0, 'guest', true)
-              })
+              onlineSave = { ...onlineSave!, mode: 'guest', expiresAt: 0, parameters }
+              activeAuthToken = ''
+              configureFlashLogin(true)
+              options.onFlashSaveSession?.(0, 'guest', true)
+              void deliverWhenBridgeReady(parameters, generation)
               return
             }
             if (!sameAccount) {
               // 切换账号时先撤掉旧账号的短期凭证；新会话签发失败也不能继续向旧账号写档。
-              updateAgi2BridgeSession(api, {
-                ...(onlineSave?.parameters || {}),
+              const guestParameters = {
+                ...onlineSave?.parameters,
                 eightbitgo_save_token: '',
                 eightbitgo_username: '',
                 eightbitgo_avatar_url: '',
-                eightbitgo_save_mode: 'guest',
-              })
+                eightbitgo_save_mode: 'unavailable',
+              }
+              onlineSave = { ...onlineSave!, mode: 'unavailable', expiresAt: 0, parameters: guestParameters }
+              activeAuthToken = currentToken
+              configureFlashLogin(false)
+              updateFlashBridgeSession(api, guestParameters)
             }
-            void prepareFlashOnlineSave(options.gameSlug).then(async (refreshed) => {
+            void prepareFlashOnlineSave(flashCatalogSlug).then(async (refreshed) => {
               if (!refreshed || destroyed || generation !== refreshGeneration || getToken() !== currentToken) return
               const oldSessionStillValid = sameAccount && onlineSave?.mode === 'authenticated' && onlineSave.expiresAt > Date.now() + 30_000
               if (refreshed.mode === 'unavailable' && oldSessionStillValid) {
                 // 同账号仍有未过期会话时，服务短暂故障不能提前中断当前存档。
                 return
               }
-              const applied = await deliverWhenBridgeReady(refreshed.parameters, generation)
-              if (!applied || destroyed || generation !== refreshGeneration || getToken() !== currentToken) {
-                if (oldSessionStillValid) return
-                console.warn('[flash-save] AGI2 当前局未能刷新存档会话；请重新进入本局后再使用在线存档')
-                settleAgi2BridgeLogin(api)
-                options.onFlashSaveSession?.(refreshed.expiresAt, refreshed.mode, false)
-                return
-              }
+              // 桥可能还没加载；先更新播放器持有的会话，供桥初始化时读取。
               onlineSave = refreshed
               activeAuthToken = currentToken
               configureFlashLogin(refreshed.mode === 'guest')
+              const applied = await deliverWhenBridgeReady(refreshed.parameters, generation)
+              if (!applied || destroyed || generation !== refreshGeneration || getToken() !== currentToken) {
+                if (oldSessionStillValid) return
+                console.warn('[flash-save] 当前局未能刷新存档会话；请重新进入本局后再使用在线存档')
+                settleFlashBridgeLogin(api)
+                options.onFlashSaveSession?.(refreshed.expiresAt, refreshed.mode, false)
+                return
+              }
               options.onFlashSaveSession?.(refreshed.expiresAt, refreshed.mode, true)
             }).catch((error) => {
               if (!destroyed && generation === refreshGeneration) {
-                console.warn('[flash-save] 刷新 AGI2 在线存档会话失败：', error)
-                settleAgi2BridgeLogin(api)
+                console.warn('[flash-save] 刷新在线存档会话失败：', error)
+                settleFlashBridgeLogin(api)
                 if (!(sameAccount && onlineSave?.mode === 'authenticated' && onlineSave.expiresAt > Date.now() + 30_000)) {
                   options.onFlashSaveSession?.(0, 'unavailable', true)
                 }
@@ -1153,6 +1324,11 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
             })
           }
           window.addEventListener(TOKEN_CHANGED_EVENT, onTokenChanged)
+          // 其它标签页登出 / 换号只触发 storage 事件，也必须立即撤掉当前桥的旧会话。
+          const onAuthStorage = (event: StorageEvent) => {
+            if (!event.key || event.key === '8bitgo.token') onTokenChanged()
+          }
+          window.addEventListener('storage', onAuthStorage)
           /*
             游戏调 showLogin 后桥会挂起回调，等登录有结论再回（真 Armor Games 的语义）。
             登录成功由上面的 TOKEN_CHANGED 推会话；玩家没登录就把登录框关掉时这里补一个结论，
@@ -1161,12 +1337,14 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
           */
           const stopAuthModalWatch = subscribeAuthModal((open) => {
             if (open || destroyed || getToken()) return
-            settleAgi2BridgeLogin(api)
+            settleFlashBridgeLogin(api)
           })
           cancelFlashSaveAuthRefresh = () => {
             refreshGeneration++
+            delete frameGlobals[FLASH_SAVE_SESSION_CALLBACK]
             stopAuthModalWatch()
             window.removeEventListener(TOKEN_CHANGED_EVENT, onTokenChanged)
+            window.removeEventListener('storage', onAuthStorage)
             cancelFlashSaveAuthRefresh = () => {}
           }
           // 登录 / 登出可能发生在会话申请与 Ruffle 初始化并行期间；补查一次，避免沿用旧账号会话。
@@ -1182,6 +1360,9 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
          * 两条 Promise 必须由同一个 Promise.all 持有：若 load 同步失败后玩家马上离开，独立的
          * metadataReady 会在 abort 时形成无人接收的 rejection，污染全局错误上报。
         */
+        markStage('等待 Ruffle 核心')
+        await coreWarmCompletion.catch(() => false)
+        if (destroyed) return
         markStage('Ruffle load()', `核心预热${coreWarmMs >= 0 ? '已完成' : '未完成'}`)
         await Promise.all([
           Promise.resolve().then(() => api!.load(loadOptions)).then(() => {
@@ -1192,7 +1373,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
         ])
         if (destroyed) return
         // 根影片参数负责首轮连接；这里再经 Ruffle API 推一次短期会话，兜住子桥加载先于 FlashVars 的时序差。
-        syncInitialAgi2Session()
+        syncInitialFlashSession()
         if (performanceTelemetry && pixelRatioController?.supported && performanceProfile) {
           // 加载动画、SWF 解码和首屏建纹理不代表稳定游玩负载；从可交互时刻重新开采样窗。
           performanceTelemetry.discard()
@@ -1340,42 +1521,173 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
   })
   options.onCaps?.(caps)
 
-  /**
-   * Ruffle 重载前会销毁旧实例；销毁时旧 SharedObject 可能再写一次。
-   * 所以先从 DOM 拿掉播放器让旧实例落盘，再替换 localStorage，最后接回并重载。
-   */
+  /** 新实例就绪前保留旧画面；销毁旧实例时冻结存档，避免它把旧进度写回。 */
   const restoreGame = async (entries: Record<string, string>, replace: boolean): Promise<void> => {
-    if (!player || !api || !movieUrl || !lastLoadOptions || destroyed) throw new Error(rt.flashReloadFailed)
+    if (!player || !api || !movieUrl || !lastLoadOptions || destroyed || restoreInProgress) throw new Error(rt.flashReloadFailed)
     const currentPlayer = player
-    const currentApi = api
     const parent = currentPlayer.parentElement
     if (!parent) throw new Error(rt.flashReloadFailed)
     const store = storage()
     const prefix = flashSavePrefix(movieUrl)
+    const previousScope = storageScope
+    const previousApi = api
+    const wasPaused = manuallyPaused || visibilityPaused
     const reload = async () => {
-      const target = [currentApi, currentPlayer].find((item) => typeof item.reload === 'function')
-      if (target?.reload) await target.reload()
-      else await currentApi.load(lastLoadOptions!)
+      const win = iframe.contentWindow as (Window & { RufflePlayer?: RuffleGlobal }) | null
+      const source = win?.RufflePlayer?.newest()
+      if (!win || !source || destroyed) throw new Error(rt.flashReloadFailed)
+      // 移除再接回旧元素时，Ruffle 会自行重建实例，旧元数据事件可能先到。
+      // 用全新元素重载，确保就绪事件只属于刚导入的影片。
+      const next = source.createPlayer()
+      player = next
+      api = null
+      parent.appendChild(next)
+      const controller = new AbortController()
+      const onAbort = () => controller.abort()
+      aborter.signal.addEventListener('abort', onAbort, { once: true })
+      restoreAborter?.signal.addEventListener('abort', onAbort, { once: true })
+      if (aborter.signal.aborted || restoreAborter?.signal.aborted) controller.abort()
+      try {
+        // 元数据可能已经到达而 load() 永远不返回，整段加载也必须有上限。
+        await withRequestTimeout(30_000, restoreAborter?.signal ?? aborter.signal, async (signal) => {
+          const cancel = () => controller.abort()
+          signal.addEventListener('abort', cancel, { once: true })
+          if (signal.aborted) cancel()
+          try {
+            // 自定义元素升级也可能卡住；它和 load() 共用时限，离页后不能继续启动。
+            await Promise.race([
+              win.customElements.whenDefined(next.tagName.toLowerCase()),
+              new Promise<never>((_, reject) => {
+                if (controller.signal.aborted) return reject(new DOMException('已取消', 'AbortError'))
+                controller.signal.addEventListener('abort', () => reject(new DOMException('已取消', 'AbortError')), { once: true })
+              }),
+            ])
+            if (destroyed || controller.signal.aborted) throw new Error(rt.flashReloadFailed)
+            const nextApi = typeof next.ruffle === 'function' ? next.ruffle() : next as RufflePlayerApi
+            api = nextApi
+            await Promise.all([
+              waitForRuffleMetadata(next, controller.signal, true),
+              Promise.resolve().then(() => nextApi.load(lastLoadOptions!)),
+            ])
+          } finally { signal.removeEventListener('abort', cancel) }
+        })
+        // 元数据事件早于 ActionScript 的首帧。至少留两个影片帧给共享对象恢复，
+        // 否则读档刚提示成功时，旧游戏的按钮回调还不存在。
+        const fps = Number((next.metadata as { frameRate?: unknown } | null)?.frameRate)
+        const firstFrames = Math.min(2_000, Math.max(80, Number.isFinite(fps) && fps > 0 ? 2_000 / fps : 100))
+        await new Promise<void>((resolve, reject) => {
+          if (controller.signal.aborted) return reject(new DOMException('已取消', 'AbortError'))
+          const onAbort = () => {
+            window.clearTimeout(timer)
+            reject(new DOMException('已取消', 'AbortError'))
+          }
+          const timer = window.setTimeout(() => {
+            controller.signal.removeEventListener('abort', onAbort)
+            resolve()
+          }, firstFrames)
+          controller.signal.addEventListener('abort', onAbort, { once: true })
+        })
+      } catch (error) {
+        if (error instanceof RequestTimeoutError) throw new Error(rt.flashReloadFailed)
+        throw error
+      } finally {
+        controller.abort()
+        aborter.signal.removeEventListener('abort', onAbort)
+        restoreAborter?.signal.removeEventListener('abort', onAbort)
+      }
     }
-    currentPlayer.remove()
-    let before: Record<string, string> | null = null
+    // 冲突时保留正在运行的影片，玩家仍能导出当前这一局。
+    flushFlashObjects()
+    if (storageScoped && storageScope && !matchesFlashStorageSession(store, flashStorageSession)) {
+      throw new Error(rt.flashSaveConflict)
+    }
+    restoreInProgress = true
+    restoreAborter = new AbortController()
+    let before: Map<string, string> | null = null
+    let imported: Map<string, string> | null = null
+    let removedEarly = false
+    const previousFailures = new Map(failedStorageWrites)
+    const previousValues = new Map(flashStorageSession.values)
+    const rollback = () => {
+      if (!before || !imported) return
+      const ownWrites = storageScope !== previousScope && matchesFlashStorageSession(store, flashStorageSession)
+      if (ownWrites || matchesFlashStorageSnapshot(store, prefix, imported)) restoreFlashStorageSnapshot(store, prefix, before)
+    }
+    rollbackActiveRestore = () => {
+      rollback()
+      // 原实例可能还有配额失败后的较新进度。离开前空间若已恢复，尽量把它补回原档。
+      const previousSession = { scope: previousScope, values: previousValues }
+      retryFlashStorageWrites(store, previousSession, previousFailures)
+    }
     try {
-      before = readFlashEntries(store, prefix)
+      if (storageScoped && storageScope && !matchesFlashStorageSession(store, flashStorageSession)) {
+        throw new Error(rt.flashSaveConflict)
+      }
+      before = snapshotFlashStorage(store, prefix)
+      setEnginePaused(true)
+      if (storageScoped) currentPlayer.style.display = 'none'
+      else {
+        // 旧浏览器无法冻结映射存储时，旧实例卸载会再写盘。先卸载再导入，保住新档。
+        currentPlayer.remove()
+        removedEarly = true
+      }
+      // 预先计算本次应写入的整组内容。写完后再拍快照可能把其它标签页的改动也算成本次导入，
+      // 回滚时就会误删它；读取临时失败时也需要知道本次预期写入了什么。
+      imported = replace ? new Map() : new Map(before)
+      for (const [slot, value] of Object.entries(entries)) imported.set(prefix + slot, value)
+      if (replace) imported.set(prefix + FLASH_REPLACED_MARKER, '1')
       restoreFlashEntries(store, prefix, entries, replace)
-      parent.appendChild(currentPlayer)
+      for (const key of failedStorageWrites.keys()) {
+        if (key.startsWith(prefix) && (replace || Object.hasOwn(entries, key.slice(prefix.length)))) failedStorageWrites.delete(key)
+      }
+      // 新影片从导入结果建立写入基线；旧实例的基线不能用于新实例。
+      if (storageScope) {
+        storageScope = { ...storageScope }
+        // 影片可能在下一帧才访问 SharedObject；导出和跨页检查也必须立即看到导入后的基线。
+        refreshFlashStorageSession(store, storageScope, flashStorageSession)
+      }
       await reload()
+      freezeFlashStorage = true
+      try { if (!removedEarly) currentPlayer.remove() } finally { freezeFlashStorage = false }
+      if (wasPaused) setEnginePaused(true)
       downKeys.clear()
       applyVolume()
       // 读档由外层工具栏发起，焦点此时在按钮上；状态仍是 running，不会再触发通用聚焦 effect。
       focusPlayer(true)
     } catch (error) {
-      // 读档失败不能把半份新进度留在浏览器；回到旧值后尽量把原游戏重开。
-      currentPlayer.remove()
-      try { if (before) restoreFlashEntries(store, prefix, before, true) } finally {
-        parent.appendChild(currentPlayer)
-        try { await reload() } catch { /* 原始错误更有用 */ }
+      // 新实例可能在启动时写过槽。先冻结它，再核对持久值，避免回滚其它标签页的进度。
+      freezeFlashStorage = true
+      try { if (player !== currentPlayer) player?.remove() } finally { freezeFlashStorage = false }
+      if (destroyed) throw error
+      try {
+        rollback()
+      } catch (rollbackError) {
+        options.onSaveWarning?.(rt.flashSaveStorageFailed)
+        console.warn('[ruffle] 读档回滚失败，原播放器仍可导出：', rollbackError)
+      } finally {
+        storageScope = previousScope
+        flashStorageSession.scope = previousScope
+        flashStorageSession.values.clear()
+        for (const [key, value] of previousValues) flashStorageSession.values.set(key, value)
+        for (const key of failedStorageWrites.keys()) if (key.startsWith(prefix)) failedStorageWrites.delete(key)
+        for (const [key, value] of previousFailures) if (key.startsWith(prefix)) failedStorageWrites.set(key, value)
+        if (removedEarly) {
+          // 无映射的兼容模式无法保留旧实例，只能从已回滚的存档重新启动。
+          try { await reload() } catch { /* 保留原始读档错误 */ }
+        } else {
+          player = currentPlayer
+          api = previousApi
+          currentPlayer.style.display = ''
+          if (!wasPaused) setEnginePaused(false)
+        }
+        applyVolume()
+        focusPlayer(true)
       }
       throw error
+    } finally {
+      rollbackActiveRestore = null
+      restoreAborter = null
+      restoreInProgress = false
     }
   }
 
@@ -1386,7 +1698,12 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     nativeVideoSize() {
       return ruffleStageSize(player?.metadata)
     },
-    saveMetadata: { core: 'ruffle', build: RUFFLE_VERSION, format: 'ruffle-shared-object' },
+    get saveMetadata() {
+      return { core: 'ruffle', build: RUFFLE_VERSION, format: 'ruffle-shared-object', romFingerprint: localFingerprint }
+    },
+    get saveArchiveKey() { return saveId },
+    get legacySaveArchiveKey() { return legacyLocalSaveId },
+    get saveIdentityUncertain() { return localIdentityUncertain },
     // Flash 游戏也在 iframe 里，键盘操作的那些（横版过关、打字游戏）不交焦点就是死的。
     // 注意是 focusPlayer 不是 focusFrame —— 只把焦点给到 iframe，Ruffle 照样不收键盘
     focus: focusPlayer,
@@ -1483,7 +1800,34 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     saveExt: 'flashsave.json',
     async saveState() {
       if (!movieUrl) throw new Error(rt.flashNoSave)
-      const entries = readFlashEntries(storage(), flashSavePrefix(movieUrl))
+      flushFlashObjects()
+      // 写入失败的最新内容仍在 Ruffle 内存里，导出时保留它，避免只备份到旧进度。
+      const prefix = flashSavePrefix(movieUrl)
+      // 另一标签页可能已经改写持久槽，导出须使用本局实际读取和写入的快照。
+      const entries = storageScoped ? readFlashSessionEntries(flashStorageSession, prefix) : Object.create(null) as Record<string, string>
+      try {
+        const store = storage()
+        if (!storageScoped) Object.assign(entries, readFlashEntries(store, prefix))
+        // 迁移因空间不足失败时，Ruffle 仍读旧键；导出也要包含那份实际在用的进度。
+        if (store.getItem(prefix + FLASH_REPLACED_MARKER) === null) {
+          for (const legacy of storageScope?.unmigratedPrefixes ?? []) {
+            for (const [slot, value] of Object.entries(readFlashEntries(store, legacy))) {
+              // 保留规范槽及其删除墓碑，旧别名只补尚未迁移的槽。
+              if (!flashStorageSession.values.has(prefix + slot)) entries[slot] = value
+            }
+          }
+        }
+      } catch (error) {
+        // 游戏运行中存储可能突然不可读。本局快照和失败写入仍可导出，不能让备份一起失败。
+        if (!storageScoped) throw error
+      }
+      // 写入失败的值比浏览器里残留的旧档更新，应最后覆盖。
+      for (const [key, value] of failedStorageWrites) {
+        if (!key.startsWith(prefix)) continue
+        const slot = key.slice(prefix.length)
+        if (value === undefined) { delete entries[slot]; continue }
+        if (validFlashEntries({ [slot]: value })) entries[slot] = value
+      }
       if (!Object.keys(entries).length) throw new Error(rt.flashNoSave)
       // 只存当前游戏路径下的槽名；完整键含站点域名，跨设备/测试站恢复时会失效。
       const file: FlashSaveFile = {
@@ -1494,19 +1838,23 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
         savedAt: new Date().toISOString(),
         entries,
       }
-      return new Blob([JSON.stringify(file, null, 2)], { type: 'application/json' })
+      // 存档可能含多个较大的 SOL，省去缩进减少编码和上传的开销。
+      return flashSaveBlob(file, fmt(rt.flashSaveTooLarge, { max: '64' }))
     },
     async loadState(data: ArrayBuffer) {
+      if (!data.byteLength || data.byteLength > FLASH_SAVE_MAX_BYTES) throw new Error(rt.flashSaveBad)
       let file: FlashSaveFile
       try {
-        file = JSON.parse(new TextDecoder().decode(data)) as FlashSaveFile
+        file = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(data)) as FlashSaveFile
       } catch {
         throw new Error(rt.flashSaveBad)
       }
-      if (file?.format !== FLASH_SAVE_FORMAT || !validFlashEntries(file.entries) || !movieUrl) throw new Error(rt.flashSaveBad)
+      if (file?.format !== FLASH_SAVE_FORMAT || !validFlashEntries(file.entries) ||
+        !movieUrl || !await matchesFlashEntriesChecksumAsync(file.entries, file.checksum)) throw new Error(rt.flashSaveBad)
       let entries: Record<string, string>
       if (file.version === 2) {
-        if (file.slug !== saveId) throw new Error(rt.flashSaveForeign)
+        // 旧本地文件只按文件名归档。外层读档界面会先确认未知版本，允许玩家取回原档。
+        if (file.slug !== saveId && (!legacyLocalSaveId || file.slug !== legacyLocalSaveId)) throw new Error(rt.flashSaveForeign)
         entries = file.entries
       } else if (file.version === 1) {
         // 旧版文件只有显示名称而没有 slug，先核对名称，再把旧完整键映射到独立路径。
@@ -1525,16 +1873,47 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
       return rt.flashSaveImported
     },
     hasLegacyFlashSave() {
-      try { return Object.keys(readLegacyFlashEntries(storage())).length > 0 } catch { return false }
+      try {
+        const store = storage()
+        return [...legacyLocalPrefixes].some((prefix) => Object.keys(readFlashEntries(store, prefix)).length > 0) ||
+          hasFlashRecoveryEntries(store, storageScope)
+      } catch { return false }
     },
     async recoverLegacyFlashSave() {
-      const entries = readLegacyFlashEntries(storage())
+      const store = storage()
+      const named: Record<string, string> = Object.create(null)
+      for (const prefix of legacyLocalPrefixes) {
+        for (const [slot, value] of Object.entries(readFlashEntries(store, prefix))) {
+          if (!Object.hasOwn(named, slot)) named[slot] = value
+        }
+      }
+      // 本地旧文件名能定位时只恢复该路径，避免混入其它游戏的共享旧槽。
+      const entries = Object.keys(named).length ? named : readFlashRecoveryEntries(store, storageScope)
       if (!Object.keys(entries).length) throw new Error(rt.flashNoSave)
       await restoreGame(entries, true)
       return rt.flashSaveImported
     },
     destroy() {
+      // 离开前再刷一次和补写一次，避免空间刚恢复时丢掉本局缓存。
+      if (restoreInProgress) {
+        // 读档中途离开时不能让旧实例的卸载刷盘覆盖新档；能确认归属时撤销未完成的导入。
+        freezeFlashStorage = true
+        try {
+          restoreAborter?.abort()
+          player?.remove()
+          rollbackActiveRestore?.()
+        } catch (error) {
+          options.onSaveWarning?.(rt.flashSaveStorageFailed)
+          console.warn('[ruffle] 离开时回滚读档失败：', error)
+        }
+      } else flushFlashObjects()
       destroyed = true
+      window.removeEventListener('focus', retryPendingFlashWrites)
+      if (pendingWriteTimer) window.clearTimeout(pendingWriteTimer)
+      pendingWriteTimer = 0
+      window.removeEventListener('pagehide', onFlashPageHide)
+      // 先让 Ruffle 释放并刷出仍在内存的档，再销毁 iframe。
+      player?.remove()
       releaseCoreActivity()
       // 先拍下 iframe 里的网络记录，iframe 一移除就读不到了
       stopFramePerf?.()

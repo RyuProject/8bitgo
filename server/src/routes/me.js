@@ -168,7 +168,7 @@ meRouter.get('/stats', async (req, res, next) => {
     // 缺表时统计里少一项，不该让整个接口 500 —— 个人中心会整页打不开。
     const savesStat = async () => {
       try {
-        return await queryOne('SELECT COUNT(*) AS n, COALESCE(SUM(size), 0) AS bytes FROM saves WHERE user_id = ?', [id])
+        return await queryOne('SELECT COUNT(*) AS n, COALESCE(SUM(size), 0) AS bytes FROM saves WHERE user_id = ? AND size > 0', [id])
       } catch (e) {
         if (e?.code === 'ER_NO_SUCH_TABLE') return null
         throw e

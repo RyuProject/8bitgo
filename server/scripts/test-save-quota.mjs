@@ -109,8 +109,8 @@ ok(
   '删除携带当前 revision 才能防止旧页面误删新进度',
 )
 ok(
-  saveDeleteRevisionHeader({ 'x-save-delete-revision': 'none' }).ok === false,
-  '删除不能把“没有云端档”的保留哨兵伪装成版本',
+  saveDeleteRevisionHeader({ 'x-save-delete-revision': 'none' }).revision === 'none',
+  '空槽可作为删除基线，避免迟到的首次保存复活旧档',
 )
 
 

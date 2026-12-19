@@ -35,6 +35,8 @@ README.md
 *.njsproj
 *.sln
 *.sw?
+# AwayFL 运行时会加载此字体资源。
+!public/awayfl/v0.1.4/assets/fonts.swf
 # Flash 在线存档桥是构建期必需的正式产物；生产机没有 FFDec，必须随 Git 发布。
 # `*.sw?` 原本为了忽略编辑器交换文件，却也会匹配 `.swf`，所以在这里精确放行。
 #

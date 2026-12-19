@@ -31,7 +31,7 @@ import {
   flashSaveProtocol,
 } from '../server/src/flash-save-contract.js'
 import { flashSaveBridgeParameters, flashSaveBridgeRewriteRules } from '../src/services/flashBridgeUrl.js'
-import { settleAgi2BridgeLogin, updateAgi2BridgeSession } from '../src/emulator/flashBridgeSession.js'
+import { settleFlashBridgeLogin, updateFlashBridgeSession } from '../src/emulator/flashBridgeSession.js'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const PROTOCOLS = ['agi1', 'agi2']
@@ -68,7 +68,7 @@ check('SAS3 的旧 Banana 地址与网页登录地址都从注册表读取', () 
   assert.deepEqual(flashSaveRewriteSourcesOf('infectonator-2'), [])
 })
 
-check('AGI2 会话令牌只进主影片参数，不出现在桥 URL；直连桥仍会自映射', () => {
+check('各代会话令牌只进主影片参数，不出现在桥 URL；直连桥仍会自映射', () => {
   const service = readFileSync(join(root, 'src/services/flashOnlineSave.ts'), 'utf8')
   assert.ok(service.includes('flashSaveBridgeRewriteRules(launch.bridgeUrl, launch.rewriteFrom, bridgeParameters)'),
     'Ruffle 配置没有接入带 FlashVars 的桥 URL 规则')
@@ -81,6 +81,7 @@ check('AGI2 会话令牌只进主影片参数，不出现在桥 URL；直连桥�
     eightbitgo_save_protocol: 'agi2',
   }
   const bridgeParameters = flashSaveBridgeParameters(parameters)
+  assert.equal(flashSaveBridgeParameters({ ...parameters, eightbitgo_save_protocol: 'agi1' }).eightbitgo_save_token, undefined)
   const rules = flashSaveBridgeRewriteRules(bridgeUrl, [], bridgeParameters)
   const selfRule = rules.find(([source]) => source === bridgeUrl)
   assert.ok(selfRule, '直接加载本站桥时缺少 bridgeUrl 自映射')
@@ -111,7 +112,7 @@ check('AGI2 会话令牌只进主影片参数，不出现在桥 URL；直连桥�
     '未版本化的 AGI1 地址必须继续可用')
 })
 
-check('AGI2 登录后可原地刷新短期会话，不重载游戏', () => {
+check('在线存档桥登录后可原地刷新短期会话，不重载游戏', () => {
   const calls = []
   const target = {
     callExternalInterface(...args) {
@@ -125,7 +126,7 @@ check('AGI2 登录后可原地刷新短期会话，不重载游戏', () => {
     eightbitgo_avatar_url: 'https://8bitgo.com/ui/logo-mark.png',
     eightbitgo_save_mode: 'authenticated',
   }
-  assert.equal(updateAgi2BridgeSession(target, params), true)
+  assert.equal(updateFlashBridgeSession(target, params), true)
   assert.deepEqual(calls, [[
     'eightbitgoSetSession',
     'scoped-session-token',
@@ -133,7 +134,7 @@ check('AGI2 登录后可原地刷新短期会话，不重载游戏', () => {
     'https://8bitgo.com/ui/logo-mark.png',
     'authenticated',
   ]])
-  assert.equal(updateAgi2BridgeSession({}, params), false, '老播放器没有可调用桥回调时必须安全降级')
+  assert.equal(updateFlashBridgeSession({}, params), false, '老播放器没有可调用桥回调时必须安全降级')
   const adapter = readFileSync(join(root, 'src/emulator/adapters/ruffle.ts'), 'utf8')
   const bridge = readFileSync(join(root, 'flash-api/armor-games/src-agi2/KrfAgiBridge.as'), 'utf8')
   assert.ok(adapter.includes('window.addEventListener(TOKEN_CHANGED_EVENT, onTokenChanged)'), '同页登录后必须刷新当前桥')
@@ -145,6 +146,15 @@ check('AGI2 登录后可原地刷新短期会话，不重载游戏', () => {
   assert.ok(bridge.includes('if(readGeneration != sessionGeneration)'), '旧账号迟到的读档响应可能泄漏到新账号游戏态')
   assert.ok(bridge.includes('if(writeGeneration != sessionGeneration)'), '旧账号迟到的写档响应可能污染新账号版本号')
   assert.ok(bridge.includes('requestGeneration == sessionGeneration'), '旧会话的 401 可能把新账号登录态清掉')
+  const agi1 = readFileSync(join(root, 'flash-api/armor-games/src/test_fla/MainTimeline.as'), 'utf8')
+  const banana = readFileSync(join(root, 'flash-api/ninjakiwi/src/test_fla/MainTimeline.as'), 'utf8')
+  for (const source of [agi1, bridge, banana]) {
+    assert.ok(source.includes('__eightbitgoFlashSession'), '延迟加载的桥没有读取播放器当前会话')
+    assert.ok(source.includes('eightbitgoSetSession'), '桥没有提供运行中会话更新')
+  }
+  assert.ok(adapter.includes("window.addEventListener('storage', onAuthStorage)"), '其它标签页的登录变化没有同步')
+  assert.ok(adapter.includes("window.removeEventListener('storage', onAuthStorage)"), '登录监听未随播放器销毁')
+  assert.ok(bridge.includes('if(this.readFailed)'), '读取失败后 AGI2 仍可能写入')
 })
 
 check('KRF 面板里的 Login / 游客 START 接回站内登录框，登录后面板原地变成已登录（2026-11-06）', () => {
@@ -160,9 +170,9 @@ check('KRF 面板里的 Login / 游客 START 接回站内登录框，登录后�
   assert.ok(bridge.includes('ExternalInterface.addCallback("eightbitgoLoginSettled"'), '桥没有暴露「登录框已关闭」入口')
   assert.ok(bridge.includes('this.pendingLoginCallbacks.push(callback)'), 'showLogin 又变回了立刻回调未登录')
   const calls = []
-  assert.equal(settleAgi2BridgeLogin({ callExternalInterface: (...args) => { calls.push(args); return true } }), true)
+  assert.equal(settleFlashBridgeLogin({ callExternalInterface: (...args) => { calls.push(args); return true } }), true)
   assert.deepEqual(calls, [['eightbitgoLoginSettled']])
-  assert.equal(settleAgi2BridgeLogin({}), false, '老桥没有回调时必须安全降级')
+  assert.equal(settleFlashBridgeLogin({}), false, '老桥没有回调时必须安全降级')
   const adapter = readFileSync(join(root, 'src/emulator/adapters/ruffle.ts'), 'utf8')
   assert.ok(adapter.includes('subscribeAuthModal('), '登录框关闭时没有通知桥')
   assert.ok(adapter.includes('stopAuthModalWatch()'), '销毁播放器时没有解绑登录框监听')
@@ -199,8 +209,11 @@ check('前端不再自己维护一份桥表', () => {
 
 check('在线存档会话请求有总时限，API 卡住不能挡住游戏启动', () => {
   const source = readFileSync(join(root, 'src/services/flashOnlineSave.ts'), 'utf8')
-  assert.match(source, /Promise\.race\(\[requestSessionOnce\(gameSlug\), timeout\]\)/,
-    'Ruffle 启动链会 await 这份会话；没有时限时已登录玩家会永远停在加载遮罩')
+  assert.match(source, /api\.post<SessionResponse>\([^\n]*FLASH_SAVE_SESSION_TIMEOUT_MS/,
+    '每次会话请求必须带时限，涵盖响应正文')
+  const api = readFileSync(join(root, 'src/services/api.ts'), 'utf8')
+  assert.ok(api.includes('withRequestTimeout(') && api.includes('await response.text()'),
+    'API 的时限必须覆盖响应正文')
   assert.match(source, /FLASH_SAVE_SESSION_TIMEOUT_MS = \d+/)
 })
 
@@ -314,8 +327,9 @@ check('两代桥遇到写入冲突后仍保留条件更新保护', () => {
     ['AGI2', readFileSync(join(root, 'flash-api/armor-games/src-agi2/KrfAgiBridge.as'), 'utf8')],
   ]
   for (const [label, source] of bridges) {
-    assert.ok(source.includes('error.currentRevision'), `${label} 没有读取服务端当前代次`)
-    assert.ok(source.includes('Number(result.error.currentRevision)'), `${label} 没有恢复本地条件更新基线`)
+    assert.ok(source.includes('expectedRevision'), `${label} 写入缺少条件版本`)
+    assert.ok(!source.includes('Number(result.error.currentRevision)'), `${label} 不能把其他进度的版本当成本局基线`)
+    assert.ok(source.includes('stale_write'), `${label} 必须识别冲突并保留本局基线`)
   }
 })
 

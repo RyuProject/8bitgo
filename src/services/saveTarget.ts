@@ -32,7 +32,13 @@ const TARGET_KEY = '8bitgo.save.target'
 export function getSaveTarget(): SaveTarget | null {
   try {
     const v = localStorage.getItem(TARGET_KEY)
-    return v === 'local' || v === 'cloud' || v === 'download' ? v : null
+    if (v === 'local' || v === 'cloud') return v
+    if (v === 'download') {
+      // 旧版本把一次性下载误存成长期偏好；当时自动保存实际落本地，所以迁移时也应本地优先。
+      try { localStorage.setItem(TARGET_KEY, 'local') } catch { /* 即使不能迁移，也按旧行为本地优先 */ }
+      return 'local'
+    }
+    return null
   } catch {
     return null // 无痕模式 / 禁了存储：每次都问，总比替他猜强
   }
@@ -41,6 +47,8 @@ export function getSaveTarget(): SaveTarget | null {
 /** 记住玩家的选择；传 null = 忘掉，下次重新问 */
 export function setSaveTarget(target: SaveTarget | null): void {
   try {
+    // 下载是当前这一次的动作，不应覆盖玩家之后自动存档的本地 / 云端选择。
+    if (target === 'download') return
     if (target) localStorage.setItem(TARGET_KEY, target)
     else localStorage.removeItem(TARGET_KEY)
   } catch {

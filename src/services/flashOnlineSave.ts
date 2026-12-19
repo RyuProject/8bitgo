@@ -17,6 +17,8 @@ const SESSION_REUSE_MARGIN_MS = 5 * 60_000
  * 名字和 FlashVars 放在同一个模块里，避免 AS3 和 Ruffle 适配器各写一份后漂移。
  */
 export const FLASH_SAVE_LOGIN_CALLBACK = '__eightbitgoFlashSaveLoginRequired'
+/** 子影片可能不在舞台上，需从播放器同步取得当前的短期会话。 */
+export const FLASH_SAVE_SESSION_CALLBACK = '__eightbitgoFlashSession'
 
 export type FlashOnlineSaveMode = 'authenticated' | 'guest' | 'unavailable'
 
@@ -48,7 +50,7 @@ export interface FlashOnlineSaveLaunch {
   mode: FlashOnlineSaveMode
   /**
    * 会话到期时间（毫秒）；0 = 游客模式或拿不到会话。
-   * 登录 / 登出可通过 AGI2 的 ExternalInterface 原地换会话；长时间运行导致会话自然到期时，
+   * 登录 / 登出可通过桥的 ExternalInterface 原地换会话；长时间运行导致会话自然到期时，
    * 仍提前提示玩家保存并重新进入续期，避免画面正常但后续云存档静默失败。
    */
   expiresAt: number
@@ -83,39 +85,23 @@ function saveApiUrl(path: string): string {
  * （令牌失效 / 被限流 / 未启用），重试只是白打一次请求 —— 那种情况直接退不可用模式。
  */
 /**
- * 会话请求的总时限。Ruffle 启动链会 `await` 这份会话（和 SWF、WASM 并行），而 api.post
- * 没有超时：API 卡住时已登录玩家会**永远**停在加载遮罩上，游客反而能玩。超时后按
+ * Ruffle 启动时与 SWF、WASM 并行申请会话。限制请求时间，避免 API 卡住时玩家一直停在加载遮罩上。超时后按
  * 「unavailable」启动 —— 游戏照常进，只是这一局的在线槽不可用，和服务故障时的表现一致。
  */
 export const FLASH_SAVE_SESSION_TIMEOUT_MS = 6000
 
-async function requestSessionOnce(gameSlug: string): Promise<SessionResponse | null> {
-  try {
-    return await api.post<SessionResponse>('/api/flash-saves/v1/session', { gameSlug })
-  } catch (error) {
-    if (error instanceof ApiError && error.status >= 400 && error.status < 500) return null
-    await new Promise((resolve) => window.setTimeout(resolve, 600))
+async function requestSession(gameSlug: string, authToken: string): Promise<SessionResponse | null> {
+  // 每次请求本身也有时限，页面放行后不会继续占着连接或在后台重试。
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (getToken() !== authToken) return null
     try {
-      return await api.post<SessionResponse>('/api/flash-saves/v1/session', { gameSlug })
-    } catch {
-      return null
+      return await api.post<SessionResponse>('/api/flash-saves/v1/session', { gameSlug }, false, FLASH_SAVE_SESSION_TIMEOUT_MS / 2 - 300)
+    } catch (error) {
+      if (error instanceof ApiError && error.status >= 400 && error.status < 500) return null
+      if (attempt === 0) await new Promise((resolve) => window.setTimeout(resolve, 600))
     }
   }
-}
-
-async function requestSession(gameSlug: string): Promise<SessionResponse | null> {
-  let timer = 0
-  const timeout = new Promise<null>((resolve) => {
-    timer = window.setTimeout(() => {
-      console.warn(`[flash-save] 在线存档会话 ${FLASH_SAVE_SESSION_TIMEOUT_MS}ms 未返回，按不可用模式启动`)
-      resolve(null)
-    }, FLASH_SAVE_SESSION_TIMEOUT_MS)
-  })
-  try {
-    return await Promise.race([requestSessionOnce(gameSlug), timeout])
-  } finally {
-    window.clearTimeout(timer)
-  }
+  return null
 }
 
 /**
@@ -128,6 +114,8 @@ async function requestSession(gameSlug: string): Promise<SessionResponse | null>
  * 还留着上一份可写会话，那是个不该有的窗口。令牌本身不落任何持久存储。
  */
 const sessionCache = new Map<string, { expiresAt: number; launch: FlashOnlineSaveLaunch }>()
+const sessionRequests = new Map<string, Promise<SessionResponse | null>>()
+let cachedAuthToken = ''
 
 /**
  * 未登录也返回桥地址：替代 AGI 的 isLoggedIn() 会返回 false，游戏原来的本地三槽照常可用。
@@ -159,13 +147,27 @@ export async function prepareFlashOnlineSave(gameSlug?: string): Promise<FlashOn
     },
   }
   const authToken = getToken()
+  if (authToken !== cachedAuthToken) {
+    sessionCache.clear()
+    cachedAuthToken = authToken
+  }
   if (!apiEnabled() || !authToken) return guest
 
   const cacheKey = `${gameSlug}|${authToken}`
   const cached = sessionCache.get(cacheKey)
   if (cached && cached.expiresAt - Date.now() > SESSION_REUSE_MARGIN_MS) return cached.launch
 
-  const response = await requestSession(gameSlug)
+  let pending = sessionRequests.get(cacheKey)
+  if (!pending) {
+    pending = requestSession(gameSlug, authToken)
+    sessionRequests.set(cacheKey, pending)
+  }
+  let response: SessionResponse | null
+  try { response = await pending } finally {
+    if (sessionRequests.get(cacheKey) === pending) sessionRequests.delete(cacheKey)
+  }
+  // 等待期间登出或换号时，旧会话不能进入当前游戏。
+  if (getToken() !== authToken) return guest
   if (!response?.success || !response.data?.sessionToken) {
     // 在线槽拿不到不能挡住整个游戏；游戏自己的本地槽和 Ruffle 快照仍然可用。
     console.warn('[flash-save] 已登录但没拿到在线存档会话，按不可用模式启动')
@@ -190,6 +192,8 @@ export async function prepareFlashOnlineSave(gameSlug?: string): Promise<FlashOn
       eightbitgo_save_mode: 'authenticated',
     },
   }
+  for (const [key, entry] of sessionCache) if (entry.expiresAt <= Date.now()) sessionCache.delete(key)
+  if (sessionCache.size >= 32) sessionCache.delete(sessionCache.keys().next().value!)
   sessionCache.set(cacheKey, { expiresAt: launch.expiresAt, launch })
   return launch
 }

@@ -1,7 +1,11 @@
+import { FLASH_SAVE_MAX_SLOTS, FLASH_SAVE_MAX_SLOT_NAME, isFlashBase64 } from './flashSaveIntegrity'
+
 /** Ruffle 的 SharedObject 存在同源 localStorage；键由 SWF 的虚拟 URL 和槽名组成。 */
 
 export const FLASH_SAVE_FORMAT = '8bitgo-flash-save'
 export const LEGACY_FLASH_PREFIX = '/srcdoc/'
+/** 全量替换后不再回退到旧的共享键，否则已删除的槽会在下一次读取时复活。 */
+export const FLASH_REPLACED_MARKER = '\0~8bitgo-replaced'
 
 /**
  * Ruffle 的 load_data 会把 window.location 最后一段换成 swfFileName。
@@ -63,14 +67,43 @@ export function flashSavePrefix(movieUrl: URL): string {
 
 /** 只认 Ruffle 自己用的 SOL 文件头，避免把本站其他 localStorage 数据带进存档。 */
 export function isSolBase64(value: string): boolean {
+  // 只解码文件头。用反向字符检查和单独的填充检查，避免大字符串在末尾出错时反复回溯。
+  if (value.length < 22 || !isFlashBase64(value)) return false
+  const padding = value.indexOf('=')
   try {
-    const raw = atob(value)
-    return raw.length >= 16 && raw.charCodeAt(0) === 0 && raw.charCodeAt(1) === 0xbf &&
+    const raw = atob(value.slice(0, 24))
+    const bytes = Math.floor((padding < 0 ? value.length : padding) * 6 / 8)
+    const declared = ((raw.charCodeAt(2) << 24) | (raw.charCodeAt(3) << 16) |
+      (raw.charCodeAt(4) << 8) | raw.charCodeAt(5)) >>> 0
+    // SOL 头记录的是前六字节之后的长度。截断的旧档不能覆盖完好的本地进度。
+    return raw.length >= 16 && declared === bytes - 6 && raw.charCodeAt(0) === 0 && raw.charCodeAt(1) === 0xbf &&
       raw.slice(6, 10) === 'TCSO' &&
       [0, 4, 0, 0, 0, 0].every((byte, i) => raw.charCodeAt(10 + i) === byte)
   } catch {
     return false
   }
+}
+
+/** 包含墓碑和迁移标记，供导入失败时完整恢复本局状态。 */
+export function snapshotFlashStorage(store: Storage, prefix: string): Map<string, string> {
+  const snapshot = new Map<string, string>()
+  for (let i = 0; i < store.length; i++) {
+    const key = store.key(i)
+    if (!key?.startsWith(prefix)) continue
+    const value = store.getItem(key)
+    if (value !== null) snapshot.set(key, value)
+  }
+  return snapshot
+}
+
+export function restoreFlashStorageSnapshot(store: Storage, prefix: string, snapshot: ReadonlyMap<string, string>): void {
+  replaceFlashStorage(store, prefix, snapshot, true)
+}
+
+/** 异步重载期间另一标签页可能已写入进度，回滚前先确认本局内容仍是刚导入的那份。 */
+export function matchesFlashStorageSnapshot(store: Storage, prefix: string, snapshot: ReadonlyMap<string, string>): boolean {
+  const current = snapshotFlashStorage(store, prefix)
+  return current.size === snapshot.size && [...snapshot].every(([key, value]) => current.get(key) === value)
 }
 
 /** v2 只存槽名，换域名、换设备时仍能恢复到当前游戏的独立路径。 */
@@ -93,8 +126,9 @@ export function readLegacyFlashEntries(store: Storage): Record<string, string> {
 
 export function validFlashEntries(entries: unknown): entries is Record<string, string> {
   if (!entries || typeof entries !== 'object' || Array.isArray(entries)) return false
-  return Object.keys(entries).length > 0 && Object.entries(entries).every(([slot, value]) =>
-    Boolean(slot) && !slot.includes('\0') && typeof value === 'string' && isSolBase64(value))
+  const slots = Object.entries(entries)
+  return slots.length > 0 && slots.length <= FLASH_SAVE_MAX_SLOTS && slots.every(([slot, value]) =>
+    Boolean(slot) && slot.length <= FLASH_SAVE_MAX_SLOT_NAME && !slot.includes('\0') && typeof value === 'string' && isSolBase64(value))
 }
 
 /**
@@ -102,16 +136,37 @@ export function validFlashEntries(entries: unknown): entries is Record<string, s
  * 配额不足等写入失败时先删本次写入，再还原原值，不能留下半份新旧混合的存档。
  */
 export function restoreFlashEntries(store: Storage, prefix: string, entries: Record<string, string>, replace: boolean): void {
-  const incoming = Object.entries(entries).map(([slot, value]) => [prefix + slot, value] as const)
-  const existing = replace ? Object.keys(readFlashEntries(store, prefix)).map((slot) => prefix + slot) : []
-  const touched = new Set([...existing, ...incoming.map(([key]) => key)])
-  const before = new Map([...touched].map((key) => [key, store.getItem(key)]))
+  const incoming = new Map(Object.entries(entries).map(([slot, value]) => [prefix + slot, value]))
+  if (replace) incoming.set(prefix + FLASH_REPLACED_MARKER, '1')
+  replaceFlashStorage(store, prefix, incoming, replace)
+}
+
+/** 先写新槽再清旧槽。配额完全耗尽时，第一次写入失败也不会删掉原档。 */
+function replaceFlashStorage(store: Storage, prefix: string, incoming: ReadonlyMap<string, string>, replace: boolean): void {
+  const existing = replace ? snapshotFlashStorage(store, prefix) : new Map<string, string>()
+  const changed = new Map<string, string | null>()
   try {
-    if (replace) for (const key of existing) store.removeItem(key)
-    for (const [key, value] of incoming) store.setItem(key, value)
+    for (const [key, value] of incoming) {
+      const old = store.getItem(key)
+      if (old === value) continue
+      store.setItem(key, value)
+      changed.set(key, old)
+    }
+    if (replace) for (const [key, old] of existing) {
+      if (incoming.has(key)) continue
+      store.removeItem(key)
+      changed.set(key, old)
+    }
   } catch (error) {
-    for (const key of touched) store.removeItem(key)
-    for (const [key, value] of before) if (value !== null) store.setItem(key, value)
+    const rollbackErrors: unknown[] = []
+    // 先清掉新分配的键腾出空间，再逐个还原已成功改动的键。
+    for (const [key, old] of changed) if (old === null) {
+      try { store.removeItem(key) } catch (failure) { rollbackErrors.push(failure) }
+    }
+    for (const [key, old] of changed) if (old !== null) {
+      try { store.setItem(key, old) } catch (failure) { rollbackErrors.push(failure) }
+    }
+    if (rollbackErrors.length) throw new AggregateError([error, ...rollbackErrors], 'Flash 存档写入失败，原有存档未能完整恢复')
     throw error
   }
 }

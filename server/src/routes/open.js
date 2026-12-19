@@ -44,7 +44,9 @@ import {
   MAX_SAVE_BYTES,
   MAX_SAVES_PER_USER,
   MAX_TOTAL_BYTES,
+  isDeletedSave,
   isSaveReplay,
+  markSaveDeleted,
   saveCoords,
   saveDeleteRevisionHeader,
   saveQuotaError,
@@ -1615,7 +1617,7 @@ openRouter.get(['/v1/saves', '/v1/me/saves'], requireUserScope('saves.read'), as
   try {
     const rows = await query(
       `SELECT runtime, game_slug, slot, size, revision, parent_revision, created_at, updated_at
-         FROM saves WHERE user_id = ? ORDER BY updated_at DESC`,
+         FROM saves WHERE user_id = ? AND size > 0 ORDER BY updated_at DESC`,
       [req.openClaims.userId],
     )
     res.setHeader('cache-control', 'private, no-store')
@@ -1644,7 +1646,7 @@ openRouter.get(['/v1/saves/usage', '/v1/me/saves/usage'], requireUserScope('save
     const uid = req.openClaims.userId
     const appId = req.openClaims.appId
     const [used, app, daily] = await Promise.all([
-      queryOne('SELECT COUNT(*) AS count, COALESCE(SUM(size), 0) AS bytes FROM saves WHERE user_id = ?', [uid]),
+      queryOne('SELECT COUNT(*) AS count, COALESCE(SUM(size), 0) AS bytes FROM saves WHERE user_id = ? AND size > 0', [uid]),
       queryOne('SELECT rate_tier FROM oauth_apps WHERE id = ?', [appId]),
       queryOne('SELECT write_count FROM oauth_save_daily_usage WHERE app_id = ? AND usage_date = UTC_DATE()', [appId]),
     ])
@@ -1679,6 +1681,10 @@ openRouter.get(['/v1/saves/:runtime/:slug/meta', '/v1/me/saves/:runtime/:slug/me
     )
     res.setHeader('cache-control', 'private, no-store')
     if (!row) return res.status(204).end()
+    if (isDeletedSave(row)) {
+      res.setHeader('x-save-revision', row.revision || 'legacy')
+      return res.json({ size: 0, revision: row.revision || 'legacy', deleted: true })
+    }
     const revision = row.revision || 'legacy'
     res.setHeader('ETag', saveEtag(revision))
     res.setHeader('x-save-revision', revision)
@@ -1712,7 +1718,10 @@ openRouter.get(['/v1/saves/:runtime/:slug', '/v1/me/saves/:runtime/:slug'], requ
       [req.openClaims.userId, c.runtime, c.slug, c.slot],
     )
     const hit = row[0]
-    if (!hit) return fail(res, 404, 'not_found', '没有这份存档')
+    if (!hit || isDeletedSave(hit)) {
+      if (hit) res.setHeader('x-save-revision', hit.revision || 'legacy')
+      return fail(res, 404, 'not_found', '没有这份存档', { revision: hit?.revision || 'none' })
+    }
     res.setHeader('content-type', 'application/octet-stream')
     res.setHeader('x-save-updated-at', String(new Date(hit.updated_at).getTime()))
     res.setHeader('x-save-revision', hit.revision || 'legacy')
@@ -1762,7 +1771,7 @@ openRouter.put(['/v1/saves/:runtime/:slug', '/v1/me/saves/:runtime/:slug'], requ
       if (revisions.parent !== current) return { conflict: true, revision: current, usedWrites, dailyLimit }
       if (usedWrites >= dailyLimit) return { dailyLimitReached: true, usedWrites, dailyLimit }
 
-      const usage = (await run('SELECT COUNT(*) AS count, COALESCE(SUM(size), 0) AS bytes FROM saves WHERE user_id = ?', [uid]))[0]
+      const usage = (await run('SELECT COUNT(*) AS count, COALESCE(SUM(size), 0) AS bytes FROM saves WHERE user_id = ? AND size > 0', [uid]))[0]
       const denied = saveQuotaError({ count: Number(usage?.count || 0), bytes: Number(usage?.bytes || 0) }, Number(existing?.size || 0), req.body.length)
       if (denied) return { denied, usedWrites, dailyLimit }
       await run(
@@ -1820,16 +1829,16 @@ openRouter.delete(['/v1/saves/:runtime/:slug', '/v1/me/saves/:runtime/:slug'], r
       const daily = (await run('SELECT write_count FROM oauth_save_daily_usage WHERE app_id = ? AND usage_date = UTC_DATE() FOR UPDATE', [appId]))[0]
       const usedWrites = Number(daily?.write_count || 0)
       const existing = (await run(
-        'SELECT revision FROM saves WHERE user_id = ? AND runtime = ? AND game_slug = ? AND slot = ?',
+        'SELECT size, revision FROM saves WHERE user_id = ? AND runtime = ? AND game_slug = ? AND slot = ?',
         [uid, c.runtime, c.slug, c.slot],
       ))[0]
-      if (!existing) return { absent: true, usedWrites, dailyLimit }
-      const current = String(existing.revision || 'legacy')
+      if (isDeletedSave(existing)) return { absent: true, revision: existing.revision || 'legacy', usedWrites, dailyLimit }
+      const current = existing ? String(existing.revision || 'legacy') : 'none'
       if (expected.revision !== current) return { conflict: true, revision: current, usedWrites, dailyLimit }
       if (usedWrites >= dailyLimit) return { dailyLimitReached: true, usedWrites, dailyLimit }
-      await run('DELETE FROM saves WHERE user_id = ? AND runtime = ? AND game_slug = ? AND slot = ?', [uid, c.runtime, c.slug, c.slot])
+      const revision = await markSaveDeleted(run, [uid, c.runtime, c.slug, c.slot], current)
       await run('UPDATE oauth_save_daily_usage SET write_count = write_count + 1, updated_at = CURRENT_TIMESTAMP WHERE app_id = ? AND usage_date = UTC_DATE()', [appId])
-      return { usedWrites: usedWrites + 1, dailyLimit }
+      return { absent: !existing, revision, usedWrites: usedWrites + 1, dailyLimit }
     })
     const resetAt = saveResetAt()
     setSaveRateHeaders(res, result.dailyLimit, result.usedWrites, resetAt)
@@ -1840,9 +1849,11 @@ openRouter.delete(['/v1/saves/:runtime/:slug', '/v1/me/saves/:runtime/:slug'], r
       return fail(res, 429, 'rate_limited', '本应用今日云存档写入次数已用完', { retry_after: retryAfter, resets_at: resetAt.toISOString() })
     }
     res.setHeader('cache-control', 'private, no-store')
+    if (result.revision) res.setHeader('x-save-revision', result.revision)
     return res.json({
       ok: true,
       deleted: !result.absent,
+      revision: result.revision || 'none',
       daily_writes: { used: result.usedWrites, limit: result.dailyLimit, remaining: Math.max(0, result.dailyLimit - result.usedWrites), resets_at: resetAt.toISOString() },
     })
   } catch (e) {

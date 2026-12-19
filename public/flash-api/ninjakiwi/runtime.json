@@ -1,9 +1,9 @@
 {
   "version": 1,
-  "bytes": 4166,
-  "swfSha256": "698e490eae7286bcdf4ac23e59fc708ba5855ce1c42955d938be67ab10171398",
-  "sourceSha256": "576afb070f6ccec3c95faab42d01dbcc28cf5d7fa0aa888f874ad76f8aa4e08f",
+  "bytes": 5406,
+  "swfSha256": "244f6c174e110a421b892838c74c01fd296f8ee64193cf536e2ac6e9a53b25fe",
+  "sourceSha256": "8edca22b394e59690ff0e37d2e4bba883f270f8f238af210dee7ed50637c6a96",
   "template": {
-    "url": "https://raw.githubusercontent.com/ruffle-rs/ruffle/a4f5b5256e245693bc9077ef6c6b6abc95490e7f/tests/tests/swfs/avm2/array_access/test.swf"
+    "seed": "public/flash-api/ninjakiwi/20261002-r01/Banana.swf"
   }
 }

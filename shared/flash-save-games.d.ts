@@ -33,4 +33,6 @@ export function flashSaveLoginUrlsOf(gameSlug?: string | null): string[]
 /** 已接入的游戏 slug */
 export function flashSaveKnownSlugs(): string[]
 export const FLASH_SAVE_BRIDGE_RELEASE: string
+export const FLASH_SAVE_BRIDGE_PREVIOUS_RELEASE: string
 export const SAS3_BANANA_BRIDGE_RELEASE: string
+export const SAS3_BANANA_BRIDGE_PREVIOUS_RELEASE: string
