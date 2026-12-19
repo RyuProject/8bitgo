@@ -3566,6 +3566,10 @@ Butterscotch 的键盘接口。当前 Web 构建依赖 WebAssembly JSPI、OPFS �
 2026-12-19 复核：启动器与两份清单误指向 download.8bitgo.com/undertale/，实测音频和游戏数据返回 404；
 授权资源仍在 html5.8bitgo.com/undertale/，各语言数据及音频的 Range 请求均可读取。恢复该地址并提升启动页、
 脚本和 Service Worker 代次。独立 Pages 的更新需按 deploy/cloudflare-pages/README.md 的项目发布脚本执行。
+正式自定义域可读取资源，默认 pages.dev 域缺少对应的跨源响应头；法德语言和旧入口统一迁到正式域，
+直接打开旧 Pages 地址也保留语言跳转，避免启动器能打开却无法下载资源。
+浏览器实测下载偶发长时间停在 0%，原请求与读取没有空闲时限。现在每次请求按连续无字节时间中止并有限重试，
+持续下载不受总时长限制，已提交分片仍可续传。回归覆盖无响应、持续进度、取消与计时器清理。
 
 2026-11-16 现场反馈：开场按 Esc 后回到 100% 进度条。复现为 Butterscotch 标题画面将长按 Esc 映射成退出，
 `_startRunner()` 因此正常结束；`startGame()` 的 `finally` 随后切回启动页，满格进度条让人误以为又在加载。

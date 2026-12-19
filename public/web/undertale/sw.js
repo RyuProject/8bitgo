@@ -1,4 +1,4 @@
-const CACHE = '8bitgo-undertale-shell-2026-12-19-1'
+const CACHE = '8bitgo-undertale-shell-2026-12-19-3'
 const BASE = '/web/undertale/'
 
 self.addEventListener('install', (event) => {

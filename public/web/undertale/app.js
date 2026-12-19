@@ -1,3 +1,5 @@
+import { withDistributionIdleTimeout } from './transfer.js?v=2026-12-19-3'
+
 const APP_VERSION = '2026.12.14.4'
 const OPFS_ROOT = '8bitgo-undertale'
 // 旧版固定写 library-v1；新版每次导入写独立目录，成功后才切换，失败或取消时旧副本照常可玩。
@@ -476,15 +478,19 @@ async function crc32OfFile(file) {
   return crc
 }
 
-async function loadDistributionManifest() {
+async function loadDistributionManifest(signal) {
   if (!isDistributionOriginAllowed()) {
     throw new Error('授权分发资源只允许从 8bitgo.com、其 HTTPS 子域或官方 UNDERTALE Pages 项目读取。')
   }
   if (!distributionManifestPromise) {
     distributionManifestPromise = (async () => {
-      const response = await fetch(DISTRIBUTION_MANIFEST_URL, { cache: 'no-cache', credentials: 'same-origin' })
-      if (!response.ok) throw new Error(`授权资源清单加载失败（HTTP ${response.status}）。`)
-      const manifest = await response.json()
+      const manifest = await withDistributionIdleTimeout(async (requestSignal) => {
+        const response = await fetch(DISTRIBUTION_MANIFEST_URL, {
+          cache: 'no-cache', credentials: 'same-origin', signal: requestSignal,
+        })
+        if (!response.ok) throw new Error(`授权资源清单加载失败（HTTP ${response.status}）。`)
+        return response.json()
+      }, signal)
       if (manifest?.format !== '8bitgo.undertale.distribution.v2' ||
           manifest.resourceBase !== DISTRIBUTION_RESOURCE_BASE ||
           JSON.stringify(manifest.allowedPageOrigins) !== JSON.stringify(DISTRIBUTION_ALLOWED_PAGE_ORIGINS) ||
@@ -602,7 +608,7 @@ async function fetchDistributionResponse(entry, signal, offset = null) {
   return response
 }
 
-async function writeDistributionResponse(entry, handle, response, expectedBytes, crc, offset, signal, onBytes) {
+async function writeDistributionResponse(entry, handle, response, expectedBytes, crc, offset, signal, onBytes, onActivity) {
   if (!response.body) throw new Error(`浏览器无法读取授权资源 ${entry.path}。`)
 
   const writable = await handle.createWritable({ keepExistingData: offset > 0 })
@@ -613,7 +619,9 @@ async function writeDistributionResponse(entry, handle, response, expectedBytes,
     while (true) {
       signal?.throwIfAborted()
       const { done, value } = await reader.read()
+      signal?.throwIfAborted()
       if (done) break
+      onActivity()
       received += value.byteLength
       if (received > expectedBytes) {
         const error = new Error(`授权资源 ${entry.path} 超过清单中的大小。`)
@@ -622,6 +630,7 @@ async function writeDistributionResponse(entry, handle, response, expectedBytes,
       }
       crc = updateCrc32(crc, value)
       await writable.write(value)
+      signal?.throwIfAborted()
       onBytes(value.byteLength)
     }
     if (received !== expectedBytes) throw new Error(`授权资源 ${entry.path} 下载不完整（${received}/${expectedBytes} 字节）。`)
@@ -650,7 +659,7 @@ async function withDistributionRetry(operation, signal) {
       return await operation()
     } catch (error) {
       lastError = error
-      if (error?.name === 'AbortError' || error?.retryable === false || error?.integrityFailure || error?.name === 'QuotaExceededError') throw error
+      if (signal?.aborted || error?.name === 'AbortError' || error?.retryable === false || error?.integrityFailure || error?.name === 'QuotaExceededError') throw error
       if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 500 * (attempt + 1)))
     }
   }
@@ -674,12 +683,26 @@ async function downloadDistributionFile(library, entry, signal, onBytes) {
     file = await handle.getFile()
   }
 
+  // 每次重试独立计时，只有连续没有新字节才中止；已提交的分片仍可续传。
+  const transfer = (offset, length, crc) => withDistributionRetry(() =>
+    withDistributionIdleTimeout(async (requestSignal, touch) => {
+      let written = 0
+      try {
+        const response = await fetchDistributionResponse(entry, requestSignal, offset)
+        return await writeDistributionResponse(entry, handle, response, length, crc, offset ?? 0, requestSignal, (bytes) => {
+          written += bytes
+          onBytes(bytes)
+        }, touch)
+      } catch (error) {
+        // 写入失败会撤销本次文件事务，进度也必须退回，重试不能重复累计。
+        if (written) onBytes(-written)
+        throw error
+      }
+    }, signal), signal)
+
   try {
     if (entry.bytes <= DISTRIBUTION_CHUNK_BYTES) {
-      await withDistributionRetry(async () => {
-        const response = await fetchDistributionResponse(entry, signal)
-        await writeDistributionResponse(entry, handle, response, entry.bytes, 0xffffffff, 0, signal, onBytes)
-      }, signal)
+      await transfer(null, entry.bytes, 0xffffffff)
       return
     }
 
@@ -689,10 +712,7 @@ async function downloadDistributionFile(library, entry, signal, onBytes) {
       signal?.throwIfAborted()
       const length = Math.min(DISTRIBUTION_CHUNK_BYTES, entry.bytes - offset)
       const currentOffset = offset
-      crc = await withDistributionRetry(async () => {
-        const response = await fetchDistributionResponse(entry, signal, currentOffset)
-        return writeDistributionResponse(entry, handle, response, length, crc, currentOffset, signal, onBytes)
-      }, signal)
+      crc = await transfer(currentOffset, length, crc)
       offset += length
     }
   } catch (error) {
@@ -1024,7 +1044,7 @@ async function startAuthorizedGame() {
   setMessage('')
   updateProgress(0, 1)
   try {
-    const manifest = await loadDistributionManifest()
+    const manifest = await loadDistributionManifest(controller.signal)
     await downloadDistribution(manifest, SELECTED_GAME_LANGUAGE, controller.signal)
     cancelImportButton.hidden = true
     importController = null

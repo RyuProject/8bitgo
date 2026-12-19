@@ -33,7 +33,7 @@ const GAME_SDK_VERSION = 1
 const GAME_SDK_TIMEOUT_MS = 15_000
 const MIR2_GAME_OAUTH_APP_ID = 'app_507e83d33d48eec5a4bb0fdb'
 const PVZ_SHELL_VERSION = '20261213-html5-data-route-120s-stall'
-const UNDERTALE_SHELL_VERSION = '2026-12-19-1'
+const UNDERTALE_SHELL_VERSION = '2026-12-19-3'
 const FIRST_PARTY_SITE_HOSTS = new Set(['8bitgo.com', 'www.8bitgo.com', 'cn.8bitgo.com', 'tv.8bitgo.com'])
 const BROTATO_PAGES_HOST = '8bitgo-brotato.pages.dev'
 const SUBWAY_SURFERS_PAGES_HOST = '8bitgo-subway-surfers.pages.dev'
@@ -268,8 +268,11 @@ export function versionHtml5Entry(value: string, base = location.href): string {
       migrated = true
     }
     // 独立 Pages 的入口也会缓存；换代后旧启动脚本不会继续请求已失效的资源域。
-    if (url.protocol === 'https:' && url.hostname.toLowerCase() === 'undertale.8bitgo.com' &&
+    if (url.protocol === 'https:' && !url.port && !url.username && !url.password &&
+      ['undertale.8bitgo.com', '8bitgo-undertale.pages.dev'].includes(url.hostname.toLowerCase()) &&
       /^\/web\/undertale(?:\/index\.html)?\/?$/.test(url.pathname)) {
+      // 默认 Pages 域无法读取资源；旧数据库地址也要归一到正式域，存档桥才能连到实际页面。
+      url.hostname = 'undertale.8bitgo.com'
       url.searchParams.set('shell', UNDERTALE_SHELL_VERSION)
       return url.href
     }

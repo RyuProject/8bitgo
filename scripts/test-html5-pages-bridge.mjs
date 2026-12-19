@@ -5,9 +5,16 @@ import { html5SaveBridgeOrigin, isManagedStoneAgeEntry, isManagedSubwayLiveEntry
 const main = 'https://8bitgo.com/games/pvz'
 const undertale = new URL(versionHtml5Entry('https://undertale.8bitgo.com/web/undertale/?lang=es#resume', main))
 assert.equal(undertale.searchParams.get('lang'), 'es')
-assert.equal(undertale.searchParams.get('shell'), '2026-12-19-1')
+assert.equal(undertale.searchParams.get('shell'), '2026-12-19-3')
 assert.equal(undertale.hash, '#resume')
 assert.equal(versionHtml5Entry(undertale.href, main), undertale.href)
+const oldUndertale = new URL(versionHtml5Entry('https://8bitgo-undertale.pages.dev/web/undertale/?lang=fr#resume', main))
+assert.equal(oldUndertale.origin, 'https://undertale.8bitgo.com')
+assert.equal(oldUndertale.searchParams.get('lang'), 'fr')
+assert.equal(oldUndertale.searchParams.get('shell'), '2026-12-19-3')
+assert.equal(oldUndertale.hash, '#resume')
+assert.equal(versionHtml5Entry('https://8bitgo-undertale.pages.dev/assets/file.js', main),
+  'https://8bitgo-undertale.pages.dev/assets/file.js')
 assert.equal(versionHtml5Entry('https://example.com/web/undertale/', main), 'https://example.com/web/undertale/')
 assert.equal(html5SaveBridgeOrigin('/web/PvZ/cn', main), 'https://8bitgo.com')
 assert.equal(html5SaveBridgeOrigin('https://pvz.8bitgo.com/web/PvZ/cn/', main), 'https://pvz.8bitgo.com')

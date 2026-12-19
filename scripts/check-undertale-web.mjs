@@ -73,7 +73,9 @@ assert.ok(serviceWorker.includes('cache.put(request, response.clone())'),
   'Service Worker 必须在联网访问成功后缓存游戏脚本和存档桥')
 const appScript = index.match(/<script type="module" src="\/web\/undertale\/app\.js\?v=([0-9-]+)"><\/script>/)
 assert.ok(appScript, '游戏启动脚本必须带换代参数，避免旧 Service Worker 缓存旧语言清单校验逻辑')
-assert.equal(appScript[1], '2026-12-19-1', '游戏启动脚本缓存版本必须与当前发布一致')
+assert.equal(appScript[1], '2026-12-19-3', '游戏启动脚本缓存版本必须与当前发布一致')
+assert.match(app, /withDistributionIdleTimeout[\s\S]*?fetchDistributionResponse/, '下载必须限制连续无数据时间')
+await import('./test-undertale-transfer.mjs')
 assert.match(app, /updateViaCache: 'none'/, '旧浏览器启动时必须跳过 service worker 脚本的 HTTP 缓存')
 assert.match(app, /registration\.update\(\)/, '每次打开页面都要主动检查 service worker 更新')
 assert.match(serviceWorker, /event\.waitUntil\(self\.skipWaiting\(\)\)/, '新 Service Worker 必须立即接管旧页面')
@@ -123,6 +125,8 @@ assert.match(keydownHandler, /event\.key === 'Escape' \|\| event\.keyCode === 27
   'Esc 应映射为确认键，避免 Butterscotch 将长按误判为退出')
 assert.match(keydownHandler, /runtime\._onKeyDown\(keyCode\)/,
   '映射后的确认键必须传给游戏运行端')
+assert.match(index, /location\.hostname === '8bitgo-undertale\.pages\.dev'[\s\S]*?location\.replace\('https:\/\/undertale\.8bitgo\.com\/web\/undertale\/' \+ location\.search \+ location\.hash\)/,
+  '旧 Pages 地址必须保留语言并跳转到可读取资源的正式域名')
 assert.equal(distribution.format, '8bitgo.undertale.distribution.v1')
 assert.equal(distribution.resourceBase, 'https://html5.8bitgo.com/undertale/')
 assert.deepEqual(distribution.allowedPageOrigins, ['https://8bitgo.com', 'https://*.8bitgo.com', 'https://8bitgo-undertale.pages.dev'])
@@ -145,10 +149,10 @@ assert.deepEqual(Object.keys(distributionV2.variants).sort(), ['de', 'en', 'es',
 const gameLanguageEntries = builtinWebGameFor('undertale')?.romLanguages ?? {}
 assert.deepEqual(Object.keys(gameLanguageEntries).sort(), ['de', 'en', 'es', 'fr', 'zh-Hans'],
   '8BitGo 游戏页语言选择器必须展示 Undertale 的全部五种 ROM 版本')
-assert.equal(gameLanguageEntries.fr, 'https://8bitgo-undertale.pages.dev/web/undertale/?lang=fr',
-  '法语 ROM 必须从固定 Pages.dev 项目启动')
-assert.equal(gameLanguageEntries.de, 'https://8bitgo-undertale.pages.dev/web/undertale/?lang=de',
-  '德语 ROM 必须从固定 Pages.dev 项目启动')
+assert.equal(gameLanguageEntries.fr, 'https://undertale.8bitgo.com/web/undertale/?lang=fr',
+  '法语 ROM 必须从可读取资源的正式域名启动')
+assert.equal(gameLanguageEntries.de, 'https://undertale.8bitgo.com/web/undertale/?lang=de',
+  '德语 ROM 必须从可读取资源的正式域名启动')
 assert.match(detailPage, /lang === 'de' && undertaleLanguageUrls\.de \? 'de'/,
   '德语站点访问 UNDERTALE 时必须默认选择德语游戏资源')
 assert.match(detailPage, /const detailRomLangs = undertaleRomLangs\.length \? undertaleRomLangs : romLangs/,
