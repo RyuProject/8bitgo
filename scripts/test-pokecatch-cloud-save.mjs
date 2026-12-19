@@ -122,29 +122,51 @@ class IdbRequest {
   onupgradeneeded = null
   onblocked = null
   result = undefined
+  listeners = new Map()
+  addEventListener(type, fn) {
+    const list = this.listeners.get(type) ?? []
+    list.push(fn)
+    this.listeners.set(type, list)
+  }
+  dispatch(type) {
+    for (const fn of this.listeners.get(type) ?? []) fn()
+    this['on' + type]?.()
+  }
 }
 function makeTransaction(stores) {
+  const writes = []
   const transaction = {
-    pending: 0,
-    completeScheduled: false,
-    completed: false,
-    oncomplete: null,
-    onerror: null,
-    onabort: null,
-    settleRequest(request, result) {
-      request.result = result
+    pending: 0, completeScheduled: false, completed: false,
+    oncomplete: null, onerror: null, onabort: null,
+    abort() {
+      if (transaction.completed) return
+      transaction.completed = true
+      writes.length = 0
+      queueMicrotask(() => transaction.onabort?.())
+    },
+    settleRequest(run) {
+      const request = new IdbRequest()
       transaction.pending++
       queueMicrotask(() => {
-        request.onsuccess?.()
-        transaction.pending--
-        if (transaction.pending || transaction.completeScheduled || transaction.completed) return
-        transaction.completeScheduled = true
-        queueMicrotask(() => {
-          transaction.completeScheduled = false
-          if (transaction.pending || transaction.completed) return
-          transaction.completed = true
-          transaction.oncomplete?.()
-        })
+        try {
+          if (!transaction.completed) {
+            request.result = run()
+            request.dispatch('success')
+          }
+        } catch { request.dispatch('error') }
+        finally {
+          transaction.pending--
+          if (!transaction.pending && !transaction.completeScheduled && !transaction.completed) {
+            transaction.completeScheduled = true
+            queueMicrotask(() => {
+              transaction.completeScheduled = false
+              if (transaction.pending || transaction.completed) return
+              transaction.completed = true
+              for (const write of writes) write()
+              transaction.oncomplete?.()
+            })
+          }
+        }
       })
       return request
     },
@@ -152,10 +174,11 @@ function makeTransaction(stores) {
       if (!stores.has(name)) stores.set(name, new Map())
       const values = stores.get(name)
       return {
-        get(key) { return transaction.settleRequest(new IdbRequest(), values.has(key) ? structuredClone(values.get(key)) : undefined) },
-        put(value, key) { values.set(key, structuredClone(value)); return transaction.settleRequest(new IdbRequest(), key) },
-        delete(key) { values.delete(key); return transaction.settleRequest(new IdbRequest(), undefined) },
-        getAllKeys() { return transaction.settleRequest(new IdbRequest(), [...values.keys()]) },
+        transaction,
+        get(key) { return transaction.settleRequest(() => values.has(key) ? structuredClone(values.get(key)) : undefined) },
+        put(value, key) { return transaction.settleRequest(() => { writes.push(() => values.set(key, structuredClone(value))); return key }) },
+        delete(key) { return transaction.settleRequest(() => { writes.push(() => values.delete(key)) }) },
+        getAllKeys() { return transaction.settleRequest(() => [...values.keys()]) },
       }
     },
   }

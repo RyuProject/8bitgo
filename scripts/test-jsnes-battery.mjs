@@ -22,31 +22,52 @@ globalThis.indexedDB = {
         let scheduled = false
         const tx = {
           completeWhenIdle() {
-            if (pending || scheduled) return
+            if (pending || scheduled || tx.aborted) return
             scheduled = true
             queueMicrotask(() => {
               scheduled = false
-              if (pending) return
+              if (pending || tx.aborted) return
               if (failCommit) { failCommit = false; tx.onabort?.(); return }
               for (const write of writes) write()
               tx.oncomplete?.()
             })
           },
+          aborted: false,
+          abort() {
+            if (tx.aborted) return
+            tx.aborted = true
+            writes.length = 0
+            queueMicrotask(() => tx.onabort?.())
+          },
           objectStore() {
             const requestFor = (operation) => {
-              const request = {}
+              const listeners = new Map()
+              const request = {
+                addEventListener(type, listener) {
+                  const list = listeners.get(type) ?? []
+                  list.push(listener)
+                  listeners.set(type, list)
+                },
+                dispatch(type) {
+                  for (const listener of listeners.get(type) ?? []) listener()
+                  this['on' + type]?.()
+                },
+              }
               pending++
               queueMicrotask(() => {
-                try { request.result = operation(); request.onsuccess?.() }
-                catch { request.onerror?.() }
+                try {
+                  if (!tx.aborted) { request.result = operation(); request.dispatch('success') }
+                } catch { request.dispatch('error') }
                 finally { pending--; tx.completeWhenIdle() }
               })
               return request
             }
             return {
+              transaction: tx,
               get: (key) => requestFor(() => structuredClone(db.get(key))),
               getAllKeys: () => requestFor(() => [...db.keys()]),
               put: (value, key) => requestFor(() => { writes.push(() => db.set(key, structuredClone(value))); return key }),
+              delete: (key) => requestFor(() => { writes.push(() => db.delete(key)) }),
             }
           },
         }
