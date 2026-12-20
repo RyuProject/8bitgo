@@ -35,6 +35,40 @@ function harness(WorkerImpl, { neverLoad = false } = {}) {
   return { instance, timers, revoked }
 }
 
+// 解压脚本下载失败必须拒绝 Promise，否则外层只能等看门狗，异常还会变成未处理拒绝。
+const fileStart = source.indexOf('async getWorkerFile(t){')
+const fileEnd = source.indexOf('decompressFile(', fileStart)
+assert.ok(fileStart >= 0 && fileEnd > fileStart, 'must find the bounded extractor script loader')
+const fileMethod = source.slice(fileStart, fileEnd)
+function fileHarness(downloadFile) {
+  const FileHarness = vm.runInNewContext('class Harness { ' + fileMethod + ' }; Harness', { Blob, URL, Error })
+  const instance = new FileHarness()
+  instance.EJS = {
+    downloadFile,
+    downloadType: { support: { name: 'support', dontCache: false } },
+    localization: (message) => message,
+  }
+  return instance
+}
+
+for (const [format, path] of [['7z', 'compression/extract7z.js'], ['zip', 'compression/extractzip.js']]) {
+  const requests = []
+  const loader = fileHarness(async (...args) => {
+    requests.push(args)
+    return { data: { files: [{ bytes: new TextEncoder().encode('extractor') }] } }
+  })
+  const blob = await loader.getWorkerFile(format)
+  assert.equal(await blob.text(), 'extractor', 'successful script downloads remain usable')
+  assert.equal(requests[0][0], path)
+}
+const failedFile = fileHarness(async () => -1)
+await assert.rejects(failedFile.getWorkerFile('7z'), /Network Error/, 'a failed script download must settle')
+await assert.rejects(fileHarness(async () => { throw new Error('fetch failed') }).getWorkerFile('zip'), /fetch failed/)
+await assert.rejects(fileHarness(async () => ({ data: {} })).getWorkerFile('7z'), /./, 'malformed responses must settle')
+let rarRequests = 0
+await assert.rejects(fileHarness(async () => ++rarRequests === 1 ? { data: 'rar script' } : -1).getWorkerFile('rar'), /Network Error/)
+assert.equal(rarRequests, 2, 'RAR also propagates failures from its second dependency')
+
 let successWorker
 class SuccessWorker {
   constructor(url) { this.url = url; successWorker = this }
@@ -80,6 +114,11 @@ assert.equal(typeof timeout, 'function', 'worker activity has a bounded watchdog
 timeout()
 await assert.rejects(stalledPromise, /解压 Worker 连续 60 秒无进度/)
 assert.equal(stalledWorker.terminated, true, 'stalled worker is stopped')
+
+const failedExtractor = harness(class {})
+failedExtractor.instance.getWorkerFile = failedFile.getWorkerFile.bind(failedFile)
+await assert.rejects(failedExtractor.instance.decompressFile(new Uint8Array([0]), 0, () => {}, null), /Network Error/)
+assert.equal(failedExtractor.timers.size, 0, 'script failure clears the decompression watchdog immediately')
 
 const missingExtractor = harness(class {}, { neverLoad: true })
 const missingPromise = missingExtractor.instance.decompressFile(new Uint8Array([0]), 0, () => {}, null)

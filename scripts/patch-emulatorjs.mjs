@@ -1021,6 +1021,53 @@ for (const group of GROUPS) {
   report.push(applied ? `${group.name}：新打 ${applied} 处，已存在 ${already} 处` : `${group.name}：已在位（${already} 处）`)
 }
 
+/**
+ * 解压脚本也要把下载失败传回调用方。上游用 async Promise executor，
+ * 返回 -1 时只显示错误却不结束 Promise，抛异常时同样无法传给等待中的解压流程。
+ */
+{
+  const original = 'getWorkerFile(t){return new Promise(async(e,i)=>{'
+  const fixed = 'async getWorkerFile(t){'
+  const start = src.indexOf(original)
+  const fixedStart = src.indexOf(fixed)
+  if (start >= 0 && fixedStart < 0) {
+    const end = src.indexOf('decompressFile(', start)
+    if (end < 0 || src.indexOf(original, start + 1) >= 0) {
+      console.error('✖ 找不到唯一的解压脚本方法边界，没有写盘。')
+      process.exit(1)
+    }
+    let method = src.slice(start, end)
+    const edits = [
+      [original, fixed],
+      ['if(-1===t)return void this.EJS.startGameError(this.EJS.localization("Network Error"));', 'if(-1===t)throw new Error(this.EJS.localization("Network Error"));'],
+      ['e(new Blob([i],{type:"application/javascript"}))', 'return new Blob([i],{type:"application/javascript"})'],
+      ['e(new Blob([s.data.files[0].bytes],{type:"application/javascript"}))', 'return new Blob([s.data.files[0].bytes],{type:"application/javascript"})'],
+      ['else this.EJS.startGameError(this.EJS.localization("Network Error"))})}', 'else throw new Error(this.EJS.localization("Network Error"))}'],
+    ]
+    for (const [from, to] of edits) {
+      if (method.split(from).length !== 2) {
+        console.error('✖ 解压脚本方法与预期不符，没有写盘。', from)
+        process.exit(1)
+      }
+      method = method.replace(from, to)
+    }
+    src = src.slice(0, start) + method + src.slice(end)
+    changed = true
+    report.push('解压脚本下载错误：已接入解压失败处理')
+  } else if (start < 0 && fixedStart >= 0) {
+    const method = src.slice(fixedStart, src.indexOf('decompressFile(', fixedStart))
+    if (!method.includes('else throw new Error(this.EJS.localization("Network Error"))}') ||
+        !method.includes('return new Blob([s.data.files[0].bytes]')) {
+      console.error('✖ 已修改的解压脚本方法不完整，没有写盘。')
+      process.exit(1)
+    }
+    report.push('解压脚本下载错误：已在位')
+  } else {
+    console.error('✖ 找不到唯一的解压脚本方法，没有写盘。')
+    process.exit(1)
+  }
+}
+
 // 解压器是独立 Worker 文件；把成员字节转移回主线程，避免大核心 / ROM 再复制一份。
 for (const [name, from, to] of [
   ['compression/extract7z.js', 'postMessage({t:2,file:Pointer_stringify(e),size:r,data:n})', 'postMessage({t:2,file:Pointer_stringify(e),size:r,data:n},[n.buffer])'],
