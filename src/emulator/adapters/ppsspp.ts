@@ -184,7 +184,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
       failSession(rt.ejsOutOfMemory, message, scope)
       return
     }
-    failSession(fmt(rt.ppssppLoadFailed, { msg: message }), message, scope)
+    failSession(fmt(ready ? rt.ppssppRuntimeFailed : rt.ppssppLoadFailed, { msg: message }), message, scope)
   }
 
   function startRemoteProbe(game: string): Promise<{ url: string; result: ProbeResult }> {

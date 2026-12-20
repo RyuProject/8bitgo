@@ -20,7 +20,7 @@ import { isCrawlerUa } from './sseGuard.js'
  * recovered：详情页崩溃后自动刷新、刷新后的页面把同一个 chunk 加载上了（src/services/pageRecovery.ts）。
  * 漏斗不算失败；诊断页单独一组，不发飞书、不触发聚集报警与 AI 分诊。
  */
-export const DIAGNOSTIC_EVENTS = new Set(['failed', 'timeout', 'slow_start', 'recovered'])
+export const DIAGNOSTIC_EVENTS = new Set(['failed', 'timeout', 'slow_start', 'recovered', 'runtime_failed'])
 export const DIAGNOSTICS_RETENTION_DAYS = 30
 const PAYLOAD_MAX_BYTES = 32_000
 // 引擎会用浏览器语言返回同一种网络失败；共用精确词表，避免 BIOS、J2ME 与普通启动错误各自漏一种写法。
@@ -125,7 +125,8 @@ export function classifyAutomation(diagnostics, { userAgent = '', device = '' } 
 
 /** 这份现场要不要叫人：自动化客户端、已自动恢复、刷新后结果未确认的都不发飞书、不报警、不让 AI 分诊 */
 export function needsAttention(event, diagnostics) {
-  if (event === 'recovered') return false
+  // 运行中故障留在诊断页，避免触发启动故障告警和自动修补。
+  if (event === 'recovered' || event === 'runtime_failed') return false
   if (diagnostics?.automation?.cohort) return false
   if (diagnostics?.recovery?.outcome === 'unconfirmed') return false
   // 慢启动并不等于故障。ROM / 启动资源近期仍有进度时保留现场供后台分析，
@@ -264,10 +265,10 @@ export function diagnoseStartupFailure({ event, runtime, platform, detail, elaps
   const stageIsFresh = startedAtMs === null || stageAtMs === null ||
     (startedAtMs >= stageAtMs && startedAtMs - stageAtMs <= 30_000)
   const stage = stageIsFresh ? stageRow?.m ?? '' : ''
-  const hasPlayableMilestone = event === 'failed' && Array.isArray(diagnostics?.timeline) &&
+  const hasPlayableMilestone = event === 'runtime_failed' || (event === 'failed' && Array.isArray(diagnostics?.timeline) &&
     diagnostics.timeline.some((row) =>
       (row?.e === 'game_playable' || row?.e === 'first_frame') &&
-      (startedAtMs === null || !Number.isFinite(Number(row?.t)) || Number(row.t) <= startedAtMs))
+      (startedAtMs === null || !Number.isFinite(Number(row?.t)) || Number(row.t) <= startedAtMs)))
   const text = [detail, diagnostics?.reason, ...logsForDiagnosis.filter((row) => row?.s !== 'stage').map((row) => row?.m), stage]
     .filter(Boolean).join('\n').slice(-12_000).toLowerCase()
   const combined = `${text}\n${resources.map((row) => row?.n).filter(Boolean).join('\n')}`

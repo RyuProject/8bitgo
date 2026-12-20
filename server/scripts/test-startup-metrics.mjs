@@ -74,6 +74,9 @@ assert.equal(normalizeStartupEvent({ ...base, event: 'core_warm_start', detail: 
 assert.equal(normalizeStartupEvent({ ...base, event: 'core_load_start', detail: 'fbneo-wasm.data|edge' }).detail,
   'fbneo-wasm.data|edge', '核心线路统计只允许保留受控线路类别，不上传 URL')
 assert.equal(normalizeStartupEvent({ ...base, event: 'fallback_failed' }).event, 'fallback_failed')
+const runtimeFailure = normalizeStartupEvent({ ...base, event: 'runtime_failed', elapsedMs: 3600000 })
+assert.equal(runtimeFailure.event, 'runtime_failed')
+assert.equal(isSlowStartup(runtimeFailure), false, '运行中故障不能计作慢启动')
 const fallbackBatch = normalizeStartupEventBatch([
   { ...base, event: 'fallback_first_frame' },
   { ...base, event: 'fallback_playable' },

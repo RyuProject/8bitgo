@@ -97,5 +97,5 @@ assert.match(adapter, /const mameArchiveAbort = mameCurrentCore && level === 'er
 assert.match(adapter, /isMameArchiveWorkerAbortText\(line\)[\s\S]{0,320}cause unconfirmed[\s\S]{0,180}failLoad\(fmt\(rt\.ejsEngineError, \{ msg \}\), 'config'\)/,
   'MAME 解包 Worker abort 应保留未知根因并停止自动重复大核心启动')
 const player = readFileSync(new URL('../src/emulator/EmulatorPlayer.tsx', import.meta.url), 'utf8')
-assert.match(player, /reportStartupFailure\(ready \? `运行中崩溃（已出画面）：\$\{reason\}` : reason\)/)
+assert.match(player, /reportPlayerFailure\(playableConfirmed \? /, '运行中崩溃按已确认可玩状态区分')
 console.log('✓ 适配器 / 播放器接线')

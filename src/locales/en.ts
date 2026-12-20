@@ -1752,6 +1752,7 @@ const en: Translation = {
     ppssppDesc: 'A PPSSPP WebAssembly build that reads large R2 disc images on demand.',
     ppssppNoRange: 'This PSP image does not support HTTP Range and cannot be read on demand. Host the raw ISO, CSO or CHD on Range-capable R2, S3 or a CDN.',
     ppssppLoadFailed: 'PPSSPP failed to start: {msg}',
+    ppssppRuntimeFailed: 'PPSSPP failed while running: {msg}',
     ppssppNeedsIsolation: 'PPSSPP did not get the browser isolation required for SharedArrayBuffer. Reload this game page.',
     ppssppStartTimeout: 'PPSSPP was not ready after two minutes. Use a current Chromium browser with WebAssembly threads.',
     ppssppExperimental: 'PSP uses PPSSPP in the browser. Large images are streamed on demand; first startup may be slow, and performance depends on the device.',

@@ -1753,6 +1753,7 @@ const it: Translation = {
     ppssppDesc: 'Una build WebAssembly di PPSSPP che legge grandi immagini R2 su richiesta.',
     ppssppNoRange: 'Questa immagine PSP non supporta HTTP Range. Ospita ISO, CSO o CHD su R2, S3 o una CDN compatibile.',
     ppssppLoadFailed: 'PPSSPP non è riuscito ad avviarsi: {msg}',
+    ppssppRuntimeFailed: 'PPSSPP ha avuto un errore durante l’esecuzione: {msg}',
     ppssppNeedsIsolation: 'PPSSPP non ha ottenuto l’isolamento richiesto da SharedArrayBuffer. Ricarica questa pagina di gioco.',
     ppssppStartTimeout: 'PPSSPP non era pronto dopo due minuti. Usa un Chromium recente con thread WebAssembly.',
     ppssppExperimental: 'PSP usa PPSSPP nel browser. Le immagini grandi vengono lette su richiesta; il primo avvio può essere lento e le prestazioni dipendono dal dispositivo.',

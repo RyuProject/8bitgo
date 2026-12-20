@@ -39,6 +39,8 @@ export type StartupEventName =
   | 'readiness_unobservable'
   | 'failed'
   | 'timeout'
+  /** 已经可玩后发生的故障保留现场，不能计作启动失败。 */
+  | 'runtime_failed'
   /** 详情页崩溃、自动刷新后好了（services/pageRecovery.ts）：漏斗不算失败，诊断页单独一组 */
   | 'recovered'
 
@@ -76,9 +78,15 @@ export function startupRomSizeBucket(bytes: unknown): 'le8MiB' | '8to64MiB' | 'g
   return 'gt64MiB'
 }
 
+/** 运行中的故障要保留诊断，但不能抬高启动失败 / 超时指标。 */
+export function playerFailureEvent(playableConfirmed: boolean, reason: string): 'runtime_failed' | 'timeout' | 'failed' {
+  if (playableConfirmed) return 'runtime_failed'
+  return /(?:超时|timeout|timed out)/i.test(reason) ? 'timeout' : 'failed'
+}
+
 const sent = new Set<string>()
 /** 出问题的这几种才附诊断包；正常开局不多发任何东西 */
-const DIAGNOSTIC_EVENTS = new Set<StartupEventName>(['failed', 'timeout', 'slow_start', 'recovered'])
+const DIAGNOSTIC_EVENTS = new Set<StartupEventName>(['failed', 'timeout', 'slow_start', 'recovered', 'runtime_failed'])
 /** 高频阶段可以等到首帧一起上报；异常和超时仍走原来的单事件诊断路径。 */
 const BATCHABLE_EVENTS = new Set<StartupEventName>([
   'download_complete', 'rom_load_start', 'rom_load_complete', 'rom_cache_hit',

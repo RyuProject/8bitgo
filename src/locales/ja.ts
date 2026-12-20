@@ -1690,6 +1690,7 @@ const ja: Translation = {
     ppssppDesc: '大容量の R2 ディスクイメージを必要な範囲だけ読む PPSSPP WebAssembly ビルドです',
     ppssppNoRange: 'この PSP イメージは HTTP Range に対応していないため、必要な部分だけを読めません。ISO / CSO / CHD を R2、S3、対応 CDN に置いてください。',
     ppssppLoadFailed: 'PPSSPP の起動に失敗しました：{msg}',
+    ppssppRuntimeFailed: 'PPSSPP の実行中にエラーが発生しました：{msg}',
     ppssppNeedsIsolation: 'PPSSPP が SharedArrayBuffer に必要なブラウザー分離を取得できませんでした。このゲームページを再読み込みしてください。',
     ppssppStartTimeout: '2 分経っても PPSSPP の準備が完了しませんでした。WebAssembly スレッド対応の新しい Chromium を使用してください。',
     ppssppExperimental: 'PSP はブラウザー版 PPSSPP を使用します。大容量イメージは必要な部分だけ読み込みます。初回起動には時間がかかる場合があり、速度は端末性能に左右されます。',

@@ -111,7 +111,7 @@ import {
 import { FEATURES } from '@/config/features'
 import { desktopScreenAspect, detailPageScreenAspect, liveStageStyle, mobileScreenAspect, stableLiveGeometry, stageHeightCap } from './screenAspect'
 import { recordPlay } from '@/services/store'
-import { newStartupId, recordStartupEvent, recordStartupEvents, shouldReportFallbackRoute, startupRomSizeBucket, type StartupEvent, type StartupEventName } from '@/services/startupFunnel'
+import { newStartupId, playerFailureEvent, recordStartupEvent, recordStartupEvents, shouldReportFallbackRoute, startupRomSizeBucket, type StartupEvent, type StartupEventName } from '@/services/startupFunnel'
 import { diagLog, registerDiagnosticSnapshot } from '@/services/startupDiagnostics'
 import { createStartupProgressTrace } from './startupProgressTrace'
 import { sameLiveControls, sameRuntimeCaps, sameRuntimeGeometry, sameRuntimeScreenLayout } from './playerRuntimeState'
@@ -2326,6 +2326,7 @@ export function EmulatorPlayer({
     let ready = false
     let crashed = false
     let startupEnded = false
+    let playableConfirmed = false
     let startupInterruptedReported = false
     let romLoadStarted = false
     let romLoadCompleted = false
@@ -2390,7 +2391,7 @@ export function EmulatorPlayer({
         flushStartupEvents(payload)
         return
       }
-      if (pendingStartupEvents.length && ['failed', 'timeout', 'slow_start', 'readiness_unobservable', 'recovered'].includes(event)) {
+      if (pendingStartupEvents.length && ['failed', 'timeout', 'slow_start', 'readiness_unobservable', 'recovered', 'runtime_failed'].includes(event)) {
         flushStartupEvents()
       }
       recordStartupEvent(startupSlug, payload)
@@ -2420,11 +2421,17 @@ export function EmulatorPlayer({
     }
     fallbackInteractionSignalRef.current = reportFallbackInteraction
     reportFallbackOutcome('fallback_started')
-    const reportStartupFailure = (reason: string) => {
+    const reportPlayerFailure = (reason: string) => {
+      const event = playerFailureEvent(playableConfirmed, reason)
+      if (event === 'runtime_failed') {
+        // 游戏已经可玩，运行中断流 / 崩溃仍留诊断，不能再写启动失败或兜底失败。
+        reportStartup(event, reason)
+        return
+      }
       startupEnded = true
       stopStartupWatchdog()
       reportFallbackOutcome('fallback_failed')
-      reportStartup(/(?:超时|timeout|timed out)/i.test(reason) ? 'timeout' : 'failed', reason)
+      reportStartup(event, reason)
     }
     let readinessState: 'unknown' | 'observable' | 'unobservable' = session.runtime.id === 'html5' ? 'unknown' : 'observable'
     let startupTimedOut = false
@@ -2502,10 +2509,11 @@ export function EmulatorPlayer({
       reportStartup('rom_load_start')
     }
     const confirmPlayable = () => {
-      if (!isCurrent() || crashed || session.runtime.id === 'liveview' ||
-        countedPlayAttemptRef.current === session.startupAttemptId) return
+      if (!isCurrent() || crashed || session.runtime.id === 'liveview') return
+      playableConfirmed = true
       startupEnded = true
       stopStartupWatchdog()
+      if (countedPlayAttemptRef.current === session.startupAttemptId) return
       countedPlayAttemptRef.current = session.startupAttemptId
       // 只有运行时确认已经可玩才算兜底成功；首帧单独统计，避免黑屏后偶然闪帧被算作恢复。
       reportFallbackOutcome('fallback_playable')
@@ -3005,7 +3013,7 @@ export function EmulatorPlayer({
             setDiag((d) => d.map((e) => (e.stage === 'launch' ? { ...e, status: 'fail', detail: reason } : e)))
             setEngineLines(handle?.engineLog?.() ?? [])
           }
-          reportStartupFailure(reason)
+          reportPlayerFailure(reason)
           rememberFailedLaunch(session, 'runtime')
           endSession()
           setError(session.platform === 'nes' && webglUnavailable ? t.runtime.ejsWebglUnavailable : reason)
@@ -3082,9 +3090,9 @@ export function EmulatorPlayer({
         /*
           已经出过画面再崩（2026-11-21《黄金太阳》mGBA，开局 96 秒出画面、913 秒报 Aborted(undefined)）不是启动失败：
           原样上报会和「核心起不来」混成同一组，AI 分诊还可能据此给能正常开局的游戏换核心。保留上报（中途崩溃也要看得见），
-          但在原文前标明「运行中崩溃」，后台按特征自然分开。
+          已可玩后用运行中故障事件上报，保留现场并与启动失败分开。
         */
-        reportStartupFailure(ready ? `运行中崩溃（已出画面）：${reason}` : reason)
+        reportPlayerFailure(playableConfirmed ? `运行中崩溃（已出画面）：${reason}` : reason)
         rememberFailedLaunch(session, 'core', crashedCore)
         endSession()
         setError(session.platform === 'nds'
@@ -3275,7 +3283,7 @@ export function EmulatorPlayer({
         if (!ready && isMemoryPressureMessage(failureReason) && typeof window !== 'undefined') {
           const target = cleanPageRetryUrl(window.location.href)
           if (target && takeCleanPageRetry(gameSlug ?? '')) {
-            reportStartupFailure(`${failureReason}（换干净页面重开一次）`)
+            reportPlayerFailure(`${failureReason}（换干净页面重开一次）`)
             setError(null)
             setNotice(t.runtime.memoryCleanRetry)
             setStatus('loading')
@@ -3288,7 +3296,7 @@ export function EmulatorPlayer({
         const recoveryCause: FailedLaunchContext['recoveryCause'] =
           isMemoryPressureMessage(failureReason) ? 'core' : errorScope ?? 'runtime'
         rememberFailedLaunch(session, recoveryCause)
-        reportStartupFailure(failureReason)
+        reportPlayerFailure(failureReason)
         setStatus('error')
       },
         })
@@ -3305,14 +3313,14 @@ export function EmulatorPlayer({
           已经是主站资源那一份就不再跳，照常报错，不会循环。
         */
         if (isRuntimeModuleTimeout(error) && (error as { assetsOnCnEdge?: boolean }).assetsOnCnEdge && !onOriginAssetsPage() && typeof window !== 'undefined') {
-          reportStartupFailure(`${message}（改用主站资源整页重开）`)
+          reportPlayerFailure(`${message}（改用主站资源整页重开）`)
           setError(null)
           setNotice(t.runtime.originAssetsRetry)
           setStatus('loading')
           window.setTimeout(() => window.location.replace(originAssetsUrl(window.location)), 300)
           return
         }
-        reportStartupFailure(message)
+        reportPlayerFailure(message)
         rememberFailedLaunch(session)
         if (typeof session.game === 'string' && importFailureNeedsDocumentReload(error) && failedLaunchRef.current) {
           failedLaunchRef.current = { ...failedLaunchRef.current, requiresDocumentReload: true }

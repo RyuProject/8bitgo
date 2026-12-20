@@ -113,3 +113,20 @@ for (const bad of [new Date(Date.now() - 40 * 86_400_000), new Date(Date.now() +
 }
 assert.equal(state.updates.length, 1, '不可信的发生时间不写')
 console.log('✔ 缺包摘要与完整现场均可入库；摘要不伪造现场，原有完整现场字段保持不变')
+
+// 已经可玩后发生的故障仍保存现场，但不能触发启动告警或自动修补。
+const beforeRuntime = state.inserts.length
+await recordStartupDiagnostics('super-mario-bros', {
+  ...event, event: 'runtime_failed', visitId: 'visit-runtime-123456', attemptId: 'attempt-runtime-123456',
+  runtime: 'ppsspp', platform: 'psp', elapsedMs: 3600000, detail: 'Range request failed: HTTP 0',
+}, {
+  build: 'index-current.js', reason: 'Range request failed: HTTP 0',
+  env: { cores: 8, online: true },
+  timeline: [{ t: 0, e: 'start_click' }, { t: 4800, e: 'game_playable' }],
+  logs: [{ t: 3600000, s: 'ppsspp', l: 'error', m: 'Range request failed: HTTP 0' }],
+  resources: [],
+}, { country: 'CN' })
+assert.equal(state.inserts.length, beforeRuntime + 1)
+assert.equal(state.inserts.at(-1).params[2], 'runtime_failed')
+assert.equal(JSON.parse(state.inserts.at(-1).params[12]).capture.level, 'full')
+assert.deepEqual(state.effects, [], '运行故障诊断不触发启动通知或自动修补')

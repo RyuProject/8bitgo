@@ -1696,6 +1696,7 @@ const zhHant: Translation = {
     ppssppDesc: 'PPSSPP 的瀏覽器 WebAssembly 移植；大型映像檔從 R2 按需分塊讀取',
     ppssppNoRange: '這份 PSP 映像檔不支援 HTTP Range，無法按需讀碟。請把原始 ISO / CSO / CHD 放到支援 Range 的 R2、S3 或 CDN。',
     ppssppLoadFailed: 'PPSSPP 啟動失敗：{msg}',
+    ppssppRuntimeFailed: 'PPSSPP 執行中發生故障：{msg}',
     ppssppNeedsIsolation: 'PPSSPP 沒有取得 SharedArrayBuffer 所需的瀏覽器隔離環境。請重新整理目前的遊戲頁。',
     ppssppStartTimeout: 'PPSSPP 執行環境兩分鐘仍未就緒；請使用支援 WebAssembly 執行緒的新版 Chromium。',
     ppssppExperimental: 'PSP 使用 PPSSPP 瀏覽器版：大型映像檔按需讀取；首次啟動可能較慢，相容性與速度取決於裝置效能。',

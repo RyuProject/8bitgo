@@ -352,7 +352,8 @@ export async function startupDiagnosticsApiData(rawQuery = {}, { queryFn = query
     queryFn(
       `SELECT COUNT(*) AS recordCount, COUNT(DISTINCT d.visit_id) AS visitCount,
               SUM(d.event = 'failed') AS failed, SUM(d.event = 'timeout') AS timeout,
-              SUM(d.event = 'slow_start') AS slowStart, SUM(d.event = 'recovered') AS recovered
+              SUM(d.event = 'slow_start') AS slowStart, SUM(d.event = 'recovered') AS recovered,
+              SUM(d.event = 'runtime_failed') AS runtimeFailed
          FROM game_startup_diagnostics d JOIN games g ON g.id = d.game_id
         WHERE ${diagBase.sql}`,
       diagBase.params,
@@ -473,6 +474,7 @@ export async function startupDiagnosticsApiData(rawQuery = {}, { queryFn = query
           timeout: countValue(match.timeout),
           slow_start: countValue(match.slowStart),
           recovered: countValue(match.recovered),
+          runtime_failed: countValue(match.runtimeFailed),
         },
         groupsReturned: groups.length,
         groupsTruncated: totalGroups > 200,

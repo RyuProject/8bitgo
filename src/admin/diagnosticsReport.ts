@@ -6,7 +6,7 @@
  * 再附几份完整现场（环境、阶段时间线、引擎日志、慢 / 失败请求），最后提示该去看哪些代码。
  */
 
-export type DiagnosticEvent = 'failed' | 'timeout' | 'slow_start' | 'recovered'
+export type DiagnosticEvent = 'failed' | 'timeout' | 'slow_start' | 'recovered' | 'runtime_failed'
 
 /** 服务端判的来源：'' 普通访客；bot 确认是自动化客户端；suspect 疑似（server/src/startup-diagnostics.js classifyAutomation） */
 export type DiagnosticCohort = '' | 'bot' | 'suspect'
@@ -103,6 +103,7 @@ export const EVENT_LABEL: Record<DiagnosticEvent, string> = {
   timeout: '启动超时',
   slow_start: '慢启动（>60 秒）',
   recovered: '已自动恢复',
+  runtime_failed: '运行中故障',
 }
 
 export const COHORT_LABEL: Record<Exclude<DiagnosticCohort, ''>, string> = {
@@ -273,7 +274,7 @@ export function formatSample(sample: DiagnosticSample, index?: number): string {
 
 export function formatGroupForAi(group: DiagnosticGroup, samples: DiagnosticSample[]): string {
   const lines = [
-    `# 8BitGo 启动故障：${EVENT_LABEL[group.event] ?? group.event} · ${group.runtime || 'unknown'}`,
+    `# 8BitGo ${group.event === 'runtime_failed' ? '运行中故障' : '启动故障'}：${EVENT_LABEL[group.event] ?? group.event} · ${group.runtime || 'unknown'}`,
     '',
     '请根据下面的真实玩家现场找出根因并修复（仓库根目录的 AGENTS.md 记录了工程约定和历史踩坑，先读相关章节）。',
     '',

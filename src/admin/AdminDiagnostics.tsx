@@ -38,6 +38,7 @@ const EVENT_FILTERS: Array<{ id: '' | DiagnosticEvent; label: string }> = [
   { id: 'timeout', label: '启动超时' },
   { id: 'slow_start', label: '慢启动' },
   { id: 'recovered', label: '已自动恢复' },
+  { id: 'runtime_failed', label: '运行中故障' },
 ]
 
 const eventTone = (event: DiagnosticEvent) => event === 'failed'

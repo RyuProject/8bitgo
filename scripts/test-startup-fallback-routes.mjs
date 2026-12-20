@@ -1,5 +1,12 @@
 import assert from 'node:assert/strict'
-import { shouldReportFallbackRoute, splitStartupEventBatches, startupEventDedupeKey, startupRomSizeBucket } from '../src/services/startupFunnel.ts'
+import { playerFailureEvent, shouldReportFallbackRoute, splitStartupEventBatches, startupEventDedupeKey, startupRomSizeBucket } from '../src/services/startupFunnel.ts'
+
+// 已可玩后的网络超时 / 核心崩溃不能被计作启动失败。
+assert.equal(playerFailureEvent(false, '启动失败'), 'failed')
+assert.equal(playerFailureEvent(false, 'request timed out'), 'timeout')
+assert.equal(playerFailureEvent(false, '连接超时'), 'timeout')
+assert.equal(playerFailureEvent(true, 'Range request failed: HTTP 0'), 'runtime_failed')
+assert.equal(playerFailureEvent(true, '连接超时'), 'runtime_failed')
 
 const base = {
   visitId: '12345678-abcd-4321-abcd-123456789012',

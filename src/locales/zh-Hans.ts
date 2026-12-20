@@ -1773,6 +1773,7 @@ export const zhHans = {
     ppssppDesc: 'PPSSPP 的浏览器 WebAssembly 移植；大镜像从 R2 按需分块读取',
     ppssppNoRange: '这份 PSP 镜像不支持 HTTP Range，无法按需读盘。请把原始 ISO / CSO / CHD 放到支持 Range 的 R2、S3 或 CDN。',
     ppssppLoadFailed: 'PPSSPP 启动失败：{msg}',
+    ppssppRuntimeFailed: 'PPSSPP 运行中出现故障：{msg}',
     ppssppNeedsIsolation: 'PPSSPP 没有获得 SharedArrayBuffer 所需的浏览器隔离环境。请刷新当前游戏页。',
     ppssppStartTimeout: 'PPSSPP 运行时两分钟仍未就绪；请使用支持 WebAssembly 线程的新版 Chromium。',
     ppssppExperimental: 'PSP 使用 PPSSPP 浏览器版：大型镜像按需读取；首次启动可能较慢，兼容性和速度取决于设备性能。',

@@ -45,6 +45,8 @@ const EVENTS = new Set([
   'readiness_unobservable',
   'failed',
   'timeout',
+  // 已经可玩后发生的故障不计入启动失败。
+  'runtime_failed',
   // 详情页崩溃后自动刷新、刷新后好了（src/services/pageRecovery.ts）：单独一种事件，不算进 failures
   'recovered',
 ])
