@@ -82,7 +82,7 @@ export function HScroll({
       <div
         ref={ref}
         className={cx(
-          'scrollbar-none flex snap-x snap-mandatory overflow-x-auto',
+          'scrollbar-none flex snap-x snap-mandatory overflow-x-auto overscroll-x-contain',
           // 垂直留白 + 等量负外边距。
           // 设了 overflow-x 之后 overflow-y 会从 visible 变成 auto，垂直方向跟着被剪；
           // 而卡片 hover 时会上浮 4px（card-hover 的 -translate-y-1）并撑开一层阴影，
@@ -98,11 +98,9 @@ export function HScroll({
           // 上边只需要容下那 4px 上浮（阴影往上最多到卡片顶边下方 14px，够不着上沿），pt-2 足够。
           // 负外边距把多出来的高度收回去：-mt-2 抵掉 pt-2，-mb-6 保持和改之前一样的下方占位。
           '-mt-2 pt-2 pb-8 -mb-6',
-          // 负边距(-mx)让轨道向两侧溢出到页面边缘做「出血」；px 把首卡片推回容器内边；
-          // scroll-pl 必须与 px 一致，否则 snap 会把首卡片吸附到边框而非内容边，首屏自动左移、与标题错位。
-          // 负边距放在这个「可滚动」元素上（而非外层），左右箭头才不会跟着被推到视口外，导致整页横向溢出。
+          // 负边距放在可滚动元素上，并与父容器共用间距；否则断点处会撑宽整页。
           bleed
-            ? 'scroll-pl-4 -mx-4 px-4 sm:scroll-pl-6 sm:-mx-6 sm:px-6 lg:scroll-pl-8 lg:-mx-8 lg:px-8'
+            ? 'container-bleed'
             : 'scroll-pl-0.5 px-0.5',
           gap,
         )}
@@ -147,7 +145,8 @@ function ArrowButton({
       onClick={onClick}
       className={cx(
         'absolute top-1/2 hidden h-10 w-10 -translate-y-1/2 items-center justify-center rounded-full border border-line-strong bg-surface/90 text-fg shadow-lg backdrop-blur transition hover:bg-brand hover:border-brand md:flex',
-        side === 'left' ? '-left-5 lg:-left-6' : '-right-5 lg:-right-6',
+        // 箭头最多伸入容器留白，透明时也不能扩大页面的滚动范围。
+        side === 'left' ? '-left-[var(--container-x-gutter,1rem)]' : '-right-[var(--container-x-gutter,1rem)]',
         visible ? 'opacity-0 group-hover/track:opacity-100' : 'pointer-events-none opacity-0',
       )}
     >

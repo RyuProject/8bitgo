@@ -9,6 +9,23 @@ assert.match(layout, /<main className="site-main flex-1">/, '主要内容区必�
 assert.match(css, /\.site-main\s*\{[^}]*container-name:\s*page-content;[^}]*container-type:\s*inline-size;/s)
 assert.match(css, /\.site-main\s*\{[^}]*min-width:\s*0;/s, 'flex 内容区必须允许收缩，防止长内容撑出横向滚动')
 
+// 横滑轨道、骨架和箭头共用内容间距，断点变化时不能把整页撑宽。
+const container = css.match(/@utility container-x\s*\{([^}]+)\}/s)?.[1] ?? ''
+const bleed = css.match(/@utility container-bleed\s*\{([^}]+)\}/s)?.[1] ?? ''
+assert.match(container, /--container-x-gutter:\s*[^;]+;/)
+assert.match(container, /padding-inline:\s*var\(--container-x-gutter\);/)
+assert.match(bleed, /margin-inline:\s*calc\(var\(--container-x-gutter,\s*1rem\)\s*\*\s*-1\);/)
+assert.match(bleed, /padding-inline:\s*var\(--container-x-gutter,\s*1rem\);/)
+assert.match(bleed, /scroll-padding-inline-start:\s*var\(--container-x-gutter,\s*1rem\);/)
+const track = read('src/components/ui/HScroll.tsx')
+const home = read('src/pages/HomePage.tsx')
+assert.match(track, /\? 'container-bleed'/, '横滑轨道必须使用内容容器的间距')
+assert.match(track, /overscroll-x-contain/, '轨道滑到尽头时不能带动页面横向滚动')
+assert.match(track, /-right-\[var\(--container-x-gutter,1rem\)\]/, '右侧箭头不能越过内容容器的留白')
+assert.match(home, /container-bleed flex gap-4 overflow-hidden/, '首页骨架必须与真实轨道共用间距')
+assert.match(css, /\.home-page\s*\{[^}]*overflow-x:\s*clip;/s, '首页不能横向溢出')
+assert.match(css, /html:has\(\.home-page\)\s*\{[^}]*overscroll-behavior-x:\s*none;/s, '首页边缘不能横向回弹')
+
 for (const breakpoint of ['36rem', '56rem', '72rem', '90rem']) {
   assert.match(css, new RegExp(`@container page-content \\(min-width: ${breakpoint}\\)`), `缺少 ${breakpoint} 容器断点`)
 }

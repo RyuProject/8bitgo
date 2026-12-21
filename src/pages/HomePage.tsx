@@ -26,7 +26,7 @@ export function HomePage() {
   return (
     // 顺序：横幅（贴顶）→ 16px → 类型入口 → 40px → 其余区块（相互 40px）。
     // 类型入口放在 space-y 容器外面，就不用负 margin 去抵消 space-y-10 了。
-    <div className="pb-8">
+    <div className="home-page pb-8">
       <HomeHeading />
       {/*
         公告条：夹在顶栏搜索框与横幅之间（后台控制，没配 / 关掉时它自己返回 null）。
@@ -107,7 +107,7 @@ function HomeDataSkeleton() {
             </div>
             <SkeletonBlock className="h-3 w-14" />
           </div>
-          <div className="-mx-4 flex gap-4 overflow-hidden px-4 pb-2 sm:-mx-6 sm:px-6 lg:-mx-8 lg:px-8">
+          <div className="container-bleed flex gap-4 overflow-hidden pb-2">
             {Array.from({ length: 6 }, (_, i) => (
               <div
                 key={i}

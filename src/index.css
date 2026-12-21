@@ -289,7 +289,27 @@ body {
 
 /* ---------- 工具类 ---------- */
 @utility container-x {
-  @apply mx-auto w-full max-w-[1600px] px-4;
+  /* 内容和横滑轨道共用间距，避免断点切换时轨道撑出页面。 */
+  --container-x-gutter: 1rem;
+  @apply mx-auto w-full max-w-[1600px];
+  padding-inline: var(--container-x-gutter);
+}
+
+@utility container-bleed {
+  /* 只延伸到内容容器的边缘，首卡和吸附位置仍与标题对齐。 */
+  margin-inline: calc(var(--container-x-gutter, 1rem) * -1);
+  padding-inline: var(--container-x-gutter, 1rem);
+  scroll-padding-inline-start: var(--container-x-gutter, 1rem);
+}
+
+/* 首页只让卡片轨道横滑，阻止页面本身横向拖动和边缘回弹。 */
+.home-page {
+  overflow-x: hidden;
+  overflow-x: clip;
+}
+
+html:has(.home-page) {
+  overscroll-behavior-x: none;
 }
 
 /*
