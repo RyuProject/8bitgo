@@ -75,8 +75,14 @@ assert.equal(ndsReport.sha256, createHash('sha256').update(readFileSync(join(cor
 const adapterSource = readFileSync(join(root, 'src/emulator/adapters/emulatorjs.ts'), 'utf8')
 assert.match(
   adapterSource,
-  /const skipEagerStateProbe = \(options\.platform === 'psx' && core === PSX_CHD_CORE\) \|\| core === 'melondsds' \|\| isMameCurrentCore\(core\)\s*\n\s*\/\*[\s\S]*?\*\/\s*\n\s*if \(!skipEagerStateProbe\) probeSaveState\(\)\s*\n\s*else probeSaveState\(false, true\)/,
-  'Beetle PS1 / melonDS DS 的开机流程不应为探测能力而主动调用 getState()（整机快照 + 乱码失败日志），只问 supportsStates()',
+  /const skipEagerStateProbe = \(options\.platform === 'psx' && core === PSX_CHD_CORE\) \|\| core === 'melondsds' \|\|\s*isMameCurrentCore\(core\) \|\| \(options\.platform === 'arcade' && typeof gameManager\?\.supportsStates === 'function'\)/,
+  'PS1、NDS 和提供能力查询的街机核心都应跳过主动快照探测',
 )
+assert.match(
+  adapterSource,
+  /if \(!skipEagerStateProbe\) probeSaveState\(\)\s*else probeSaveState\(true, true\)/,
+  '跳过主动快照时只查询能力，查询失败可重试',
+)
+assert.match(adapterSource, /if \(supportOnly && !queryFailed\) return/, '能力查询成功后不得调用 getState()')
 
 console.log('✓ PS1 / NDS 自建核心即时存档胶水回归通过')
