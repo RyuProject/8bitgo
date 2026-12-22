@@ -40,7 +40,8 @@ import { isRomNetworkFailure } from '../loadProgress'
 import { isRomPackUrl } from '@/services/romPack'
 import { warmHttpCache } from '../httpWarm'
 import { diagLog, registerDiagnosticSnapshot, watchFramePerformance } from '@/services/startupDiagnostics'
-import { ENV_ROM_BASE, ENV_ROM_MIRROR, ENV_ROM_DOWNLOAD } from '@/services/romHosts'
+import { ENV_ROM_BASE, ENV_ROM_MIRROR, ENV_ROM_DOWNLOAD, mirrorRomUrl } from '@/services/romHosts'
+import { j2meRuntimeMirrorUrl } from '../../../shared/j2me-runtime-fetch.js'
 
 /* ---------------- 从 freej2me-web 源码里挖出来的接入点 ---------------- */
 
@@ -75,13 +76,6 @@ const J2ME_FALLBACK_STALL_MS = 45_000
 /** 备用 JVM 启动预算；它不需要下载 CheerpJ，但大型 JAR 仍要留出解包和 JPEG 预热时间。 */
 const J2ME_WEB_READY_TIMEOUT_MS = 120_000
 const J2ME_WEB_EMBED_URL = '/j2me-web/embed.html'
-/**
- * 预热最多等这么久就照样设 iframe.src。以前要等预热全下完才开始起 CheerpJ：大陆线路上
- * libmidi.wasm（3.1MB）走 Cloudflare 要 48 秒，CheerpJ 自己的 CDN 那一路全程闲着。
- * 快网两秒内早就预热完，CheerpJ 稍后的请求照样命中缓存；慢网就让两路并行。
- */
-const J2ME_WARMUP_WAIT_MS = 2_000
-
 /**
  * 手柄：iframe 是同源的，而 main.js 把 keydown / keyup 监听挂在 display 上，
  * 里面按 e.code 查 codeMap、按 e.key 算 symbol，再交给它自己的
@@ -206,7 +200,7 @@ export { J2ME_PATH } from '../paths'
 import { J2ME_PATH, j2meEdgeBase, markJ2meEdgeFailed } from '../paths'
 // URL 那几条规则搬到了 ../j2meUrl（纯函数，有单测）—— 尤其是跨源判定那一条，
 // 原来靠「读 contentDocument 会不会抛」判，而它跨源时返回 null 不抛，那条退路是死代码
-import { CHEERPJ_ORIGIN, buildJ2meUrl, cheerpjLoaderMissing, cheerpjLoaderSrc, probeCheerpjCdn, summarizeCheerpjCdn, type CheerpjProbeResult, isCrossOriginBase, j2meFileName, j2meWarmTargets, packedJarProxyName } from '../j2meUrl'
+import { CHEERPJ_ORIGIN, buildJ2meUrl, cheerpjLoaderMissing, cheerpjLoaderSrc, probeCheerpjCdn, summarizeCheerpjCdn, type CheerpjProbeResult, isCrossOriginBase, isJ2meMemoryJarUrl, j2meFileName, j2meWarmTargets, packedJarProxyName } from '../j2meUrl'
 
 
 /* ---------------- 玩家上传的临时 jar ---------------- */
@@ -308,17 +302,36 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
   const edgeBase = !isCrossOriginBase(J2ME_PATH, window.location.origin) && 'serviceWorker' in navigator
     ? j2meEdgeBase(J2ME_PATH)
     : ''
-  const edgeReady: Promise<boolean> = edgeBase ? registerJ2meEdgeWorker(J2ME_PATH) : Promise.resolve(false)
   const warmAbort = new AbortController()
   /** 下载 / 本地解包 / 临时上传都属于本局；玩家离开后立即停掉，避免白读、白传大 JAR。 */
   const loadAbort = new AbortController()
   const warmUrl = (url: string) =>
-    edgeBase && !url.endsWith('/worklet.js') ? `${edgeBase}${url.slice(J2ME_PATH.length)}` : url
-  const runtimeWarmup = Promise.all(j2meWarmTargets(J2ME_PATH).map((url) => warmHttpCache(warmUrl(url), warmAbort.signal)))
+    j2meRuntimeMirrorUrl(url, window.location.origin) ||
+    (edgeBase && !url.endsWith('/worklet.js') ? `${edgeBase}${url.slice(J2ME_PATH.length)}` : url)
+  // 预热只负责并行下载，不能挡住 iframe 和 JVM 的启动。
+  void Promise.all(j2meWarmTargets(J2ME_PATH).map((url) => warmHttpCache(warmUrl(url), warmAbort.signal)))
   const directName = !needsTempJar && typeof options.game === 'string' ? j2meFileName(options.game) : null
-  const directJarWarmup = directName
-    ? warmHttpCache(warmUrl(`${J2ME_PATH}jar/${encodeURIComponent(directName)}`), warmAbort.signal)
-    : Promise.resolve()
+  const memoryMode = !isCrossOriginBase(J2ME_PATH, window.location.origin) && Boolean(directName) &&
+    typeof options.game === 'string' && isJ2meMemoryJarUrl(options.game, [ENV_ROM_BASE, ENV_ROM_MIRROR, ENV_ROM_DOWNLOAD])
+  // 内存模式直接读取资源，无需等待负责转发 Range 的 Service Worker。
+  const edgeReady: Promise<boolean> = edgeBase && !memoryMode ? registerJ2meEdgeWorker(J2ME_PATH) : Promise.resolve(false)
+  // CheerpJ 通过 /app/ 读取 JAR 时会发出许多 Range。本站明文包只下载并校验一次，
+  // 再交给同源 iframe 的内存文件系统，避免每片都经过服务端代理。
+  let memoryPending = Boolean(memoryMode)
+  let memoryActivityAt = performance.now()
+  let memoryJarBytes: ArrayBuffer | null = null
+  const memoryJarTask = memoryMode
+    ? loadGameBytes(typeof options.game === 'string' ? mirrorRomUrl(options.game) || options.game : options.game,
+      (progress) => {
+        memoryActivityAt = performance.now()
+        options.onProgress?.(progress)
+      }, loadAbort.signal, {
+        maxBytes: 64 * 1024 * 1024, maxUnpackedBytes: 64 * 1024 * 1024, validate: assertJar,
+      }, options.onRomLoadStart, options.onRomNetworkStage)
+      .then(({ data }) => { memoryJarBytes = data; return data }, () => null)
+      .finally(() => { memoryPending = false })
+    : null
+  if (directName && !memoryMode) void warmHttpCache(warmUrl(`${J2ME_PATH}jar/${encodeURIComponent(directName)}`), warmAbort.signal)
   const touchControls = Boolean(
     (navigator.maxTouchPoints ?? 0) > 0 || window.matchMedia?.('(pointer: coarse)').matches,
   )
@@ -403,7 +416,8 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     jarM3gCheck = (async () => {
       let result: boolean | null = null
       try {
-        let buf = jarBytesForScan
+        // 已下载的内存包也能识别 M3G，避免再次走代理且把 3D 游戏误切到不支持它的备用运行时。
+        let buf = jarBytesForScan ?? memoryJarBytes
         if (!buf) {
           const controller = new AbortController()
           const timer = window.setTimeout(() => controller.abort(), 10_000)
@@ -641,6 +655,17 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     startJ2meWebFallback()
   }
   const onJ2meWebMessage = (event: MessageEvent) => {
+    if (memoryJarTask && event.source === iframe.contentWindow && event.origin === window.location.origin &&
+        event.data?.type === '8bitgo-j2me-jar-ready') {
+      void memoryJarTask.then((bytes) => {
+        if (destroyed || fallbackActive || failed) return
+        iframe.contentWindow?.postMessage(
+          { type: '8bitgo-j2me-jar', bytes },
+          window.location.origin,
+        )
+      })
+      return
+    }
     if (!fallbackActive || event.source !== iframe.contentWindow || event.origin !== window.location.origin) return
     const message = event.data as { source?: unknown; type?: unknown; message?: unknown; level?: unknown }
     if (message?.source !== '8bitgo-j2me-web') return
@@ -866,34 +891,10 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
       startupPhase = 'runtime'
       maybeStartJ2meWebFallback()
       if (destroyed || failed || fallbackActive) return
-      /*
-        正式 ROM（对象存储里那份）在 CheerpJ 把 JVM 起来之前根本不会被取 ——
-        也就是说这份文件是**在几十秒之后**才开始下载的，而那几十秒里连接一直闲着。
-        这里提前拉一次把它放进 HTTP 缓存：CheerpJ 稍后那次请求会因为
-        j2meJarProxy 那条 `must-revalidate` 回来问一句，命中就是一个 304，
-        字节数从「整个 jar」降到零。jar 越大越划算（J2ME 常见 1–5 MB）。
-
-        ⚠️ **不能碰临时上传的那条路**：文件是我们刚 POST 上去的，本来就在内存里，
-        再拉一遍等于把同样的字节上下载两次，而且代理对临时文件发的是 no-store，
-        预取下来也留不住。所以只在 `!needsTempJar` 时才做。
-
-        ⚠️ 放在这里（而不是 prewarm.ts）是有意的：prewarm 是「玩家还没下决心」时跑的，
-        绝不能碰 ROM（成人门、语言槽都还没定）。走到这一行时播放器已经挂载、
-        年龄门已经过了，预取的是玩家这一局真的要玩的文件。
-      */
+      // 此时已通过年龄门和语言选择，运行时与本局资源一起启动。
       options.onProgress?.({ phase: 'engine' })
-      const warmStarted = Date.now()
-      let warmTimer: ReturnType<typeof setTimeout> | undefined
-      const warmed = await Promise.race([
-        Promise.all([runtimeWarmup, directJarWarmup]).then(() => true),
-        new Promise<false>((resolve) => { warmTimer = window.setTimeout(() => resolve(false), J2ME_WARMUP_WAIT_MS) }),
-      ]).finally(() => {
-        if (warmTimer !== undefined) window.clearTimeout(warmTimer)
-      })
       if (destroyed || failed || fallbackActive) return
-      diagLog('j2me', 'info', warmed
-        ? `预热完成 (+${Date.now() - warmStarted}ms)，启动 CheerpJ`
-        : `预热 ${J2ME_WARMUP_WAIT_MS}ms 未完成，与 CheerpJ 并行继续`)
+      diagLog('j2me', 'info', memoryMode ? '并行启动 CheerpJ 和游戏下载' : '并行启动 CheerpJ 和资源预热')
       srcSet = true
       /*
         启动看门狗挂在这里 —— **不是**在 iframe 的 load 回调里。
@@ -926,6 +927,8 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
           seenResources = count
           stalledMs = 0
         }
+        // 游戏下载与 JVM 并行时，iframe 看不到父页面的网络进度。
+        if (memoryPending && now - memoryActivityAt < J2ME_FALLBACK_STALL_MS) stalledMs = 0
         const canFallback = !crossOrigin && Boolean(jarName) && jarM3g !== true
         const stallLimit = canFallback ? J2ME_FALLBACK_STALL_MS : J2ME_STALL_TIMEOUT_MS
         if (stalledMs < stallLimit && foregroundMs < J2ME_READY_HARD_CAP_MS) return
@@ -963,8 +966,8 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
       }, 1_000)
       edgeOn = await edgeReady
       if (destroyed || failed || fallbackActive) return
-      if (edgeBase) diagLog('j2me', 'info', edgeOn ? `大文件走加速入口 ${edgeBase}` : '加速入口的 SW 没装上，走同源')
-      iframe.src = buildJ2meUrl(J2ME_PATH, name, { fractionScale: true, mobile: touchControls, edge: edgeOn })
+      if (edgeBase && !memoryMode) diagLog('j2me', 'info', edgeOn ? `大文件走加速入口 ${edgeBase}` : '加速入口的 SW 没装上，走同源')
+      iframe.src = buildJ2meUrl(J2ME_PATH, name, { fractionScale: true, mobile: touchControls, edge: edgeOn, memory: memoryMode })
     } catch (e) {
       if (destroyed || failed) return
       const msg = e instanceof Error ? e.message : String(e)

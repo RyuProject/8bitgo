@@ -65,6 +65,8 @@ assert.equal(await configureJ2meScreen({}, '/str/game.jar', 'game.jar', size(360
 const source = 'const memoryJar = null;\nasync function init() {\n    FreeJ2ME.main(args).catch(e => {\n});\n}'
 const patched = patchJ2meScreen(source)
 assert.equal(patchJ2meScreen(patched), patched)
+const oldScreenPatch = patched.replace('const screenMemoryJar = memoryJar;', 'const screenMemoryJar = null;')
+assert.equal(patchJ2meScreen(oldScreenPatch), patched)
 assert.ok(patched.indexOf('await configureJ2meScreen') < patched.indexOf('FreeJ2ME.main(args)'))
 assert.throws(() => patchJ2meScreen('async function init() {}'))
 console.log('J2ME 画布尺寸回归通过 ✅')

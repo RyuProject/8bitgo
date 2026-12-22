@@ -20,14 +20,8 @@
 export function j2meFileName(url: string): string {
   const clean = String(url).split(/[?#]/)[0]
   const segment = clean.slice(clean.lastIndexOf('/') + 1)
-  // 游戏库中的旧地址可能已把中文文件名编码成 %E4…；下游会在拼 URL 时再编码，
-  // 所以这里先还原成真实文件名，避免备用运行时请求到字面量 %E4… 并被安全闸拒绝。
-  try {
-    return decodeURIComponent(segment)
-  } catch {
-    // 字面百分号必须由来源 URL 写成 %25；畸形转义不能继续传给浏览器和代理各自猜解。
-    return ''
-  }
+  // 地址里已经编码的中文名只解码一层，后续拼地址时再统一编码。
+  try { return decodeURIComponent(segment) } catch { return '' }
 }
 
 /**
@@ -40,7 +34,7 @@ export function j2meFileName(url: string): string {
 export function buildJ2meUrl(
   base: string,
   name: string,
-  options: { mobile?: boolean; fractionScale?: boolean; edge?: boolean } = {},
+  options: { mobile?: boolean; fractionScale?: boolean; edge?: boolean; memory?: boolean } = {},
 ): string {
   const runHtml = `${base}run.html`
   const app = name.toLowerCase().endsWith('.zip')
@@ -49,9 +43,33 @@ export function buildJ2meUrl(
   const query = [`${key}=${encodeURIComponent(value)}`]
   if (options.fractionScale) query.push('fractionScale=1')
   if (options.mobile) query.push('mobile=1')
+  if (!app && options.memory) query.push('memory=1')
   // 让 /j2me/edge-sw.js 把这一局的大文件转给大陆加速入口（只是开关，目标域名 SW 自己推，不能由参数指定）
   if (options.edge) query.push('edge=cn')
   return `${runHtml}?${query.join('&')}`
+}
+
+/** 本站明文 JAR 可以直接通过下载线路读取，避免 CheerpJ 为每个 Range 重走服务端代理。 */
+export function isJ2meMemoryJarUrl(url: string, bases: readonly string[]): boolean {
+  try {
+    const source = new URL(url)
+    if (!/^https?:$/.test(source.protocol)) return false
+    const validName = (encoded: string) => {
+      try {
+        const name = decodeURIComponent(encoded)
+        return name.length <= 240 && /^[\p{L}\p{N}_-][\p{L}\p{N}._ -]*\.jar$/iu.test(name) && !name.includes('..')
+      } catch { return false }
+    }
+    return bases.some((base) => {
+      if (!base) return false
+      const root = new URL(base.replace(/\/+$/, ''))
+      const prefix = `${root.pathname.replace(/\/+$/, '')}/roms/java/`
+      return source.origin === root.origin && source.pathname.startsWith(prefix) &&
+        validName(source.pathname.slice(prefix.length))
+    })
+  } catch {
+    return false
+  }
 }
 
 /**

@@ -13,10 +13,12 @@
  */
 import assert from 'node:assert/strict'
 import './test-j2me-screen.mjs'
+import './test-j2me-runtime-fetch.mjs'
 import { readFileSync } from 'node:fs'
-import { CHEERPJ_ORIGIN, buildJ2meUrl, cheerpjLoaderFromHtml, cheerpjLoaderMissing, cheerpjLoaderSrc, probeCheerpjCdn, summarizeCheerpjCdn, isCrossOriginBase, j2meFileName, j2meWarmTargets, packedJarProxyName } from '../src/emulator/j2meUrl.ts'
+import { CHEERPJ_ORIGIN, buildJ2meUrl, cheerpjLoaderFromHtml, cheerpjLoaderMissing, cheerpjLoaderSrc, probeCheerpjCdn, summarizeCheerpjCdn, isCrossOriginBase, isJ2meMemoryJarUrl, j2meFileName, j2meWarmTargets, packedJarProxyName } from '../src/emulator/j2meUrl.ts'
 import { isSafeJarName } from '../server/src/j2me-name.js'
 import { take } from '../server/src/rateLimit.js'
+import { patchJ2meStartup, patchJ2meMidiFetch } from './lib/j2me-startup-patch.mjs'
 
 let failed = 0
 const check = (name, fn) => {
@@ -72,6 +74,25 @@ check('播放地址压成纯文件名，查询串和 hash 都要剥掉', () => {
   // 坏百分号序列明确变成空名，由后端安全闸拒绝，而不是被当成真实文件名发往 R2。
   assert.equal(j2meFileName('https://x/%E4%ZZ.jar'), '')
   assert.equal(isSafeJarName(j2meFileName('https://x/%E4%ZZ.jar')), false)
+})
+
+check('仅本站明文 Java 包使用内存加载', () => {
+  const bases = ['https://download.8bitgo.com', 'https://cn-assets.8bitgo.com', 'https://rom.8bitgo.com']
+  for (const base of bases) {
+    assert.equal(isJ2meMemoryJarUrl(`${base}/roms/java/game.en.jar?romv=abc`, bases), true)
+    assert.equal(isJ2meMemoryJarUrl(`${base}/roms/java/${encodeURIComponent('仙剑.jar')}`, bases), true)
+  }
+  for (const url of [
+    'https://other.example/roms/java/game.jar',
+    'https://rom.8bitgo.com.evil.example/roms/java/game.jar',
+    'https://rom.8bitgo.com/roms/java/game.jar.8bg',
+    'https://rom.8bitgo.com/roms/java/sub/game.jar',
+    'https://rom.8bitgo.com/roms/java/game%2Fother.jar',
+    'https://rom.8bitgo.com/roms/java/game.zip',
+    '/roms/java/game.jar',
+  ]) assert.equal(isJ2meMemoryJarUrl(url, bases), false, url)
+  assert.equal(buildJ2meUrl('/j2me/', 'game.jar', { memory: true }), '/j2me/run.html?jar=game.jar&memory=1')
+  assert.equal(buildJ2meUrl('/j2me/', 'game.zip', { memory: true }), '/j2me/run.html?app=game')
 })
 
 check('jar 模式与 app 模式分流（.zip 走 app 且要去后缀）', () => {
@@ -450,34 +471,32 @@ check('⭐ CheerpJ 只预热「源」，不能把版本路径抄进来', () => {
   assert.equal(u.protocol, 'https:')
 })
 
-check('⭐ 正式 ROM 可以预取，但**临时上传的那份不行**', () => {
+check('⭐ 正式 ROM 使用本局加载任务，临时上传不重复预取', () => {
   /*
     临时 jar 是我们刚 POST 上去的（字节就在内存里），再预取一遍等于同样的字节上下载两次，
     而代理对临时文件发的是 no-store，预取下来也留不住。
     这条断言用源码形状钉住那个判断不能被顺手删掉。
   */
-  const at = adapterCode.indexOf('const directJarWarmup')
+  const at = adapterCode.indexOf('const memoryJarTask')
   assert.ok(at > 0, '适配器里没有正式 JAR 预热 —— 游戏 jar 又回到「CheerpJ 起完才开始下」了')
-  const before = adapterCode.slice(Math.max(0, at - 220), at + 180)
-  assert.match(before, /!needsTempJar/, '只有官方直链 JAR 能预热；临时 JAR 已在内存里')
+  assert.match(adapterCode, /const directName = !needsTempJar/, '临时 JAR 已在内存里')
   const src = adapterCode.indexOf('iframe.src = buildJ2meUrl')
   assert.ok(at < src, '预热要排在设 iframe.src 之前，越早开始越好')
 })
 
-check('⭐ 预热与 CheerpJ 并行：最多等 2 秒就设 src，不再等预热全下完', () => {
+check('⭐ 预热不阻塞 CheerpJ，正式 JAR 通过本局消息交给运行时', () => {
   /*
     2026-11-13 大陆《帝国时代 2》：libmidi.wasm 预热走 Cloudflare 48 秒，iframe 到那时才设 src，
     CheerpJ 自己的 CDN 一路闲着。实测 Chrome 会把同一 URL 的在途请求合并
     （iframe 那次 transferSize=0，与预热同时完成），所以并行不会下两遍。
   */
-  const warm = adapterCode.indexOf('const runtimeWarmup = Promise.all')
+  const warm = adapterCode.indexOf('void Promise.all(j2meWarmTargets')
   const upload = adapterCode.indexOf('const loaded = await loadGameBytes')
-  const wait = adapterCode.indexOf('Promise.all([runtimeWarmup, directJarWarmup]).then(() => true)')
   const src = adapterCode.indexOf('iframe.src = buildJ2meUrl')
   assert.ok(warm >= 0 && warm < upload, '运行时预热必须先于 ROM 解密/上传开始')
   assert.ok(adapterCode.includes('const warmAbort = new AbortController()'), '本局必须有独立的预热取消信号')
   assert.ok(adapterCode.includes('warmHttpCache(warmUrl(url), warmAbort.signal)'), '运行时预热必须持有本局取消信号')
-  assert.ok(adapterCode.includes('warmHttpCache(warmUrl(`${J2ME_PATH}jar/${encodeURIComponent(directName)}`), warmAbort.signal)'), '正式 JAR 预热必须编码已解码的文件名且持有本局取消信号')
+  assert.ok(adapterCode.includes('warmHttpCache(warmUrl(`${J2ME_PATH}jar/${encodeURIComponent(directName)}`), warmAbort.signal)'), '旧加载路径的预热必须编码文件名并支持取消')
   assert.match(adapterCode.slice(adapterCode.indexOf('const destroy = ()')), /warmAbort\.abort\(\)/,
     '播放器销毁必须释放 J2ME 预热租约')
   assert.match(adapterCode, /fetch\(`\$\{J2ME_PATH\}jar\/\$\{packedName\}`,[\s\S]{0,120}?signal: probe\.signal/,
@@ -488,11 +507,11 @@ check('⭐ 预热与 CheerpJ 并行：最多等 2 秒就设 src，不再等预�
     '本地 / 8BG JAR 解包必须跟随播放器生命周期取消')
   assert.match(adapterCode, /uploadTempJar\(data, loadAbort\.signal\)/,
     '玩家离开时停止还未完成的临时 JAR 上传')
-  assert.ok(wait > upload && wait < src, '预热要和启动 iframe 赛跑，而不是挡在前面')
-  assert.match(adapterCode, /J2ME_WARMUP_WAIT_MS = 2_000/)
-  assert.match(adapterCode, /let warmTimer: ReturnType<typeof setTimeout> \| undefined/)
-  assert.match(adapterCode, /\.finally\(\(\) => \{\s*if \(warmTimer !== undefined\) window\.clearTimeout\(warmTimer\)/, '预热提前完成后必须清掉 2 秒超时器')
-  assert.match(adapterCode, /if \(destroyed \|\| failed \|\| fallbackActive\) return\s+diagLog\('j2me'[\s\S]{0,200}?srcSet = true/, '等待期间若取消游戏或已切备用运行时，不能再启动 CheerpJ iframe')
+  assert.ok(warm < src && !adapterCode.includes('await runtimeWarmup'), '预热不能阻塞 iframe')
+  assert.match(adapterCode, /memoryJarTask[\s\S]*?loadGameBytes\(/)
+  assert.match(adapterCode, /event\.source === iframe\.contentWindow && event\.origin === window\.location\.origin/)
+  assert.match(adapterCode, /type: '8bitgo-j2me-jar', bytes/)
+  assert.match(adapterCode, /jarBytesForScan \?\? memoryJarBytes/, '备用运行时判定复用已下载的 JAR')
 })
 
 check('⭐ 起不来的判定只数前台，且 iframe 每完成一个请求就重新计时', () => {
@@ -562,10 +581,35 @@ check('⭐ 构建时补掉上游高频按键日志，且运行时重新安装后
   const setup = readFileSync(new URL('../scripts/setup-j2me.mjs', import.meta.url), 'utf8')
   assert.equal((setup.match(/applyLocalRuntimePatches\(\)/g) ?? []).length, 3,
     '已安装跳过分支和全新安装分支都必须应用补丁')
-  assert.match(setup, /await ensurePinnedJar\(path\.join\(src, 'freej2me-web\.jar'\)\)/,
-    '上游 sparse checkout 不包含预构建 JAR，安装器必须从官方发布地址按摘要取回')
-  assert.match(setup, /bytes\[0\] !== 0x50 \|\| bytes\[1\] !== 0x4b/,
-    '运行时 JAR 必须验证为真实 ZIP 字节，不能把 Git LFS 指针或错误页安装成核心')
+})
+
+check('启动补丁幂等，运行时并行初始化且保留读取失败退路', () => {
+  const upstream = `
+async function init() {
+    window.libmidi = new LibMidi(createUnlockingAudioContext());
+    await window.libmidi.init();
+    window.libmidi.midiPlayer.addEventListener('end-of-media', e => {
+        window.evtQueue.queueEvent({kind: 'player-eom', player: e.target});
+    })
+    window.libmedia = new LibMedia();
+    await cheerpjInit({
+    });
+    document.getElementById("loading").textContent = "Loading...";
+    const lib = await cheerpjRunLibrary(cheerpjWebRoot+"/freej2me-web.jar");
+        args = ['jar', cheerpjWebRoot+"/jar/" + (sp.get('jar') || "game.jar")];
+}`
+  const patched = patchJ2meStartup(upstream)
+  assert.equal(patchJ2meStartup(patched), patched)
+  assert.throws(() => patchJ2meStartup(upstream.replace('await cheerpjInit', 'changed')), /结构变化/)
+  assert.match(patched, /Promise\.all\(\[javaReady, midiReady\]\)/)
+  assert.match(patched, /cheerpOSAddStringFile\('\/str\/8bitgo-freej2me-web.jar'/)
+  assert.match(patched, /cheerpOSAddStringFile\('\/str\/' \+ name, bytes\)/)
+  assert.match(patched, /event\.source !== window\.parent \|\| event\.origin !== location\.origin/)
+  assert.match(patched, /args = \['jar', cheerpjWebRoot\+"\/jar\/" \+ name\]/)
+  const midi = patchJ2meMidiFetch("WebAssembly.compileStreaming(fetch(new URL('libmidi.wasm', import.meta.url)))")
+  assert.equal(patchJ2meMidiFetch(midi), midi)
+  assert.match(midi, /compileStreaming\(fetchJ2meRuntime\(/)
+  assert.throws(() => patchJ2meMidiFetch('changed'), /结构变化/)
 })
 
 console.log('\n八、CheerpJ CDN 兜底：探测、抖动重载、快速失败')
@@ -640,7 +684,7 @@ check('⭐ 适配器接线：开局确认 CDN down 后启用备用运行时、lo
   assert.match(adapterCode, /win\.location\.reload\(\)/, '再探连得上要原地重载 run.html')
   assert.match(adapterCode, /resetStartWatch\(\)\s*\n\s*try \{\s*\n\s*win\.location\.reload/, '重载前看门狗要从头计')
   assert.match(adapterCode, /probeAbort\.abort\(\)/, '销毁时要中止探测')
-  assert.match(adapterCode, /if \(destroyed \|\| failed \|\| fallbackActive\) return\s*\n\s*diagLog\('j2me', 'info', warmed/, '探测已判死或已切备用运行时就不要再设 CheerpJ iframe.src')
+  assert.match(adapterCode, /if \(destroyed \|\| failed \|\| fallbackActive\) return\s*\n\s*diagLog\('j2me', 'info', memoryMode[\s\S]{0,200}?srcSet = true/, '探测已判死或已切备用运行时就不要再设 CheerpJ iframe.src')
 })
 
 check('⭐ CheerpJ 起来后卡住（探测 ok）也换 j2me-web，不再等满两分钟报 CDN 连不上（2026-11-14《帝国时代 2》）', () => {

@@ -1,7 +1,14 @@
 /** 上游 FreeJ2ME 每次直接启动 JAR 都用 240×320，启动前写入本局推断出的尺寸。 */
 export function patchJ2meScreen(source) {
   const marker = '/* 8BitGo patch: 自动匹配虚拟手机分辨率。 */'
-  if (source.includes(marker)) return source
+  if (source.includes(marker)) {
+    // 构建机可能保留上次生成的运行时。升级启动补丁后复用父页面已下载的 JAR，
+    // 否则旧的尺寸补丁仍会从 /jar/ 再下载一次。
+    if (source.includes('const memoryJar =') && source.includes('const screenMemoryJar = null;')) {
+      return source.replace('const screenMemoryJar = null;', 'const screenMemoryJar = memoryJar;')
+    }
+    return source
+  }
   const start = 'async function init() {'
   const launch = '    FreeJ2ME.main(args).catch(e => {'
   if (source.split(start).length !== 2 || source.split(launch).length !== 2) {
