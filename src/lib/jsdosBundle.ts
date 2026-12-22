@@ -1594,7 +1594,20 @@ export async function makeJsdosBundle(
   let configuredExecutable: string | null = null
   if (entries && dosExecutable?.trim()) {
     const wanted = safeArchivePath(dosExecutable.trim())?.toLowerCase()
-    configuredExecutable = entries.find((e) => !e.name.endsWith('/') && e.name.toLowerCase() === wanted)?.name ?? null
+    const files = entries.filter((entry) => !entry.name.endsWith('/'))
+    configuredExecutable = files.find((entry) => entry.name.toLowerCase() === wanted)?.name ?? null
+    /*
+      管理员常填 SIMFARM.EXE，而游戏包把它放在 SimFarm/ 下。只有裸文件名且全包唯一时
+      才补全路径，这样生成的 autoexec 会先进入正确目录。多个同名文件或显式路径写错时
+      仍报错，避免悄悄启动别的版本或在错误目录找不到数据文件。
+    */
+    if (!configuredExecutable && wanted && !wanted.includes('/')) {
+      const matches = files.filter((entry) => entry.name.split('/').pop()?.toLowerCase() === wanted)
+      if (matches.length > 1) {
+        throw new Error(`ZIP 中有多个同名启动程序，请填写完整路径：${dosExecutable.trim()}`)
+      }
+      configuredExecutable = matches[0]?.name ?? null
+    }
     if (!configuredExecutable) {
       throw new Error(`ZIP 里找不到后台配置的启动程序：${dosExecutable.trim()}`)
     }

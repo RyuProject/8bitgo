@@ -629,6 +629,36 @@ console.log('\n── 后台填的启动程序，包里必须真有 ──')
   ok(good.passthrough === false, '名字对得上就正常打包')
 }
 
+console.log('\n── DOS 启动文件位于子目录 ──')
+{
+  const archive = makeZip([
+    { name: 'SimFarm/SIMFARM.EXE', data: EXE },
+    { name: 'SimFarm/DATA.SFM', data: EXE },
+  ])
+  const bundle = await makeJsdosBundle('simfarm.zip', archive, undefined, undefined, 'simfarm.exe')
+  const config = await readZipFile(await bundle.blob.arrayBuffer(), '.jsdos/dosbox.conf')
+  ok(config && new TextDecoder().decode(config.data).includes('cd SimFarm\nSIMFARM.EXE'), '唯一的子目录启动文件使用 ZIP 中的真实路径')
+  await throwsWith(
+    () => makeJsdosBundle('game.zip', makeZip([
+      { name: 'FIRST/GAME.EXE', data: EXE },
+      { name: 'SECOND/GAME.EXE', data: EXE },
+    ]), undefined, undefined, 'GAME.EXE'),
+    /多个.*启动程序|启动程序.*多个/,
+    '多个同名文件必须由管理员填写完整路径',
+  )
+  await throwsWith(
+    () => makeJsdosBundle('game.zip', archive, undefined, undefined, 'Other/SIMFARM.EXE'),
+    /找不到后台配置的启动程序/,
+    '显式路径错误时不猜测其他目录',
+  )
+  const root = await makeJsdosBundle('game.zip', makeZip([
+    { name: 'GAME.EXE', data: EXE },
+    { name: 'OTHER/GAME.EXE', data: EXE },
+  ]), undefined, undefined, 'GAME.EXE')
+  const rootConfig = await readZipFile(await root.blob.arrayBuffer(), '.jsdos/dosbox.conf')
+  ok(rootConfig && !new TextDecoder().decode(rootConfig.data).includes('cd OTHER'), '根目录的精确匹配保持优先')
+}
+
 console.log('\n── 同一游戏中文先挂 CUE，免 CD 英文直接启动 ──')
 {
   const archive = makeZip([

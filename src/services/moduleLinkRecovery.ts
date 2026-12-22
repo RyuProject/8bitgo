@@ -299,7 +299,7 @@ export function assetsFromCnSite(entrySrc: string, siteUrl: string, pageOrigin: 
       page.protocol === site.protocol &&
       page.port === site.port &&
       page.hostname.toLowerCase() === `cn.${site.hostname.toLowerCase()}` &&
-      entry.pathname.startsWith('/assets/')
+      (entry.pathname.startsWith('/assets/') || entry.pathname.startsWith('/_cn/assets/'))
   } catch {
     return false
   }

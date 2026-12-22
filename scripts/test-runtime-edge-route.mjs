@@ -388,6 +388,8 @@ await check('接线：runtimeBase 读持久化结论；loadMountOf 按进展计�
   assert.match(runtimes, /raceModuleLoad\(imported, \{\n\s*watchProgress: watchModuleResources\(dir\)/)
   assert.doesNotMatch(runtimes, /RUNTIME_MODULE_TIMEOUT_MS/)
   assert.match(runtimes, /if \(onEdge && kind\) markRuntimeEdgeBad\(kind\)/)
+  assert.match(runtimes, /assetsFromCnSite\(dir, import\.meta\.env\.VITE_SITE_URL \?\? '', window\.location\.origin\)/,
+    '大陆站同源模块超时也必须获得主站回退资格')
   const watch = read('src/emulator/runtimeEdgeWatch.ts')
   assert.match(watch, /markRuntimeEdgeBad\(kind\)\n\s*stopRoute\(\)/)
   assert.match(watch, /onRuntimeEdgeBad\(kind, stopRoute\)/, '核心下载器给出硬故障时也要中止并改道未完成的预热')

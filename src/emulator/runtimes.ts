@@ -6,7 +6,7 @@
 import type { RuntimeId, RuntimeMount } from './types'
 import { isRuntimeModuleTimeout, MODULE_LOAD_IDLE_MS, MODULE_LOAD_MAX_MS, raceModuleLoad, watchModuleResources } from './moduleLoadDeadline'
 import { markRuntimeEdgeBad } from './paths'
-import { assetsFromCnEdge, importWithRetry, lazyChunkFile, tagLazyFailure } from '@/services/moduleLinkRecovery'
+import { assetsFromCnEdge, assetsFromCnSite, importWithRetry, lazyChunkFile, tagLazyFailure } from '@/services/moduleLinkRecovery'
 
 const LOADERS: Record<RuntimeId, () => Promise<RuntimeMount>> = {
   emulatorjs: () => import('./adapters/emulatorjs').then((module) => module.mount),
@@ -72,7 +72,9 @@ export function loadMountOf(id: RuntimeId): Promise<RuntimeMount> {
   void loading.catch((error) => {
     if (pendingLoads.get(id) === loading) pendingLoads.delete(id)
     if (!isRuntimeModuleTimeout(error) || typeof window === 'undefined') return
-    const onEdge = assetsFromCnEdge(dir, window.location.origin)
+    // 大陆站自身也可能从同源的 /_cn/assets/ 加载模块；60 秒无进展后仍须允许整页切主站。
+    const onEdge = assetsFromCnEdge(dir, window.location.origin) ||
+      assetsFromCnSite(dir, import.meta.env.VITE_SITE_URL ?? '', window.location.origin)
     Object.defineProperty(error, 'assetsOnCnEdge', { value: onEdge, configurable: true })
     const kind = EDGE_KIND_ON_MODULE_TIMEOUT[id]
     if (onEdge && kind) markRuntimeEdgeBad(kind)
