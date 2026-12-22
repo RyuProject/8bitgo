@@ -1175,18 +1175,18 @@ export function GameForm({
     if (pc98) {
       if (form.dosSystem?.trim()) return setError('PC-98 模式不能配置 Windows 系统镜像')
       if (form.dosSockdrive?.trim() || Object.values(form.dosSockdrives ?? {}).some((value) => value?.trim())) {
-        return setError('PC-98 模式不能配置 Sockdrive；请直接上传单个 .fdi 软盘镜像')
+        return setError('PC-98 模式不能配置 Sockdrive；请上传单个 .fdi 或 .hdi 镜像')
       }
       if (form.dosExtras?.length) return setError('PC-98 模式不能现场合并 DOS 附加文件')
       if (form.dosExecutable?.trim() || Object.values(form.dosExecutables ?? {}).some((value) => value?.trim())) {
-        return setError('PC-98 FDI 会从软盘自身启动，请清空 DOS 自启动程序')
+        return setError('PC-98 从镜像启动，请清空 DOS 自启动程序')
       }
       if (Object.values(form.dosStartupCommands ?? {}).some((value) => value?.trim())) {
-        return setError('PC-98 FDI 会从软盘自身启动，请清空 DOS 启动前命令')
+        return setError('PC-98 从镜像启动，请清空 DOS 启动前命令')
       }
       const pc98Keys = [form.rom?.trim(), ...Object.values(form.roms ?? {}).map((value) => value?.trim())].filter(Boolean)
-      const wrongImage = pc98Keys.find((key) => !/\.fdi$/i.test(romPackInnerName(key!)))
-      if (wrongImage) return setError(`PC-98 模式只接受 .fdi 软盘镜像：${wrongImage}`)
+      const wrongImage = pc98Keys.find((key) => !/\.(?:fdi|hdi)$/i.test(romPackInnerName(key!)))
+      if (wrongImage) return setError(`PC-98 模式只接受 .fdi 软盘或 .hdi 硬盘镜像：${wrongImage}`)
       try {
         const machine = parseDosboxConfigOverride(form.dosboxConfig).entries.find(
           (entry) => entry.section === 'dosbox' && entry.key.replace(/[\s_-]+/g, ' ').trim() === 'machine',
@@ -1797,7 +1797,7 @@ export function GameForm({
                     checked={pc98Form}
                     onChange={(e) => {
                       const next = e.target.checked
-                      if (next && !window.confirm('PC-98 会改为从 .fdi 软盘直接启动，并清空 Windows、Sockdrive、DOS 启动程序和附加文件设置。继续吗？')) return
+                      if (next && !window.confirm('PC-98 会从 .fdi 或 .hdi 镜像启动，并清空 Windows、Sockdrive、DOS 启动程序和附加文件设置。继续吗？')) return
                       setForm((current) => next
                         ? {
                             ...current,
@@ -1818,17 +1818,17 @@ export function GameForm({
                         : { ...current, dosPc98: false })
                     }}
                   />
-                  <span className="min-w-0">PC-98 软盘模式（.fdi）</span>
+                  <span className="min-w-0">PC-98 镜像模式（.fdi / .hdi）</span>
                 </label>
               </div>
               <p className="mt-1 text-[11px] text-dim">
-                数据库平台仍是 DOS。PC-98 会固定使用 DOSBox-X 的 <code>machine=pc98</code>，从 FDI 自身启动；只挂 CUE 光盘时系统镜像留空；要运行 Windows 才需要填写系统镜像。
+                PC-98 使用 DOSBox-X 的 <code>machine=pc98</code>，根据镜像类型自动从软盘或硬盘启动。
               </p>
             </div>
             {pc98Form ? (
               <Field label="PC-98 启动方式" className="col-span-full min-w-0">
                 <p className="rounded-lg border border-brand/30 bg-brand/5 px-3 py-2 text-sm text-fg">
-                  上传一张 <code>.fdi</code> 软盘镜像即可。播放器会在本地生成 js-dos 启动包，固定以 <code>machine=pc98</code> 挂载到 A: 后启动，不需要填写 EXE、BAT、Windows 系统盘或 Sockdrive。
+                  上传 <code>.fdi</code> 软盘或 <code>.hdi</code> 硬盘镜像。播放器分别从 A: 或 C: 启动，不需要填写 EXE、BAT、Windows 系统盘或 Sockdrive。
                 </p>
               </Field>
             ) : form.dosBackend === 'dosboxX' ? (
@@ -2272,7 +2272,7 @@ export function GameForm({
           {form.platform === 'dos' && (
             <p className="mt-1 text-xs text-muted">
               {pc98Form
-                ? 'PC-98 模式只接受 .fdi 软盘镜像；每个语言槽可以绑定不同的 FDI，启动路径由软盘自身决定。'
+                ? 'PC-98 模式接受 .fdi 软盘和 .hdi 硬盘镜像；每个语言槽可绑定独立镜像。'
                 : 'DOS 可以像以前一样每种语言上传不同包；若一个 ZIP 内含多语言，只上传一次，再把其他语言槽绑定到同一个 ZIP key，并分别填写 BAT / EXE 等启动文件的包内相对路径。'}
             </p>
           )}

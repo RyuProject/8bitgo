@@ -64,11 +64,8 @@ assert.deepEqual(gameApiToPartialRow({ dosboxConfig: '' }), { dosbox_config_over
 const gameForm = readFileSync(new URL('../src/admin/GameForm.tsx', import.meta.url), 'utf8')
 const gameStore = readFileSync(new URL('../src/services/store.ts', import.meta.url), 'utf8')
 const runtimeMeta = readFileSync(new URL('../src/emulator/runtimeMeta.ts', import.meta.url), 'utf8')
-assert.match(runtimeMeta, /id: 'jsdos',[\s\S]*?extensions: \['jsdos', 'zip', 'exe', 'com', 'fdi'\]/,
-  'PC-98 FDI 必须由 js-dos 处理，不能误交给 EmulatorJS 的通用 DOS 核心')
-assert.match(readFileSync(new URL('../src/emulator/registry.ts', import.meta.url), 'utf8'),
-  /platform === 'dos' && \(ctx\.dosPc98 \|\| ext === 'fdi'\)[\s\S]{0,220}?getRuntime\('jsdos'\)/,
-  'PC-98 标记或 FDI 扩展名必须压过历史逐游戏运行时覆盖')
+assert.match(runtimeMeta, /id: 'jsdos',[\s\S]*?extensions: \['jsdos', 'zip', 'exe', 'com', 'fdi', 'hdi'\]/,
+  'PC-98 镜像必须由 js-dos 处理，不能误交给 EmulatorJS 的通用 DOS 核心')
 // 运行区只有两列；子项 span 4 会创建隐式轨道，把 col-span-full 压成一条窄列。
 assert.match(gameForm, /<div className="grid w-full min-w-0 gap-3 sm:grid-cols-2">/)
 assert.match(gameForm, /<Field label="附加文件（资料片 \/ 补丁）" className="col-span-full min-w-0">/)
@@ -76,7 +73,7 @@ assert.match(gameForm, /<Field label="共享 Windows 系统镜像" className="co
 assert.match(gameForm, /if \(form\.platform === 'dos'\) \{\s*\n\s*try \{\s*\n\s*dosboxConfig = normalizeDosboxConfigOverride/)
 assert.doesNotMatch(gameForm, /if \(form\.platform === 'dos' && form\.dosBackend === 'dosboxX'\) \{\s*\n\s*try \{\s*\n\s*dosboxConfig/)
 assert.match(gameForm, /form\.dosBackend === 'dosboxX' \? 'DOSBox-X' : 'DOSBox'/)
-assert.match(gameForm, /PC-98 软盘模式（\.fdi）/)
+assert.match(gameForm, /PC-98 镜像模式（\.fdi \/ \.hdi）/)
 assert.match(gameForm, /dosPc98: form\.platform === 'dos' \? pc98 : false/)
 assert.doesNotMatch(gameForm, /<Field label="运行环境">[\s\S]*?<\/Field>/, '运行环境不能用 label 包住内部的复选框 label')
 assert.match(gameForm, /<div className="col-span-full min-w-0">\s*<span className="mb-1 block text-xs font-medium text-muted">运行环境<\/span>/)
@@ -191,6 +188,8 @@ const pc98Game = {
   roms: { ja: 'roms/dos/mtower.ja.fdi.8bg' },
 }
 assert.equal(dosGameConfigError(pc98Game), null, 'PC-98 接受加密容器内的 .fdi 镜像')
+assert.equal(dosGameConfigError({ ...pc98Game, roms: { ja: 'roms/dos/game.ja.hdi.8bg' } }), null, 'PC-98 接受加密容器内的 .hdi 镜像')
+assert.equal(dosGameConfigError({ ...pc98Game, roms: { ja: 'roms/dos/game.ja.HDI' } }), null, 'HDI 扩展名不区分大小写')
 assert.match(dosGameConfigError({ ...pc98Game, dosBackend: undefined }), /需要 DOSBox-X/)
 assert.match(dosGameConfigError({ ...pc98Game, dosSystem: 'systems/win95.jsdos' }), /不能配置 Windows 系统镜像/)
 assert.match(dosGameConfigError({ ...pc98Game, dosSockdrive: 'sockdrives/mtower-v1' }), /不能配置 Sockdrive/)

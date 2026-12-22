@@ -179,6 +179,12 @@ assert.equal((await detectRom(fakeFile('one-file.cue', encoder.encode('FILE "dis
 assert.equal((await detectRom(fakeFile('archive.7z', new Uint8Array(64)))).unsupported, true,
   '浏览器没有 7z 解包器时不能让手动选平台制造必败启动')
 assert.equal((await detectRom(fakeFile('dos-game.jsdos', new Uint8Array(64)))).platform, 'dos', '.jsdos 必须直达 js-dos')
+// 磁盘内容可能恰好匹配另一平台的魔数，镜像必须仍交给 PC-98 挂盘路径。
+const pc98WithNesMagic = new Uint8Array(512)
+pc98WithNesMagic.set(encoder.encode('NES\x1a'))
+for (const name of ['floppy.FDI', 'harddisk.HDI']) {
+  assert.equal((await detectRom(fakeFile(name, pc98WithNesMagic))).platform, 'dos', `${name} 不能按盘内数据误判`)
+}
 assert.equal((await detectRom(fakeFile('ps2-game.zso', new Uint8Array(64)))).platform, 'ps2', '.zso 必须直达 Play!')
 assert.equal((await detectRom(fakeFile('homebrew.prx', new Uint8Array(64)))).platform, 'psp', '.prx 必须直达 PPSSPP')
 assert.deepEqual((await detectRom(fakeFile('disc.rvz', new Uint8Array(64)))).candidates, ['gamecube', 'wii'],

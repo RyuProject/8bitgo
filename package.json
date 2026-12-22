@@ -181,7 +181,7 @@
     "test:libretro-memory": "node --experimental-strip-types --import ./scripts/helpers/ts-register.mjs scripts/test-libretro-memory.mjs",
     "test:score": "node --experimental-strip-types --import ./scripts/helpers/ts-register.mjs scripts/test-score-memory.mjs && node --experimental-strip-types --import ./scripts/helpers/ts-register.mjs scripts/test-score-scan.mjs && node --experimental-strip-types --import ./scripts/helpers/ts-register.mjs scripts/test-libretro-memory.mjs && node server/scripts/test-scores.mjs",
     "test:load-progress": "node --experimental-strip-types --import ./scripts/helpers/ts-register.mjs scripts/test-load-progress.mjs",
-    "test:dos-bundle": "node --experimental-strip-types --import ./scripts/helpers/ts-register.mjs scripts/test-dos-bundle.mjs && node --experimental-strip-types --import ./scripts/helpers/ts-register.mjs scripts/test-dos-batch-compat.mjs",
+    "test:dos-bundle": "node --experimental-strip-types --import ./scripts/helpers/ts-register.mjs scripts/test-dos-bundle.mjs && node --experimental-strip-types --import ./scripts/helpers/ts-register.mjs scripts/test-dos-batch-compat.mjs && node --experimental-strip-types scripts/test-pc98-hdi-save.mjs",
     "test:win3x-ini": "node --experimental-strip-types --import ./scripts/helpers/ts-register.mjs scripts/test-win3x-system-ini.mjs",
     "test:dos-blob": "node scripts/test-dos-blob-source.mjs",
     "test:runtime-edge-route": "node --experimental-strip-types --import ./scripts/helpers/ts-register.mjs scripts/test-runtime-edge-route.mjs",

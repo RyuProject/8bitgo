@@ -298,8 +298,7 @@ export interface Game {
    */
   dosBackend?: DosBackend
   /**
-   * 仍归在 DOS 平台下的 PC-98 软盘游戏。开启后播放器强制 DOSBox-X 的 PC-98 机器，
-   * 并把当前语言的 .fdi 当作可启动软盘；它不是新平台，避免拆散既有 DOS 分类、存档和管理流程。
+   * DOS 分类下的 PC-98 镜像游戏。开启后用 DOSBox-X 从 .fdi 软盘或 .hdi 硬盘启动。
    */
   dosPc98?: boolean
   /**

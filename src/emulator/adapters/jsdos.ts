@@ -19,7 +19,8 @@ import {
   isReadyJsdosBundleBlob,
   makeJsdosConfigBundle,
   makeJsdosBundle,
-  makePc98FdiBundle,
+  makePc98DiskBundle,
+  assertPc98HdiImage,
   makeWindowsGameLayer,
   filterWindowsGuestSaveChanges,
   mergeWindowsGuestSaveChanges,
@@ -42,8 +43,13 @@ import {
 } from '@/lib/windowsGuest'
 import { imageDataToBlob } from '../recorder'
 import { GP, startGamepadBridge, hasGamepadApi, type GamepadBridge } from '../gamepad'
-import { deleteSave, pullSave, pushSave } from '@/services/saves'
+import {
+  cloudSaveOwnerId, deleteSave, getSaveTarget, prepareCloudSaveAutoSync,
+  pullLocalSave, pullSave, pushSave, recordAutoSaveConflict,
+} from '@/services/saves'
 import { loadGameBytes } from '../romLoader'
+import { pc98DiskKind } from '../pc98'
+import { applyPc98HdiChanges, encodePc98HdiChanges, pc98HdiFingerprint, pc98HdiSaveKey, PC98_HDI_SAVE_HEADER_BYTES } from '../pc98HdiSave'
 import { dosLoadLimitsForBrowser } from '../dosLoadLimits'
 import { isRomNetworkFailure, markRomNetworkFailure } from '../loadProgress'
 import { assertDosExtraResponse } from '@/lib/dosExtras'
@@ -278,6 +284,8 @@ interface DosCi extends WindowsLaunchCi {
   persistSockdrives?: () => Promise<Uint8Array | null>
   /** js-dos 的完整文件层差异包；qcow2 guest 只允许过滤后保存 GAME/ 下的游戏盘改动。 */
   persist?: (onlyChanges?: boolean) => Promise<Uint8Array | null>
+  /** HDI 是单个可写磁盘文件，需要通过 js-dos 工作线程读取当前内容。 */
+  fsReadFile?: (path: string) => Promise<Uint8Array>
   exit: () => Promise<void>
 }
 
@@ -1468,6 +1476,12 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
   let lastPush: { ok: boolean; where: 'cloud' | 'local' | null; error?: string } | null = null
   /** 最近一次固化出来的字节；导出成文件和「存不进去时退回下载」都用它 */
   let lastBytes: Uint8Array | null = null
+  let pc98HdiBase: Uint8Array | null = null
+  let pc98HdiHash = ''
+  let pc98HdiImported = false
+  let pc98HdiCloudOwner: string | null = null
+  let pc98HdiCloudRevision: string | undefined
+  let pc98HdiCheckpoint: Promise<{ ok: boolean; where?: 'cloud' | 'local'; reason?: 'nothing' | 'failed'; error?: string; bytes?: Uint8Array }> | null = null
   /**
    * 经函数读，别直接读变量。
    * 直接读的话 TypeScript 会顺着 `lastPush = null` 一路把类型收窄成 never ——
@@ -1480,15 +1494,78 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
    */
   const storeChanges = async (data: Uint8Array, target?: 'cloud' | 'local') => {
     lastBytes = new Uint8Array(data)
+    const owner = pc98HdiBase ? cloudSaveOwnerId() : null
     try {
       const r = await pushSave('jsdos', saveKey, data, saveSlot, target, saveMetadata)
       lastPush = { ok: r.ok, where: r.where, error: r.cloudFailed ? r.error : undefined }
+      if (pc98HdiBase && r.where === 'cloud' && r.revision && owner === cloudSaveOwnerId()) {
+        pc98HdiCloudOwner = owner
+        pc98HdiCloudRevision = r.revision
+      }
     } catch (e) {
       lastPush = { ok: false, where: null, error: e instanceof Error ? e.message : String(e) }
     }
   }
   const sameBytes = (a: Uint8Array | null, b: Uint8Array) =>
     Boolean(a && a.length === b.length && a.every((byte, i) => byte === b[i]))
+  const persistPc98Hdi = (target?: 'cloud' | 'local') => {
+    if (pc98HdiCheckpoint) return pc98HdiCheckpoint
+    const current = ci
+    const base = pc98HdiBase
+    if (!current?.fsReadFile || !base || !saveKey || pc98HdiImported) {
+      return Promise.resolve({ ok: false, reason: 'failed' as const })
+    }
+    const task = (async () => {
+      try {
+        let timer: number | undefined
+        const disk = await Promise.race([
+          current.fsReadFile!('8BITGO.HDI'),
+          new Promise<never>((_, reject) => {
+            timer = window.setTimeout(() => reject(new Error('读取 HDI 磁盘超时')), 30_000)
+          }),
+        ]).finally(() => window.clearTimeout(timer))
+        const changes = encodePc98HdiChanges(base, disk, pc98HdiHash)
+        if (changes.length === PC98_HDI_SAVE_HEADER_BYTES && !lastBytes) return { ok: false, reason: 'nothing' as const }
+        const wantedWhere = target === 'local' && getSaveTarget() !== 'cloud' ? 'local' : undefined
+        if (lastPush?.ok && (!wantedWhere || lastPush.where === wantedWhere) &&
+            (target === 'local' || getSaveTarget() !== 'cloud' || lastPush.where === 'cloud') &&
+            sameBytes(lastBytes, changes)) {
+          return { ok: true, where: lastPush.where ?? undefined, error: lastPush.error, bytes: changes }
+        }
+        if (pc98HdiCloudOwner !== cloudSaveOwnerId()) {
+          // 游戏运行期间换了账号，旧会话的进度不能写到新账号下，仍可导出文件。
+          lastBytes = new Uint8Array(changes)
+          return { ok: false, reason: 'failed' as const, error: '账号已切换，请导出当前进度', bytes: changes }
+        }
+        if (target === 'local' && getSaveTarget() === 'cloud' && pc98HdiCloudOwner && pc98HdiCloudRevision === undefined) {
+          // 开局没有确认云端版本时保留本地进度，阻止后台将未知版本覆盖到云端。
+          lastBytes = new Uint8Array(changes)
+          const ok = await recordAutoSaveConflict('jsdos', saveKey, changes, saveSlot, saveMetadata)
+          lastPush = { ok, where: ok ? 'local' : null }
+        } else if (target === 'local' && pc98HdiCloudRevision !== undefined && pc98HdiCloudOwner === cloudSaveOwnerId()) {
+          lastBytes = new Uint8Array(changes)
+          // 上云成功后必须取得新的版本号，下一次检查点才能安全地继续写入。
+          // 存储层会先写本地，网络失败时保留待同步副本。
+          const destination = getSaveTarget() === 'cloud' && pc98HdiCloudOwner ? 'cloud' : 'local'
+          const r = await pushSave('jsdos', saveKey, changes, saveSlot, destination, saveMetadata, {
+            automatic: true, expectedCloudRevision: pc98HdiCloudRevision,
+          })
+          lastPush = { ok: r.ok, where: r.where, error: r.cloudFailed ? r.error : undefined }
+          if (r.where === 'cloud' && r.revision) pc98HdiCloudRevision = r.revision
+        } else {
+          await storeChanges(changes, target)
+        }
+        const done = readLastPush()
+        return done?.ok
+          ? { ok: true, where: done.where ?? undefined, error: done.error, bytes: changes }
+          : { ok: false, reason: 'failed' as const, error: done?.error, bytes: changes }
+      } catch (error) {
+        return { ok: false, reason: 'failed' as const, error: error instanceof Error ? error.message : String(error) }
+      }
+    })()
+    pc98HdiCheckpoint = task.finally(() => { pc98HdiCheckpoint = null })
+    return pc98HdiCheckpoint
+  }
   const storeWindowsGuestChanges = async (
     changes: Uint8Array,
     target?: 'cloud' | 'local',
@@ -1566,6 +1643,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
    * 不必每分钟同步等一次网络。失败只记日志 —— 自动保存不能打断正在玩的游戏，也不弹提示。
    */
   const persistAutoCheckpoint = (): Promise<void> => {
+    if (pc98HdiBase) return pc98HdiImported ? Promise.resolve() : persistPc98Hdi('local').then(() => undefined)
     if (autoCheckpointKind === 'windows') return persistWindowsGuestCheckpoint('local').then(() => undefined)
     if (!autoCheckpointKind || !ci || !saveKey) return Promise.resolve()
     if (autoCheckpointInFlight) return autoCheckpointInFlight
@@ -1679,10 +1757,10 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     const resourceFailureGate = createJsdosResourceFailureGate()
     try {
       if (pc98 && streamingGame) {
-        throw new Error('PC-98 软盘模式不能同时使用 Sockdrive；请上传单个 .fdi ROM')
+        throw new Error('PC-98 镜像模式不能同时使用 Sockdrive；请上传单个 .fdi 或 .hdi 镜像')
       }
       if (pc98 && systemUrl) {
-        throw new Error('PC-98 软盘模式不能配置 Windows 系统镜像')
+        throw new Error('PC-98 镜像模式不能配置 Windows 系统镜像')
       }
       if (pc98 && !jspiSupported()) {
         throw new Error('当前浏览器不支持 PC-98 游戏所需的运行方式，请升级到最新版 Chrome 或 Edge 后重试。')
@@ -1977,8 +2055,45 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
       } else {
         if (!rom) throw new Error('DOS 游戏没有可用的游戏文件')
         if (pc98) {
-          if (!rom.buf) throw new Error('PC-98 FDI 必须先完整校验后再启动')
-          const bundle = makePc98FdiBundle(rom.name, rom.buf, dosboxConfig)
+          if (!rom.buf) throw new Error('PC-98 镜像必须先完整载入')
+          let image = rom.buf
+          if (pc98DiskKind(rom.name) === 'hdi') {
+            assertPc98HdiImage(image)
+            pc98HdiBase = new Uint8Array(image)
+            pc98HdiHash = await pc98HdiFingerprint(image)
+            saveKey = pc98HdiSaveKey(options.gameSlug || `local:${rom.name}`, pc98HdiHash)
+            saveMetadata = { ...saveMetadata, format: 'pc98-hdi-blocks-v1', romFingerprint: pc98HdiHash }
+            let saved: { data: Uint8Array; where: 'cloud' | 'local' } | null
+            pc98HdiCloudOwner = cloudSaveOwnerId()
+            try {
+              const sync = await prepareCloudSaveAutoSync('jsdos', saveKey, saveSlot)
+              if (sync.enabled) {
+                if (!sync.paused && sync.revision) pc98HdiCloudRevision = sync.revision
+                if (sync.paused) {
+                  // 冲突暂停时仍恢复本地进度，避免从原盘开始覆盖唯一的待同步存档。
+                  const local = await pullLocalSave('jsdos', saveKey, saveSlot, saveMetadata)
+                  saved = local ? { data: local.data, where: 'local' } : null
+                } else {
+                  saved = sync.data ? { data: sync.data, where: sync.pending ? 'local' : 'cloud' } : null
+                }
+              } else {
+                // 未选择云端时优先恢复本地档，避免旧云档盖过刚导入的文件。
+                const local = await pullLocalSave('jsdos', saveKey, saveSlot, saveMetadata)
+                saved = local ? { data: local.data, where: 'local' } : await pullSave('jsdos', saveKey, saveSlot)
+              }
+            } catch (error) {
+              // 网络不可用时仍可读取本地，自动保存不得把未知云端版本当成空档。
+              console.warn('[jsdos] HDI 云存档读取失败，使用本地存档', error)
+              const local = await pullLocalSave('jsdos', saveKey, saveSlot, saveMetadata)
+              saved = local ? { data: local.data, where: 'local' } : null
+            }
+            if (saved?.data) {
+              image = applyPc98HdiChanges(pc98HdiBase, saved.data, pc98HdiHash).buffer
+              lastBytes = new Uint8Array(saved.data)
+              lastPush = { ok: true, where: saved.where }
+            }
+          }
+          const bundle = makePc98DiskBundle(rom.name, image, dosboxConfig)
           primaryUrl = URL.createObjectURL(bundle.blob)
         } else if (rom.bundleBlob) {
           // 《辐射》这类已完成打包的大 ZIP 直接透传：不再制造第二份 503MB ArrayBuffer/Blob。
@@ -2011,14 +2126,15 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
        * 存了也永远读不回来。所以这里换成稳定的 slug（本地文件退回文件名）。
        */
       const baseSaveKey = options.gameSlug || `local:${rom?.name ?? options.gameName}`
-      if (streamingGame) {
+      // HDI 版本键在读取存档之前已确定，不能退回不带指纹的普通 DOS 键。
+      if (!pc98HdiBase && streamingGame) {
         // 键按主域写法算：同一块盘走主域还是 EdgeOne 镜像都是同一份存档（romHosts.ts）
         saveKey = sockdriveVersionedSaveKey(baseSaveKey, canonicalRomUrl(sockdriveUrl))
-      } else if (fullWindowsGuest && rom?.buf) {
+      } else if (!pc98HdiBase && fullWindowsGuest && rom?.buf) {
         const fingerprint = windowsGuestArchiveFingerprint(rom.buf)
         saveKey = windowsGuestSaveKey(baseSaveKey, fingerprint)
         saveMetadata = { ...saveMetadata, romFingerprint: fingerprint }
-      } else {
+      } else if (!pc98HdiBase) {
         saveKey = baseSaveKey
       }
       if (destroyed) {
@@ -2126,6 +2242,8 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
                   存档失败该走的是 fsSave() 里那套「提示一句、不动会话」的分支。
                 */
                 pull: async () => {
+                  // HDI 差异已经在打包前合并到磁盘，不能再叠加旧的文件层存档。
+                  if (pc98HdiBase) return null
                   try {
                     const saved = await pullSave('jsdos', saveKey, saveSlot)
                     if (!saved?.data) return null
@@ -2148,6 +2266,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
                   }
                 },
                 push: async (_key: string, data: Uint8Array) => {
+                  if (pc98HdiBase) return
                   // 记下这次落到哪儿了，fsSave() 要拿它告诉玩家「存到云端」还是「存在浏览器里」。
                   // 这个钩子被调到过本身就是「盘上真有改动」的唯一证据，fsSave() 也靠它判断。
                   /*
@@ -2192,7 +2311,8 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
             if (event === 'ci-ready' && arg) {
               const previousCi = ci
               ci = arg as DosCi
-              if (fullWindowsGuest && typeof ci.persist === 'function') {
+              if ((fullWindowsGuest && typeof ci.persist === 'function') ||
+                  (pc98HdiBase && typeof ci.fsReadFile === 'function')) {
                 caps.add('fsSave')
                 caps.add('fsFile')
                 options.onCaps?.(caps)
@@ -2410,6 +2530,17 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
   return {
     caps,
     saveSlot,
+    async finishBeforeLeave() {
+      if (!pc98HdiBase || !ci || pc98HdiImported) return
+      // 本地写入优先，但云端弱网不能让已确认离开的玩家等待整次上传超时。
+      let timer: number | undefined
+      await Promise.race([
+        persistPc98Hdi('local'),
+        new Promise<void>((resolve) => { timer = window.setTimeout(resolve, 5_000) }),
+      ]).finally(() => window.clearTimeout(timer))
+    },
+    // HDI 导入后需要重新挂盘，正在运行的核心不会重新读取镜像。
+    get saveRequiresRestartOnLoad() { return Boolean(pc98HdiBase) },
     get saveMetadata() {
       return saveMetadata
     },
@@ -2686,8 +2817,15 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     async fsImport(data: Uint8Array) {
       if (!saveKey) return { ok: false, error: 'no-slug' }
       if (!data || data.length === 0) return { ok: false, error: 'empty' }
+      const wasImported = pc98HdiImported
       try {
         let payload = data
+        if (pc98HdiBase) {
+          // 导入先核对镜像版本及块边界，随后禁止旧会话的自动保存覆盖新档。
+          applyPc98HdiChanges(pc98HdiBase, data, pc98HdiHash)
+          if (pc98HdiCheckpoint) await pc98HdiCheckpoint
+          pc98HdiImported = true
+        }
         if (fullWindowsGuest) {
           const safe = filterWindowsGuestSaveChanges(data)
           if (!safe) return { ok: false, error: '存档文件里没有 GAME/ 游戏目录数据' }
@@ -2697,14 +2835,19 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
         }
         const r = await pushSave('jsdos', saveKey, payload, saveSlot, undefined, saveMetadata)
         lastPush = { ok: r.ok, where: r.where, error: r.cloudFailed ? r.error : undefined }
-        if (!r.ok) return { ok: false, error: r.error ?? '保存失败' }
+        if (!r.ok) {
+          pc98HdiImported = wasImported
+          return { ok: false, error: r.error ?? '保存失败' }
+        }
         return { ok: r.ok, where: r.where ?? undefined, error: r.cloudFailed ? r.error : undefined }
       } catch (e) {
+        pc98HdiImported = wasImported
         return { ok: false, error: e instanceof Error ? e.message : String(e) }
       }
     },
 
     async fsSave() {
+      if (pc98HdiBase) return persistPc98Hdi()
       if (fullWindowsGuest) return persistWindowsGuestCheckpoint()
       /*
         ⚠️ Sockdrive 会话不能走 props.save()。js-dos 看到配置里有 `.qcow2` 就把 canSave 置 false

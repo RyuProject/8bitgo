@@ -27,13 +27,13 @@ export function dosGameConfigError(game) {
     if (String(game?.platform ?? '') !== 'dos') return 'PC-98 模式只能用于 DOS 平台'
     if (!dosBoxXGame) return 'PC-98 模式需要 DOSBox-X；请不要把它保存为普通 DOSBox'
     if (rawSystem) return 'PC-98 模式不能配置 Windows 系统镜像'
-    if (rawSockdrive || rawSockdrives.length) return 'PC-98 模式不能配置 Sockdrive；请上传单个 .fdi 软盘镜像'
+    if (rawSockdrive || rawSockdrives.length) return 'PC-98 模式不能配置 Sockdrive；请上传单个 .fdi 或 .hdi 镜像'
     if (dosExtrasOf(game?.dosExtras)) return 'PC-98 模式不能现场合并 DOS 附加文件'
     if (dosExecutableOf(game?.dosExecutable) || Object.values(game?.dosExecutables ?? {}).some((value) => dosExecutableOf(value))) {
-      return 'PC-98 FDI 会从软盘自身启动，不能填写 DOS 自启动程序'
+      return 'PC-98 从镜像启动，不能填写 DOS 自启动程序'
     }
     if (Object.values(game?.dosStartupCommands ?? {}).some((value) => String(value ?? '').trim())) {
-      return 'PC-98 FDI 会从软盘自身启动，不能填写 DOS 启动前命令'
+      return 'PC-98 从镜像启动，不能填写 DOS 启动前命令'
     }
     try {
       const machine = parseDosboxConfigOverride(game?.dosboxConfig).entries.find(
@@ -47,8 +47,8 @@ export function dosGameConfigError(game) {
     const slots = Object.entries(roms)
     // 后台允许先建游戏条目、再上传 ROM；有绑定时才验证格式，不能让这个开关堵死新建流程。
     if (!slots.length) return null
-    const invalid = slots.find(([, key]) => !/\.fdi$/i.test(romPackInnerName(String(key))))
-    if (invalid) return `${invalid[0]}：PC-98 模式只接受 .fdi 软盘镜像`
+    const invalid = slots.find(([, key]) => !/\.(?:fdi|hdi)$/i.test(romPackInnerName(String(key))))
+    if (invalid) return `${invalid[0]}：PC-98 模式只接受 .fdi 软盘或 .hdi 硬盘镜像`
     return null
   }
   const windowsGuest =

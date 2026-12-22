@@ -7,7 +7,7 @@ import { platformMap } from '@/data/platforms'
 import { coreOptionsFor } from '@/config/emulators'
 import { formatBytes, formatSpeed, isRomFileAccepted } from '@/lib/emulator'
 import { detectRom, describeDetection, type RomDetection } from './detect'
-import { isPc98FdiFileName } from './pc98'
+import { isPc98DiskFileName } from './pc98'
 import { jsnesCanRun } from './nesMapper'
 import { probeNesRomHeader } from './nesRomProbe'
 import { resolveRuntime, runtimesFor, extOf } from './registry'
@@ -495,7 +495,7 @@ interface Props {
   dosStartupCommands?: string
   /** DOS 运行核心：Windows 客体的完整 .jsdos 镜像必须走 DOSBox-X */
   dosBackend?: DosBackend
-  /** 普通 DOS 分类里的 PC-98 软盘开关；开启后只按 PC-98 的 .fdi 启动路径处理。 */
+  /** 普通 DOS 分类里的 PC-98 镜像开关。 */
   dosPc98?: boolean
   /** 可复用的 Windows 系统 .jsdos；游戏 ROM 仍单独加载。 */
   dosSystemUrl?: string
@@ -2640,9 +2640,8 @@ export function EmulatorPlayer({
       dosExecutable: dosExecutableRef.current,
       dosStartupCommands: dosStartupCommandsRef.current,
       dosBackend: dosBackendRef.current,
-      // 本地页没有后台游戏表单可勾开关；FDI 是这一条路径里无歧义的 PC-98 软盘格式，
-      // 所以本地拖入也直接走同一套 DOSBox-X 启动逻辑。线上 ROM 仍以后台开关为准。
-      dosPc98: Boolean(dosPc98Ref.current || (session.platform === 'dos' && typeof session.game !== 'string' && isPc98FdiFileName(session.game.name))),
+      // 本地页没有后台开关，按镜像扩展名选择启动方式；线上游戏仍使用后台配置。
+      dosPc98: Boolean(dosPc98Ref.current || (session.platform === 'dos' && typeof session.game !== 'string' && isPc98DiskFileName(session.game.name))),
       dosSystemUrl: dosSystemUrlRef.current,
       dosSockdriveUrl: dosSockdriveUrlRef.current,
       dosExtras: dosExtrasRef.current,

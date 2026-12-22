@@ -166,7 +166,7 @@ export interface MountOptions {
   /** 选择 DOSBox-X；Windows 客体和纯 DOS Sockdrive 都需要它，普通整包 DOS 留空即可。 */
   dosBackend?: DosBackend
   /**
-   * DOS 平台中的 PC-98 软盘模式。仅接受一张 .fdi 启动盘；适配器会固定 machine=pc98，
+   * DOS 平台中的 PC-98 模式。接受一张 .fdi 软盘或 .hdi 硬盘，适配器固定 machine=pc98，
    * 不把它伪装成 Windows 客体，也不允许被普通 DOS 的 autoexec 覆盖。
    */
   dosPc98?: boolean

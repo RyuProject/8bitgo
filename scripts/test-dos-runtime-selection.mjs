@@ -6,6 +6,10 @@ const pc98Rom = 'https://assets.8bitgo.com/roms/dos/mtower.ja.fdi.8bg?romv=abc12
 assert.equal(extOf(pc98Rom), 'fdi', '8BG URL 必须保留 PC-98 FDI 的内层扩展名')
 assert.equal(resolveRuntime({ platform: 'dos', ext: 'fdi', runtimeOverride: 'emulatorjs' })?.id, 'jsdos',
   'FDI 格式必须压过旧的 EmulatorJS 逐游戏覆盖')
+assert.equal(extOf('https://assets.8bitgo.com/roms/dos/game.ja.hdi.8bg?romv=abc123'), 'hdi',
+  '8BG URL 必须保留 PC-98 HDI 的内层扩展名')
+assert.equal(resolveRuntime({ platform: 'dos', ext: 'hdi', runtimeOverride: 'emulatorjs' })?.id, 'jsdos',
+  'HDI 格式必须压过旧的 EmulatorJS 逐游戏覆盖')
 assert.equal(resolveRuntime({ platform: 'dos', dosPc98: true, runtimeOverride: 'emulatorjs' })?.id, 'jsdos',
   'PC-98 后台标记必须压过旧的 EmulatorJS 逐游戏覆盖')
 assert.equal(resolveRuntime({ platform: 'dos', ext: 'zip' })?.id, 'jsdos',

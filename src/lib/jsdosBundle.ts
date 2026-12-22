@@ -14,7 +14,7 @@
 
 import { assertValidZipBlob, extractZipEntry, crc32, decodeZipName, rawDeflateStream, ZipExpansionLimitError } from './unzip'
 import { mergeDosboxConfigOverride, parseDosboxConfigOverride } from '../../shared/dosbox-config.js'
-import { isPc98FdiFileName } from '../emulator/pc98'
+import { isPc98FdiFileName, pc98DiskKind } from '../emulator/pc98'
 import { dosMountedDrives, planDosBatchCompatibility } from './dosBatchCompat'
 
 const te = new TextEncoder()
@@ -317,8 +317,35 @@ function pc98ConfigOverride(override?: string): string | undefined {
   return override
 }
 
+/** HDI 头记录真实几何参数，启动时必须保留头和扇区的原始排列。 */
+export function assertPc98HdiImage(buf: ArrayBuffer): void {
+  if (buf.byteLength < 32) throw new Error('PC-98 HDI 镜像过小或下载不完整')
+  const v = new DataView(buf)
+  const offset = v.getUint32(8, true)
+  const size = v.getUint32(12, true)
+  const sector = v.getUint32(16, true)
+  const sectors = v.getUint32(20, true)
+  const heads = v.getUint32(24, true)
+  const cylinders = v.getUint32(28, true)
+  if (v.getUint32(0, true) !== 0 || offset < 32 || !size || offset > buf.byteLength || size > buf.byteLength - offset ||
+      ![256, 512, 1024, 2048, 4096].includes(sector) || !sectors || !heads || !cylinders ||
+      sector * sectors * heads * cylinders !== size) {
+    throw new Error('PC-98 HDI 头、磁盘几何或数据长度无效')
+  }
+}
+
 export function makePc98FdiBundle(name: string, buf: ArrayBuffer, configOverride?: string): BundleResult {
-  const image = pc98FdiData(name, buf)
+  if (!isPc98FdiFileName(name)) throw new Error('PC-98 软盘模式只接受单个 .fdi 镜像')
+  return makePc98DiskBundle(name, buf, configOverride)
+}
+
+/** 按介质类型选择启动方式，HDI 必须作为第一块硬盘挂载。 */
+export function makePc98DiskBundle(name: string, buf: ArrayBuffer, configOverride?: string): BundleResult {
+  const kind = pc98DiskKind(name)
+  if (!kind) throw new Error('PC-98 模式只接受 .fdi 软盘或 .hdi 硬盘镜像')
+  if (kind === 'hdi') assertPc98HdiImage(buf)
+  const image = kind === 'fdi' ? pc98FdiData(name, buf) : new Uint8Array(buf) as Uint8Array<ArrayBuffer>
+  const diskName = kind === 'fdi' ? PC98_FDI_BUNDLE_NAME : '8BITGO.HDI'
   const base = [
     '[sdl]',
     'autolock=false',
@@ -341,11 +368,11 @@ export function makePc98FdiBundle(name: string, buf: ArrayBuffer, configOverride
     '',
     '[autoexec]',
     // js-dos 把 bundle 文件解压到虚拟文件系统根目录，而 DOSBox-X 的当前目录不保证是根目录。
-    // FDI 本身不是系统盘；挂载成 A: 后运行随盘启动脚本，避免 BIOS 因缺 DOS 系统文件停在黑屏。
-    // DOSBox-X 的 imgmount 需要宿主 VFS 路径；这里的镜像在 VFS 根目录，不能加 Unix 根路径前缀。
-    `imgmount a ${PC98_FDI_BUNDLE_NAME} -t floppy`,
-    'a:',
-    'if exist AUTOEXEC.BAT AUTOEXEC.BAT',
+    // FDI 可能只有 AUTOEXEC，挂到 A: 后由内置 DOS 执行；HDI 则从硬盘启动。
+    // DOSBox-X 从宿主 VFS 查找镜像，不能给根目录文件加 Unix 根路径前缀。
+    ...(kind === 'fdi'
+      ? [`imgmount a ${diskName} -t floppy`, 'a:', 'if exist AUTOEXEC.BAT AUTOEXEC.BAT']
+      : [`imgmount c ${diskName}`, 'boot c:']),
     '',
   ].join('\n')
   const config = te.encode(mergeDosboxConfigOverride(base, pc98ConfigOverride(configOverride))) as Uint8Array<ArrayBuffer>
@@ -362,8 +389,8 @@ export function makePc98FdiBundle(name: string, buf: ArrayBuffer, configOverride
         data: config,
       },
       {
-        name: PC98_FDI_BUNDLE_NAME,
-        // FDI 数据本身已经是按扇区组织的二进制盘；只去掉头部，浏览器不重压也不复制 ROM。
+        name: diskName,
+        // 磁盘已按扇区组织，重压会增加浏览器启动时间和内存占用。
         method: 0,
         crc: crc32(image),
         compressedSize: image.length,

@@ -19,6 +19,8 @@ const {
   isReadyJsdosBundleBlob,
   makeJsdosBundle,
   makePc98FdiBundle,
+  makePc98DiskBundle,
+  assertPc98HdiImage,
   pickExecutable,
   exeFormat,
   makeWindowsGameLayer,
@@ -28,7 +30,7 @@ const {
 } = await import(
   fileURLToPath(new URL('../src/lib/jsdosBundle.ts', import.meta.url))
 )
-const { isPc98FdiFileName } = await import(
+const { isPc98FdiFileName, pc98DiskKind } = await import(
   fileURLToPath(new URL('../src/emulator/pc98.ts', import.meta.url))
 )
 const { assertValidZipBlob } = await import(
@@ -261,6 +263,26 @@ console.log('── 打不开的包必须在 Dos() 之前抛，不能留给黑�
   ok(fine.bytes instanceof Uint8Array, 'store(0) 正常通过')
 }
 
+console.log('\n── PC-98：HDI 挂载为硬盘并检查镜像边界 ──')
+{
+  const hdi = new Uint8Array(4096 + 512 * 17 * 4 * 2)
+  const header = new DataView(hdi.buffer)
+  for (const [offset, value] of [[8, 4096], [12, hdi.length - 4096], [16, 512], [20, 17], [24, 4], [28, 2]]) {
+    header.setUint32(offset, value, true)
+  }
+  hdi[4096] = 0x42
+  ok(pc98DiskKind('GAME.HDI') === 'hdi' && pc98DiskKind('game.hdi.zip') === undefined, '识别单个 HDI 硬盘')
+  assertPc98HdiImage(hdi.buffer)
+  const bundle = makePc98DiskBundle('game.hdi', hdi.buffer)
+  const bytes = await bundle.blob.arrayBuffer()
+  const config = new TextDecoder().decode((await readZipFile(bytes, '.jsdos/dosbox.conf')).data)
+  const disk = (await readZipFile(bytes, '8BITGO.HDI')).data
+  ok(/imgmount c 8BITGO\.HDI/i.test(config) && /boot c:/i.test(config), '从第一块硬盘 C: 启动')
+  ok(Buffer.from(disk).equals(Buffer.from(hdi)), 'HDI 头和盘数据原样保留')
+  await throwsWith(() => Promise.resolve(assertPc98HdiImage(hdi.buffer.slice(0, -1))), /HDI/, '拒绝截断的硬盘')
+  header.setUint32(24, 3, true)
+  await throwsWith(() => Promise.resolve(assertPc98HdiImage(hdi.buffer)), /几何/, '拒绝不匹配的磁盘几何')
+}
 console.log('\n── PC-98：挂载 FDI 数据盘并运行盘内启动脚本 ──')
 {
   const fdi = new Uint8Array(48 + 512)

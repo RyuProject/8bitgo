@@ -101,8 +101,9 @@ const EXT_TO_PLATFORM: Record<string, PlatformId> = {
   exe: 'dos',
   com: 'dos',
   bat: 'dos',
-  // PC-98 FDI 仍在 DOS 分类显示；启动时由 .fdi / 游戏级 PC-98 开关切到 DOSBox-X。
+  // PC-98 镜像仍在 DOS 分类显示，由播放器切到 DOSBox-X。
   fdi: 'dos',
+  hdi: 'dos',
 }
 
 const AMBIGUOUS = new Set(['bin', 'rom', 'dat'])
@@ -525,6 +526,10 @@ export async function detectRom(file: File): Promise<RomDetection> {
     }
     return { confidence: 'low', reason: d.zipUnknown }
   }
+
+  // PC-98 镜像的首扇区可能含有任意程序数据，撞上其他主机的魔数会把整盘送错核心。
+  // 这两种后缀已明确路由到 DOSBox-X，挂盘时再校验 HDI 的结构。
+  if (e === 'fdi' || e === 'hdi') return { platform: 'dos', confidence: 'high', reason: fmt(d.byExt, { ext: e }) }
 
   // 2. 文件头
   const head = new Uint8Array(await file.slice(0, HEAD_BYTES).arrayBuffer())
