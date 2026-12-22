@@ -1,6 +1,7 @@
 import type { JarFile } from '../jar/jar';
 import { isPng } from '../gfx/png';
 import { isJpeg, jpegSize } from '../gfx/jpeg';
+import { screenFromHints, screenFromImages } from '../../../../shared/j2me-screen-size.js';
 
 export interface ScreenSize {
   width: number;
@@ -22,6 +23,9 @@ const HEIGHT_FOR_WIDTH: Record<number, number> = { 128: 128, 176: 220, 208: 208,
 
 /** Guesses the intended screen size from manifest hints, the file name and the graphics. */
 export function detectScreenSize(jar: JarFile, fileName = ''): ScreenSize {
+  // 主运行时和备用运行时要采用同一套背景图判断，避免切换后画面又被裁掉。
+  const shared = screenFromHints(jar.manifest, fileName) ?? screenFromImages(jar.manifest, jar.entries);
+  if (shared) return shared;
   for (const key of HINT_KEYS) {
     const size = parseSize(jar.manifest.get(key));
     if (size) return size;

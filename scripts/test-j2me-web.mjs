@@ -186,6 +186,13 @@ const fakeJar = (manifest, entries = []) => ({ manifest: new Map(Object.entries(
 const gif = (w, h) => Uint8Array.from([0x47, 0x49, 0x46, 0x38, 0x39, 0x61, w & 255, w >> 8, h & 255, h >> 8, 0, 0, 0])
 const png = (w, h) => { const b = new Uint8Array(32); b.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]); new DataView(b.buffer).setUint32(16, w); new DataView(b.buffer).setUint32(20, h); return b }
 
+check('主运行时和备用运行时都能按实际背景匹配 360×640', () => {
+  const jpeg = Uint8Array.from([0xff, 0xd8, 0xff, 0xc0, 0, 8, 8, 2, 128, 1, 104, 1, 0xff, 0xd9])
+  assert.deepEqual(detectScreenSize(fakeJar({}, [
+    ['logo.png', png(240, 320)], ['UI/new/Bg0.png', jpeg], ['face.png', png(256, 256)],
+  ])), { width: 360, height: 640 })
+})
+
 check('屏幕尺寸：GIF 整屏图算数、Glu 横屏提示生效、大 JAR 不信 128 的猜测', () => {
   assert.deepEqual(detectScreenSize(fakeJar({}, [['title.gif', gif(176, 208)], ['a.gif', gif(176, 208)], ['Game.class', new TextEncoder().encode('xx com/nokia/mid/ui/FullCanvas xx')]])), { width: 176, height: 208 })
   assert.deepEqual(detectScreenSize(fakeJar({ 'Glu-Screen-Mode': 'landscape' })), { width: 320, height: 240 })

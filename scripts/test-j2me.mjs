@@ -12,6 +12,7 @@
  *   三、上传限流的额度算术（真的 rateLimit.js）
  */
 import assert from 'node:assert/strict'
+import './test-j2me-screen.mjs'
 import { readFileSync } from 'node:fs'
 import { CHEERPJ_ORIGIN, buildJ2meUrl, cheerpjLoaderFromHtml, cheerpjLoaderMissing, cheerpjLoaderSrc, probeCheerpjCdn, summarizeCheerpjCdn, isCrossOriginBase, j2meFileName, j2meWarmTargets, packedJarProxyName } from '../src/emulator/j2meUrl.ts'
 import { isSafeJarName } from '../server/src/j2me-name.js'

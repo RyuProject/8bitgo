@@ -8,6 +8,7 @@ import { copyFileSync, readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { optOutRocketLoader } from '../shared/rocket-loader-optout.js'
+import { patchJ2meScreen } from './lib/j2me-screen-patch.mjs'
 
 const root = path.resolve(fileURLToPath(new URL('..', import.meta.url)))
 const runtime = path.join(root, 'public/j2me')
@@ -37,6 +38,15 @@ patchFile(
   '/* 8BitGo patch: MIDI 时长只供开发调试，不在玩家控制台输出。 */',
   ["console.log('duration', duration);"],
 )
+
+// 分辨率补丁与上游运行时一起生成，避免重新安装时丢失。
+{
+  const file = path.join(runtime, 'src/main.js')
+  const source = readFileSync(file, 'utf8')
+  const patched = patchJ2meScreen(source)
+  if (patched !== source) writeFileSync(file, patched, 'utf8')
+  copyFileSync(path.join(root, 'shared/j2me-screen-size.js'), path.join(runtime, 'src/8bitgo-screen-size.js'))
+}
 
 // 大陆加速入口的 Service Worker（scripts/j2me-web/edge-sw.js）。作用域就是 /j2me/，所以文件必须放在这个目录里。
 copyFileSync(path.join(root, 'scripts/j2me-web/edge-sw.js'), path.join(runtime, 'edge-sw.js'))
