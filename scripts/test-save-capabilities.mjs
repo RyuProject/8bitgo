@@ -108,12 +108,13 @@ ok(
 )
 ok(/encodeSaveArchive\(/.test(tools) && /decodeSaveArchiveBlob\(/.test(tools), '文件导出与分块读入走通用存档校验容器')
 ok(
-  /fetchCloudSave\(saveRuntime, archiveGameKey, archiveSlot\)/.test(tools) &&
-    /pullLocalSave\(saveRuntime, archiveGameKey, archiveSlot\)/.test(tools),
+  /fetchCloudSave\(saveRuntime, key, archiveSlot\)/.test(tools) &&
+    /pullLocalSave\(saveRuntime, key, archiveSlot\)/.test(tools) &&
+    /let got = await read\(archiveGameKey\)/.test(tools),
   '云端与本地读取使用同一组 archive key + slot',
 )
 ok(/saveModal && !remoteOnly/.test(tools), '远程云游戏不再打开本地/文件三选一面板')
-ok(/!handle\.loadState \|\| saveBusyRef\.current/.test(tools), '没有读档 API 时不会假报“读取成功”')
+ok(/!handle\.loadState\) return\s*const operation = saveGate\.begin\(handle\)\s*if \(!operation\) return/.test(tools), '没有读档 API 时不会假报“读取成功”')
 ok(
   /void doLoadFile\(file\)\.finally\(finish\)/.test(tools)
     && /doFsImport\(file, true\)\.finally\(finish\)/.test(tools)

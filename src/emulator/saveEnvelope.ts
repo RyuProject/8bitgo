@@ -1,3 +1,6 @@
+import { compressSaveBytes, decompressSaveBytes, MAX_COMPRESSED_SAVE_BYTES } from './saveArchiveCompression'
+import { arcadeSaveByteLimit } from './saveSizePolicy'
+
 /**
  * 8BitGo 通用存档容器。
  *
@@ -12,6 +15,14 @@
 const MAGIC = new TextEncoder().encode('8BGSAVE1')
 const PREFIX_BYTES = MAGIC.length + 4
 const MAX_HEADER_BYTES = 64 * 1024
+
+/** 文件选择器给出的 size 可在读取正文前取得；先按运行时上限挡住误选 ROM 和异常大文件。 */
+export function maxSaveArchiveBytes(payloadBytes: number): number {
+  if (!Number.isSafeInteger(payloadBytes) || payloadBytes < 0) throw new Error('存档大小上限不合法')
+  const total = payloadBytes + PREFIX_BYTES + MAX_HEADER_BYTES
+  if (!Number.isSafeInteger(total)) throw new Error('存档大小上限不合法')
+  return total
+}
 
 export interface SaveArchiveDetails {
   core?: string
@@ -32,12 +43,70 @@ export interface SaveArchiveHeader extends SaveArchiveCoordinate, SaveArchiveDet
   createdAt: number
   payloadBytes: number
   checksum: string
+  /** 压缩时长度和校验仍指向解压后的原始载荷。 */
+  encoding?: 'gzip'
+}
+
+export class SaveArchiveSizeError extends Error {
+  constructor() { super('存档文件超过大小上限') }
+}
+
+/** 只压缩已知 NDS 核心的即时快照，游戏内电池档保持原格式。 */
+export function canCompressNdsSave(bytes: number, details?: SaveArchiveDetails): boolean {
+  return bytes >= 1024 * 1024 && bytes <= MAX_COMPRESSED_SAVE_BYTES &&
+    details?.format === 'emulatorjs-state' &&
+    ['melondsds', 'melonds', 'desmume', 'desmume2015'].includes(details.core ?? '')
+}
+
+/** 只有已知街机核心的即时状态才使用较大的展开预算。 */
+export function isArcadeSaveDetails(details?: SaveArchiveDetails): boolean {
+  return details?.format === 'emulatorjs-state' &&
+    ['fbneo', 'fbneo-lowmem', 'fbneo-wofcn', 'fbalpha2012_cps1', 'fbalpha2012_cps2',
+      'mame2003', 'mame2003_plus', 'mame-current'].includes(details.core ?? '')
+}
+
+/** 街机整机快照常含大量空白内存，限定核心和设备预算后再压缩。 */
+export function canCompressArcadeSave(bytes: number, details?: SaveArchiveDetails): boolean {
+  return bytes >= 1024 * 1024 && bytes <= arcadeSaveByteLimit() && isArcadeSaveDetails(details)
 }
 
 export interface DecodedSaveArchive {
   payload: Uint8Array
   /** null 表示升级前的裸存档；调用方仍应允许读取。 */
   header: SaveArchiveHeader | null
+}
+
+/** 本地 IDB 中保存的是原始载荷，核心/格式元数据单独存；读取时用同一规则拒绝串档。 */
+export function assertSaveDetailsCompatible(
+  expected: Pick<SaveArchiveDetails, 'core' | 'format' | 'romFingerprint'> | undefined,
+  actual: Pick<SaveArchiveDetails, 'core' | 'format' | 'romFingerprint'> | undefined,
+): void {
+  if (expected?.core && actual?.core && expected.core !== actual.core) {
+    throw new Error('这份存档来自不同的模拟核心')
+  }
+  if (expected?.format && actual?.format && expected.format !== actual.format) {
+    throw new Error('这份存档格式与当前运行时不兼容')
+  }
+  if (expected?.romFingerprint && actual?.romFingerprint && expected.romFingerprint !== actual.romFingerprint) {
+    throw new Error('这份存档来自不同版本的游戏 ROM')
+  }
+}
+
+/** 即使没有游戏 slug、无法包通用文件头，也绝不允许把空 Blob 报成保存成功。 */
+export function assertNonEmptySaveBlob(blob: Blob | null | undefined): asserts blob is Blob {
+  if (!blob || !Number.isSafeInteger(blob.size) || blob.size <= 0) throw new Error('存档是空的')
+}
+
+/**
+ * 核心接口接收 ArrayBuffer。整段 Uint8Array 可直接交给核心；只有容器载荷是子视图时才复制，
+ * 避免 PSP / Dolphin 本地读档先复制一次，适配器为 postMessage 再复制一次。
+ */
+export function saveLoadArrayBuffer(bytes: Uint8Array): ArrayBuffer {
+  const buffer = bytes.buffer
+  if (buffer instanceof ArrayBuffer && bytes.byteOffset === 0 && bytes.byteLength === buffer.byteLength) {
+    return buffer
+  }
+  return bytes.slice().buffer as ArrayBuffer
 }
 
 function cleanDetail(value: string | undefined): string | undefined {
@@ -67,17 +136,20 @@ async function checksum(bytes: Uint8Array, algorithm?: 'sha256' | 'fnv1a32'): Pr
     try {
       const subtle = globalThis.crypto?.subtle
       if (subtle) {
-        // BufferSource 自带偏移和长度；复制整份 PS1 / Dolphin 状态只为算校验会额外占数百 MB。
         const digest = await subtle.digest('SHA-256', bytes as unknown as BufferSource)
         return `sha256:${hex(new Uint8Array(digest))}`
       }
     } catch {
       if (algorithm === 'sha256') throw new Error('当前浏览器无法校验这份 SHA-256 存档')
-      /* 下面的 FNV 是兼容兜底，不能因为摘要 API 被策略禁用而让玩家无法存档。 */
     }
     if (algorithm === 'sha256') throw new Error('当前浏览器无法校验这份 SHA-256 存档')
   }
-  const hash = fnv1a(bytes)
+  let hash = 0x811c9dc5
+  const chunkSize = 4 * 1024 * 1024
+  for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+    hash = fnv1a(bytes.subarray(offset, offset + chunkSize), hash)
+    if (offset + chunkSize < bytes.length) await new Promise<void>((resolve) => setTimeout(resolve, 0))
+  }
   return `fnv1a32:${hash.toString(16).padStart(8, '0')}`
 }
 
@@ -87,12 +159,22 @@ function hasMagic(bytes: Uint8Array): boolean {
   return true
 }
 
+/** 识别归档签名，避免截断头或未知版本被误当成升级前的裸存档交给核心。 */
+function startsWithArchiveSignature(bytes: Uint8Array): boolean {
+  const signatureBytes = MAGIC.length - 1
+  const matchedBytes = Math.min(bytes.length, signatureBytes)
+  if (!matchedBytes) return false
+  for (let i = 0; i < matchedBytes; i++) if (bytes[i] !== MAGIC[i]) return false
+  return true
+}
+
 function archivePrefix(
   coordinate: SaveArchiveCoordinate,
   details: SaveArchiveDetails,
   createdAt: number,
   payloadBytes: number,
   payloadChecksum: string,
+  encoding?: 'gzip',
 ): Uint8Array {
   const header: SaveArchiveHeader = {
     schema: 1,
@@ -102,6 +184,7 @@ function archivePrefix(
     createdAt,
     payloadBytes,
     checksum: payloadChecksum,
+    encoding,
     core: cleanDetail(details.core),
     build: cleanDetail(details.build),
     romFingerprint: cleanDetail(details.romFingerprint),
@@ -122,12 +205,26 @@ export async function encodeSaveArchive(
   coordinate: SaveArchiveCoordinate,
   details: SaveArchiveDetails = {},
   createdAt = Date.now(),
+  options: { compressNds?: boolean; compressArcade?: boolean; maxBytes?: number } = {},
 ): Promise<Uint8Array> {
   if (!payload.length) throw new Error('存档是空的')
-  const prefix = archivePrefix(coordinate, details, createdAt, payload.length, await checksum(payload))
-  const out = new Uint8Array(prefix.length + payload.length)
+  const shouldCompress = (options.compressNds && canCompressNdsSave(payload.length, details)) ||
+    (options.compressArcade && canCompressArcadeSave(payload.length, details))
+  // 云端有单份上限时提前停止无收益的压缩，避免为大快照积累整份压缩副本。
+  const compressed = shouldCompress
+    ? await compressSaveBytes(payload, options.compressArcade && isArcadeSaveDetails(details) ? arcadeSaveByteLimit() : MAX_COMPRESSED_SAVE_BYTES,
+      options.maxBytes ?? payload.length)
+    : null
+  const body = compressed ?? payload
+  if (options.maxBytes !== undefined && body.length >= options.maxBytes) throw new SaveArchiveSizeError()
+  const encoding = compressed ? 'gzip' as const : undefined
+  // 超大街机状态使用分块校验，避免 Web Crypto 为整份输入再分配副本。
+  const digest = await checksum(payload, payload.length > 64 * 1024 * 1024 && isArcadeSaveDetails(details) ? 'fnv1a32' : undefined)
+  const prefix = archivePrefix(coordinate, details, createdAt, payload.length, digest, encoding)
+  if (options.maxBytes !== undefined && prefix.length + body.length > options.maxBytes) throw new SaveArchiveSizeError()
+  const out = new Uint8Array(prefix.length + body.length)
   out.set(prefix, 0)
-  out.set(payload, prefix.length)
+  out.set(body, prefix.length)
   return out
 }
 
@@ -141,7 +238,7 @@ export async function encodeSaveArchiveBlob(
   details: SaveArchiveDetails = {},
   createdAt = Date.now(),
 ): Promise<Blob> {
-  if (!payload.size) throw new Error('存档是空的')
+  assertNonEmptySaveBlob(payload)
   let hash = 0x811c9dc5
   const chunkBytes = 1024 * 1024
   for (let offset = 0; offset < payload.size; offset += chunkBytes) {
@@ -179,7 +276,9 @@ function parseArchiveHeader(
     typeof header.gameSlug !== 'string' ||
     !Number.isInteger(header.slot) ||
     !Number.isInteger(header.payloadBytes) ||
-    typeof header.checksum !== 'string'
+    header.payloadBytes <= 0 ||
+    typeof header.checksum !== 'string' ||
+    (header.encoding !== undefined && header.encoding !== 'gzip')
   ) {
     throw new Error('存档文件头格式不正确')
   }
@@ -192,16 +291,13 @@ function parseArchiveHeader(
    * 旧容器和没有记录该字段的早期容器继续放行，避免本次升级把玩家历史导出档作废；
    * build 则故意不硬拦，真正不兼容的构建已经由各适配器写入 archive key 做物理隔离。
    */
-  if (expectedDetails?.core && header.core && expectedDetails.core !== header.core) {
-    throw new Error('这份存档来自不同的模拟核心')
+  assertSaveDetailsCompatible(expectedDetails, header)
+  const storedBytes = archiveBytes - payloadOffset
+  const expandedLimit = isArcadeSaveDetails(header) ? arcadeSaveByteLimit() : MAX_COMPRESSED_SAVE_BYTES
+  if (!storedBytes || (!header.encoding && header.payloadBytes !== storedBytes) ||
+      (header.encoding && (header.payloadBytes > expandedLimit || storedBytes >= header.payloadBytes))) {
+    throw new Error('存档文件不完整')
   }
-  if (expectedDetails?.format && header.format && expectedDetails.format !== header.format) {
-    throw new Error('这份存档格式与当前运行时不兼容')
-  }
-  if (expectedDetails?.romFingerprint && header.romFingerprint && expectedDetails.romFingerprint !== header.romFingerprint) {
-    throw new Error('这份存档来自不同版本的游戏 ROM')
-  }
-  if (header.payloadBytes !== archiveBytes - payloadOffset) throw new Error('存档文件不完整')
   return { header, payloadOffset }
 }
 
@@ -216,10 +312,16 @@ export async function decodeSaveArchive(
   expectedDetails?: Pick<SaveArchiveDetails, 'core' | 'format' | 'romFingerprint'>,
 ): Promise<DecodedSaveArchive> {
   // 兼容上线前已经存在的云端、本地和手工导出文件。
-  if (!hasMagic(bytes)) return { payload: bytes, header: null }
+  if (!bytes.length) throw new Error('存档文件为空')
+  if (!hasMagic(bytes)) {
+    if (startsWithArchiveSignature(bytes)) throw new Error('存档文件头不完整或版本不受支持')
+    return { payload: bytes, header: null }
+  }
   const parsed = parseArchiveHeader(bytes, bytes.byteLength, expected, expectedDetails)
   // 返回视图，避免把大型状态正文再复制一份；调用方应把它当作只读输入。
-  const payload = bytes.subarray(parsed.payloadOffset)
+  const stored = bytes.subarray(parsed.payloadOffset)
+  const payload = parsed.header.encoding ? await decompressSaveBytes(stored, parsed.header.payloadBytes,
+    isArcadeSaveDetails(parsed.header) ? arcadeSaveByteLimit() : MAX_COMPRESSED_SAVE_BYTES) : stored
   await verifyPayload(payload, parsed.header)
   return { payload, header: parsed.header }
 }
@@ -238,7 +340,10 @@ async function readArchiveHeaderBlob(
   if (!Number.isSafeInteger(archive.size)) throw new Error('存档文件大小无效')
 
   const prefix = new Uint8Array(await archive.slice(0, PREFIX_BYTES).arrayBuffer())
-  if (!hasMagic(prefix)) return null
+  if (!hasMagic(prefix)) {
+    if (startsWithArchiveSignature(prefix)) throw new Error('存档文件头不完整或版本不受支持')
+    return null
+  }
   if (prefix.byteLength < PREFIX_BYTES) throw new Error('存档文件头不完整')
 
   const headerLength = new DataView(prefix.buffer, prefix.byteOffset, prefix.byteLength)
@@ -264,7 +369,9 @@ export async function decodeSaveArchiveBlob(
 ): Promise<DecodedSaveArchive> {
   const parsed = await readArchiveHeaderBlob(archive, expected, expectedDetails)
   if (!parsed) return { payload: new Uint8Array(await archive.arrayBuffer()), header: null }
-  const payload = new Uint8Array(await archive.slice(parsed.payloadOffset).arrayBuffer())
+  const stored = new Uint8Array(await archive.slice(parsed.payloadOffset).arrayBuffer())
+  const payload = parsed.header.encoding ? await decompressSaveBytes(stored, parsed.header.payloadBytes,
+    isArcadeSaveDetails(parsed.header) ? arcadeSaveByteLimit() : MAX_COMPRESSED_SAVE_BYTES) : stored
   await verifyPayload(payload, parsed.header)
   return { payload, header: parsed.header }
 }

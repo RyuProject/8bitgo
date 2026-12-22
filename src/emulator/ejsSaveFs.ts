@@ -27,6 +27,8 @@
 /** IDBFS reconcile 用到的条目：只关心时间戳 */
 export interface IdbfsEntry {
   timestamp: Date | number
+  /** 原子核对时按需从 IndexedDB 读取，普通目录索引不含此字段。 */
+  contents?: unknown
 }
 
 export interface IdbfsSet {
@@ -39,6 +41,96 @@ type Reconcile = (src: IdbfsSet, dst: IdbfsSet, callback: (err: unknown) => void
 
 export interface IdbfsLike {
   reconcile?: Reconcile & { __8bgSaveGuard?: true }
+  syncfs?: (mount: unknown, populate: boolean, callback: (error: unknown) => void) => void
+  DB_STORE_NAME?: string
+  loadLocalEntry?: (path: string, callback: (error: unknown, entry?: unknown) => void) => void
+}
+
+export interface IdbfsPersistFilter {
+  remotePathsToVerify?(src: IdbfsSet, dst: IdbfsSet): string[]
+  prepare(src: IdbfsSet, dst: IdbfsSet): { src: IdbfsSet; error?: Error; commit(error: unknown): void }
+}
+
+/**
+ * NDS 多页面可能同时读到旧的目录快照。读当前索引、判断冲突和写入必须在同一笔
+ * IndexedDB 写事务内完成。即使浏览器没有 Web Locks，两笔写事务也会按顺序执行。
+ */
+function persistFilteredAtomically(
+  idbfs: IdbfsLike,
+  src: IdbfsSet,
+  dst: IdbfsSet,
+  filter: IdbfsPersistFilter,
+  callback: (error: unknown) => void,
+): boolean {
+  const db = dst.db as IDBDatabase | undefined
+  const storeName = idbfs.DB_STORE_NAME
+  const load = idbfs.loadLocalEntry
+  // 兼容没有公开事务接口的旧引擎和测试替身，仍由原有保护处理。
+  if (!db?.transaction || !storeName || !load || !db.objectStoreNames?.contains(storeName)) return false
+
+  let transaction: IDBTransaction
+  try { transaction = db.transaction([storeName], 'readwrite') } catch (error) {
+    callback(error)
+    return true
+  }
+  let prepared: ReturnType<IdbfsPersistFilter['prepare']> | undefined
+  let failure: unknown
+  let finished = false
+  const finish = (error: unknown) => {
+    if (finished) return
+    finished = true
+    prepared?.commit(error)
+    callback(error || prepared?.error || null)
+  }
+  const abort = (error: unknown) => {
+    failure = error
+    try { transaction.abort() } catch { finish(error) }
+  }
+  transaction.oncomplete = () => finish(failure)
+  transaction.onabort = () => finish(failure || transaction.error || new Error('存档事务已中止'))
+  transaction.onerror = () => { failure ||= transaction.error }
+  try {
+    const store = transaction.objectStore(storeName)
+    const entries: Record<string, IdbfsEntry> = {}
+    const write = (fresh: IdbfsSet) => {
+      prepared = filter.prepare(src, fresh)
+      const sets = guardedPersistSets(prepared.src, fresh)
+      for (const path of Object.keys(sets.src.entries)) {
+        // Emscripten 的 loadLocalEntry 同步读取内存文件，put 在当前事务中排队。
+        load.call(idbfs, path, (error, entry) => {
+          if (error) { abort(error); return }
+          try { store.put(entry, path) } catch (error) { abort(error) }
+        })
+      }
+    }
+    const request = store.index('timestamp').openKeyCursor()
+    request.onsuccess = () => {
+      try {
+        const cursor = request.result
+        if (cursor) {
+          entries[String(cursor.primaryKey)] = { timestamp: cursor.key as Date }
+          cursor.continue()
+          return
+        }
+        const fresh = { ...dst, entries }
+        const paths = filter.remotePathsToVerify?.(src, fresh) ?? []
+        if (!paths.length) { write(fresh); return }
+        let remaining = paths.length
+        for (const path of paths) {
+          const value = store.get(path)
+          value.onsuccess = () => {
+            try {
+              if (!value.result) { abort(new Error('存档索引和内容不一致')); return }
+              entries[path] = { ...entries[path], contents: value.result.contents }
+              if (--remaining === 0) write(fresh)
+            } catch (error) { abort(error) }
+          }
+          value.onerror = () => abort(value.error || new Error('读取存档失败'))
+        }
+      } catch (error) { abort(error) }
+    }
+  } catch (error) { abort(error) }
+  return true
 }
 
 const stamp = (e: IdbfsEntry): number => (e.timestamp instanceof Date ? e.timestamp.getTime() : Number(e.timestamp))
@@ -68,13 +160,23 @@ export function guardedPersistSets(src: IdbfsSet, dst: IdbfsSet): { src: IdbfsSe
  * 给核心 Module 里的 IDBFS 装上保护。幂等；拿不到 reconcile（核心换了实现）返回 false，
  * 调用方记一条日志即可，不拦开局。
  */
-export function guardIdbfsPersist(idbfs: IdbfsLike | undefined | null): boolean {
+export function guardIdbfsPersist(
+  idbfs: IdbfsLike | undefined | null,
+  filter?: IdbfsPersistFilter | (() => IdbfsPersistFilter | undefined),
+): boolean {
   const original = idbfs?.reconcile
   if (!idbfs || typeof original !== 'function') return false
   if (original.__8bgSaveGuard) return true
   const guarded = ((src: IdbfsSet, dst: IdbfsSet, callback: (err: unknown) => void) => {
-    const sets = guardedPersistSets(src, dst)
-    return original.call(idbfs, sets.src, sets.dst, callback)
+    // 街机的 ROM 身份在启动前才确定，届时再取本局的过滤器。
+    const active = typeof filter === 'function' ? filter() : filter
+    if (active && dst.type === 'remote' && persistFilteredAtomically(idbfs, src, dst, active, callback)) return
+    const prepared = dst.type === 'remote' ? active?.prepare(src, dst) : undefined
+    const sets = guardedPersistSets(prepared?.src ?? src, dst)
+    return original.call(idbfs, sets.src, sets.dst, (error) => {
+      prepared?.commit(error)
+      callback(error || prepared?.error || null)
+    })
   }) as Reconcile & { __8bgSaveGuard?: true }
   guarded.__8bgSaveGuard = true
   idbfs.reconcile = guarded

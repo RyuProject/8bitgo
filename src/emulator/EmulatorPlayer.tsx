@@ -1727,20 +1727,25 @@ export function EmulatorPlayer({
       e.stopPropagation()
       if (!window.confirm(t.player.leaveConfirm)) return
 
-      const destination = `${url.pathname}${url.search}${url.hash}`
-      if (a.hasAttribute('data-discover')) {
-        navigate(destination)
-        return
-      }
+      void (async () => {
+        // MAME 需要在 iframe 尚未拆除时写出原生存档。
+        try { await handle?.finishBeforeLeave?.() } catch { /* 仍允许玩家离开。 */ }
+        if (!a.isConnected) return
+        const destination = `${url.pathname}${url.search}${url.hash}`
+        if (a.hasAttribute('data-discover')) {
+          navigate(destination)
+          return
+        }
 
-      // 裸同源链接仍按整页跳转；只放行这次已确认的 unload，随后恢复刷新保护。
-      allowConfirmedUnloadRef.current = true
-      window.clearTimeout(confirmedUnloadTimerRef.current)
-      confirmedUnloadTimerRef.current = window.setTimeout(() => {
-        allowConfirmedUnloadRef.current = false
-        confirmedUnloadTimerRef.current = 0
-      }, 1500)
-      window.location.assign(url.href)
+        // 裸同源链接仍按整页跳转；只放行这次已确认的 unload，随后恢复刷新保护。
+        allowConfirmedUnloadRef.current = true
+        window.clearTimeout(confirmedUnloadTimerRef.current)
+        confirmedUnloadTimerRef.current = window.setTimeout(() => {
+          allowConfirmedUnloadRef.current = false
+          confirmedUnloadTimerRef.current = 0
+        }, 1500)
+        window.location.assign(url.href)
+      })()
     }
     document.addEventListener('click', onClick, true)
     return () => {
@@ -1749,7 +1754,7 @@ export function EmulatorPlayer({
       window.clearTimeout(confirmedUnloadTimerRef.current)
       confirmedUnloadTimerRef.current = 0
     }
-  }, [status, watchingLive, t, navigate])
+  }, [status, watchingLive, t, navigate, handle])
 
   /**
    * 屏幕常亮：用手柄玩、或者看别人直播时手指不碰屏幕，手机一分钟就暗屏锁屏，游戏跟着挂起。

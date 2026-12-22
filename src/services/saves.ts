@@ -16,14 +16,18 @@
 import { apiBase, apiEnabled, getToken, TOKEN_CHANGED_EVENT } from './api'
 import { idbDelete, idbGet, idbKeys, idbMark, idbPut } from '@/lib/idb'
 import {
+  assertSaveDetailsCompatible,
+  canCompressArcadeSave,
   decodeSaveArchive,
   encodeSaveArchive,
+  SaveArchiveSizeError,
   type SaveArchiveCoordinate,
   type SaveArchiveDetails,
 } from '@/emulator/saveEnvelope'
 // 落点偏好单独一个无依赖的模块，好在 node 侧直接测；这里透传出去，调用方不用多认一个文件
 import { getSaveTarget, setSaveTarget, type SaveTarget } from './saveTarget'
 import { RequestTimeoutError, withRequestTimeout } from './requestTimeout'
+import { isArcadeSaveFamilyKey } from '@/emulator/arcadeSaveKey'
 export { getSaveTarget, setSaveTarget, type SaveTarget }
 
 /** 存档属于哪个引擎。格式不通用，所以必须分开存 */
@@ -275,7 +279,7 @@ async function decodeCloudResponse(
   res: Response,
   coordinate: SaveArchiveCoordinate,
   owner: string,
-): Promise<{ data: Uint8Array; archive: Uint8Array; updatedAt: number; revision: string; format?: string }> {
+): Promise<{ data: Uint8Array; archive: Uint8Array; updatedAt: number; revision: string; format?: string; details?: SaveArchiveDetails }> {
   const archive = new Uint8Array(await res.arrayBuffer())
   assertCloudOwner(owner)
   const decoded = await decodeSaveArchive(archive, coordinate)
@@ -283,7 +287,7 @@ async function decodeCloudResponse(
   const key = localKey(coordinate.runtime as SaveRuntime, coordinate.gameSlug, coordinate.slot)
   const revision = rememberCloudRevision(key, headerOf(res, 'x-save-revision'), owner)
   const stamp = Number(headerOf(res, 'x-save-updated-at') || 0)
-  return { data: decoded.payload, archive, updatedAt: stamp || Date.now(), revision, format: decoded.header?.format }
+  return { data: decoded.payload, archive, updatedAt: stamp || Date.now(), revision, format: decoded.header?.format, details: decoded.header ?? undefined }
 }
 
 /**
@@ -449,35 +453,32 @@ export async function prepareCloudSaveAutoSync(
  * 这时候再去问云端等于答非所问。
  */
 export async function pullLocalSave(
-  runtime: SaveRuntime,
-  gameSlug: string,
-  slot = 0,
-): Promise<{ data: Uint8Array; updatedAt: number } | null> {
+  runtime: SaveRuntime, gameSlug: string, slot = 0,
+  expected?: Pick<SaveArchiveDetails, 'core' | 'format' | 'romFingerprint'>,
+): Promise<{ data: Uint8Array; updatedAt: number; details?: SaveArchiveDetails } | null> {
   const local = await idbGet(localKey(runtime, gameSlug, slot))
-  return localVisibleToCurrentAccount(local) && local?.data?.length
-    ? { data: local.data, updatedAt: local.updatedAt }
-    : null
+  if (!localVisibleToCurrentAccount(local) || !local?.data?.length) return null
+  assertSaveDetailsCompatible(expected, local.saveMetadata)
+  return { data: local.data, updatedAt: local.updatedAt, details: local.saveMetadata }
 }
 
 export async function fetchCloudSave(
-  runtime: SaveRuntime,
-  gameSlug: string,
-  slot = 0,
-): Promise<{ data: Uint8Array; archive: Uint8Array; updatedAt: number; revision: string } | null> {
+  runtime: SaveRuntime, gameSlug: string, slot = 0,
+  expected?: Pick<SaveArchiveDetails, 'core' | 'format' | 'romFingerprint'>,
+): Promise<{ data: Uint8Array; archive: Uint8Array; updatedAt: number; revision: string; format?: string; details?: SaveArchiveDetails } | null> {
   if (!cloudSavesEnabled()) return null
   const owner = currentCloudOwner()
   assertCloudOwner(owner)
   return withCloudRequestTimeout(CLOUD_READ_TIMEOUT_MS, async (signal) => {
     assertCloudOwner(owner)
     const res = await fetch(cloudUrl(runtime, gameSlug, slot), {
-      headers: authHeaders(),
-      cache: 'no-store',
-      signal,
+      headers: authHeaders(), cache: 'no-store', signal,
     })
     assertCloudOwner(owner)
     if (!res.ok) return null
     const got = await decodeCloudResponse(res, { runtime, gameSlug, slot }, owner)
     assertCloudOwner(owner)
+    assertSaveDetailsCompatible(expected, got.details)
     return got.data.length ? got : null
   })
 }
@@ -725,7 +726,7 @@ async function uploadCloudEntry(
   let parent: string | undefined
   try {
     assertCloudOwner(owner)
-    if (data.length > MAX_CLOUD_SAVE_BYTES) {
+    if (data.length > MAX_CLOUD_SAVE_BYTES && !canCompressArcadeSave(data.length, metadata)) {
       await idbMark(key, true, stamp, revision, { syncBlocked: 'too-large' })
       return { ok: true, where: 'local', error: 'too-large', cloudFailed: true, blocked: 'too-large' }
     }
@@ -745,7 +746,14 @@ async function uploadCloudEntry(
         blocked: 'conflict',
       }
     }
-    const archive = await encodeSaveArchive(data, coordinate, metadata, stamp)
+    let archive: Uint8Array
+    try {
+      archive = await encodeSaveArchive(data, coordinate, metadata, stamp, { compressArcade: true, maxBytes: MAX_CLOUD_SAVE_BYTES })
+    } catch (error) {
+      if (!(error instanceof SaveArchiveSizeError)) throw error
+      await idbMark(key, true, stamp, revision, { cloudRevision: parent, syncBlocked: 'too-large' })
+      return { ok: true, where: 'local', error: 'too-large', cloudFailed: true, blocked: 'too-large' }
+    }
     assertCloudOwner(owner)
     if (archive.length > MAX_CLOUD_SAVE_BYTES) {
       await idbMark(key, true, stamp, revision, { cloudRevision: parent, syncBlocked: 'too-large' })
@@ -1172,4 +1180,24 @@ export async function listCloudSaves(): Promise<SaveMeta[]> {
     if (!Array.isArray(rows)) throw new Error('云存档清单格式不正确')
     return rows.map((r) => ({ ...r, where: 'cloud' as const }))
   })
+}
+
+
+/** 同一游戏更新核心后，仍可从本地或云端找到上一代构建的档位。 */
+export async function listSaveFamily(
+  runtime: SaveRuntime, prefixes: readonly string[], slot: number, where: SaveWhere,
+): Promise<SaveMeta[]> {
+  const matches = (slug: string) => prefixes.some((prefix) => isArcadeSaveFamilyKey(slug, prefix))
+  if (where === 'cloud') return (await listCloudSaves())
+    .filter((row) => row.runtime === runtime && row.slot === slot && matches(row.gameSlug))
+    .sort((a, b) => b.updatedAt - a.updatedAt)
+  const rows: SaveMeta[] = []
+  for (const key of await idbKeys()) {
+    const coordinate = parseLocalKey(key)
+    if (!coordinate || coordinate.runtime !== runtime || coordinate.slot !== slot || !matches(coordinate.gameSlug)) continue
+    const entry = await idbGet(key)
+    if (!entry?.data.length || !localVisibleToCurrentAccount(entry)) continue
+    rows.push({ runtime, gameSlug: coordinate.gameSlug, slot, size: entry.data.length, updatedAt: entry.updatedAt, where: 'local' })
+  }
+  return rows.sort((a, b) => b.updatedAt - a.updatedAt)
 }

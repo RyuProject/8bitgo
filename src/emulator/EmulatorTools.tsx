@@ -19,6 +19,7 @@ import {
   cloudSaveLimitLabel,
   cloudSavesEnabled,
   fetchCloudSave,
+  listSaveFamily,
   pullLocalSave,
   pushSave,
   saveInfo,
@@ -32,7 +33,12 @@ import { installHotkeys } from './hotkeyBridge'
 import type { HotkeyAction } from '@/services/hotkeys'
 import { cx } from '@/lib/format'
 import { DOS_MOUSE_SENSITIVITY_DEFAULT, dosMouseSpeedMultiplier } from './dosMouse'
-import { decodeSaveArchiveBlob, encodeSaveArchive, encodeSaveArchiveBlob, inspectSaveArchiveBlob } from './saveEnvelope'
+import { assertNonEmptySaveBlob, assertSaveDetailsCompatible, decodeSaveArchiveBlob, encodeSaveArchive, encodeSaveArchiveBlob, inspectSaveArchiveBlob, maxSaveArchiveBytes } from './saveEnvelope'
+import { isArcadeSaveFamilyKey, parseArcadeSaveKey } from './arcadeSaveKey'
+import { arcadeSaveCompatibility } from './arcadeSaveCompatibility'
+import { deviceSaveByteLimit } from './saveSizePolicy'
+import { createSaveOperationGate } from './saveOperationGate'
+import type { Lang } from '@/config/languages'
 import { MAX_JSNES_STATE_BYTES } from './jsnesState'
 import { saveStateArrayBuffer } from './saveBuffer'
 import { fetchScoreBoard, fetchScoreBoardConfigured, scoreBoardAvailable, submitScore, type ScoreBoardResult } from '@/services/scoreBoard'
@@ -47,6 +53,50 @@ import figmaSaveIcon from '@/assets/ui/player-controls/save.svg?no-inline'
 import figmaScreenshotIcon from '@/assets/ui/player-controls/screenshot.svg?no-inline'
 import figmaFolderIcon from '@/assets/ui/player-controls/folder.svg?no-inline'
 import figmaRecordIcon from '@/assets/ui/player-controls/record.svg?no-inline'
+
+const LEGACY_SAVE_MESSAGES: Record<Lang, [string, string, string, string]> = {
+  'zh-Hans': ['这份旧存档缺少核心或游戏版本信息，加载可能失败。继续加载吗？', '这份存档来自不同的模拟核心', '这份存档来自不同版本的游戏 ROM', '这份存档属于另一款游戏'],
+  'zh-Hant': ['這份舊存檔缺少核心或遊戲版本資訊，載入可能失敗。繼續載入嗎？', '這份存檔來自不同的模擬核心', '這份存檔來自不同版本的遊戲 ROM', '這份存檔屬於另一款遊戲'],
+  en: ['This older save lacks core or game version information and may fail to load. Continue?', 'This save uses a different emulator core', 'This save uses a different game ROM version', 'This save belongs to another game'],
+  ja: ['この古いセーブにはコアまたはゲームのバージョン情報がなく、読み込みに失敗する可能性があります。続けますか？', '別のエミュレーターコアのセーブです', '別バージョンのゲーム ROM のセーブです', '別のゲームのセーブです'],
+  fr: ['Cette ancienne sauvegarde ne précise pas le cœur ou la version du jeu. Le chargement peut échouer. Continuer ?', 'Cette sauvegarde utilise un autre cœur', 'Cette sauvegarde utilise une autre version du ROM', 'Cette sauvegarde appartient à un autre jeu'],
+  de: ['Dieser ältere Spielstand enthält keine vollständigen Angaben zum Kern oder zur Spielversion. Das Laden kann fehlschlagen. Fortfahren?', 'Dieser Spielstand verwendet einen anderen Emulator Kern', 'Dieser Spielstand verwendet eine andere ROM Version', 'Dieser Spielstand gehört zu einem anderen Spiel'],
+  es: ['Esta partida antigua no indica el núcleo o la versión del juego y puede fallar al cargar. ¿Continuar?', 'Esta partida usa otro núcleo', 'Esta partida usa otra versión de la ROM', 'Esta partida pertenece a otro juego'],
+  it: ['Questo vecchio salvataggio non indica il core o la versione del gioco e potrebbe non caricarsi. Continuare?', 'Questo salvataggio usa un altro core', 'Questo salvataggio usa un’altra versione della ROM', 'Questo salvataggio appartiene a un altro gioco'],
+}
+
+const UNCERTAIN_SAVE: Record<Lang, string> = {
+  'zh-Hans': '无法识别当前游戏或核心版本，保存可能覆盖同名档位。建议先导出文件。继续保存吗？',
+  'zh-Hant': '無法辨識目前遊戲或核心版本，儲存可能覆蓋同名檔位。建議先匯出檔案。繼續儲存嗎？',
+  en: 'The game or core build could not be identified. Saving may overwrite a shared slot. Export a file first if needed. Save anyway?',
+  ja: 'ゲームまたはコアのバージョンを識別できません。共有スロットを上書きする可能性があります。必要なら先に書き出してください。保存しますか？',
+  fr: 'La version du jeu ou du cœur est inconnue. La sauvegarde peut écraser un emplacement partagé. Exportez un fichier si nécessaire. Continuer ?',
+  de: 'Die Version des Spiels oder des Kerns ist unbekannt. Ein geteilter Speicherplatz kann überschrieben werden. Exportiere bei Bedarf zuerst eine Datei. Trotzdem speichern?',
+  es: 'No se pudo identificar la versión del juego o del núcleo. Se puede sobrescribir una ranura compartida. Exporta un archivo si lo necesitas. ¿Guardar igualmente?',
+  it: 'Impossibile identificare la versione del gioco o del core. Il salvataggio può sovrascrivere uno slot condiviso. Esporta prima un file se necessario. Salvare comunque?',
+}
+
+const LEGACY_ARCADE_BUILD: Record<Lang, string> = {
+  'zh-Hans': '这份存档来自不同版本的街机核心，可能无法恢复。继续尝试吗？',
+  'zh-Hant': '這份存檔來自不同版本的街機核心，可能無法恢復。繼續嘗試嗎？',
+  en: 'This save uses a different arcade core build and may not load. Try anyway?',
+  ja: '異なるバージョンのアーケードコアのセーブです。読み込めない可能性があります。続けますか？',
+  fr: 'Cette sauvegarde utilise une autre version du cœur arcade et peut échouer. Continuer ?',
+  de: 'Dieser Spielstand nutzt eine andere Version des Arcade-Kerns und lässt sich möglicherweise nicht laden. Trotzdem versuchen?',
+  es: 'Esta partida usa otra versión del núcleo arcade y puede fallar al cargar. ¿Intentarlo igualmente?',
+  it: 'Questo salvataggio usa un’altra versione del core arcade e potrebbe non caricarsi. Provare comunque?',
+}
+
+const MAME_SAVE_HINT: Record<Lang, string> = {
+  'zh-Hans': '部分游戏内的存档可能无法在退出后保留。建议用即时存档备份当前进度。',
+  'zh-Hant': '部分遊戲內的存檔可能無法在退出後保留。建議用即時存檔備份目前進度。',
+  en: 'Some in-game saves may not survive closing the game. Back up your progress with a save state.',
+  ja: 'ゲーム内のセーブが終了後に残らない場合があります。ステートセーブで進行状況をバックアップしてください。',
+  fr: 'Certaines sauvegardes du jeu peuvent disparaître à la fermeture. Faites une copie avec une sauvegarde instantanée.',
+  de: 'Manche Spielstände aus dem Spiel bleiben nach dem Schließen möglicherweise nicht erhalten. Sichere deinen Fortschritt mit einem Schnellspeicherstand.',
+  es: 'Algunas partidas guardadas dentro del juego pueden perderse al cerrarlo. Haz una copia con un estado instantáneo.',
+  it: 'Alcuni salvataggi nel gioco potrebbero andare persi alla chiusura. Fai una copia con un salvataggio istantaneo.',
+}
 
 interface Props {
   handle: RuntimeHandle | null
@@ -356,6 +406,12 @@ function ReadyEmulatorTools({ handle, caps, droppedSaveRequest, onDroppedSaveFil
    */
   const handleRef = useRef(handle)
   handleRef.current = handle
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
+  const isCurrentHandle = () => mountedRef.current && handleRef.current === handle
   /** 存档面板（三张卡：云端 / 这个浏览器 / 文件）。见 SaveLoadModal.tsx */
   const [saveModal, setSaveModal] = useState(false)
   const [batteryBackups, setBatteryBackups] = useState<BatterySaveBackup[]>([])
@@ -364,7 +420,7 @@ function ReadyEmulatorTools({ handle, caps, droppedSaveRequest, onDroppedSaveFil
   /** 正在存 / 正在读。防连点用，见 doSave 里的注释 */
   const [saving, setSaving] = useState(false)
   /** state 更新要等下一次渲染；ref 才能挡住同一事件循环里连着进来的两次快捷键。 */
-  const saveBusyRef = useRef(false)
+  const saveGate = useRef(createSaveOperationGate<RuntimeHandle>()).current
   /** 云端读档 / 文件解码期间房间状态可能变化；异步完成后仍要重新检查。 */
   const manualStateLoadBlockedRef = useRef(manualStateLoadBlocked)
   manualStateLoadBlockedRef.current = manualStateLoadBlocked
@@ -431,6 +487,18 @@ function ReadyEmulatorTools({ handle, caps, droppedSaveRequest, onDroppedSaveFil
   const archiveSlot = handle.saveSlot ?? 0
   const isWindowsGuestSave = handle.saveMetadata?.format === 'windows-game-directory-changes'
   const archiveGameKey = handle.saveArchiveKey ?? gameSlug
+  const legacySaveKeys = handle.legacySaveArchiveKeys ?? (handle.legacySaveArchiveKey ? [handle.legacySaveArchiveKey] : [])
+  const hasArcadeSaveKeys = handle.legacySaveArchiveKeys !== undefined
+  const archiveFamilies = [handle.saveArchiveFamilyPrefix, handle.saveArchiveLegacyFamilyPrefix].filter((p): p is string => Boolean(p))
+  const acceptArcadeSave = (details?: { core?: string; romFingerprint?: string; build?: string }): boolean => {
+    const [confirmText, coreError, romError] = LEGACY_SAVE_MESSAGES[lang]
+    const compatibility = arcadeSaveCompatibility(handle.saveMetadata, details)
+    if (compatibility === 'core') throw new Error(coreError)
+    if (compatibility === 'rom') throw new Error(romError)
+    if (compatibility === 'unknown') return window.confirm(confirmText)
+    if (compatibility === 'build') return window.confirm(LEGACY_ARCADE_BUILD[lang])
+    return compatibility === 'same'
+  }
   const archivable = Boolean(!remoteOnly && saveRuntime && archiveGameKey && caps.has('saveState'))
   const hasArchivedSlot = Boolean(
     saveRuntime && archiveGameKey && ((!remoteOnly && caps.has('saveState')) || caps.has('fsFile')),
@@ -441,6 +509,9 @@ function ReadyEmulatorTools({ handle, caps, droppedSaveRequest, onDroppedSaveFil
   const assertImportFileSize = (file: File) => {
     if (!Number.isSafeInteger(file.size) || file.size <= 0) {
       throw new Error('存档文件为空或大小无效')
+    }
+    if (handle.saveFileImportLimit && file.size > maxSaveArchiveBytes(deviceSaveByteLimit(handle.saveFileImportLimit, 64 * 1024 * 1024))) {
+      throw new Error('街机存档超过当前设备的安全大小上限')
     }
     // 在读取文件之前拦住异常大的 JSON，避免移动端先分配整份文件再发现无法载入。
     if (runtimeId === 'jsnes' && file.size > MAX_JSNES_STATE_BYTES + SAVE_HEADER_MAX_BYTES) {
@@ -558,6 +629,7 @@ function ReadyEmulatorTools({ handle, caps, droppedSaveRequest, onDroppedSaveFil
 
   // 换游戏 / 卸载时把状态清干净，别让上一局的「暂停中」留在界面上
   useEffect(() => {
+    if (saveGate.resetFor(handle)) setSaving(false)
     setPaused(false)
     setPanel(null)
     setMore(false)
@@ -589,8 +661,16 @@ function ReadyEmulatorTools({ handle, caps, droppedSaveRequest, onDroppedSaveFil
     let alive = true
     setArchived(null)
     if (!hasArchivedSlot || !saveRuntime || !archiveGameKey) return
-    void saveInfo(saveRuntime, archiveGameKey, archiveSlot).then((info) => {
-      if (alive && info) setArchived({ where: info.where, updatedAt: info.updatedAt, pending: info.pending })
+    void (async () => {
+      const info = await saveInfo(saveRuntime, archiveGameKey, archiveSlot)
+      if (info) return info
+      if (!archiveFamilies.length) return null
+      const local = await listSaveFamily(saveRuntime, archiveFamilies, archiveSlot, 'local').catch(() => [])
+      if (local[0]) return local[0]
+      const cloud = toCloud ? await listSaveFamily(saveRuntime, archiveFamilies, archiveSlot, 'cloud').catch(() => []) : []
+      return cloud[0] ?? null
+    })().then((info) => {
+      if (alive && info) setArchived({ where: info.where, updatedAt: info.updatedAt, pending: 'pending' in info ? Boolean(info.pending) : undefined })
     })
     return () => {
       alive = false
@@ -722,8 +802,10 @@ function ReadyEmulatorTools({ handle, caps, droppedSaveRequest, onDroppedSaveFil
       并发本身已经在 services/saves.ts 里排队了，但让玩家多存一份没用的、还要多等一轮，
       没有任何好处。SaveLoadModal 早就声明了 busy 这个 prop，只是一直没人传 —— 现在传上了。
     */
-    if (saveBusyRef.current) return
-    saveBusyRef.current = true
+    if (saveGate.busy(handle)) return
+    if (target !== 'download' && handle.saveIdentityUncertain && !window.confirm(UNCERTAIN_SAVE[lang])) return
+    const operation = saveGate.begin(handle)
+    if (!operation) return
     setSaving(true)
     setPanel(null)
     /*
@@ -740,7 +822,7 @@ function ReadyEmulatorTools({ handle, caps, droppedSaveRequest, onDroppedSaveFil
         say(tt.saveRemote)
         return
       }
-      if (!blob) {
+      if (!blob || !blob.size) {
         say(tt.saveFail)
         return
       }
@@ -758,7 +840,17 @@ function ReadyEmulatorTools({ handle, caps, droppedSaveRequest, onDroppedSaveFil
         say(tt.saveOk)
         return
       }
+      assertNonEmptySaveBlob(blob)
+      if (handle.saveFileImportLimit && blob.size > deviceSaveByteLimit(handle.saveFileImportLimit, 64 * 1024 * 1024)) {
+        const downloadable = saveRuntime && archiveGameKey
+          ? await encodeSaveArchiveBlob(blob, { runtime: saveRuntime, gameSlug: archiveGameKey, slot: archiveSlot }, handle.saveMetadata)
+          : blob
+        downloadBlob(downloadable, mediaFileName(gameName, handle.saveExt ?? 'state'))
+        say(tt.saveFellBack.replace('{msg}', '存档超过当前设备的安全大小上限'))
+        return
+      }
       const bytes = new Uint8Array(await blob.arrayBuffer())
+      if (!isCurrentHandle()) return
       if (archivable && saveRuntime && archiveGameKey) {
         const r = await pushSave(
           saveRuntime,
@@ -797,8 +889,7 @@ function ReadyEmulatorTools({ handle, caps, droppedSaveRequest, onDroppedSaveFil
     } catch (e) {
       say(e instanceof Error && e.message ? e.message : tt.saveFail)
     } finally {
-      saveBusyRef.current = false
-      setSaving(false)
+      if (saveGate.end(operation) && mountedRef.current) setSaving(false)
     }
   }
 
@@ -882,21 +973,21 @@ function ReadyEmulatorTools({ handle, caps, droppedSaveRequest, onDroppedSaveFil
   }
 
   const restoreBatteryBackup = async (id: string) => {
-    if (manualStateLoadBlockedRef.current || saveBusyRef.current || !handle.restoreBatteryBackup) return
+    if (manualStateLoadBlockedRef.current || saveGate.busy(handle) || !handle.restoreBatteryBackup) return
     if (!window.confirm(t.runtime.jsnesBatteryRestoreConfirm)) return
-    saveBusyRef.current = true
+    const operation = saveGate.begin(handle)
+    if (!operation) return
     setSaving(true)
     try {
       await handle.restoreBatteryBackup(id)
-      if (handleRef.current === handle) {
+      if (isCurrentHandle()) {
         setSaveModal(false)
         restartNow()
       }
     } catch (e) {
       say(fmt(tt.loadFail, { msg: e instanceof Error ? e.message : String(e) }))
     } finally {
-      saveBusyRef.current = false
-      setSaving(false)
+      if (saveGate.end(operation) && mountedRef.current) setSaving(false)
     }
   }
 
@@ -1037,8 +1128,9 @@ function ReadyEmulatorTools({ handle, caps, droppedSaveRequest, onDroppedSaveFil
 
   /** 从文件读档 */
   const doLoadFile = async (file: File | null | undefined) => {
-    if (manualStateLoadBlockedRef.current || !file || !handle.loadState || saveBusyRef.current) return
-    saveBusyRef.current = true
+    if (manualStateLoadBlockedRef.current || !file || !handle.loadState) return
+    const operation = saveGate.begin(handle)
+    if (!operation) return
     // 大型 NDS 状态需要读入并校验近 20 MB；先清掉旧提示，避免玩家以为点了没反应。
     window.clearTimeout(msgTimer.current)
     setMsg(tt.stateLoadInProgress)
@@ -1054,20 +1146,30 @@ function ReadyEmulatorTools({ handle, caps, droppedSaveRequest, onDroppedSaveFil
             file, { runtime: 'jsnes', gameSlug: archiveGameKey, slot: 9 },
             { core: 'jsnes', romFingerprint: handle.saveMetadata?.romFingerprint },
           )
-          if (manualStateLoadBlockedRef.current || handleRef.current !== handle) return
+          if (manualStateLoadBlockedRef.current || !isCurrentHandle()) return
           if (!window.confirm(t.runtime.jsnesBatteryRestoreConfirm)) return
           await handle.importBatterySave(decoded.payload, decoded.header?.format)
-          if (handleRef.current === handle) restartNow()
+          if (isCurrentHandle()) restartNow()
           return
         }
       }
       const decoded = await decodeSaveArchiveBlob(
         file,
         saveRuntime && archiveGameKey
-          ? { runtime: saveRuntime, gameSlug: archiveGameKey, slot: archiveSlot }
+          ? { runtime: saveRuntime, gameSlug: hasArcadeSaveKeys ? undefined : archiveGameKey, slot: archiveSlot }
           : undefined,
-        handle.saveMetadata,
+        hasArcadeSaveKeys ? undefined : handle.saveMetadata,
       )
+      if (hasArcadeSaveKeys) {
+        const previous = decoded.header && decoded.header.gameSlug !== archiveGameKey
+        const sameFamily = decoded.header && archiveFamilies.some((prefix) => isArcadeSaveFamilyKey(decoded.header!.gameSlug, prefix))
+        if (previous && !legacySaveKeys.includes(decoded.header!.gameSlug) && !sameFamily &&
+            (!archiveGameKey || parseArcadeSaveKey(decoded.header!.gameSlug) !== parseArcadeSaveKey(archiveGameKey))) {
+          throw new Error(LEGACY_SAVE_MESSAGES[lang][3])
+        }
+        if (!acceptArcadeSave(decoded.header ?? undefined)) return
+      }
+      if (!isCurrentHandle()) return
       if (manualStateLoadBlockedRef.current) {
         say(tt.stateLoadMultiplayerBlocked)
         return
@@ -1082,8 +1184,7 @@ function ReadyEmulatorTools({ handle, caps, droppedSaveRequest, onDroppedSaveFil
     } catch (e) {
       say(fmt(tt.loadFail, { msg: e instanceof Error ? e.message : String(e) }))
     } finally {
-      saveBusyRef.current = false
-      setSaving(false)
+      if (saveGate.end(operation) && mountedRef.current) setSaving(false)
     }
   }
 
@@ -1096,14 +1197,26 @@ function ReadyEmulatorTools({ handle, caps, droppedSaveRequest, onDroppedSaveFil
    * 那是重复入口，已经删掉。）
    */
   const loadFrom = async (from: 'cloud' | 'local') => {
-    if (manualStateLoadBlockedRef.current || !archivable || !saveRuntime || !archiveGameKey || !handle.loadState || saveBusyRef.current) return
-    saveBusyRef.current = true
+    if (manualStateLoadBlockedRef.current || !archivable || !saveRuntime || !archiveGameKey || !handle.loadState) return
+    const operation = saveGate.begin(handle)
+    if (!operation) return
     setSaving(true)
     setSaveModal(false)
     try {
-      const got = from === 'cloud'
-        ? await fetchCloudSave(saveRuntime, archiveGameKey, archiveSlot)
-        : await pullLocalSave(saveRuntime, archiveGameKey, archiveSlot)
+      const read = (key: string) => from === 'cloud'
+        ? fetchCloudSave(saveRuntime, key, archiveSlot)
+        : pullLocalSave(saveRuntime, key, archiveSlot)
+      let got = await read(archiveGameKey)
+      if (!got && hasArcadeSaveKeys) {
+        const previous = archiveFamilies.length
+          ? await listSaveFamily(saveRuntime, archiveFamilies, archiveSlot, from).catch(() => []) : []
+        for (const key of new Set([...previous.map((row) => row.gameSlug), ...legacySaveKeys])) {
+          if (key === archiveGameKey) continue
+          got = await read(key)
+          if (got) break
+        }
+      }
+      if (!isCurrentHandle()) return
       if (!got) {
         say(tt.saveLoadNothing)
         return
@@ -1112,6 +1225,8 @@ function ReadyEmulatorTools({ handle, caps, droppedSaveRequest, onDroppedSaveFil
         say(tt.stateLoadMultiplayerBlocked)
         return
       }
+      if (hasArcadeSaveKeys && !acceptArcadeSave(got.details)) return
+      assertSaveDetailsCompatible(handle.saveMetadata, got.details)
       // HTML5 页面读本地档后会重载 iframe；重载阶段暂停自动云端回填，避免刚选的本地档被云端盖回去。
       // 手动读云端则清掉这个一次性暂停标记，重启后仍可正常自动同步。
       if (from === 'local') handle.setCloudAutoSaveMode?.(false, true)
@@ -1127,8 +1242,7 @@ function ReadyEmulatorTools({ handle, caps, droppedSaveRequest, onDroppedSaveFil
     } catch (e) {
       say(fmt(tt.loadFail, { msg: e instanceof Error ? e.message : String(e) }))
     } finally {
-      saveBusyRef.current = false
-      setSaving(false)
+      if (saveGate.end(operation) && mountedRef.current) setSaving(false)
     }
   }
 
@@ -1839,7 +1953,8 @@ function ReadyEmulatorTools({ handle, caps, droppedSaveRequest, onDroppedSaveFil
         <SaveLoadModal
           cards={saveCards}
           busy={saving}
-          hint={runtimeId === 'ruffle' || runtimeId === 'awayfl' ? t.runtime.flashSaveHint : undefined}
+          hint={runtimeId === 'ruffle' || runtimeId === 'awayfl' ? t.runtime.flashSaveHint
+            : handle.saveMetadata?.core === 'mame-current' ? MAME_SAVE_HINT[lang] : undefined}
           batteryRecovery={handle.restoreBatteryBackup ? {
             backups: batteryBackups,
             label: t.runtime.jsnesBatteryBackups,

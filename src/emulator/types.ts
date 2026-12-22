@@ -642,12 +642,19 @@ export interface RuntimeHandle {
   saveArchiveKey?: string
   /** 旧版 Flash 单个档位，仅用于明确的迁移操作。 */
   legacySaveArchiveKey?: string
+  /** 街机核心更新后仍可按游戏与核心查找旧构建的档位。 */
+  legacySaveArchiveKeys?: string[]
+  saveArchiveFamilyPrefix?: string
+  saveArchiveLegacyFamilyPrefix?: string
+  saveFileImportLimit?: number
   /** 无法稳定识别本地影片时，读档前提示玩家确认。 */
   saveIdentityUncertain?: boolean
   /** 写进通用存档文件头，供兼容性排查；需要硬隔离的运行时还应把构建写进 saveArchiveKey。 */
   saveMetadata?: SaveArchiveDetails
   /** 这份游戏目录存档写入磁盘后需要重启模拟器，游戏才会重新读取。 */
   saveRequiresRestartOnLoad?: boolean
+  /** 已确认离开时，等待核心写出原生存档。 */
+  finishBeforeLeave?: () => Promise<void>
   saveState?: () => Promise<Blob | null>
   /** 玩家在统一面板选了云端 / 本地后，通知接入自动快照协议的 HTML5 iframe 开启或关闭后续同步。 */
   setCloudAutoSaveMode?: (enabled: boolean, paused?: boolean, clearPaused?: boolean, revision?: string) => void

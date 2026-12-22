@@ -60,7 +60,7 @@ import { normalizeHostSync } from '../netplaySyncGuard'
 import { createNetplayStateUploadQueue, netplayStateFingerprint } from '../netplayStateUpload'
 import { fetchRomIntegrityManifest, preserveResponseUrl, romBlobIntegrityManifest, romBlobIntegrityTag, romIntegrityKey, romIntegrityManifestForUrl, romIntegrityManifestTag, verifyRomBlob, verifyRomResponse } from '@/services/romIntegrity'
 import { restoreNetplayState } from '../netplayStateRestore'
-import type { ZipFileEntry } from '@/lib/unzip'
+import { assertValidZipBlob, type ZipFileEntry } from '@/lib/unzip'
 import { prepareArcadeArchive } from '@/lib/arcadeArchive'
 import { romArchiveRef } from '@/lib/romArchiveUrl'
 import { loadRemoteArchiveRom } from '../remoteArchive'
@@ -91,6 +91,12 @@ import { emulatorJsCoreDataKey, emulatorJsCoreRoute, warmEmulatorJsStart } from 
 import { usesBuiltInGbaHleBios } from '../gbaFallback'
 import { writeFsInjections, type FsInjection } from '../fsInjection'
 import { arcadeCoreForRomData, isFbneoCore, supportsFbneoRomData } from '../arcadeCore'
+import { arcadeBiosFingerprint, arcadeCoreAssetFromLog, arcadeCoreBuild, arcadeRomFingerprint, arcadeSaveBuildPrefix, arcadeSaveContextFingerprint, arcadeSaveKeyForCore, legacyArcadeBuildPrefix, legacyArcadeSaveKey, legacyArcadeSaveKeys, parseArcadeSaveKey } from '../arcadeSaveKey'
+import { arcadeBatteryConflictWarning, arcadeBatteryDirectory, arcadeBatteryMigrationPrompt, arcadeBatteryStorageWarning, prepareArcadeBatteryStorage } from '../arcadeBatteryStorage'
+import { createArcadeSavePersistFilter } from '../arcadeSavePersist'
+import { finalizeMameNativeSave, persistMameNativeSave } from '../mameNativeSave'
+import { EJS_CORE_VERSIONS } from '../ejsCoreVersionsData'
+import { placeMameContent } from '../mameContentPath'
 import { fbneoWofcnSaveSlug, FBNEO_WOFCN_CORE } from '../wofcnCore'
 import { MAME_AUDIO_LATENCY_MS, RETROARCH_CFG_PATH, raiseAudioLatency } from '../mameAudio'
 import { ndsAudioLatencyMs } from '../ndsAudio'
@@ -193,9 +199,12 @@ import { dipNameOf, findDipOptions, isMahjongControlsSelected, planDipChanges, t
 import { diagLog, watchFramePerformance } from '@/services/startupDiagnostics'
 import { browserBitness, probeBrowserBitness } from '../browserBitness'
 import { createBatterySync, type BatteryFs, type BatterySync } from '../batterySync'
+import { copyEjsManagerState, createArcadeLoadPlayback, createArcadeStateLoader, hasEjsManagerState, matchesArcadeStateSize, MAX_ARCADE_SAVE_FILE_BYTES, snapshotEjsManagerState } from '../ejsState'
 import { guardEngineAutoUnload, isPlannedEngineExitAbort } from '../ejsUnloadGuard'
-import { batterySaveGameName, copyEngineSettingsToSystem, describeBootState, guardIdbfsPersist, migrateEngineSettingsKey, migrateLegacyBatterySaves, type IdbfsLike, type SaveFsLike } from '../ejsSaveFs'
+import { batterySaveGameName, copyEngineSettingsToSystem, describeBootState, guardIdbfsPersist, migrateEngineSettingsKey, migrateLegacyBatterySaves, type IdbfsLike, type IdbfsPersistFilter, type SaveFsLike } from '../ejsSaveFs'
 import { hotfixFlags } from '@/services/hotfixFlags'
+
+
 
 /**
  * 站点语言 → EmulatorJS 自带的界面语言包（data/localization/*.json）。
@@ -761,6 +770,13 @@ interface EjsGameManager {
   getFrameNum?: () => number
   toggleFastForward?: (on: number) => void
   setFastForwardRatio?: (ratio: number) => void
+  clearEJSResetTimer?: () => void
+  /** 旧版核心的 load_state 会原样返回第二个参数，见 ejsState.ts。 */
+  functions?: {
+    loadState?: (path: string, returnValue: number) => number
+    saveStateInfo?: () => string
+  }
+
   loadState: (state: Uint8Array) => unknown
   /**
    * 让 RetroArch 往 /screenshot.png 写一张**核心原生像素**的截图。当前引擎返回 Promise（轮询那个文件，
@@ -777,9 +793,13 @@ interface EjsGameManager {
   getSaveFilePath?: () => string
   /** Emscripten 的虚拟文件系统。RomData / BIOS 要往里塞文件，见 installFsInjector */
   FS?: {
-    writeFile: (path: string, data: string | Uint8Array) => void
+    writeFile: (path: string, data: string | Uint8Array, options?: { canOwn?: boolean }) => void
+    unlink?: (path: string) => void
     mkdir?: (path: string) => void
+    rename?: (oldPath: string, newPath: string) => void
     readFile?: (path: string) => Uint8Array
+    open?: (path: string, flags: string | number, ...args: unknown[]) => unknown
+    syncfs?: (populate: boolean, callback: (error?: unknown) => void) => void
   }
   /**
    * RetroArch 胶水层在核心初始化时通过这个回调生成 `.opt`。它发生在 callMain 内，
@@ -787,7 +807,9 @@ interface EjsGameManager {
    */
   Module?: {
     HEAPU8?: Uint8Array
+    EmulatorJSGetState?: unknown
     EmulatorJSGetMemoryData?: (region: string) => Uint8Array | undefined
+    EmscriptenSendCommand?: (command: string) => void
     cwrap?: (
       name: string,
       returnType: string,
@@ -1534,9 +1556,11 @@ function installErrorTap(
   onStartupActivity?: () => void,
   onScriptSyntaxError?: (error: EngineScriptError) => void,
   mameCurrentCore = false,
+  onStateLoadLog?: (line: string) => void,
 ): { lines: string[] } {
   const lines: string[] = []
   const push = (level: string, text: string, error?: unknown, context = '') => {
+    try { onStateLoadLog?.(text) } catch { /* 读档提示不能打断核心日志。 */ }
     const line = `[${level}] ${text}`.slice(0, 500)
     lines.push(line)
     if (lines.length > LOG_LIMIT) lines.shift()
@@ -2634,7 +2658,7 @@ async function arcadeBlobFrom(
       console.info(`[arcade] ${hack.title}：已现场合成 ${hack.derive.outputs.join(' / ')} 并补进包里`)
     }
   }
-  return { url: objectUrlForEngine(output), name, hack, mameMedia, namcoSet, mameCatalogSet, blob: output }
+  return { url: objectUrlForEngine(output), name, hack, mameMedia, namcoSet, mameCatalogSet, blob: output, entries: [...entries] }
 }
 
 /**
@@ -2669,6 +2693,7 @@ export function preloadEjsStyle(doc: Document | null | undefined, href: string):
 }
 
 interface PreparedArcadeRom {
+  entries: readonly ZipFileEntry[]
   url: string
   /** 和 url 同一份字节；引擎取 blob: 地址时直接用它回应（见 installBlobFetchShortcut） */
   blob: Blob
@@ -3486,6 +3511,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
    */
   const probeSaveState = (retry = true, supportOnly = false) => {
     if (destroyed || !caps.has('saveState')) return
+    let queryFailed = false
     // 核心自己就说不支持（街机的一些驱动），不用等重试，当场摘掉
     try {
       const gm = emuOf()?.gameManager
@@ -3495,13 +3521,22 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
         return
       }
     } catch {
-      /* 问不出来就当支持，交给下面真调一次 */
+      queryFailed = true
     }
     // 只问「支不支持」、不真的取一次状态（见下面 skipEagerStateProbe 的说明）
-    if (supportOnly) return
+    if (supportOnly && !queryFailed) return
+    if (supportOnly && queryFailed) {
+      if (retry) window.setTimeout(() => probeSaveState(false, true), 1500)
+      else {
+        caps.delete('saveState')
+        options.onCaps?.(caps)
+      }
+      return
+    }
     let ok = false
     try {
-      ok = Boolean(emuOf()?.gameManager?.getState?.()?.length)
+      const gm = emuOf()?.gameManager
+      ok = Boolean(gm && (options.platform === 'arcade' ? hasEjsManagerState(gm, true) : gm.getState?.()?.length))
     } catch (e) {
       logEngine(`[probeSaveState] ${e instanceof Error ? e.message : String(e)}`)
       // 自己主动调用核心时抛的 WASM 陷阱不会经过 iframe 的 console/error 探针。
@@ -3583,7 +3618,8 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
       caps.delete('record')
     }
     options.onCaps?.(caps)
-    const skipEagerStateProbe = (options.platform === 'psx' && core === PSX_CHD_CORE) || core === 'melondsds' || isMameCurrentCore(core)
+    const skipEagerStateProbe = (options.platform === 'psx' && core === PSX_CHD_CORE) || core === 'melondsds' ||
+      isMameCurrentCore(core) || (options.platform === 'arcade' && typeof gameManager?.supportsStates === 'function')
     /*
      * Beetle PS1 会先开始出画面、再准备序列化器。这个阶段主动取状态虽然会被捕获，
      * 但核心仍会向控制台写一条“Failed to save state”，让正常开局看起来像故障。
@@ -3595,12 +3631,14 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
      * 的说明写在**栈上的局部数组**里返回，失败分支的文字在 JS 读到时已被覆盖，于是控制台
      * 出现「Failed to save state! 댟」这种乱码。这两个核心只问 supportsStates()。
      *
+     * 街机核心也可能在首帧阶段尚未准备好序列化器，或为探测分配大块内存。
+     * 有能力查询时只读查询结果，真正保存时再处理核心返回的错误。
      * mame-current 链接的是同一个 RetroArch，线上《铁拳》开局两次探测各打一条
      * 「Failed to save state! invalid core option save-save-interval…」残片；System 11 这类
      * 3D 板子一份快照也不小，同样只问能力。
      */
     if (!skipEagerStateProbe) probeSaveState()
-    else probeSaveState(false, true)
+    else probeSaveState(true, true)
   }
   /** 服务端下发的房间令牌，上传存档要用 */
   let stateToken = ''
@@ -3751,6 +3789,57 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
   let flushState: (() => void) | null = null
   /** 引擎日志探针。街机 ROM 排查全靠它 —— 详见 installErrorTap */
   let errorTap: { lines: string[] } | null = null
+  let arcadeStateLoader: ReturnType<typeof createArcadeStateLoader> | null = null
+  let arcadeLoadWaiting = false
+  const arcadeLoadPlayback = createArcadeLoadPlayback(emuOf)
+  const settleArcadeLoad = () => {
+    // 核心日志可能在 WASM 反序列化的调用栈内发出，等这一轮返回后再暂停。
+    queueMicrotask(() => {
+      if (!destroyed && !arcadeStateLoader?.busy()) {
+        try { arcadeLoadPlayback.settle() } catch { /* 核心可能已退出。 */ }
+      }
+    })
+  }
+  /** 本地读档和联机接管共用异步确认，避免把核心接受任务误当作已恢复。 */
+  const loadArcadeState = async (gm: EjsGameManager, bytes: Uint8Array) => {
+    if (arcadeStateLoader?.busy()) throw new Error(rt.ejsArcadeLoadPending)
+    if (!matchesArcadeStateSize(bytes, gm)) throw new Error(rt.ejsStateLoadFailed)
+    const fs = gm.FS
+    const nativeLoad = gm.functions?.loadState
+    if (!fs?.unlink || !nativeLoad) throw new Error(rt.ejsStateLoadFailed)
+    if (!arcadeStateLoader) {
+      arcadeStateLoader = createArcadeStateLoader({
+        write: (path, state) => fs.writeFile(path, state),
+        remove: (path) => fs.unlink?.(path),
+        submit: (path) => {
+          gm.clearEJSResetTimer?.()
+          // 此 ABI 返回传入值，核心随后异步读文件，不能据此报告已恢复。
+          if (nativeLoad.call(gm.functions, path, 1) !== 1) throw new Error(rt.ejsStateLoadFailed)
+        },
+        onFailure: () => {
+          settleArcadeLoad()
+          // 已返回后才收到的异步失败仍需提示玩家。
+          if (!destroyed && !arcadeLoadWaiting) options.onSaveWarning?.(rt.ejsStateLoadFailed)
+        },
+        onRead: settleArcadeLoad,
+        onTimeout: settleArcadeLoad,
+        schedule: (fn) => window.setTimeout(fn, 10_000),
+        cancel: (timer) => window.clearTimeout(timer),
+      })
+    }
+    arcadeLoadPlayback.begin()
+    arcadeLoadWaiting = true
+    try {
+      const result = await arcadeStateLoader.load(bytes)
+      if (result === 'timeout') throw new Error(rt.ejsArcadeLoadUnconfirmed)
+      if (result !== 'read') throw new Error(rt.ejsStateLoadFailed)
+    } catch (error) {
+      arcadeLoadPlayback.settle()
+      throw error
+    } finally {
+      arcadeLoadWaiting = false
+    }
+  }
   /** 登记 iframe 的网络记录给启动诊断包；销毁时调用会先拍快照 */
   let stopFramePerf: (() => void) | null = null
   /** NDS 按核心帧计数监测持续性能；会话销毁时一并停止。 */
@@ -4084,7 +4173,17 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
   }
   // 本地文件转成 blob: URL（同源 iframe 可直接访问）；gameName 用原始文件名以保留扩展名
   const isFile = typeof options.game !== 'string'
+  // 先冻结原始身份。识别 ROM 时核心可能改变，不能从已经加过后缀的键继续拼接。
+  const arcadeBaseSaveKey = options.platform !== 'arcade' ? undefined
+    : isFile ? `local:${(options.game as File).name}`
+      : options.gameSlug ? parseArcadeSaveKey(options.gameSlug) : undefined
+  let arcadeCoreAsset: string | undefined
+  const arcadeBuild = () => arcadeCoreBuild(arcadeCoreAsset, EJS_CORE_VERSIONS)
   const remoteGameUrl = isFile ? '' : (options.game as string)
+  let arcadeRomFingerprintValue: string | undefined
+  let arcadeBiosIdentityUncertain = false
+  let arcadeStorageIsolated = false
+  let arcadePersistFilter: IdbfsPersistFilter | undefined
   let gameUrl = isFile ? URL.createObjectURL(options.game as File) : remoteGameUrl
   let engineGameName = isFile ? (options.game as File).name : options.gameName
   /** 8BG 改名前引擎会用的名字；开局前把这个名字下的电池存档迁到新名字（见 guardSaveFs） */
@@ -4205,7 +4304,18 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     // 接手别人的房间：先提交房主状态；底层数值返回值不可靠，只有同步异常才代表提交失败。
     if (cfg.initialState) {
       const stateManager = emu?.gameManager
-      const restoreError = restoreNetplayState(stateManager, cfg.initialState)
+      let restoreError: string | null
+      if (options.platform === 'arcade' && stateManager) {
+        try {
+          await loadArcadeState(stateManager, cfg.initialState)
+          restoreError = null
+        } catch (error) {
+          restoreError = error instanceof Error ? error.message : String(error)
+        }
+        if (destroyed || netplay !== cfg) return
+      } else {
+        restoreError = restoreNetplayState(stateManager, cfg.initialState)
+      }
       if (restoreError) {
         logEngine(`[netplay] ${restoreError}，已取消开房并保护服务器原进度`)
         console.warn('[netplay] 接管存档未成功恢复；停止开房以保护原进度', restoreError)
@@ -4401,6 +4511,8 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
 
     const push = (force = false) => {
       if (destroyed && !force) return
+      // 读档尚未完成时，核心可能仍处于旧进度，不能拿它覆盖房间托管档。
+      if (options.platform === 'arcade' && arcadeStateLoader?.busy()) return
       const emu = win.EJS_emulator as EjsEmulator | undefined
       const np = emu?.netplay
       if (!np?.owner || !emu?.gameManager) return
@@ -4425,7 +4537,10 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
       }
       let state: Uint8Array | undefined
       try {
-        state = emu.gameManager.getState()
+        // 旧街机核心每次取状态都会分配堆内存，定时托管也必须及时释放。
+        state = options.platform === 'arcade'
+          ? copyEjsManagerState(emu.gameManager, true)
+          : emu.gameManager.getState()
       } catch (e) {
         // 有些核心在某些时刻取不到存档，跳过这一轮就行。但如果是引擎和核心的 ABI
         // 对不上，这里会**每一轮都失败**且永远没人知道（房主以为进度在托管，
@@ -5489,6 +5604,12 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
       try {
         // 核心起步内存给不出就别先下几百 MB 的 ROM（preflightCoreMemory 的注释）
         if (!preflightCoreMemory('before-rom')) return
+        // 本地 ZIP 也能改名后与其它版本同名。并行读取目录，失败时仍允许原来的本地启动流程。
+        const localArcadeFingerprint = isFile && options.platform === 'arcade' && /\.zip$/i.test((options.game as File).name)
+          ? assertValidZipBlob(options.game as File, '街机 ROM', { timeoutMs: 2500, signal: prepareAbort.signal })
+              .then((entries) => arcadeRomFingerprint(entries, options.arcadeMameDisks))
+              .catch(() => undefined)
+          : null
         // WFC 会话和大 ROM 下载并行请求；服务不可用不能拖慢或阻断单机开局。
         const localWfcRom = isFile && options.platform === 'nds' &&
           isWorldAtWarNdsRomHeader(new Uint8Array(await (options.game as File).slice(0, 16).arrayBuffer()))
@@ -5931,6 +6052,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
           gameUrl = prepared.url
           engineGameName = prepared.name
           arcadeRomPrepared = true
+          arcadeRomFingerprintValue = arcadeRomFingerprint(prepared.entries, options.arcadeMameDisks)
           detectedMameMedia = prepared.mameMedia
           preparedArcadeHack = prepared.hack
 
@@ -6036,6 +6158,10 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
           }
         }
 
+        if (localArcadeFingerprint) {
+          arcadeRomFingerprintValue = await localArcadeFingerprint
+          if (destroyed) return
+        }
         // 非街机不经过上面的 BIOS 判断；ROM 已准备好后再收口 BIOS 地址，不让线路探测挡首个下载。
         if (!(await resolveEngineBiosUrl())) return
 
@@ -6267,7 +6393,11 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
             if (scriptError.redeclared) return failLoad(fmt(rt.ejsScriptConflict, { name: scriptError.redeclared }), 'config')
             return failLoad(fmt(rt.ejsEngineError, { msg: `${name}: ${scriptError.message}` }), 'runtime')
           },
-          isMameCurrentCore(core))
+          isMameCurrentCore(core),
+          (line) => {
+            if (options.platform === 'arcade') arcadeCoreAsset = arcadeCoreAssetFromLog(line) ?? arcadeCoreAsset
+            arcadeStateLoader?.observe(line)
+          })
         // 预下载好的 ROM：引擎取 blob: 地址时直接拿 Blob 回应，不走 Safari 的 blob URL 加载（见 installBlobFetchShortcut）
         if (preparedRomBlob && preparedArcadeBlobUrl && gameUrl === preparedArcadeBlobUrl) {
           installBlobFetchShortcut(win, preparedArcadeBlobUrl, preparedRomBlob, (error) => {
@@ -6306,6 +6436,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
         } else {
           romData = configuredRomData || builtInRomData
         }
+        const baseArcadeRomFingerprint = arcadeRomFingerprintValue
         if (romData && supportsFbneoRomData(core)) {
           injections.push({ path: `/${engineGameName.replace(/\.[^.]*$/, '')}.dat`, bytes: `${romData}\n` })
         }
@@ -6373,25 +6504,9 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
          */
         const relocateMameRom = isMameCurrentCore(core)
           ? (emu: EjsEmulator) => {
-              const gm = emu.gameManager
-              const fs = gm?.FS
-              const name = emu.fileName
-              if (!gm || !fs || !name || name.includes('/')) return
-              try {
-                fs.mkdir?.('/roms')
-              } catch {
-                /* 目录已存在 */
-              }
-              try {
-                // ROM 已落盘就复制过去；还没写的话引擎随后会按新 fileName 直接写进
-                // /roms/（引擎的 writeFile 会自动创建中间目录），两种时序都覆盖。
-                const bytes = fs.readFile?.('/' + name)
-                if (bytes) fs.writeFile('/roms/' + name, bytes)
-              } catch {
-                /* 同上 */
-              }
-              emu.fileName = `roms/${name}`
-              console.info(`[emulatorjs] mame-current：内容路径改为 /roms/${name}（核心要从父目录解析 rompath）`)
+              const target = placeMameContent(emu)
+              if (target) console.info(`[emulatorjs] mame-current：内容路径改为 /${target}（核心要从父目录解析 rompath）`)
+              else console.warn('[emulatorjs] mame-current：无法准备内容目录，按原路径启动')
             }
           : undefined
 
@@ -6421,7 +6536,10 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
          */
         const guardSaveFs = (emu: EjsEmulator) => {
           const fs = emu.gameManager?.FS as { filesystems?: { IDBFS?: IdbfsLike } } | undefined
-          if (!guardIdbfsPersist(fs?.filesystems?.IDBFS)) {
+          const guarded = options.platform === 'arcade'
+            ? guardIdbfsPersist(fs?.filesystems?.IDBFS, () => arcadePersistFilter)
+            : guardIdbfsPersist(fs?.filesystems?.IDBFS)
+          if (!guarded) {
             console.warn('[emulatorjs] 没找到核心的 IDBFS.reconcile，电池存档保护未生效')
           }
           // 开机时这个浏览器里跟本局有关的状态（电池存档、引擎设置、金手指）进诊断包；开局失败时才看得出是不是它们
@@ -6649,9 +6767,10 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
          *   - FBNeo 缺 ROM 时 `[FBNeo] ROM at index … is required` 同样看不见，它还会在画面里画一段英文
          *     错误并让 retro_load_game 返回成功 —— 不重试、不切备用源。
          * 这些行都在 callMain 内同步打印、早于 started，正好落进 FATAL_PHRASES 的开局前判定。
-         * 只给 FBNeo / mame-current：verbose 只多出开局几十行，运行时没有逐帧日志。
+         * 读档任务的完成与失败日志也依赖 verbose。所有街机核心都需要它来恢复暂停状态，
+         * 并避免把尚未读取的临时档提前清理。
          */
-        const forceArcadeCoreLog = options.platform === 'arcade' && (supportsFbneoRomData(core) || isMameCurrentCore(core))
+        const forceArcadeCoreLog = options.platform === 'arcade'
           ? (emu: EjsEmulator) => {
               const mod = (emu as { Module?: { callMain?: (args: string[]) => unknown } }).Module
               const call = mod?.callMain
@@ -6659,6 +6778,43 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
               const wrapped = (args: string[]) => call.call(mod, Array.isArray(args) && !args.includes('-v') ? ['-v', ...args] : args)
               ;(wrapped as { __verbose8bg?: true }).__verbose8bg = true
               mod.callMain = wrapped
+            }
+          : undefined
+
+        /** BIOS 写入虚拟文件系统后再计算身份，避免同名但内容不同的系统包共用即时档。 */
+        const bindArcadeSaveIdentity = options.platform === 'arcade'
+          ? (emu: EjsEmulator) => {
+              const paths = plan.files.map((file) => mameContentDir
+                ? `/${mameContentDir}${file.path.replace(/^[/]+/, '')}` : file.path)
+              if (engineBiosUrl && platformBiosName) paths.push(`${mameContentDir ? '/roms' : ''}/${platformBiosName}.zip`)
+              const bios = arcadeBiosFingerprint(emu.gameManager?.FS, paths)
+              arcadeBiosIdentityUncertain = bios === null || Boolean(engineBiosUrl && !platformBiosName)
+              // 身份不完整时只保留本局临时档，避免覆盖其它版本的游戏内进度。
+              const biosContext = arcadeBiosIdentityUncertain ? `unknown:${JSON.stringify([paths, engineBiosUrl])}` : bios ?? undefined
+              arcadeRomFingerprintValue = arcadeSaveContextFingerprint(
+                baseArcadeRomFingerprint, engineGameName, supportsFbneoRomData(core) ? romData : '', biosContext,
+              )
+              const joined = options.netplay?.mode === 'join'
+              const temporary = joined || !arcadeRomFingerprintValue || arcadeBiosIdentityUncertain
+              const prepareStorage = (ephemeral: boolean) => prepareArcadeBatteryStorage({
+                  fs: emu.gameManager?.FS, configPath: RETROARCH_CFG_PATH, core,
+                  fingerprint: arcadeRomFingerprintValue ?? 'session', contentName: engineGameName, ephemeral,
+                  confirm: () => window.confirm(arcadeBatteryMigrationPrompt(getLang())),
+                })
+              const prepared = prepareStorage(temporary)
+              arcadeStorageIsolated = prepared && !temporary
+              // 持久目录不可用时也尽量将核心写入临时目录，避免退回共享文件名。
+              if (!prepared && !temporary) prepareStorage(true)
+              if (arcadeStorageIsolated && arcadeRomFingerprintValue && emu.gameManager?.FS) {
+                arcadePersistFilter = createArcadeSavePersistFilter(
+                  emu.gameManager.FS as unknown as Parameters<typeof createArcadeSavePersistFilter>[0],
+                  arcadeBatteryDirectory(core, arcadeRomFingerprintValue),
+                  () => { if (!destroyed) options.onSaveWarning?.(arcadeBatteryConflictWarning(getLang())) },
+                )
+              }
+              if ((!prepared || (temporary && !joined)) && !destroyed) {
+                options.onSaveWarning?.(arcadeBatteryStorageWarning(getLang()))
+              }
             }
           : undefined
 
@@ -6683,6 +6839,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
                 forceArcadeCoreLog?.(emu)
                 relocateMameRom?.(emu)
                 relocateMameBios?.(emu)
+                bindArcadeSaveIdentity?.(emu)
                 selectNdsArchiveRom?.(emu)
                 selectPsxChd?.(emu)
                 configureGbaScaling?.(emu)
@@ -6844,8 +7001,33 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
   container.appendChild(iframe)
   options.onCaps?.(caps)
 
+  let mameLeave: Promise<void> | undefined
+  const finishMameBeforeLeave = (): Promise<void> => {
+    if (mameLeave) return mameLeave
+    if (!started || options.platform !== 'arcade' || core !== 'mame-current' || !arcadeStorageIsolated ||
+        !arcadeRomFingerprintValue || !iframe.isConnected) return Promise.resolve()
+    const emu = emuOf()
+    const fs = emu?.gameManager?.FS
+    const directory = arcadeBatteryDirectory(core, arcadeRomFingerprintValue)
+    // 站内跳转要在 React 拆掉 iframe 之前完成；重复退出共用同一轮卸载与写盘。
+    mameLeave = (async () => {
+      flushSaveFiles()
+      try { if (emu?.paused) emu.play?.() } catch { /* 引擎可能已卸载。 */ }
+      const written = await finalizeMameNativeSave(emu?.gameManager, directory)
+      if (!written) console.warn('[arcade] MAME 原生存档写入未确认，继续同步已有文件')
+      try { emu?.pause?.() } catch { /* 引擎可能已卸载。 */ }
+      if (fs && !await persistMameNativeSave(fs)) {
+        console.warn('[arcade] MAME 原生存档写盘未确认')
+      }
+    })().catch((error: unknown) => { console.warn('[arcade] MAME 退出存档失败', error) })
+    return mameLeave
+  }
+
   const destroy = () => {
+    if (destroyed) return
     destroyed = true
+    arcadeStateLoader?.dispose()
+    arcadeStateLoader = null
     mahjongGamepad?.stop()
     mahjongGamepad = null
     mahjongKeyboard?.dispose()
@@ -6909,27 +7091,15 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
      * 同步进 IndexedDB：能拿到 FS.syncfs 就等它回调，拿不到给一小段时间；iframe 先隐藏，
      * 玩家看不到这段延迟。
      */
-    flushSaveFiles()
-    // 最后一份已在调用时复制，后续不再从即将拆掉的 iframe 读取。
+    if (!mameLeave) flushSaveFiles()
+    // 最后一份电池存档已在 flush 时复制，允许它完成上传，同时拒绝旧会话再排新任务。
     batterySync?.stop()
-    /**
-     * ⚠️ 先把核心停住再拆。
-     *
-     * 下面 iframe 只是 `display:none`，真正 remove 要等 `FS.syncfs` 回调或 1.5 秒超时；
-     * 而 React 的 effect cleanup 一跑完就会立刻挂新会话 —— 中间这段**两套 WASM 堆是重叠的**。
-     * 在详情页之间连点三款街机（或连点三次重试），手机上就同时存在 2~3 个
-     * `mame2003_plus` 实例，每个几十到两百 MB，标签页会被系统回收。
-     * 存档已经在上面 flushSaveFiles 里写过了，这里暂停不影响它。
-     */
-    try {
-      emuOf()?.pause?.()
-    } catch {
-      /* 引擎还没起来 / 已经没了，都无所谓 */
-    }
     let torn = false
+    let cleanupTimer = 0
     const tearDown = () => {
       if (torn) return
       torn = true
+      window.clearTimeout(cleanupTimer)
       try {
         iframe.srcdoc = ''
         iframe.src = 'about:blank'
@@ -6938,15 +7108,25 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
       }
       iframe.remove()
     }
-    iframe.style.display = 'none'
-    if (!started) return tearDown()
-    try {
-      const fs = (emuOf()?.gameManager as { FS?: { syncfs?: (populate: boolean, cb: () => void) => void } } | undefined)?.FS
-      if (typeof fs?.syncfs === 'function') fs.syncfs(false, tearDown)
-    } catch {
-      /* 没有 syncfs 就只靠下面的延时 */
+    const pauseAndSync = () => {
+      try { emuOf()?.pause?.() } catch { /* 引擎可能已卸载。 */ }
+      iframe.style.display = 'none'
+      if (!started) return tearDown()
+      // 先设时限，兼容同步完成的回调，避免留下无用计时器。
+      cleanupTimer = window.setTimeout(tearDown, 1500)
+      try {
+        const fs = (emuOf()?.gameManager as { FS?: { syncfs?: (populate: boolean, cb: () => void) => void } } | undefined)?.FS
+        if (typeof fs?.syncfs === 'function') fs.syncfs(false, tearDown)
+      } catch { /* 没有 syncfs 就只靠时限收尾。 */ }
     }
-    window.setTimeout(tearDown, 1500)
+    if (mameLeave || (started && options.platform === 'arcade' && core === 'mame-current' && arcadeStorageIsolated &&
+        arcadeRomFingerprintValue && iframe.isConnected)) {
+      // MAME 写原生存档需要主循环继续运行；保留布局，避免隐藏后浏览器停止帧回调。
+      iframe.style.pointerEvents = 'none'
+      iframe.style.opacity = '0.001'
+      iframe.setAttribute('aria-hidden', 'true')
+      void finishMameBeforeLeave().finally(tearDown)
+    } else pauseAndSync()
   }
 
   /*
@@ -7025,6 +7205,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
   return {
     caps,
     destroy,
+    ...(options.platform === 'arcade' ? { finishBeforeLeave: finishMameBeforeLeave } : {}),
     ...(scoreMemorySupported
       ? {
           // 核心可能在异步准备 ROM 后才最终确定（街机改版 / CHD），所以每次都按当时的核心现取。
@@ -7084,8 +7265,32 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
         }
       : {}),
     // CHD / 改版街机的核心在异步准备 ROM 后才最终确定；存档时必须读最终核心，不能固定挂载时的旧值。
+    get saveArchiveKey() {
+      return arcadeBaseSaveKey ? arcadeSaveKeyForCore(arcadeBaseSaveKey, core, arcadeRomFingerprintValue, arcadeBuild()) : undefined
+    },
+    get legacySaveArchiveKey() {
+      return arcadeBaseSaveKey ? legacyArcadeSaveKey(arcadeBaseSaveKey, core, arcadeRomFingerprintValue) : undefined
+    },
+    get legacySaveArchiveKeys() {
+      if (!arcadeBaseSaveKey) return undefined
+      const current = arcadeSaveKeyForCore(arcadeBaseSaveKey, core, arcadeRomFingerprintValue, arcadeBuild())
+      return legacyArcadeSaveKeys(arcadeBaseSaveKey, core, arcadeRomFingerprintValue, arcadeBuild()).filter((key) => key !== current)
+    },
+    get saveArchiveFamilyPrefix() {
+      return arcadeBaseSaveKey ? arcadeSaveBuildPrefix(arcadeBaseSaveKey, core, arcadeRomFingerprintValue) : undefined
+    },
+    get saveArchiveLegacyFamilyPrefix() {
+      if (!arcadeBaseSaveKey) return undefined
+      const previous = legacyArcadeBuildPrefix(arcadeBaseSaveKey, core, arcadeRomFingerprintValue)
+      return previous !== arcadeSaveBuildPrefix(arcadeBaseSaveKey, core, arcadeRomFingerprintValue) ? previous : undefined
+    },
+    saveFileImportLimit: options.platform === 'arcade' ? MAX_ARCADE_SAVE_FILE_BYTES : undefined,
+    get saveIdentityUncertain() {
+      return options.platform === 'arcade' && (!arcadeRomFingerprintValue || !arcadeBuild() || arcadeBiosIdentityUncertain)
+    },
     get saveMetadata() {
-      return { core, build: EJS_RUNTIME_GENERATION, format: 'emulatorjs-state' }
+      return { core, build: options.platform === 'arcade' ? arcadeBuild() ?? EJS_RUNTIME_GENERATION : EJS_RUNTIME_GENERATION,
+        format: 'emulatorjs-state', romFingerprint: arcadeBiosIdentityUncertain ? undefined : arcadeRomFingerprintValue }
     },
     // EmulatorJS 默认 0.6，工具栏滑块要跟它对上
     volume,
@@ -7118,7 +7323,8 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     setPaused(next: boolean) {
       const emu = emuOf()
       try {
-        if (next) emu?.pause?.()
+        if (options.platform === 'arcade') arcadeLoadPlayback.setPaused(next, Boolean(arcadeStateLoader?.busy()))
+        else if (next) emu?.pause?.()
         else emu?.play?.()
       } catch {
         /* 核心还没起来就忽略 */
@@ -7137,29 +7343,60 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
       }
     },
     async saveState() {
-      let state: Uint8Array | undefined
+      if (destroyed || !started || loadFailed || !caps.has('saveState')) return null
+      if (options.platform === 'arcade' && arcadeStateLoader?.busy()) throw new Error(rt.ejsArcadeLoadPending)
       try {
-        state = emuOf()?.gameManager?.getState?.()
+        const gm = emuOf()?.gameManager
+        if (!gm?.getState) {
+          if (options.platform === 'arcade') throw new Error('街机核心没有存档接口')
+          return null
+        }
+        const legacyNds = options.platform === 'nds' && ['melonds', 'desmume', 'desmume2015'].includes(core)
+        // 街机核心的快照可能很大，旧 ABI 直接复制有效视图到 Blob，减少保存时的峰值内存。
+        const snapshot = snapshotEjsManagerState(gm, legacyNds || options.platform === 'arcade')
+        if (!snapshot && options.platform === 'arcade') throw new Error('街机核心返回空存档')
+        return snapshot
       } catch (e) {
         // 引擎和核心的存档 ABI 对不上时这里抛的是 TypeError，原文（"this.Module.
         // EmulatorJSGetState is not a function"）对玩家毫无意义，而 EmulatorTools
-        // 的 catch 是直接 say(e.message)。返回 null 让它显示已本地化的「存档失败」，
-        // 技术原文留在 engineLog 里给我们看。
-        logEngine(`[saveState] ${e instanceof Error ? e.message : String(e)}`)
+        // 的 catch 是直接 say(e.message)。技术原文留在 engineLog，界面显示本地化提示。
+        logEngine(`[saveState] ${safeStr(e)}`)
         if (options.platform === 'nds' && isNdsWasmCrash('', e)) reportCoreCrash(e instanceof Error ? e.message : String(e), wasmCrashStack(e))
+        if (options.platform === 'arcade' && isWasmRuntimeCrash('', e)) {
+          reportCoreCrash(safeStr(e), wasmCrashStack(e))
+        }
+        // 街机核心的能力标记有时为真，具体驱动仍会返回零长度；给玩家可操作的提示。
+        if (options.platform === 'arcade') throw new Error(rt.ejsArcadeSaveFailed)
         return null
       }
-      if (!state?.length) return null
-      // 复制一份：核心里的那块内存随时可能被覆写
-      return new Blob([new Uint8Array(state).slice().buffer], { type: 'application/octet-stream' })
     },
     async loadState(data: ArrayBuffer) {
+      if (destroyed || !started || loadFailed || !caps.has('saveState')) throw new Error(rt.ejsInitFailed)
       const gm = emuOf()?.gameManager
       if (!gm?.loadState) throw new Error(rt.ejsInitFailed)
+      if (options.platform === 'arcade' && arcadeStateLoader?.busy()) throw new Error(rt.ejsArcadeLoadPending)
+      if (options.platform !== 'arcade') {
+        try {
+          if (!restoreEjsState(gm, new Uint8Array(data))) throw new Error(rt.stateBad)
+          return
+        } catch (e) {
+          if (options.platform === 'nds' && isNdsWasmCrash('', e)) reportCoreCrash(e instanceof Error ? e.message : String(e), wasmCrashStack(e))
+          throw e
+        }
+      }
       try {
-        if (!restoreEjsState(gm, new Uint8Array(data))) throw new Error(rt.stateBad)
+        const bytes = new Uint8Array(data)
+        await loadArcadeState(gm, bytes)
+        return rt.ejsArcadeLoadSubmitted
       } catch (e) {
-        if (options.platform === 'nds' && isNdsWasmCrash('', e)) reportCoreCrash(e instanceof Error ? e.message : String(e), wasmCrashStack(e))
+        if (options.platform === 'arcade' && isWasmRuntimeCrash('', e)) {
+          reportCoreCrash(safeStr(e), wasmCrashStack(e))
+        }
+        if (options.platform === 'arcade') {
+          logEngine(`[loadState] ${safeStr(e)}`)
+          if (e instanceof Error && e.message === rt.ejsArcadeLoadUnconfirmed) throw e
+          throw new Error(rt.ejsStateLoadFailed)
+        }
         throw e
       }
       return rt.stateLoadSubmitted
