@@ -1,5 +1,6 @@
 import { readZipFile, type ExtraFile } from '@/lib/jsdosBundle'
 import { mergeDosboxConfigOverride } from '../../shared/dosbox-config.js'
+import { needsRelativeWindowsGuestMouse } from './dosMouse'
 
 /** 原版 Caesar III 的 c3.inf 结构：resolutionId 是从 1 开始的 640/800/1024 三档。 */
 const CAESAR3_RESOLUTION_OFFSET = 16
@@ -28,14 +29,17 @@ export function windowsGameCompatibilityRegistryImport(
  * StarCraft 1.16.1 与《天之痕》的老 DirectDraw 全屏面在这份 Win95 镜像里都可能停在纯黑；
  * 进程其实还活着，切走再切回会让 DOSBox-X 重建主表面。把逐游戏判定收在这里，避免给所有
  * Windows 游戏乱发系统切换键；同时校验 EXE，第三方启动器不会因为复用 slug 被误放行。
+ * 帝国时代 2 在指定 UltraLite 镜像接受条款后也会长时间黑屏，切换焦点能恢复菜单。
  */
 export function windowsGameNeedsDirectDrawFocusRefresh(
   gameSlug: string | undefined,
   executable: string,
+  systemUrl?: string,
 ): boolean {
   const slug = normalizedSlug(gameSlug)
   const file = executable.trim().replace(/\\/g, '/').split('/').pop()?.toLowerCase()
   if ((slug === 'starcraft' || slug === 'starcraft-1-16-1') && file === 'starcraft.exe') return true
+  if (slug === 'age-of-empires-ii-dos') return needsRelativeWindowsGuestMouse(slug, executable, systemUrl)
   return slug === 'xuan-yuan-sword-scar-of-sky' && file === 'swd3e.exe'
 }
 

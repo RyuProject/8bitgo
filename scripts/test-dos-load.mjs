@@ -34,7 +34,10 @@ import { fileURLToPath } from 'node:url'
 import { canRestartInPlace } from '@/emulator/sessionRestart'
 import { dosLoadLimits } from '@/emulator/dosLoadLimits'
 import { isWindowsGuestStartupWasmTrap } from '@/emulator/jsdosStartupTrap'
-import { needsLockedAbsoluteDosMouse, needsRelativeWindowsGuestMouse } from '@/emulator/dosMouse'
+import { needsLockedAbsoluteDosMouse, needsRelativeWindowsGuestMouse, relativeWindowsMouseMovement } from '@/emulator/dosMouse'
+import { createSockdriveSaveRunner } from '@/emulator/sockdriveSave'
+import { emulatorVariantSaveSlug, parseEmulatorVariantSaveSlug } from '@/emulator/romLanguage'
+import { sockdriveVersionedSaveKey } from '@/lib/windowsGuest'
 import {
   advanceLockedAbsolutePointer,
   isMouseEventWithinSurface,
@@ -269,6 +272,100 @@ check('鼠标覆盖层里的子节点仍归属游戏画面，覆盖层外节点�
   assert.equal(isMouseEventWithinSurface(child, null), false)
 })
 
+check('帝国时代 2 相对鼠标回退限制跳变并保持反转设置', () => {
+  assert.deepEqual(relativeWindowsMouseMovement(12, -7, 0.5, false), { x: 12, y: -7 })
+  assert.deepEqual(relativeWindowsMouseMovement(100, -100, 0.5, true), { x: 50, y: 50 })
+  assert.deepEqual(relativeWindowsMouseMovement(2, 3, 1, false), { x: 16, y: 24 })
+  assert.deepEqual(relativeWindowsMouseMovement(NaN, Infinity, 0.5, false), { x: 0, y: 0 })
+  assert.match(jsdos, /adapterOwnsRelativeMouse[\s\S]{0,150}age-of-empires-ii-dos/)
+  assert.match(jsdos, /hookCapturedRelativeWindowsMouse\(ci, host/)
+})
+
+await checkAsync('帝国时代 2 连续保存共用读盘，超时后的迟到结果仍会保存', async () => {
+  let captures = 0
+  let writes = 0
+  let release
+  const run = createSockdriveSaveRunner(
+    () => { captures++; return new Promise((resolve) => { release = resolve }) },
+    async (bytes) => { writes++; return bytes[0] },
+    100,
+  )
+  const a = run(), b = run()
+  assert.equal(a, b)
+  await Promise.resolve()
+  release(Uint8Array.of(7))
+  assert.equal(await a, 7)
+  assert.equal(captures, 1)
+  assert.equal(writes, 1)
+  const timedOut = run()
+  await assert.rejects(timedOut, /读取游戏磁盘进度超时/)
+  assert.equal(writes, 1)
+  const retry = run()
+  assert.equal(captures, 2)
+  release(Uint8Array.of(9))
+  assert.equal(await retry, 9)
+  assert.equal(writes, 2)
+  const late = run()
+  await assert.rejects(late, /读取游戏磁盘进度超时/)
+  release(Uint8Array.of(11))
+  for (let i = 0; i < 10; i++) await Promise.resolve()
+  assert.equal(writes, 3)
+})
+
+await checkAsync('写入期间再次保存会补取最新盘面', async () => {
+  let version = 0
+  let release
+  let entered
+  const writing = new Promise((resolve) => { entered = resolve })
+  const writes = []
+  const run = createSockdriveSaveRunner(
+    async () => Uint8Array.of(++version),
+    async (bytes) => {
+      writes.push(bytes[0])
+      if (writes.length === 1) {
+        entered()
+        await new Promise((resolve) => { release = resolve })
+      }
+      return bytes[0]
+    },
+  )
+  const first = run()
+  await writing
+  const second = run(), third = run()
+  assert.equal(second, third)
+  release()
+  assert.equal(await first, 1)
+  assert.equal(await second, 2)
+  assert.deepEqual(writes, [1, 2])
+})
+
+await checkAsync('流式存档没有盘面改动或读取失败时不写入空档', async () => {
+  let writes = 0
+  const store = async () => { writes++; return true }
+  assert.equal(await createSockdriveSaveRunner(async () => null, store)(), null)
+  assert.equal(await createSockdriveSaveRunner(async () => new Uint8Array(), store)(), null)
+  await assert.rejects(createSockdriveSaveRunner(async () => { throw Error('read') }, store)(), /read/)
+  assert.equal(writes, 0)
+})
+
+check('帝国时代 2 各语言与游戏盘版本使用独立存档键', () => {
+  const slug = 'age-of-empires-ii-dos'
+  const langs = ['zh-Hans', 'en', 'fr']
+  const disks = [
+    'age-of-empires-ii-dos-zh-hans-v1795557740217',
+    'age-of-empires-ii-dos-en-v1795556382488',
+    'age-of-empires-ii-dos-fr-v1795663358562764935',
+  ]
+  const keys = langs.map((lang, i) => {
+    const variant = emulatorVariantSaveSlug(slug, lang, langs)
+    assert.equal(parseEmulatorVariantSaveSlug(variant).gameSlug, slug)
+    return sockdriveVersionedSaveKey(variant, `https://assets.8bitgo.com/sockdrives/${disks[i]}`)
+  })
+  assert.equal(new Set(keys).size, langs.length)
+  assert.equal(keys[0], sockdriveVersionedSaveKey(slug, `https://assets.8bitgo.com/sockdrives/${disks[0]}`))
+  assert.notEqual(keys[0], sockdriveVersionedSaveKey(slug, 'https://assets.8bitgo.com/sockdrives/age-of-empires-ii-dos-zh-hans-v2'))
+})
+
 check('Windows 客体与读位置的 DOS 游戏由适配器独占绝对指针，其他 DOS 保留相对鼠标', () => {
   assert.equal(needsLockedAbsoluteDosMouse('rich-man-3'), true)
   assert.equal(needsLockedAbsoluteDosMouse(' Rich-Man-3 '), true)
@@ -280,13 +377,22 @@ check('Windows 客体与读位置的 DOS 游戏由适配器独占绝对指针，
   assert.equal(needsRelativeWindowsGuestMouse(' Xuan-Yuan-Sword-Scar-of-Sky ', 'SWD3E.EXE'), true)
   assert.equal(needsRelativeWindowsGuestMouse('xuan-yuan-sword-scar-of-sky', 'launcher.exe'), false)
   assert.equal(needsRelativeWindowsGuestMouse('starcraft', 'Swd3e.exe'), false)
+  // 帝国时代 2 的三种语言共用原生鼠标系统盘，路径和大小写变化不应改变输入协议。
+  const aoeSystem = 'systems/dos/Windows95_Traditional-Chinese-DirectX7a-UltraLite-v2.jsdos'
+  for (const exe of ['EMPIRES2.exe', 'EMPIRES2.EXE', 'AgeOfEmpires2TheAgeOfKing/empires2.EXE']) {
+    assert.equal(needsRelativeWindowsGuestMouse('age-of-empires-ii-dos', exe, aoeSystem), true)
+  }
+  assert.equal(needsRelativeWindowsGuestMouse('age-of-empires-ii-dos~rom-fr', 'EMPIRES2.EXE', aoeSystem), false)
+  assert.equal(needsRelativeWindowsGuestMouse('age-of-empires-ii-dos', 'setup.exe', aoeSystem), false)
+  assert.equal(needsRelativeWindowsGuestMouse('age-of-empires-ii-dos', 'EMPIRES2.EXE', 'systems/dos/other.jsdos'), false)
+  assert.equal(needsRelativeWindowsGuestMouse('starcraft', 'EMPIRES2.EXE', aoeSystem), false)
   assert.match(jsdos, /adapterOwnsAbsoluteMouse\s*=\s*Boolean/)
-  assert.match(jsdos, /guest\s*&&\s*needsRelativeWindowsGuestMouse\(compatSlug, options\.dosExecutable\)/)
+  assert.match(jsdos, /guest\s*&&\s*needsRelativeWindowsGuestMouse\(compatSlug, options\.dosExecutable, systemUrl\)/)
   assert.match(jsdos, /guest\s*&&\s*!relativeWindowsMouse/)
-  assert.match(jsdos, /mouseCapture:\s*Boolean\(options\.mouseCapture\s*&&\s*!adapterOwnsAbsoluteMouse\)/)
+  assert.match(jsdos, /mouseCapture:\s*Boolean\(options\.mouseCapture\s*&&\s*!adapterOwnsAbsoluteMouse\s*&&\s*!adapterOwnsRelativeMouse\)/)
   assert.match(jsdos, /adapterOwnsAbsoluteMouse\s*\?\s*hookCapturedAbsoluteMouse/)
   assert.match(jsdos, /:\s*hookMouseInvert\(ci/)
-  assert.match(jsdos, /rawAbsolute\.call\(c, pointer\.x, pointer\.y\)/)
+  assert.match(jsdos, /rawAbsolute!\.call\(c, pointer\.x, pointer\.y\)/)
   assert.match(jsdos, /lockedAbsoluteContentRect\(canvas\.getBoundingClientRect\(\), JSDOS_DISPLAY_ASPECT\)/)
   assert.match(jsdos, /host\.querySelector<HTMLElement>\('canvas'\) \?\? surface/)
   assert.match(jsdos, /pointerSurface\(target\)/)
@@ -449,6 +555,10 @@ check('流式盘按预算选择官方预取，并挂到 DOSBox-X 的 Sockdrive',
   assert.match(jsdos, /guest\.launchPrepareCommand,\s*guest\.refreshDirectDrawAfterLaunch/)
   assert.match(windowsLaunch, /refreshDirectDrawWhenBlack\(\)/)
   assert.match(windowsLaunch, /frameIsBlank\(frame\)/)
+  assert.match(windowsLaunch, /waitForLateDirectDraw \? 300_000 : 60_000/)
+  assert.match(windowsLaunch, /blankFor = frameIsBlank\(frame\) \? blankFor \+ 1_500 : 0/)
+  assert.match(windowsLaunch, /waitForLateDirectDraw && blankFor < 12_000/)
+  assert.match(jsdos, /guest\.refreshDirectDrawAfterLaunch,\s*compatSlug === 'age-of-empires-ii-dos'/)
   // Alt+Tab 也必须跨过客体键盘轮询；退回同一 tick 的 tap 会让 DirectDraw 黑屏修复静默失效。
   assert.match(windowsLaunch, /chord\(WIN_KEY\.leftAlt, WIN_KEY\.tab/)
 })
@@ -518,8 +628,10 @@ check('ci-ready 后放掉主线程上的启动副本（initFs 原件与 blob URL
 })
 
 check('绝对坐标会话：手柄 / 触屏的相对位移换算成绝对坐标，清理时还原', () => {
-  assert.match(jsdos, /c\.sendMouseRelativeMotion = relativeAsAbsolute/)
-  assert.match(jsdos, /if \(c\.sendMouseRelativeMotion === relativeAsAbsolute\) c\.sendMouseRelativeMotion = rawRelative/)
+  assert.match(jsdos, /c\.sendMouseRelativeMotion = relativeInput/)
+  assert.match(jsdos, /if \(c\.sendMouseRelativeMotion === relativeInput\) c\.sendMouseRelativeMotion = rawRelative/)
+  assert.match(jsdos, /if \(relative\) \{\s*rawRelative!\.call\(c, dx, inverted\(\) \? -dy : dy\)/)
+  assert.match(jsdos, /advanceLockedAbsolutePointer\(pointer, dx, dy, contentRect\(surface\), inverted\(\)\)/)
 })
 
 check('Sockdrive 的保存绕开 js-dos 的 canSave（配置含 qcow2 时恒为 false），只取扇区差异', () => {

@@ -24,11 +24,20 @@ const LOCKED_ABSOLUTE_MOUSE_GAMES = new Set([
  * 《天之痕》进入新游戏时才创建 DirectInput 独占设备；DOSBox-X 的 dboxmpi 绝对鼠标驱动
  * 会让这一步失败，所以它使用专门修过的 Win95 系统盘与标准相对鼠标。这里同时校验 EXE，
  * 避免同一个 slug 将来换成启动器后仍误切协议，出现标题页光标完全不动的静默故障。
+ * 帝国时代 2 在 UltraLite 的原生鼠标链下会把绝对输入当作位移，菜单落点逐步漂移。
+ * 只为已验证的游戏和系统镜像使用相对输入，换镜像时保留原有行为。
  */
-export function needsRelativeWindowsGuestMouse(gameSlug?: string, executable?: string): boolean {
+export function needsRelativeWindowsGuestMouse(
+  gameSlug?: string,
+  executable?: string,
+  systemUrl?: string,
+): boolean {
   const slug = gameSlug?.trim().toLowerCase()
   const file = executable?.trim().replace(/\\/g, '/').split('/').pop()?.toLowerCase()
-  return slug === 'xuan-yuan-sword-scar-of-sky' && file === 'swd3e.exe'
+  if (slug === 'xuan-yuan-sword-scar-of-sky' && file === 'swd3e.exe') return true
+  return slug === 'age-of-empires-ii-dos'
+    && file === 'empires2.exe'
+    && /(?:^|\/)Windows95_Traditional-Chinese-DirectX7a-UltraLite-v2\.jsdos(?:[?#]|$)/i.test(systemUrl?.trim() ?? '')
 }
 
 export function needsLockedAbsoluteDosMouse(gameSlug?: string): boolean {
@@ -50,4 +59,13 @@ export function normalizeDosMouseSensitivity(value: unknown): number {
 /** 复用 js-dos 的同一条指数曲线；绝对坐标游戏的适配器自管路径也不能出现另一套手感。 */
 export function dosMouseSpeedMultiplier(value: number): number {
   return Math.pow(8, normalizeDosMouseSensitivity(value) * 2 - 1)
+}
+
+/** 客体失去指针锁定时，用画面内的实际位移继续操作；限制单次跳变避免光标飞出。 */
+export function relativeWindowsMouseMovement(
+  dx: number, dy: number, sensitivity: number, inverted: boolean,
+): { x: number; y: number } {
+  const scale = dosMouseSpeedMultiplier(sensitivity)
+  const clamp = (value: number) => Number.isFinite(value) ? Math.max(-50, Math.min(50, value)) : 0
+  return { x: clamp(dx) * scale, y: clamp(dy) * scale * (inverted ? -1 : 1) }
 }

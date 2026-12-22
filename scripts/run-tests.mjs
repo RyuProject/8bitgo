@@ -39,6 +39,8 @@ const NEEDS_SERVICE = {
  * 这些脚本仍可直接 `npm run <名字>`，避免为了让聚合测试变绿而削弱它们的真实验收条件。
  */
 const MANUAL = {
+  'test:arcade-browser-state': '需提供可用的本地街机 ROM 与 Chrome，属于真实浏览器验收',
+  'test:arcade-adapter-browser': '需提供可用的本地街机 ROM 与 Chrome，属于真实浏览器验收',
   'test:pvz': '需单独安装 Playwright 与 Chromium，属于浏览器验收',
   'test:pvz-real': '需 Playwright，并显式提供 --main / --pack 本机合法资源',
   'test:lazy-imports-browser': '需 Playwright（Chromium + WebKit）与一份构建产物，属于浏览器验收',

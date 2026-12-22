@@ -534,6 +534,17 @@ console.log('\n── StarCraft：启动前静默导入安装路径 ──')
     !windowsGameNeedsDirectDrawFocusRefresh('xuan-yuan-sword-scar-of-sky', 'setup.exe'),
     '《天之痕》的第三方启动器不会误触发焦点刷新',
   )
+  const aoeSystem = 'systems/dos/Windows95_Traditional-Chinese-DirectX7a-UltraLite-v2.jsdos'
+  ok(
+    windowsGameNeedsDirectDrawFocusRefresh('age-of-empires-ii-dos', 'AgeOfEmpires2TheAgeOfKing/empires2.EXE', aoeSystem),
+    '帝国时代 2 的指定镜像在条款后黑屏时恢复 DirectDraw 焦点',
+  )
+  ok(
+    !windowsGameNeedsDirectDrawFocusRefresh('age-of-empires-ii-dos', 'setup.exe', aoeSystem)
+      && !windowsGameNeedsDirectDrawFocusRefresh('age-of-empires-ii-dos', 'EMPIRES2.exe', 'other.jsdos')
+      && !windowsGameNeedsDirectDrawFocusRefresh('starcraft-other', 'EMPIRES2.exe', aoeSystem),
+    '帝国时代 2 的其它启动器与系统镜像不触发焦点刷新',
+  )
   ok(
     !windowsGameNeedsDirectDrawFocusRefresh('theme-hospital', 'HOSPITAL.EXE'),
     '其它 Windows 游戏不误触发 DirectDraw 焦点刷新',
@@ -1861,6 +1872,38 @@ console.log('\n── Windows 95 的组合键：必须跨过客体键盘轮询 �
     runKey[0] - ctrlUp[0] >= WINDOWS_START_MENU_READY_MS,
     '⭐ Ctrl 已经抬起且开始菜单画出来之后才按 R，不会再选中 Recycle Bin',
   )
+}
+
+console.log('\n── 帝国时代 2：只在持续黑屏后恢复画面 ──')
+{
+  const clock = fakeClock()
+  globalThis.window = clock.win
+  let sizeConsumer = null
+  let launchedAt = null
+  const focusKeys = []
+  const ci = {
+    screenshot: async () => {
+      if (launchedAt === null) return DESKTOP
+      const age = clock.now - launchedAt
+      // 模拟条款前后短暂黑屏，中间恢复一帧后才出现持续黑屏。
+      return (age >= 12_000 && age < 21_000) || age >= 24_000 ? BLACK : GAME
+    },
+    sendKeyEvent: (code, pressed) => {
+      if (launchedAt !== null && pressed && code === 341) focusKeys.push(clock.now)
+    },
+    events: () => ({ onFrameSize: (fn) => (sizeConsumer = fn) }),
+  }
+  const cancel = scheduleWindowsLaunch(
+    ci, 'D:\\EMPIRES2.EXE', 24, () => false, () => {}, '3x', undefined,
+    (step) => { if (step === 'launched') launchedAt = clock.now }, undefined, true, true,
+  )
+  sizeConsumer?.(640, 400)
+  sizeConsumer?.(640, 480)
+  await clock.runUntil(150_000)
+  cancel()
+  ok(launchedAt !== null, '模拟启动已提交')
+  ok(focusKeys.length === 1, '持续黑屏只恢复一次')
+  ok(focusKeys[0] - launchedAt >= 33_000, '短暂黑屏与中间亮帧会重置观察，不打断条款或过场')
 }
 
 console.log('\n── Windows 95 开始菜单没开：重试后必须停手 ──')

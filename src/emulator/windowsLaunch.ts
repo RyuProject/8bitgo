@@ -462,6 +462,8 @@ export function scheduleWindowsLaunch(
   prepareCommand?: string,
   /** 老 DirectDraw 切换片头与菜单时可能留下黑色主表面；只给实测命中的游戏做一次焦点刷新。 */
   refreshDirectDrawAfterLaunch = false,
+  /** 帝国时代 2 首次运行有条款对话框，黑屏可能在玩家读完后才出现。 */
+  waitForLateDirectDraw = false,
 ): () => void {
   const timers = new Set<number>()
   const activeTimers = new Set<() => void>()
@@ -682,15 +684,20 @@ export function scheduleWindowsLaunch(
     const shot = ci.screenshot
     if (!refreshDirectDrawAfterLaunch || typeof shot !== 'function') return
     let elapsed = 0
+    let blankFor = 0
     const poll = () => {
       if (inactive()) return
       elapsed += 1_500
-      void shot
-        .call(ci)
+      // 带时限的截图避免客体线程无响应时让后续观察永久挂起。
+      const frameTask = waitForLateDirectDraw ? captureFrame() : shot.call(ci)
+      void frameTask
         .then((frame) => {
           if (inactive()) return
-          if (!frameIsBlank(frame)) {
-            if (elapsed < 60_000) later(1_500, poll)
+          const limit = waitForLateDirectDraw ? 300_000 : 60_000
+          blankFor = frameIsBlank(frame) ? blankFor + 1_500 : 0
+          // 条款窗口之后可能才出现黑屏；连续黑帧才能触发，避免短暂过场中切换焦点。
+          if (!blankFor || (waitForLateDirectDraw && blankFor < 12_000)) {
+            if (elapsed < limit) later(1_500, poll)
             return
           }
           /*
@@ -707,7 +714,8 @@ export function scheduleWindowsLaunch(
           }))
         })
         .catch(() => {
-          if (!inactive() && elapsed < 60_000) later(1_500, poll)
+          blankFor = 0
+          if (!inactive() && elapsed < (waitForLateDirectDraw ? 300_000 : 60_000)) later(1_500, poll)
         })
     }
     later(8_000, poll)

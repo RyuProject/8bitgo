@@ -1167,7 +1167,7 @@ await check('下载好的 ROM 读不出：记下 Blob 存储已坏并改内存�
     '大型 ROM 缓存过期后要按清单重新哈希并一起更新清单与印记')
   assert.match(ejs, /let integrityTask: ReturnType<typeof fetchRomIntegrityManifest> \| null = null/,
     '缓存命中不能无条件发起网络清单请求')
-  assert.match(ejs, /return \{ url: objectUrlForEngine\(output\), name, hack, mameMedia, namcoSet,(?: mameCatalogSet,)? blob: output \}/, '街机内存 ROM 不能直接 createObjectURL')
+  assert.match(ejs, /return \{ url: objectUrlForEngine\(output\), name, hack, mameMedia, namcoSet,(?: mameCatalogSet,)? blob: output(?:, entries: \[\.\.\.entries\])? \}/, '街机内存 ROM 不能直接 createObjectURL')
 })
 
 await check('读包卡死：readBlobRange 到时抛 NotReadableError，调用方据此重下', async () => {

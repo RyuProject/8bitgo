@@ -99,8 +99,10 @@ import {
   dosMouseSpeedMultiplier,
   needsLockedAbsoluteDosMouse,
   needsRelativeWindowsGuestMouse,
+  relativeWindowsMouseMovement,
   normalizeDosMouseSensitivity,
 } from '../dosMouse'
+import { createSockdriveSaveRunner } from '../sockdriveSave'
 import {
   advanceLockedAbsolutePointer,
   isMouseEventWithinSurface,
@@ -394,19 +396,26 @@ const JSDOS_DISPLAY_ASPECT = { width: 4, height: 3 }
  * 捕获、不向客体发鼠标键，于是《帝国时代》菜单看得见却一个按钮都点不了。本站自己的请求不带
  * unadjustedMovement，并在拒绝后补发首次点击，既保留能锁定时的体验，也让受限 WebView 可玩。
  */
-function hookCapturedAbsoluteMouse(
+function hookCapturedDosMouse(
   c: DosCi,
   host: HTMLElement,
   inverted: () => boolean,
   sensitivity: () => number,
+  relative: boolean,
 ): () => void {
   const rawAbsolute = c.sendMouseMotion
+  const rawRelative = c.sendMouseRelativeMotion
   const rawButton = c.sendMouseButton
-  if (typeof rawAbsolute !== 'function' || typeof rawButton !== 'function') {
-    console.warn('[jsdos] 当前运行时缺少绝对鼠标接口，已退回相对鼠标')
+  if (typeof rawButton !== 'function' || typeof (relative ? rawRelative : rawAbsolute) !== 'function') {
+    console.warn('[jsdos] 当前运行时缺少所需鼠标接口，已退回引擎输入')
     return hookMouseInvert(c, inverted)
   }
 
+  let lastClient: { x: number; y: number } | null = null
+  const sendRelative = (dx: number, dy: number) => {
+    const movement = relativeWindowsMouseMovement(dx, dy, sensitivity(), inverted())
+    rawRelative!.call(c, movement.x, movement.y)
+  }
   let pointer = { x: 0.5, y: 0.5 }
   let captureUnavailable = false
   type CaptureAttempt = {
@@ -456,9 +465,15 @@ function hookCapturedAbsoluteMouse(
     event.preventDefault()
     event.stopPropagation()
   }
-  const sendClientPosition = (event: PointerEvent | MouseEvent, surface: HTMLElement) => {
+  const sendClientPosition = (event: PointerEvent | MouseEvent, surface: HTMLElement, moving = false) => {
+    if (relative) {
+      // WebView 拒绝锁定时仍可拖动；首次进入只记坐标，避免把页面坐标当作位移。
+      if (moving && lastClient) sendRelative(event.clientX - lastClient.x, event.clientY - lastClient.y)
+      lastClient = { x: event.clientX, y: event.clientY }
+      return
+    }
     pointer = lockedAbsolutePointerAtClientPosition(event.clientX, event.clientY, contentRect(surface))
-    rawAbsolute.call(c, pointer.x, pointer.y)
+    rawAbsolute!.call(c, pointer.x, pointer.y)
   }
   const pressButton = (button: number) => {
     if (pressed.has(button)) return
@@ -549,16 +564,20 @@ function hookCapturedAbsoluteMouse(
     takeEvent(event)
     const locked = activeLockedSurface()
     if (locked) {
+      if (relative) {
+        sendRelative(event.movementX, event.movementY)
+        return
+      }
       // 与 js-dos 上游一致：先把单帧异常尖峰截到 ±50，再应用逐游戏灵敏度。
       const scale = dosMouseSpeedMultiplier(sensitivity())
       const dx = Math.max(-50, Math.min(50, event.movementX)) * scale
       const dy = Math.max(-50, Math.min(50, event.movementY)) * scale
       // 锁定元素可能是 canvas，但事件被覆盖层接收；用锁定元素的尺寸，不能回退到冻结的 clientX/Y。
       pointer = advanceLockedAbsolutePointer(pointer, dx, dy, contentRect(locked), inverted())
-      rawAbsolute.call(c, pointer.x, pointer.y)
+      rawAbsolute!.call(c, pointer.x, pointer.y)
     } else {
-      // 浏览器 / WebView 不允许 Pointer Lock 时仍可玩；系统指针与游戏软件光标会一一对应。
-      sendClientPosition(event, surface)
+      // 浏览器 / WebView 不允许 Pointer Lock 时仍可用画面内的鼠标操作。
+      sendClientPosition(event, surface, true)
     }
   }
   const onEnd = (event: PointerEvent | MouseEvent) => {
@@ -578,6 +597,7 @@ function hookCapturedAbsoluteMouse(
     releaseButton(button)
   }
   const onPointerLockChange = () => {
+    lastClient = null
     if (activeLockedSurface()) {
       captureUnavailable = false
       cancelPendingCapture()
@@ -590,6 +610,7 @@ function hookCapturedAbsoluteMouse(
     if (pendingCapture) finishFailedCapture(pendingCapture)
   }
   const onBlur = () => {
+    lastClient = null
     cancelPendingCapture()
     releaseAllButtons()
   }
@@ -606,6 +627,8 @@ function hookCapturedAbsoluteMouse(
   const endEvents = pointerEvents ? ['pointerup', 'pointercancel'] : ['mouseup']
   host.addEventListener(startEvent, onStart as EventListener, true)
   host.addEventListener(moveEvent, onMove as EventListener, true)
+  const onLeave = () => { lastClient = null }
+  host.addEventListener('pointerleave', onLeave)
   // 放键监听在 document：未锁定降级时，拖出画布再松开也能收得到。
   for (const type of endEvents) document.addEventListener(type, onEnd as EventListener, true)
   document.addEventListener('pointerlockchange', onPointerLockChange)
@@ -618,19 +641,23 @@ function hookCapturedAbsoluteMouse(
     绝对位置：原样把相对包送进去，光标只会在四角跳（与 §2.8.5 同一症状）。这里与锁定后的
     真实鼠标共用同一个 pointer，摇杆和鼠标交替使用时光标不会跳回旧位置。
   */
-  const rawRelative = c.sendMouseRelativeMotion
-  const relativeAsAbsolute = (dx: number, dy: number) => {
+  const relativeInput = (dx: number, dy: number) => {
+    if (relative) {
+      rawRelative!.call(c, dx, inverted() ? -dy : dy)
+      return
+    }
     const surface = activeLockedSurface() ?? pointerSurface()
     if (!surface) return
     pointer = advanceLockedAbsolutePointer(pointer, dx, dy, contentRect(surface), inverted())
-    rawAbsolute.call(c, pointer.x, pointer.y)
+    rawAbsolute!.call(c, pointer.x, pointer.y)
   }
-  c.sendMouseRelativeMotion = relativeAsAbsolute
+  c.sendMouseRelativeMotion = relativeInput
 
   return () => {
-    if (c.sendMouseRelativeMotion === relativeAsAbsolute) c.sendMouseRelativeMotion = rawRelative
+    if (c.sendMouseRelativeMotion === relativeInput) c.sendMouseRelativeMotion = rawRelative
     host.removeEventListener(startEvent, onStart as EventListener, true)
     host.removeEventListener(moveEvent, onMove as EventListener, true)
+    host.removeEventListener('pointerleave', onLeave)
     for (const type of endEvents) document.removeEventListener(type, onEnd as EventListener, true)
     document.removeEventListener('pointerlockchange', onPointerLockChange)
     document.removeEventListener('pointerlockerror', onPointerLockError)
@@ -643,6 +670,15 @@ function hookCapturedAbsoluteMouse(
     const locked = document.pointerLockElement
     if (locked && host.contains(locked)) document.exitPointerLock()
   }
+}
+
+function hookCapturedAbsoluteMouse(c: DosCi, host: HTMLElement, inverted: () => boolean, sensitivity: () => number) {
+  return hookCapturedDosMouse(c, host, inverted, sensitivity, false)
+}
+
+/** 帝国时代 2 需要原生相对位移，浏览器拒绝锁定时仍保留画面内操作。 */
+function hookCapturedRelativeWindowsMouse(c: DosCi, host: HTMLElement, inverted: () => boolean, sensitivity: () => number) {
+  return hookCapturedDosMouse(c, host, inverted, sensitivity, true)
 }
 
 /**
@@ -1506,6 +1542,22 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
       lastPush = { ok: false, where: null, error: e instanceof Error ? e.message : String(e) }
     }
   }
+  const saveAgeOfEmpiresSockdrive = createSockdriveSaveRunner(
+    async () => {
+      const current = ci
+      if (!current || !saveKey || typeof current.persistSockdrives !== 'function') {
+        throw new Error('游戏磁盘存档接口不可用')
+      }
+      return current.persistSockdrives()
+    },
+    async (bytes) => {
+      await storeChanges(bytes)
+      const done = readLastPush()
+      return done?.ok
+        ? { ok: true, where: done.where ?? undefined, error: done.error, bytes: lastBytes ?? undefined }
+        : { ok: false, reason: 'failed' as const, error: done?.error, bytes: lastBytes ?? undefined }
+    },
+  )
   const sameBytes = (a: Uint8Array | null, b: Uint8Array) =>
     Boolean(a && a.length === b.length && a.every((byte, i) => byte === b[i]))
   const persistPc98Hdi = (target?: 'cloud' | 'local') => {
@@ -2004,6 +2056,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
         guest.refreshDirectDrawAfterLaunch = !dosSystemGuest && windowsGameNeedsDirectDrawFocusRefresh(
           compatSlug,
           gameExecutable,
+          systemUrl,
         )
         // 现在就验：以前这两处是在 ci-ready 的回调 / 定时器里才抛，没人接得住，
         // Windows 在屏幕上跑着、遮罩却盖到四分钟超时才报一句不相干的话
@@ -2144,11 +2197,14 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
 
       const ipx = options.ipx
       const relativeWindowsMouse = Boolean(
-        guest && needsRelativeWindowsGuestMouse(compatSlug, options.dosExecutable),
+        guest && needsRelativeWindowsGuestMouse(compatSlug, options.dosExecutable, systemUrl),
       )
       const adapterOwnsAbsoluteMouse = Boolean(
         options.mouseCapture
           && ((guest && !relativeWindowsMouse) || needsLockedAbsoluteDosMouse(compatSlug)),
+      )
+      const adapterOwnsRelativeMouse = Boolean(
+        options.mouseCapture && relativeWindowsMouse && compatSlug === 'age-of-empires-ii-dos',
       )
       // 建盘和 Win95 自动启动是两个阶段；建盘仍保留原来的完整兜底时长，不能让已慢到极限的
       // 设备因拆段计时反而提前失败。收到 ci-ready 后重置为仅用于自动启动的预算。
@@ -2195,7 +2251,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
           吞点击；普通相对鼠标游戏仍由 js-dos 自己处理。《天之痕》的 DirectInput 与绝对驱动
           冲突，配套系统盘已换回标准鼠标，因此它故意和普通相对游戏走同一路。
         */
-        mouseCapture: Boolean(options.mouseCapture && !adapterOwnsAbsoluteMouse),
+        mouseCapture: Boolean(options.mouseCapture && !adapterOwnsAbsoluteMouse && !adapterOwnsRelativeMouse),
         // 0.5 = 1×。逐游戏保存，避免一款老游戏的高灵敏度把下一款也带偏。
         mouseSensitivity,
         // DOS 游戏会自己绘制软件光标。系统光标叠在上面会出现两只不同步的鼠标。
@@ -2362,7 +2418,9 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
                       () => mouseInverted,
                       () => mouseSensitivity,
                     )
-                  : hookMouseInvert(ci, () => mouseInverted)
+                  : adapterOwnsRelativeMouse
+                    ? hookCapturedRelativeWindowsMouse(ci, host, () => mouseInverted, () => mouseSensitivity)
+                    : hookMouseInvert(ci, () => mouseInverted)
               }
               // DOSBox 真的在跑、命令接口也有了，这才是「玩家可以动手」。Windows 客体另算（等自启动）
               if (!guest) markReady()
@@ -2402,6 +2460,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
                       progressMilestone,
                       guest.launchPrepareCommand,
                       guest.refreshDirectDrawAfterLaunch,
+                      compatSlug === 'age-of-empires-ii-dos',
                     )
               }
               // DOS 游戏只认键盘，手柄在这里翻译成按键
@@ -2857,6 +2916,13 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
         直接走同一个存储钩子；开机时 js-dos 照常经 fsChanges.pull 把这包交给 Sockdrive 回放。
         `persist(true)` 不能用：没有扇区改动时它会退回把整个文件系统（含系统 qcow2）打成 ZIP。
       */
+      if (streamingGame && compatSlug === 'age-of-empires-ii-dos') {
+        try {
+          return await saveAgeOfEmpiresSockdrive() ?? { ok: false, reason: 'nothing' as const }
+        } catch (error) {
+          return { ok: false, reason: 'failed' as const, error: error instanceof Error ? error.message : String(error), bytes: lastBytes ?? undefined }
+        }
+      }
       if (streamingGame) {
         const c = ci
         if (!c || !saveKey || typeof c.persistSockdrives !== 'function') return { ok: false, reason: 'failed' as const }
