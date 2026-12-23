@@ -15,6 +15,7 @@
 import type { CommentPage, GameComment, RatingVote } from '@/types'
 import { api, apiEnabled } from './api'
 import { anonId } from './ratings'
+import type { CommentGameScore } from './useCommentScore'
 import { getLang } from './lang'
 import { getT, fmt } from './i18n'
 
@@ -78,6 +79,7 @@ export async function postComment(
   clientRequestId?: string,
   tag?: string,
   vote?: RatingVote,
+  gameScore?: CommentGameScore | null,
 ): Promise<GameComment> {
   return api.post<GameComment>('/api/comments', {
     [target.kind === 'game' ? 'gameSlug' : 'postSlug']: target.slug,
@@ -86,6 +88,7 @@ export async function postComment(
     clientRequestId,
     tag: target.kind === 'game' ? tag : undefined,
     vote: target.kind === 'game' && !parentId ? vote : undefined,
+    gameScore: target.kind === 'game' && !parentId ? gameScore ?? undefined : undefined,
     anonId: target.kind === 'game' && !parentId && vote ? anonId() : undefined,
   })
 }

@@ -875,6 +875,9 @@ CREATE TABLE IF NOT EXISTS game_comments (
   content    VARCHAR(2000)   NOT NULL,
   -- 玩家可给游戏评论附一个词语标签；文章评论必须为空
   game_tag   VARCHAR(24)     NULL,
+  -- 发表时的游戏分数及对应 ROM 版本；普通评论没有快照。
+  game_score DECIMAL(39,0)   NULL,
+  score_rom_sha256 CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NULL,
   country    CHAR(2)         NOT NULL DEFAULT 'XX',
   -- 同一次发表的弱网重试键；NULL 兼容旧客户端和后台导入
   client_request_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NULL,

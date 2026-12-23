@@ -1154,6 +1154,8 @@ export function commentRowToApi(r, { admin = false } = {}) {
     createdAt: dateTimeIso(r.created_at),
     /** 作者的当前二档投票由评分表 join 得出；保留数字字段以兼容已缓存的旧客户端。 */
     score: r.rating_score != null ? Number(r.rating_score) : undefined,
+    // 游戏分数可能超过安全整数范围，保留字符串；待审和隐藏评论不公开快照。
+    gameScore: readable && r.game_score != null ? String(r.game_score) : undefined,
     vote: r.rating_vote != null ? (Number(r.rating_vote) === 1 ? 'good' : 'bad') : undefined,
     // 只在评论对当前查看者可见时回标签；待审/隐藏内容不能从元数据泄漏。
     tag: readable && r.game_tag ? String(r.game_tag) : undefined,

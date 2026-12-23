@@ -65,6 +65,8 @@ export const EXPECTED_COLUMNS = [
   { table: 'game_comments', column: 'post_id', why: '博客文章评论；缺了文章页发表评论会 500（评论表的宿主二选一，见 schema-v2.sql）' },
   { table: 'game_comments', column: 'pending_review', why: '游客评论审核状态；缺列时评论读取和发表会 500' },
   { table: 'game_comments', column: 'client_request_id', why: '弱网重复提交保护；缺列时评论发表会 500' },
+  { table: 'game_comments', column: 'game_score', why: '评论发表时的游戏分数快照' },
+  { table: 'game_comments', column: 'score_rom_sha256', why: '分数所属 ROM 版本，避免不同版本混榜' },
   { table: 'game_comments', column: 'game_tag', why: '玩家评论标签；缺列时评论发表与好评卡片的标签汇总会 500' },
   { table: 'game_ratings', column: 'review_comment_id', why: '评分必须绑定游戏评论；游客评论通过审核前不能进入公开评分' },
   { table: 'users', column: 'token_version', why: '退出所有设备 / 改完密码作废旧令牌' },

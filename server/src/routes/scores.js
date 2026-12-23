@@ -5,6 +5,7 @@ import { query, queryOne } from '../db.js'
 import { optionalUser, requireAbility, requireUser } from '../auth.js'
 import { take, takeAnonymous } from '../rateLimit.js'
 import { avatarForShow } from '../../../shared/avatar.js'
+import { parseCommentScore, upsertScoreEntry } from '../score-entries.js'
 import {
   SCORE_PLATFORMS,
   isScoreSha256,
@@ -407,6 +408,21 @@ scoresRouter.get('/:gameSlug', optionalUser, async (req, res, next) => {
   }
 })
 
+/**
+ * 评论携带的读数须匹配当前游戏与 ROM 的布局。无法识别的值不能进入评论快照或榜单。
+ * 返回归一化后的十进制字符串，避免大分数经过 JS Number 丢失精度。
+ */
+export async function resolveCommentScore(gameSlug, raw) {
+  const parsed = parseCommentScore(raw)
+  if (!parsed) return null
+  const { romSha256, score } = parsed
+  const game = await scoreGame(gameSlug)
+  if (!game) return null
+  const profile = await resolveProfile(game, romSha256)
+  if (!profile || !scoreFitsProfile(score.value, profile)) return null
+  return { gameId: game.id, romSha256, score }
+}
+
 /** 每个登录用户对每个 ROM 版本只保留个人最高分。 */
 scoresRouter.post('/:gameSlug', requireUser, async (req, res, next) => {
   try {
@@ -425,15 +441,7 @@ scoresRouter.post('/:gameSlug', requireUser, async (req, res, next) => {
     const perAddress = takeAnonymous(req, 'score-submit', { perIp: 60, global: 6000 })
     if (!perAddress.ok) return res.status(429).json({ error: '提交太频繁，请稍后再试', retryAfter: perAddress.retryAfter })
 
-    await query(
-      `INSERT INTO nes_score_entries (game_id, rom_sha256, user_id, score, score_display)
-       VALUES (?, ?, ?, ?, ?)
-       ON DUPLICATE KEY UPDATE
-         score_display = IF(VALUES(score) > score, VALUES(score_display), score_display),
-         updated_at = IF(VALUES(score) > score, CURRENT_TIMESTAMP, updated_at),
-         score = GREATEST(score, VALUES(score))`,
-      [game.id, romSha256, userId, score.value, score.display],
-    )
+    await upsertScoreEntry(query, { gameId: game.id, romSha256, userId, score })
     const ranking = await rankingFor(game.id, romSha256, userId)
     return res.json({ success: true, supported: true, profile: profile.version, layout: serializeScoreProfile(profile), ...ranking })
   } catch (error) {

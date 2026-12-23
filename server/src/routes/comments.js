@@ -27,6 +27,8 @@ import { optionalUser, requireUser, requireAbility, hasAbility } from '../auth.j
 import { commentRowToApi, countryOf, dateTimeIso, readI18nMap } from '../mappers.js'
 import { take, takeAnonymous, clientKey, isMeaningfulIp } from '../rateLimit.js'
 import { applyRating, recomputeSql } from '../ratings-repo.js'
+import { resolveCommentScore } from './scores.js'
+import { saveCommentScore } from '../score-entries.js'
 
 export const commentsRouter = Router()
 
@@ -492,6 +494,14 @@ commentsRouter.post('/', optionalUser, async (req, res, next) => {
     if (isGameReview && !req.user && !anonId) return res.status(400).json({ error: '缺少评分身份标识，请刷新页面后重试' })
 
     const country = countryFromRequest(req)
+    let playedScore = null
+    if (req.body?.gameScore != null) {
+      if (!isGameReview) return res.status(400).json({ error: '只有游戏主评论可以记录游戏分数' })
+      playedScore = await resolveCommentScore(gameSlug, req.body.gameScore)
+      if (!playedScore || String(playedScore.gameId) !== String(target.id)) {
+        return res.status(409).json({ error: '当前游戏分数无法识别，请重新开局后重试' })
+      }
+    }
 
     // target.col 只可能是 'game_id' / 'post_id'，另一个宿主列留 NULL
     const pendingReview = !req.user
@@ -502,6 +512,10 @@ commentsRouter.post('/', optionalUser, async (req, res, next) => {
           `INSERT INTO game_comments (${target.col}, user_id, parent_id, content, game_tag, country, pending_review, client_request_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
           [target.id, req.user?.id ?? null, parentId, content, tag, country, pendingReview ? 1 : 0, clientRequestId],
         )
+        if (playedScore) {
+          // 评论、分数快照和个人最高分同事务写入，避免评论成功后榜单漏记。
+          await saveCommentScore(run, { ...playedScore, commentId: inserted.insertId, userId: req.user?.id ?? null })
+        }
         if (isGameReview) {
           const requestIp = clientKey(req)
           const anonIp = isMeaningfulIp(requestIp) ? String(requestIp).slice(0, 45) : null
@@ -526,7 +540,7 @@ commentsRouter.post('/', optionalUser, async (req, res, next) => {
       // INSERT 成功但响应丢失后，重试会撞唯一键。只有完全相同的作者、宿主、正文和引用
       // 才返回原结果；复用请求键发另一条内容只回冲突，不能覆盖或泄漏已有评论。
       const existing = await queryOne(
-        `SELECT c.id, c.${target.col}, c.user_id, c.parent_id, c.content, c.game_tag, c.hidden, c.deleted_at,
+        `SELECT c.id, c.${target.col}, c.user_id, c.parent_id, c.content, c.game_tag, c.game_score, c.score_rom_sha256, c.hidden, c.deleted_at,
                 r.vote AS review_vote
            FROM game_comments c
            LEFT JOIN game_ratings r ON r.review_comment_id = c.id
@@ -541,6 +555,8 @@ commentsRouter.post('/', optionalUser, async (req, res, next) => {
         String(existing.parent_id ?? '') === String(parentId ?? '') &&
         String(existing.content) === content &&
         String(existing.game_tag ?? '') === String(tag ?? '') &&
+        String(existing.game_score ?? '') === String(playedScore?.score.value ?? '') &&
+        String(existing.score_rom_sha256 ?? '') === String(playedScore?.romSha256 ?? '') &&
         String(existing.review_vote ?? '') === String(isGameReview ? vote : '')
       if (!sameRequest) return res.status(409).json({ error: '评论请求已被使用，请重新提交' })
       if (Number(existing.hidden ?? 0) !== 0 || existing.deleted_at) return res.status(409).json({ error: '评论状态已变化，请刷新后重试' })

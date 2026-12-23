@@ -111,7 +111,7 @@ check('游客可回复公开评论，但不能回复尚未审核的内容', () =
 
 check('弱网下重复提交沿用幂等键，服务端只返回原评论', () => {
   const post = route.slice(route.indexOf("commentsRouter.post('/', optionalUser"), route.indexOf("commentsRouter.patch('/:id'"))
-  assert.match(panel, /requestAttempts = useRef\(new Map<string, string>\(\)\)/)
+  assert.match(panel, /requestAttempts = useRef\(new Map<string, \{ id: string; score: CommentGameScore \| null \}>\(\)\)/)
   assert.match(panel, /requestAttempts\.current\.get\(signature\)/)
   assert.match(panel, /sendingRef\.current/)
   assert.match(panel, /hostEpoch\.current !== epoch/)

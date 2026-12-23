@@ -572,6 +572,8 @@ export interface GameComment {
   vote?: RatingVote
   /** 兼容旧版评论响应的数字字段。 */
   score?: number
+  /** 发表时识别到的游戏分数，以字符串保留大整数精度。 */
+  gameScore?: string
   /** 用户为游戏评论添加的一个词语标签；文章评论不会有此字段。 */
   tag?: string
   author: CommentAuthor

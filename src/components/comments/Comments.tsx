@@ -4,7 +4,7 @@ import { useAuthReady, useCurrentUser } from '@/services/auth'
 import { openAuthModal } from '@/services/authModal'
 import { fmt, useT } from '@/services/i18n'
 import { getLang } from '@/services/lang'
-import { useCommentScore } from '@/services/useCommentScore'
+import { useCommentScore, type CommentGameScore } from '@/services/useCommentScore'
 import type { ScoreMemoryAccess } from '@/emulator/scoreMemory'
 import './CommentsCard.css'
 import {
@@ -29,6 +29,39 @@ import { GameRatingActions } from '@/components/game/GameRating'
 import { refreshRating } from '@/services/ratings'
 import { Button } from '@/components/ui/Button'
 import { SkeletonBlock } from '@/components/ui/PageSkeleton'
+
+const SCORE_RECORDED = {
+  'zh-Hans': '已记录本次游玩的最高分，排行榜保留个人最高分。',
+  'zh-Hant': '已記錄本次遊玩的最高分，排行榜保留個人最高分。',
+  en: 'Your session best was recorded. The leaderboard keeps your personal best.',
+  es: 'Se registró tu mejor puntuación de la sesión. La clasificación conserva tu récord.',
+  fr: 'Le meilleur score de la session est enregistré. Le classement conserve votre record.',
+  it: 'Il miglior punteggio della sessione è stato registrato. La classifica conserva il record personale.',
+  de: 'Der beste Sitzungswert wurde gespeichert. Die Rangliste behält deinen persönlichen Rekord.',
+  ja: '今回の最高スコアを記録しました。ランキングには自己ベストが残ります。',
+} as const
+
+const SCORE_LOGIN_HINT = {
+  'zh-Hans': '登录后发表评论，分数才会进入个人排行榜。',
+  'zh-Hant': '登入後發表評論，分數才會進入個人排行榜。',
+  en: 'Sign in before commenting to put your score on the leaderboard.',
+  es: 'Inicia sesión antes de comentar para entrar en la clasificación.',
+  fr: 'Connectez-vous avant de commenter pour apparaître au classement.',
+  it: 'Accedi prima di commentare per entrare in classifica.',
+  de: 'Melde dich vor dem Kommentieren an, um in der Rangliste zu erscheinen.',
+  ja: 'ログインしてコメントするとランキングに登録されます。',
+} as const
+
+const SCORE_UNAVAILABLE = {
+  'zh-Hans': '暂时无法读取当前分数，请回到游戏后重试。',
+  'zh-Hant': '暫時無法讀取目前分數，請回到遊戲後重試。',
+  en: 'The current score is unavailable. Return to the game and try again.',
+  es: 'No se puede leer la puntuación actual. Vuelve al juego e inténtalo de nuevo.',
+  fr: 'Le score actuel est indisponible. Retournez au jeu et réessayez.',
+  it: 'Il punteggio attuale non è disponibile. Torna al gioco e riprova.',
+  de: 'Der aktuelle Punktestand ist nicht verfügbar. Kehre zum Spiel zurück und versuche es erneut.',
+  ja: '現在のスコアを読み取れません。ゲームに戻ってもう一度お試しください。',
+} as const
 
 const SCORE_LABEL = {
   'zh-Hans': '分数', 'zh-Hant': '分數', en: 'Score', es: 'Puntuación',
@@ -87,15 +120,22 @@ export function GameComments({ gameSlug, variant = 'default', scoreMemory = null
   variant?: 'default' | 'card'
   scoreMemory?: ScoreMemoryAccess | null
 }) {
-  const gameScore = useCommentScore(gameSlug, variant === 'card' ? scoreMemory : null)
-  return <CommentsPanel target={{ kind: 'game', slug: gameSlug }} variant={variant} gameScore={gameScore} />
+  const score = useCommentScore(gameSlug, variant === 'card' ? scoreMemory : null)
+  return <CommentsPanel target={{ kind: 'game', slug: gameSlug }} variant={variant}
+    scoreConfigured={score.configured} gameScore={score.score} readScore={score.readScore} />
 }
 
 export function PostComments({ postSlug }: { postSlug: string }) {
   return <CommentsPanel target={{ kind: 'post', slug: postSlug }} />
 }
 
-function CommentsPanel({ target, variant = 'default', gameScore = null }: { target: CommentTarget; variant?: 'default' | 'card'; gameScore?: string | null }) {
+function CommentsPanel({ target, variant = 'default', scoreConfigured = false, gameScore = null, readScore }: {
+  target: CommentTarget
+  variant?: 'default' | 'card'
+  scoreConfigured?: boolean
+  gameScore?: string | null
+  readScore?: () => CommentGameScore | null
+}) {
   const card = variant === 'card'
   const { kind, slug } = target
   const showVote = kind === 'game'
@@ -132,7 +172,7 @@ function CommentsPanel({ target, variant = 'default', gameScore = null }: { targ
   const ownsDraft = storedDraftOwner === draftOwnerKey
   const draftText = ownsDraft ? text : ''
   const draftReplyTo = ownsDraft ? replyTo : null
-  const requestAttempts = useRef(new Map<string, string>())
+  const requestAttempts = useRef(new Map<string, { id: string; score: CommentGameScore | null }>())
   /**
    * 当前宿主。面板在 A → B 之间是复用的，A 的请求（翻页、首屏、发表）在跳走之后才返回时，
    * 结果不能落到 B 的列表上 —— 每个 await 之后都拿它比一下，宿主变了就丢掉。
@@ -248,24 +288,32 @@ function CommentsPanel({ target, variant = 'default', gameScore = null }: { targ
     const host = `${kind}:${slug}`
     const epoch = hostEpoch.current
     const signature = JSON.stringify([host, draftOwnerKey, content, draftReplyTo?.id ?? null, tag, isGameReview ? selectedVote : null])
-    let clientRequestId = requestAttempts.current.get(signature)
-    if (!clientRequestId) {
-      clientRequestId = newCommentRequestId()
-      requestAttempts.current.set(signature, clientRequestId)
+    let attempt = requestAttempts.current.get(signature)
+    if (!attempt) {
+      const score = isGameReview ? readScore?.() ?? null : null
+      // 已显示的读数消失时先提示，避免用户以为分数已上榜却只发出评论。
+      if (isGameReview && gameScore !== null && !score) {
+        setFormError(SCORE_UNAVAILABLE[getLang()])
+        return
+      }
+      attempt = { id: newCommentRequestId(), score }
+      requestAttempts.current.set(signature, attempt)
       // 用户连续改稿时保留少量未确认请求，返回旧草稿重试仍能命中原请求。
       if (requestAttempts.current.size > 8) {
         const oldest = requestAttempts.current.keys().next().value
         if (oldest) requestAttempts.current.delete(oldest)
       }
     }
+    const clientRequestId = attempt.id
     const sendAttempt = {}
     sendingRef.current = sendAttempt
     setSending(true)
     setFormError('')
     setFormNotice('')
     try {
-      const created = await postComment({ kind, slug }, content, draftReplyTo?.id, clientRequestId, tag ?? undefined, isGameReview ? selectedVote ?? undefined : undefined)
-      if (requestAttempts.current.get(signature) === clientRequestId) requestAttempts.current.delete(signature)
+      const created = await postComment({ kind, slug }, content, draftReplyTo?.id, clientRequestId, tag ?? undefined,
+        isGameReview ? selectedVote ?? undefined : undefined, attempt.score)
+      if (requestAttempts.current.get(signature)?.id === clientRequestId) requestAttempts.current.delete(signature)
       // 发表期间已经换到别的游戏 / 文章：评论已经存上了，但不能插进新宿主的列表
       if (draftOwnerRef.current !== draftOwnerKey || hostRef.current !== host || hostEpoch.current !== epoch) return
       if (created.pendingReview) {
@@ -278,6 +326,7 @@ function CommentsPanel({ target, variant = 'default', gameScore = null }: { targ
       }
       // 游客自己的评分在审核前不会进入汇总，但要刷新 mine 状态以显示「待审核」。
       if (isGameReview) void refreshRating(slug).catch(() => {})
+      if (attempt.score && user && !created.pendingReview) setFormNotice(SCORE_RECORDED[getLang()])
       setText('')
       setGameTag('')
       setTagInput('')
@@ -316,20 +365,6 @@ function CommentsPanel({ target, variant = 'default', gameScore = null }: { targ
 
   const remaining = COMMENT_MAX_LENGTH - draftText.length
   const hasMore = items.length < total
-  const scoreSuggestion = card && gameScore && /^\d{1,32}$/.test(gameScore)
-    ? `${SCORE_LABEL[getLang()]}: ${BigInt(gameScore).toString(10)}` : null
-  const insertScore = () => {
-    if (!scoreSuggestion) return
-    const next = draftText ? `${draftText}${draftText.endsWith('\n') ? '' : '\n'}${scoreSuggestion}` : scoreSuggestion
-    if (next.length > COMMENT_MAX_LENGTH) return
-    if (!ownsDraft) setStoredDraftOwner(draftOwnerKey)
-    setText(next)
-    setFormError('')
-    setFormNotice('')
-    boxRef.current?.focus()
-  }
-
-
   // id 给详情页「反馈问题」用：出错的玩家一键滚到这里留言
   return (
     <section
@@ -447,10 +482,10 @@ function CommentsPanel({ target, variant = 'default', gameScore = null }: { targ
                       <button type="submit" onMouseDown={(event) => event.preventDefault()} className="game-comments-card__tag-add" aria-label={c.addTag}>+</button>
                     </form>
                   )}
-                  {scoreSuggestion && !tagEditor && !gameTag && (
-                    <button type="button" className="game-comments-card__score" onClick={insertScore} disabled={draftText.length + scoreSuggestion.length + 1 > COMMENT_MAX_LENGTH}>
-                      {scoreSuggestion}
-                    </button>
+                  {scoreConfigured && !tagEditor && (
+                    <span className="game-comments-card__score">
+                      {SCORE_LABEL[getLang()]}: {gameScore === null ? '—' : BigInt(gameScore).toString(10)}
+                    </span>
                   )}
                 </div>
               )}
@@ -484,9 +519,9 @@ function CommentsPanel({ target, variant = 'default', gameScore = null }: { targ
                 </Button>
               )}
             </div>
-            {(!card || formNotice || formError) && authReady && !user && (
+            {(!card || formNotice || formError || gameScore !== null) && authReady && !user && (
               <div className="mt-2 flex justify-end">
-                {card && <p className="mr-auto text-[11px] text-dim">{c.guestHint}</p>}
+                {card && <p className="mr-auto text-[11px] text-dim">{gameScore !== null ? SCORE_LOGIN_HINT[getLang()] : c.guestHint}</p>}
                 <Button variant="secondary" size="sm" onClick={openAuthModal}>{c.loginCta}</Button>
               </div>
             )}
@@ -677,6 +712,9 @@ function CommentItem({
             </time>
             {comment.editedAt && <span className="text-dim">({c.edited})</span>}
             {/* 作者当前的好/差选择随投票变化；文章评论没有 vote，自然不显示。 */}
+            {comment.gameScore != null && (
+              <span className="text-dim">{SCORE_LABEL[getLang()]}: {comment.gameScore}</span>
+            )}
             {showVote && FEATURES.ratings && comment.score != null && (
               <span
                 className={comment.vote === 'good' || comment.score >= 4 ? 'text-[#25864a]' : 'text-[#d64b37]'}

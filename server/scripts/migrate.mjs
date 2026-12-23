@@ -1490,6 +1490,19 @@ const patches = [
     },
   },
   {
+    name: 'game_comments 游戏分数快照',
+    table: 'game_comments',
+    needed: async () => !(await hasColumn('game_comments', 'game_score')) || !(await hasColumn('game_comments', 'score_rom_sha256')),
+    run: async () => {
+      if (!(await hasColumn('game_comments', 'game_score'))) {
+        await conn.query('ALTER TABLE `game_comments` ADD COLUMN `game_score` DECIMAL(39,0) NULL')
+      }
+      if (!(await hasColumn('game_comments', 'score_rom_sha256'))) {
+        await conn.query('ALTER TABLE `game_comments` ADD COLUMN `score_rom_sha256` CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NULL')
+      }
+    },
+  },
+  {
     name: 'game_comments.client_request_id（弱网发表幂等键）',
     table: 'game_comments',
     needed: async () => !(await hasColumn('game_comments', 'client_request_id')) || !(await hasIndex('game_comments', 'uq_cmt_client_request_id')),
