@@ -10,6 +10,8 @@ import { getLang } from '@/services/lang'
 import { fetchRating, ratingsAvailable, subscribeRating } from '@/services/ratings'
 import { cx } from '@/lib/format'
 import { SkeletonBlock } from '@/components/ui/PageSkeleton'
+import thumbUp from '@/assets/comments/thumb-up.svg'
+import thumbDown from '@/assets/comments/thumb-down.svg'
 
 function ThumbIcon({ down = false }: { down?: boolean }) {
   return (
@@ -142,10 +144,12 @@ export function GameRatingActions({
   gameSlug,
   selectedVote,
   onSelect,
+  variant = 'default',
 }: {
   gameSlug: string
   selectedVote: RatingVote | null
   onSelect: (vote: RatingVote) => void
+  variant?: 'default' | 'comment'
 }) {
   const t = useT()
   const r = t.ratings
@@ -156,6 +160,24 @@ export function GameRatingActions({
   }, [data?.mine?.vote, onSelect, selectedVote])
 
   if (!ratingsAvailable() || !data) return null
+  if (variant === 'comment') {
+    return (
+      <div className="game-comment-rating">
+        {(['good', 'bad'] as const).map((vote) => (
+          <button
+            key={vote}
+            type="button"
+            aria-label={vote === 'good' ? r.good : r.bad}
+            aria-pressed={selectedVote === vote}
+            className={'game-comment-rating__button game-comment-rating__button--' + vote}
+            onClick={() => onSelect(vote)}
+          >
+            <img src={vote === 'good' || selectedVote === 'bad' ? thumbUp : thumbDown} width="18" height="18" alt="" />
+          </button>
+        ))}
+      </div>
+    )
+  }
   const buttonClass = 'inline-flex h-9 min-w-10 items-center justify-center gap-1.5 rounded-lg px-2 text-sm transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40'
   return (
     <div className="flex min-w-0 flex-col items-start">

@@ -1,0 +1,211 @@
+/* 设计稿的界面文字使用本地字体子集，其他文字自然回退到系统字体。 */
+@font-face {
+  font-family: '8BitGo Comments Noto';
+  src: url('../../assets/comments/fonts/noto-sans-sc.woff2') format('woff2');
+  font-style: normal;
+  font-weight: 400 700;
+  font-display: swap;
+}
+@font-face {
+  font-family: '8BitGo Comments Inter';
+  src: url('../../assets/comments/fonts/inter.woff2') format('woff2');
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+}
+
+/* 评论卡独立使用设计稿的颜色和尺寸，文章评论与站点通用按钮仍沿用原样。 */
+.game-comments-card {
+  overflow: hidden;
+  border: 1px solid #dce3e8;
+  border-radius: 12px;
+  background: #fff;
+  box-shadow: 0 4px 10px #0000000d;
+  font-family: '8BitGo Comments Noto', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', var(--font-sans);
+}
+
+.game-comments-card:has(.game-comment-rating__button[aria-pressed='true']),
+.game-comments-card:has(.game-comments-card__tag-editor),
+.game-comments-card:has(.game-comments-card__score) {
+  border-radius: 16px;
+}
+.game-comments-card:has(.game-comment-rating__button[aria-pressed='true']) .game-comments-card__textarea,
+.game-comments-card:has(.game-comments-card__tag-editor) .game-comments-card__textarea,
+.game-comments-card:has(.game-comments-card__score) .game-comments-card__textarea {
+  border-radius: 7px;
+}
+
+.game-comments-card__form { padding: 16px; }
+.game-comments-card__heading {
+  margin: 0;
+  color: #40485b;
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 21px;
+}
+.game-comments-card__editor { position: relative; }
+.game-comments-card__textarea {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  height: 105px;
+  min-height: 105px;
+  resize: none;
+  padding: 7px 10px 38px;
+  border: 1px solid #dfe4ea;
+  border-radius: 4px;
+  outline: none;
+  background: #fff;
+  color: #25282d;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 21px;
+}
+.game-comments-card__textarea::placeholder { color: #bcc1cb; opacity: 1; }
+.game-comments-card__textarea:focus,
+.game-comments-card__textarea:not(:placeholder-shown) { border-color: #bcc1cb; }
+.game-comments-card__textarea:focus-visible { outline: 2px solid #bcc1cb; outline-offset: 1px; }
+.game-comments-card__tags {
+  position: absolute;
+  bottom: 10px;
+  left: 10px;
+  right: 10px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  pointer-events: none;
+}
+.game-comments-card__tag,
+.game-comments-card__score {
+  pointer-events: auto;
+  display: inline-flex;
+  flex: 0 0 auto;
+  height: 25px;
+  align-items: center;
+  justify-content: center;
+  border: 1px dashed #dfe4ea;
+  border-radius: 7px;
+  background: #fff;
+  padding: 0 7px;
+  color: #858891;
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 16px;
+}
+.game-comments-card__tag { min-width: 43px; }
+.game-comments-card__score {
+  display: block;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  line-height: 23px;
+  border-style: solid;
+  padding: 0 6px;
+  box-shadow: 0 2px 3px #0000000d;
+}
+.game-comments-card__tag-editor {
+  pointer-events: auto;
+  position: absolute;
+  z-index: 2;
+  bottom: 0;
+  left: 0;
+  display: flex;
+  width: 145px;
+  max-width: 100%;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 4px;
+  border: 1px solid #dfe4ea;
+  border-radius: 8px;
+  background: #fff;
+  box-shadow: 0 4px 4px #0000001f;
+}
+.game-comments-card__tag-input {
+  width: 100%;
+  min-width: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: #40485b;
+  font: inherit;
+  font-size: 12px;
+  line-height: 16px;
+}
+.game-comments-card__tag-input::placeholder { color: #858891; opacity: 1; }
+.game-comments-card__tag-add {
+  flex: 0 0 22px;
+  height: 22px;
+  border: 0;
+  border-radius: 4px;
+  background: #f2f4f8;
+  color: #40485b;
+}
+.game-comments-card__actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 16px;
+}
+.game-comment-rating { display: flex; align-items: center; gap: 8px; }
+.game-comment-rating__button {
+  display: grid;
+  width: 34px;
+  height: 36px;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+}
+.game-comment-rating__button--good[aria-pressed='true'] { background: #34d39940; }
+.game-comment-rating__button--bad[aria-pressed='true'] { background: #d3343440; }
+.game-comment-rating__button--bad[aria-pressed='true'] img { transform: rotate(180deg); }
+.game-comment-rating__button:not(:disabled)[aria-pressed='false']:hover { background-color: #f2f4f8; }
+.game-comments-card__submit {
+  display: inline-flex;
+  min-width: 88px;
+  height: 36px;
+  align-items: center;
+  justify-content: center;
+  padding: 0 12px;
+  border: 1px solid #e3e3e3;
+  border-radius: 8px;
+  background: #fff;
+  color: #171717;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 20px;
+  white-space: nowrap;
+}
+.game-comments-card__submit:enabled {
+  border-color: #0060e6;
+  background: linear-gradient(#08f, #0070ff);
+  box-shadow: inset 0 2px 0 #4ba0ff;
+  color: #fff;
+  font-family: '8BitGo Comments Inter', '8BitGo Comments Noto', var(--font-sans);
+  font-weight: 600;
+}
+.game-comments-card__submit:disabled {
+  font-family: 'OPPO Sans', 'OPPOSans', '8BitGo Comments Noto', var(--font-sans);
+}
+.game-comments-card__submit:disabled { cursor: default; }
+.game-comments-card button:focus-visible { outline: 2px solid #687fa4; outline-offset: 2px; }
+.game-comments-card__list { border-top: 1px solid #dce3e8; padding: 0 16px; }
+.game-comments-card__list:not(:has(.game-comments-card__empty)) { padding-block: 16px; }
+.game-comments-card__empty {
+  display: grid;
+  min-height: 82px;
+  place-items: center;
+  margin: 0;
+  color: #8c92a4;
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 18px;
+  text-align: center;
+}

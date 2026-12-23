@@ -1,4 +1,6 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
+import type { RuntimeHandle } from '@/emulator/types'
+import type { ScoreMemoryAccess } from '@/emulator/scoreMemory'
 import { useLocation, useParams, useSearchParams } from 'react-router-dom'
 import { InternalLink } from '@/components/ui/InternalLink'
 import { recordRecent, toggleFavorite, useCurrentUser } from '@/services/auth'
@@ -67,6 +69,15 @@ import { builtinWebGameFor } from '../../shared/builtin-web-games.js'
 
 export function GameDetailPage() {
   const { slug = '' } = useParams<{ slug: string }>()
+  const [scoreSession, setScoreSession] = useState<{ slug: string; memory: ScoreMemoryAccess } | null>(null)
+  // 切换详情页或拆除模拟器时丢弃旧的内存访问器，避免把上一款游戏的分数带进评论。
+  const onRuntimeHandleChange = useCallback((handle: RuntimeHandle | null) => {
+    setScoreSession((previous) => {
+      if (!handle?.scoreMemory) return previous?.slug === slug ? null : previous
+      return previous?.slug === slug && previous.memory === handle.scoreMemory
+        ? previous : { slug, memory: handle.scoreMemory }
+    })
+  }, [slug])
   const location = useLocation()
   const routeState = location.state && typeof location.state === 'object'
     ? location.state as { platformId?: unknown; adult?: unknown; runtime?: unknown }
@@ -665,6 +676,7 @@ export function GameDetailPage() {
                 livePanelSlot={watchLayout ? livePanelSlot : null}
                 matchPanelSlot={matchLayout ? matchPanelSlot : null}
                 onMatchPlayerChange={setMatchPlayer}
+                onRuntimeHandleChange={onRuntimeHandleChange}
                   icon={game.icon}
                   // 这一款指定的核心（街机尤其需要），以及平台级 BIOS（Neo Geo 缺了起不来）
                   core={hotfix.core ?? game.core}
@@ -934,7 +946,7 @@ export function GameDetailPage() {
               <GameStatsCard game={game}>
                 {FEATURES.ratings && <GameRating gameSlug={game.slug} variant="card" />}
               </GameStatsCard>
-              {FEATURES.comments && <GameComments gameSlug={game.slug} variant="card" />}
+              {FEATURES.comments && <GameComments gameSlug={game.slug} variant="card" scoreMemory={scoreSession?.slug === game.slug ? scoreSession.memory : null} />}
               <GameActivity game={game} showComments={FEATURES.comments} />
 
               {FEATURES.coins && (

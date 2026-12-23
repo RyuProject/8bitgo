@@ -3,6 +3,10 @@ import type { GameComment, RatingVote } from '@/types'
 import { useAuthReady, useCurrentUser } from '@/services/auth'
 import { openAuthModal } from '@/services/authModal'
 import { fmt, useT } from '@/services/i18n'
+import { getLang } from '@/services/lang'
+import { useCommentScore } from '@/services/useCommentScore'
+import type { ScoreMemoryAccess } from '@/emulator/scoreMemory'
+import './CommentsCard.css'
 import {
   COMMENT_EDIT_WINDOW_MS,
   COMMENT_MAX_LENGTH,
@@ -25,6 +29,11 @@ import { GameRatingActions } from '@/components/game/GameRating'
 import { refreshRating } from '@/services/ratings'
 import { Button } from '@/components/ui/Button'
 import { SkeletonBlock } from '@/components/ui/PageSkeleton'
+
+const SCORE_LABEL = {
+  'zh-Hans': '分数', 'zh-Hant': '分數', en: 'Score', es: 'Puntuación',
+  fr: 'Score', it: 'Punteggio', de: 'Punktzahl', ja: 'スコア',
+} as const
 
 /** 用随机请求键区分「用户又发了一条」和「上一条成功但响应丢了后的重试」。 */
 function newCommentRequestId(): string {
@@ -73,15 +82,20 @@ function normalizeGameTag(value: string): string | null | undefined {
  * 一条分隔线，下半是列表（空时只写一句「暂时空空」）。发言、编辑、审核、分页等行为两版完全相同。
  * 文章页不传，保持原来的样子。
  */
-export function GameComments({ gameSlug, variant = 'default' }: { gameSlug: string; variant?: 'default' | 'card' }) {
-  return <CommentsPanel target={{ kind: 'game', slug: gameSlug }} variant={variant} />
+export function GameComments({ gameSlug, variant = 'default', scoreMemory = null }: {
+  gameSlug: string
+  variant?: 'default' | 'card'
+  scoreMemory?: ScoreMemoryAccess | null
+}) {
+  const gameScore = useCommentScore(gameSlug, variant === 'card' ? scoreMemory : null)
+  return <CommentsPanel target={{ kind: 'game', slug: gameSlug }} variant={variant} gameScore={gameScore} />
 }
 
 export function PostComments({ postSlug }: { postSlug: string }) {
   return <CommentsPanel target={{ kind: 'post', slug: postSlug }} />
 }
 
-function CommentsPanel({ target, variant = 'default' }: { target: CommentTarget; variant?: 'default' | 'card' }) {
+function CommentsPanel({ target, variant = 'default', gameScore = null }: { target: CommentTarget; variant?: 'default' | 'card'; gameScore?: string | null }) {
   const card = variant === 'card'
   const { kind, slug } = target
   const showVote = kind === 'game'
@@ -113,6 +127,7 @@ function CommentsPanel({ target, variant = 'default' }: { target: CommentTarget;
   const [formError, setFormError] = useState('')
   const [formNotice, setFormNotice] = useState('')
   const boxRef = useRef<HTMLTextAreaElement>(null)
+  const tagButtonRef = useRef<HTMLButtonElement>(null)
   const [storedDraftOwner, setStoredDraftOwner] = useState(draftOwnerKey)
   const ownsDraft = storedDraftOwner === draftOwnerKey
   const draftText = ownsDraft ? text : ''
@@ -301,6 +316,19 @@ function CommentsPanel({ target, variant = 'default' }: { target: CommentTarget;
 
   const remaining = COMMENT_MAX_LENGTH - draftText.length
   const hasMore = items.length < total
+  const scoreSuggestion = card && gameScore && /^\d{1,32}$/.test(gameScore)
+    ? `${SCORE_LABEL[getLang()]}: ${BigInt(gameScore).toString(10)}` : null
+  const insertScore = () => {
+    if (!scoreSuggestion) return
+    const next = draftText ? `${draftText}${draftText.endsWith('\n') ? '' : '\n'}${scoreSuggestion}` : scoreSuggestion
+    if (next.length > COMMENT_MAX_LENGTH) return
+    if (!ownsDraft) setStoredDraftOwner(draftOwnerKey)
+    setText(next)
+    setFormError('')
+    setFormNotice('')
+    boxRef.current?.focus()
+  }
+
 
   // id 给详情页「反馈问题」用：出错的玩家一键滚到这里留言
   return (
@@ -308,17 +336,17 @@ function CommentsPanel({ target, variant = 'default' }: { target: CommentTarget;
       id="comments"
       className={cx(
         card
-          ? 'overflow-hidden rounded-2xl border border-[#dce3e8] bg-white shadow-[0_4px_5px_rgba(0,0,0,0.05)]'
+          ? 'game-comments-card'
           : 'rounded-2xl border border-line bg-surface p-5',
       )}
       aria-label={c.title}
     >
-      <div className={card ? 'px-[18px] pb-4 pt-[19px]' : undefined}>
+      <div className={card ? 'game-comments-card__form' : undefined}>
       <header className="flex items-baseline justify-between">
-        <h2 className={card ? 'text-base font-semibold leading-[21px] tracking-[-0.31px] text-[#40485b]' : 'text-sm font-bold'}>
+        <h2 className={card ? 'game-comments-card__heading' : 'text-sm font-bold'}>
           {card ? c.title : `💬 ${c.title}`}
         </h2>
-        {total > 0 && <span className="text-xs text-muted">{fmt(c.count, { n: total })}</span>}
+        {!card && total > 0 && <span className="text-xs text-muted">{fmt(c.count, { n: total })}</span>}
       </header>
 
       {!commentsAvailable() ? (
@@ -339,7 +367,7 @@ function CommentsPanel({ target, variant = 'default' }: { target: CommentTarget;
                 </button>
               </div>
             )}
-            <div className="relative">
+            <div className={card ? 'game-comments-card__editor' : 'relative'}>
               <textarea
                 ref={boxRef}
                 value={draftText}
@@ -358,13 +386,12 @@ function CommentsPanel({ target, variant = 'default' }: { target: CommentTarget;
                 placeholder={draftReplyTo ? fmt(c.replyPlaceholder, { name: draftReplyTo.author.nickname || c.guestAuthor }) : card ? c.placeholderCard : c.placeholder}
                 className={
                   card
-                    ? // 设计稿：105px 高的白底输入框、7px 圆角、#dfe4ea 描边、#bcc1cb 占位字
-                      'block h-[105px] min-h-[105px] w-full resize-y rounded-[7px] border border-[#dfe4ea] bg-white px-[11px] pb-10 pt-2 text-sm font-medium leading-[21px] tracking-[-0.31px] text-fg placeholder:text-[#bcc1cb] focus:border-brand focus:outline-none focus:ring-2 focus:ring-brand/30'
+                    ? 'game-comments-card__textarea'
                     : 'w-full resize-y rounded-xl border border-line bg-surface-2 px-3 py-2 text-sm text-fg placeholder:text-dim focus:border-brand focus:outline-none focus:ring-2 focus:ring-brand/30'
                 }
               />
               {card && kind === 'game' && (
-                <div className="absolute bottom-2.5 left-2.5 flex max-w-[calc(100%-20px)] items-center gap-2">
+                <div className="game-comments-card__tags">
                   {gameTag ? (
                     <span className="inline-flex h-[25px] items-center gap-1 rounded-[7px] border border-[#dfe4ea] bg-[#f2f4f8] px-2 text-xs text-[#40485b]">
                       #{gameTag}
@@ -379,16 +406,24 @@ function CommentsPanel({ target, variant = 'default' }: { target: CommentTarget;
                     </span>
                   ) : (
                     <button
+                      ref={tagButtonRef}
                       type="button"
                       onClick={() => { setTagEditor(true); setTagError('') }}
-                      className="inline-flex h-[25px] items-center rounded-[7px] border border-dashed border-[#dfe4ea] px-2 text-xs text-[#858891] transition hover:border-brand hover:text-brand"
+                      aria-expanded={tagEditor}
+                      className="game-comments-card__tag"
                     >
                       +tag
                     </button>
                   )}
                   {tagEditor && !gameTag && (
                     <form
-                      className="absolute bottom-8 left-0 z-10 flex items-center gap-1 rounded-lg border border-[#dfe4ea] bg-white p-1 shadow-lg"
+                      className="game-comments-card__tag-editor"
+                      onBlur={(event) => {
+                        if (!event.currentTarget.contains(event.relatedTarget)) { setTagEditor(false); setTagError('') }
+                      }}
+                      onKeyDown={(event) => {
+                        if (event.key === 'Escape') { setTagEditor(false); setTagError(''); tagButtonRef.current?.focus() }
+                      }}
                       onSubmit={(event) => {
                         event.preventDefault()
                         const next = normalizeGameTag(tagInput)
@@ -406,21 +441,27 @@ function CommentsPanel({ target, variant = 'default' }: { target: CommentTarget;
                         maxLength={48}
                         aria-label={c.tagInput}
                         placeholder={c.tagInput}
-                        className="h-8 w-28 rounded-md px-2 text-xs text-fg outline-none placeholder:text-dim"
+                        className="game-comments-card__tag-input"
                       />
-                      <button type="submit" className="h-8 rounded-md bg-[#f2f4f8] px-2 text-xs font-semibold text-[#40485b] hover:bg-[#e6eaf0]">{c.addTag}</button>
+                      {/* Safari 点击按钮时可能先让输入框失焦，保留焦点才能完成提交。 */}
+                      <button type="submit" onMouseDown={(event) => event.preventDefault()} className="game-comments-card__tag-add" aria-label={c.addTag}>+</button>
                     </form>
+                  )}
+                  {scoreSuggestion && !tagEditor && !gameTag && (
+                    <button type="button" className="game-comments-card__score" onClick={insertScore} disabled={draftText.length + scoreSuggestion.length + 1 > COMMENT_MAX_LENGTH}>
+                      {scoreSuggestion}
+                    </button>
                   )}
                 </div>
               )}
             </div>
             {tagError && <p className="mt-1 text-[11px] text-live" role="alert">{tagError}</p>}
-            {!authReady && <p className="mt-1.5 text-[11px] text-dim">{c.authChecking}</p>}
-            {authReady && !user && <p className="mt-1.5 text-[11px] text-dim">{c.guestHint}</p>}
-            <div className={cx('flex items-center justify-between gap-2', card ? 'mt-[11px]' : 'mt-2')}>
+            {!card && !authReady && <p className="mt-1.5 text-[11px] text-dim">{c.authChecking}</p>}
+            {!card && authReady && !user && <p className="mt-1.5 text-[11px] text-dim">{c.guestHint}</p>}
+            <div className={card ? 'game-comments-card__actions' : 'mt-2 flex items-center justify-between gap-2'}>
               {kind === 'game' && !draftReplyTo ? (
                 <div className="flex min-w-0 items-center gap-2">
-                  <GameRatingActions gameSlug={slug} selectedVote={selectedVote} onSelect={setSelectedVote} />
+                  <GameRatingActions gameSlug={slug} selectedVote={selectedVote} onSelect={setSelectedVote} variant={card ? 'comment' : 'default'} />
                   {remaining < 50 && <span className="text-[11px] text-live">{fmt(c.remaining, { n: remaining })}</span>}
                 </div>
               ) : (
@@ -429,14 +470,12 @@ function CommentsPanel({ target, variant = 'default' }: { target: CommentTarget;
                 </span>
               )}
               {card ? (
-                /* 设计稿的「发表评论」：32px 高、2px #dfe4ea 描边、底部 4px 同色实心阴影 */
                 <button
                   type="button"
                   onClick={() => void submit()}
-                  disabled={!draftText.trim() || (kind === 'game' && !draftReplyTo && !selectedVote) || sending || !authReady}
-                  className="inline-flex h-8 shrink-0 items-center gap-2 rounded-2xl border-2 border-[#dfe4ea] bg-white px-3 text-xs font-bold text-[#263329] shadow-[0_4px_0_0_#dfe4ea] transition-[transform,box-shadow,background-color] duration-100 hover:bg-surface-2 active:translate-y-[3px] active:shadow-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50"
+                  disabled={!draftText.trim() || sending || !authReady}
+                  className="game-comments-card__submit"
                 >
-                  <span aria-hidden>💬</span>
                   {sending ? c.submitting : c.submitCard}
                 </button>
               ) : (
@@ -445,8 +484,9 @@ function CommentsPanel({ target, variant = 'default' }: { target: CommentTarget;
                 </Button>
               )}
             </div>
-            {authReady && !user && (
+            {(!card || formNotice || formError) && authReady && !user && (
               <div className="mt-2 flex justify-end">
+                {card && <p className="mr-auto text-[11px] text-dim">{c.guestHint}</p>}
                 <Button variant="secondary" size="sm" onClick={openAuthModal}>{c.loginCta}</Button>
               </div>
             )}
@@ -465,7 +505,7 @@ function CommentsPanel({ target, variant = 'default' }: { target: CommentTarget;
       {commentsAvailable() && (
         <>
           {/* ---- 列表 ---- 卡片版用一条分隔线把输入区和列表分开（设计稿上下两块） */}
-          <div className={card ? 'border-t border-[#dce3e8] px-[18px] py-4' : 'mt-5'}>
+          <div className={card ? 'game-comments-card__list' : 'mt-5'}>
             {status === 'loading' && (
               <div className="space-y-4" aria-busy="true">
                 {[0, 1, 2].map((i) => (
@@ -496,7 +536,7 @@ function CommentsPanel({ target, variant = 'default' }: { target: CommentTarget;
 
             {status === 'ready' && items.length === 0 && (
               card ? (
-                <p className="py-4 text-center text-sm leading-[18px] tracking-[-0.15px] text-[#8c92a4]">{c.emptyShort}</p>
+                <p className="game-comments-card__empty">{c.emptyShort}</p>
               ) : (
                 <p className="text-xs text-dim">{c.empty}</p>
               )
