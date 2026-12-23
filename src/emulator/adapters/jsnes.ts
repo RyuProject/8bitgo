@@ -227,6 +227,8 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
    * 靠 jsnes 的确定性把两边画面锁在同一条时间线上。详见 jsnesNetplay.ts。 */
   let netplay: JsnesNetplay | null = null
   let netplayActive = false
+  /** 仅开着等待访客的房间仍是单人游戏；收到访客后立即禁止单机暂停。 */
+  let netplayHasPeer = false
   /** 内容指纹在 ROM 解包 / 校验之后计算，防止同名的不同版本静默失步。 */
   let netplayGameId = ''
   let scoreRomBytes: Uint8Array | null = null
@@ -554,8 +556,8 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     speakers.onBufferUnderrun = () => {
       const sp = browser?._speakers
       if (destroyed || !sp) return
-      if (netplay || netplayActive) {
-        // 锁步等待远端输入时只补静音；不能让声音回调偷偷推进一帧，造成双方状态分叉。
+      if (netplayActive || soloClockStopped || soloPaused) {
+        // 只有交出状态、暂停或锁步期间才限制补帧，等待访客的房主仍按单机方式播放声音。
         if (performance.now() - lastCushionAt > CUSHION_REFILL_MS) fillCushion(sp)
         return
       }
@@ -727,6 +729,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
   const leaveNetplay = (target: JsnesNetplay | null = netplay, resumeSolo = true) => {
     if (!target || (netplay && target !== netplay)) return
     netplayActive = false
+    netplayHasPeer = false
     if (netplayRaf) cancelAnimationFrame(netplayRaf)
     netplayRaf = 0
     clearCatchup()
@@ -752,16 +755,21 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
   /** 开 / 加入 jsnes 联机；返回是否成功发起了连接 */
   const startNetplay = async (): Promise<boolean> => {
     if (netplay || !netplaySession.current || !browser?.nes) return false
-    // 适配器无法替工具栏清除它自己的“已暂停”状态；要求玩家先恢复，避免联机退出后 UI 与游戏状态不一致。
-    if (soloPaused) return false
-    setSoloPauseAvailable(false)
     const session = netplaySession.current
+    // 等待访客的房主仍可暂停；加入别人的房间前必须先恢复，避免两端帧时钟失步。
+    if (soloPaused && session.mode !== 'host') return false
+    netplayHasPeer = false
+    setSoloPauseAvailable(session.mode === 'host')
     const np = new JsnesNetplay({
       roomId: session.roomId,
       seat: session.mode === 'host' ? 0 : 1,
       bufferFrames: session.bufferFrames ?? 2,
       gameId: netplayGameId,
       captureInitialState: () => {
+        // 暂停期间收到访客时不能把静止的一帧交给对端开始锁步。
+        if (soloPaused) throw new Error('房主已暂停游戏，请恢复后重试')
+        setSoloPauseAvailable(false)
+        battery?.suspend()
         const nes = browser?.nes
         if (!nes) throw new Error('模拟器尚未准备好')
         clearCatchup()
@@ -781,6 +789,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
       },
       onReady: () => {
         if (destroyed || netplay !== np || !browser) return
+        if (soloPaused) throw new Error('请先恢复游戏，再开始联机')
         const ft = browser._frameTimer
         if (!ft || !Number.isFinite(ft.interval) || ft.interval <= 0
           || typeof ft.generateFrame !== 'function' || typeof ft.onWriteFrame !== 'function') {
@@ -796,7 +805,23 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
         session.onError?.(message)
       },
       onState: session.onLinkState,
-      onPeerCount: session.onPlayers,
+      onPeerCount: (count) => {
+        if (netplay !== np) return
+        if (count > 1) {
+          netplayHasPeer = true
+          setSoloPauseAvailable(false)
+          if (soloPaused) {
+            // 等待时可能已暂停。尽快结束这次握手，让房主立即拿回恢复按钮。
+            // 延后一拍清理，避免打断信令回调内部的状态更新。
+            queueMicrotask(() => {
+              if (netplay !== np || !soloPaused) return
+              leaveNetplay(np)
+              session.onError?.('房主已暂停游戏，请恢复后重试')
+            })
+          }
+        }
+        session.onPlayers?.(count)
+      },
       onRoom: session.onRoom,
       onHostLeft: () => {
         if (netplay === np) leaveNetplay(np)
@@ -805,7 +830,8 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     })
     // 必须在第一个 await 之前占住这格：否则玩家连点两次会并发开两条 WebSocket、留下幽灵房。
     netplay = np
-    battery?.suspend()
+    // 房主等人时仍在本机游玩，卡带存档须继续保存到交出初始状态为止。
+    if (session.mode === 'join') battery?.suspend()
     try {
       await np.connect()
     } catch (e) {
@@ -952,7 +978,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
       window.addEventListener('resize', onResize)
 
       for (const c of ['screenshot', 'record', 'gamepad', 'touchpad'] as Capability[]) caps.add(c)
-      if (!options.netplay) caps.add('pause')
+      if (!options.jsnesNetplay) caps.add('pause')
 
       /*
         停掉 jsnes 自带的键盘映射，换上我们自己那套（services/padKeys.ts + padKeyboard.ts）。
@@ -1034,8 +1060,9 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
       romSha256: scoreRomSha256,
     },
     setPaused: (paused) => {
-      // 暂停一端会让 lockstep 双方推进不同的帧；联机握手与游玩期间都不接受单机暂停。
-      if (netplay || netplayActive) return
+      // 等待访客的房主可以暂停。访客出现或锁步开始后，暂停一端会让双方失步。
+      if (netplayActive || (netplay && (netplay.seat !== 0 || netplayHasPeer))) return
+      if (paused === soloPaused) return
       if (paused) {
         soloPaused = true
         // 补帧的定时器要一起收：否则暂停之后画面还会往前走一两帧
@@ -1058,7 +1085,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     // ── jsnes P2P 联机：在已运行的这一局上开 / 加入，不重开（见 startNetplay）──
     openJsnesNetplay: (session) => {
       if (netplay || !browser?.nes) return false
-      if (soloPaused) {
+      if (soloPaused && session.mode !== 'host') {
         window.setTimeout(() => session.onError?.('请先恢复游戏，再开始联机'), 0)
         return false
       }
