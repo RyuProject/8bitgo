@@ -53,7 +53,7 @@ assert.match(collectionPage, /coverSizes=\{GAME_CARD_IMAGE_SIZES\}/)
 assert.match(collectionsPage, /eager=\{i < 4\} priority=\{i === 0\}/)
 assert.match(
   read('src/components/home/sections.tsx'),
-  /GameCard key=\{g\.slug\} game=\{g\} priority=\{i === 0\} eager=\{i === 0\} deferCover=\{i !== 0\} videoMode="visible"/,
+  /GameCard key=\{g\.slug\} game=\{g\} priority=\{i === 0\} eager=\{i === 0\} deferCover=\{i !== 0\} coverSizes=\{HOME_CARD_SIZES\} videoMode="visible"/,
   '首张 LCP 封面优先加载，其余封面延迟到接近视口，视频等可见后播放',
 )
 assert.match(
