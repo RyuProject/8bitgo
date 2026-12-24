@@ -107,8 +107,8 @@ function HomeDataSkeleton() {
             </div>
             <SkeletonBlock className="h-3 w-14" />
           </div>
-          <div className="container-bleed flex gap-4 overflow-hidden pb-2">
-            {Array.from({ length: 6 }, (_, i) => (
+          <div data-home-card-kind={kind} className="home-card-skeleton-track container-bleed flex gap-4 overflow-hidden pb-2">
+            {Array.from({ length: kind === 'platform' ? 8 : 12 }, (_, i) => (
               <div
                 key={i}
                 className={kind === 'wide' ? 'w-64 shrink-0 sm:w-72' : kind === 'platform' ? 'w-52 shrink-0 sm:w-56' : 'w-56 shrink-0 sm:w-60'}

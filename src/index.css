@@ -312,6 +312,164 @@ html:has(.home-page) {
   overscroll-behavior-x: none;
 }
 
+/* 首页的横向内容较多，超宽屏允许正文铺满可用空间，其他页面仍保留各自的阅读宽度。 */
+.home-page .container-x {
+  --home-gutter: clamp(1rem, 2vw, 3rem);
+  max-width: none;
+  padding-inline: var(--home-gutter);
+}
+
+/* 轨道的出血和吸附边距与标题保持一致，宽屏时也能滚到最后一张。 */
+.home-page :is(.home-live-track, .home-game-track, .home-wide-track, .home-platform-track) > .scrollbar-none,
+.home-page .home-card-skeleton-track {
+  margin-inline: calc(-1 * var(--home-gutter));
+  padding-inline: var(--home-gutter);
+  scroll-padding-inline: var(--home-gutter);
+}
+
+.home-page .home-collection-grid > :nth-child(n + 5) {
+  display: none;
+}
+
+/* 按正文可用宽度增加每屏卡片数，避免超宽屏仍只有几张大卡。 */
+@container page-content (min-width: 112rem) {
+  /* 宽屏两侧留有足够空间放滚动箭头，卡片在正文边缘齐整结束。 */
+  .home-page :is(.home-live-track, .home-game-track, .home-wide-track, .home-platform-track) > .scrollbar-none,
+  .home-page .home-card-skeleton-track {
+    margin-inline: 0;
+    padding-inline: 0;
+    scroll-padding-inline: 0;
+  }
+
+  .home-page :is(.home-game-track, .home-wide-track, .home-platform-track) > .scrollbar-none > *,
+  .home-page .home-card-skeleton-track > * {
+    width: auto;
+    flex: 0 0 calc((100% - 5rem) / 6);
+  }
+
+  .home-page .home-live-track > .scrollbar-none > * {
+    flex: 0 0 calc((100% - 3rem) / 4);
+  }
+
+  .home-page .home-genre-nav {
+    gap: 1rem;
+    flex-wrap: wrap;
+  }
+
+  .home-page .home-genre-nav > * {
+    flex: 1 0 auto;
+  }
+
+  .home-page .home-collection-grid {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+
+  .home-page .home-collection-grid > :nth-child(n + 5):nth-child(-n + 6) {
+    display: block;
+  }
+}
+
+@container page-content (min-width: 128rem) {
+  .home-page :is(.home-game-track, .home-wide-track, .home-platform-track) > .scrollbar-none > *,
+  .home-page .home-card-skeleton-track > * {
+    flex-basis: calc((100% - 7rem) / 8);
+  }
+
+  .home-page .home-collection-grid {
+    grid-template-columns: repeat(8, minmax(0, 1fr));
+  }
+
+  .home-page .adaptive-ranked-grid {
+    grid-template-columns: repeat(8, minmax(0, 1fr));
+  }
+
+  .home-page .adaptive-ranked-grid > :nth-child(n + 13):nth-child(-n + 16) {
+    display: flex;
+  }
+
+  .home-page .home-collection-grid > :nth-child(n + 5) {
+    display: block;
+  }
+}
+
+@container page-content (min-width: 144rem) {
+  .home-page .home-live-track > .scrollbar-none > * {
+    flex: 1 0 calc((100% - 5rem) / 6);
+    max-width: 56rem;
+  }
+
+  /* 直播不超过五场时让封面和主播信息并排，避免少量卡片在超宽屏上变得过高。 */
+  .home-page .home-live-track > .scrollbar-none:not(:has(> :nth-child(6))) > * {
+    flex-basis: calc((100% - 4rem) / 5);
+  }
+
+  .home-page .home-live-track > .scrollbar-none:not(:has(> :nth-child(5))) > * {
+    flex-basis: calc((100% - 3rem) / 4);
+  }
+
+  .home-page .home-live-track > .scrollbar-none:not(:has(> :nth-child(5))) > div > a {
+    display: flex;
+    height: 100%;
+    align-items: center;
+  }
+
+  .home-page .home-live-track > .scrollbar-none:not(:has(> :nth-child(5))) > div > a > div:first-child {
+    flex: 0 0 48%;
+    min-width: 0;
+  }
+
+  .home-page .home-live-track > .scrollbar-none:not(:has(> :nth-child(5))) > div > a > div:last-child {
+    min-width: 0;
+    flex: 1;
+    padding: 1.25rem;
+  }
+
+  .home-page .home-live-track > .scrollbar-none:not(:has(> :nth-child(5))) > div > a h3 {
+    font-size: 1.125rem;
+    line-height: 1.5rem;
+  }
+}
+
+@container page-content (min-width: 160rem) {
+  .home-page .home-game-track > .scrollbar-none > *,
+  .home-page .home-card-skeleton-track[data-home-card-kind="game"] > * {
+    flex-basis: calc((100% - 9rem) / 10);
+  }
+
+  .home-page .home-wide-track > .scrollbar-none > *,
+  .home-page .home-platform-track > .scrollbar-none > * {
+    flex-basis: calc((100% - 7rem) / 8);
+  }
+
+  .home-page .adaptive-ranked-grid {
+    grid-template-columns: repeat(10, minmax(0, 1fr));
+  }
+
+  .home-page .adaptive-ranked-grid > :nth-child(n + 17):nth-child(-n + 20) {
+    display: flex;
+  }
+}
+
+/* 超宽屏的横幅也放大标题和封面，避免内容只挤在横幅的两个角落。 */
+@media (min-width: 2048px) {
+  .home-page .home-banner-content {
+    min-height: 24rem;
+    padding: 2.5rem;
+    display: grid;
+    grid-template-columns: 1fr 2fr;
+  }
+
+  .home-page .home-banner-content h2 {
+    font-size: clamp(2.5rem, 2.5vw, 3.5rem);
+  }
+
+  .home-page .home-banner-content > :last-child {
+    width: 40rem;
+    height: 22rem;
+    justify-self: center;
+  }
+}
+
 /*
  * 网格按正文真正拿到的宽度排版，而不是按整块视口猜列数。
  * 桌面侧栏、窄窗口和内嵌视图都会减少可用宽度；容器查询让真实卡片与骨架共用同一断点，

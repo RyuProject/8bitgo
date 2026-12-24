@@ -68,7 +68,7 @@ export function HomeIntro({ loading = false }: { facets?: Facets; loading?: bool
   return (
     <section className="container-x">
       <nav
-        className="scrollbar-none flex flex-nowrap items-center gap-2 overflow-x-auto overscroll-x-contain py-[3px]"
+        className="home-genre-nav scrollbar-none flex flex-nowrap items-center gap-2 overflow-x-auto overscroll-x-contain py-[3px]"
         aria-label={t.home.browseByGenre}
       >
         {loading

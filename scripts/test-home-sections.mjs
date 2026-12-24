@@ -79,19 +79,19 @@ check('⚠️ 没有为这一栏新增一次全库排序查询', () => {
   assert.equal(calls.length, 1, `按热度排的整库查询跑了 ${calls.length} 次 —— 首页是访问量最大的一页，切一下就够了`)
 })
 
-check('⚠️ HOT_SIZE 不能大于 HOME_SIZE，且桌面最宽六列不留下孤行', () => {
+check('⚠️ HOT_SIZE 不能大于 HOME_SIZE，且超宽首页十列不留下孤行', () => {
   const home_ = Number(content.match(/const HOME_SIZE = (\d+)/)?.[1])
   const hot = Number(content.match(/const HOT_SIZE = (\d+)/)?.[1])
   assert.ok(Number.isFinite(home_) && Number.isFinite(hot), '两个常量至少有一个读不出来了')
   assert.ok(hot <= home_, `HOT_SIZE=${hot} 超过了 HOME_SIZE=${home_}，那一栏会静默少几张卡`)
   /*
-    2026-11-16 起网格随正文宽度 2～6 列，每一档都只摆两行（窄屏用 CSS 藏掉多出来的卡）。
+    首页网格随正文宽度 2～10 列，每一档都只摆两行（窄屏用 CSS 藏掉多出来的卡）。
     所以 HOT_SIZE 要正好是「最宽那档列数 × 2」：少了宽屏第二行缺口，多了永远藏着、白传数据。
   */
   const css = read('src/index.css')
-  const cols = [...css.matchAll(/\.adaptive-game-grid\b[^{]*\{[^}]*grid-template-columns:\s*repeat\((\d+),/g)].map((m) => Number(m[1]))
-  assert.ok(cols.length, 'index.css 里读不出 adaptive-game-grid 的列数')
-  const maxCols = Math.max(...cols)
+  const maxCols = Number(css.match(/\.home-page \.adaptive-ranked-grid\s*\{\s*grid-template-columns:\s*repeat\((\d+),/g)
+    ?.map((rule) => Number(rule.match(/repeat\((\d+),/)?.[1])).sort((a, b) => b - a)[0])
+  assert.ok(maxCols >= 10, '超宽首页应使用额外空间')
   assert.equal(hot, maxCols * 2, `HOT_SIZE=${hot}，但最宽一档是 ${maxCols} 列 × 2 行 = ${maxCols * 2}，最后一行会缺口或多出藏起来的卡`)
 })
 
@@ -189,6 +189,10 @@ check('⚠️ 热门榜每一档列数都正好露出两行（窄屏藏掉多的
   for (const c of cols.slice(1)) {
     assert.match(css, new RegExp(`\\.adaptive-ranked-grid > :nth-child\\(n \\+ ${(c - 1) * 2 + 1}\\):nth-child\\(-n \\+ ${c * 2}\\)\\s*\\{\\s*display:\\s*flex`),
       `${c} 列那档没把第 ${(c - 1) * 2 + 1}～${c * 2} 张放出来，第二行会缺口`)
+  }
+  for (const [first, last] of [[13, 16], [17, 20]]) {
+    assert.match(css, new RegExp(`\\.home-page \\.adaptive-ranked-grid > :nth-child\\(n \\+ ${first}\\):nth-child\\(-n \\+ ${last}\\)\\s*\\{\\s*display:\\s*flex`),
+      `超宽首页需显示第 ${first}～${last} 张`)
   }
 })
 

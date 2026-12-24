@@ -23,7 +23,7 @@ export function LiveNowSection() {
         moreTo="/rooms?live=1"
         moreLabel={t.sections.liveMore}
       />
-      <HScroll itemClassName="basis-[84%] sm:basis-[calc((100%-1rem)/2)] lg:basis-[calc((100%-3rem)/4)]">
+      <HScroll className="home-live-track" itemClassName="basis-[84%] sm:basis-[calc((100%-1rem)/2)] lg:basis-[calc((100%-3rem)/4)]">
         {rooms.map((room) => (
           <RoomCard key={room.roomId} room={liveRoomView(room)} watchOnly />
         ))}

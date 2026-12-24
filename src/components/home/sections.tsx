@@ -56,6 +56,9 @@ function genresWithCount(facets: Facets | undefined): GenreWithCount[] {
 }
 
 /* ---------------- 站长精选 ---------------- */
+// 超宽屏卡片比普通桌面略宽，首张封面也需要按实际宽度选图。
+const HOME_CARD_SIZES = '(min-width: 2048px) 320px, 240px'
+
 /**
  * 首页最上面那一栏，**只在后台钦点过的时候出现**（有游戏填了「首页排序」）。
  *
@@ -77,10 +80,10 @@ export function PickedSection({ games, curated }: { games: Game[]; curated: bool
         // 精选位是人排的，「查看全部」别再指向热度榜，直接进游戏库
         moreTo="/games"
       />
-      <HScroll>
+      <HScroll className="home-game-track">
         {games.map((g, i) => (
           // 首张是 LCP 候选；其余卡片靠近视口时再加载封面，视频只在可见后播放。
-          <GameCard key={g.slug} game={g} priority={i === 0} eager={i === 0} deferCover={i !== 0} videoMode="visible" />
+          <GameCard key={g.slug} game={g} priority={i === 0} eager={i === 0} deferCover={i !== 0} coverSizes={HOME_CARD_SIZES} videoMode="visible" />
         ))}
       </HScroll>
     </section>
@@ -164,7 +167,7 @@ export function PlatformsSection({ facets }: { facets?: Facets }) {
   return (
     <section className="container-x home-deferred-section home-deferred-section--platforms">
       <SectionHeader title={t.sections.platformsTitle} subtitle={t.sections.platformsSubtitle} icon="🎮" moreTo="/platforms" />
-      <HScroll itemClassName="w-52 sm:w-56">
+      <HScroll className="home-platform-track" itemClassName="w-52 sm:w-56">
         {shown.map((p) => (
           <PlatformCard key={p.id} platform={p} className="h-full" />
         ))}
@@ -179,7 +182,7 @@ export function LatestSection({ games }: { games: Game[] }) {
   return (
     <section className="container-x home-deferred-section home-deferred-section--card-row">
       <SectionHeader title={t.sections.latestTitle} subtitle={t.sections.latestSubtitle} icon="✨" moreTo="/games?sort=newest" />
-      <HScroll itemClassName="w-64 sm:w-72">
+      <HScroll className="home-wide-track" itemClassName="w-64 sm:w-72">
         {games.map((g, i) => (
           // 手机实测此栏首张封面在首屏下方约 770px；不预取它，避免与真正首屏图争高优先级带宽。
           <GameCardWide key={g.slug} game={g} isNew={i < 3} deferCover />
@@ -200,9 +203,9 @@ export function TogetherSection({ games }: { games: Game[] }) {
         icon="👥"
         moreTo="/games?multiplayer=1"
       />
-      <HScroll>
+      <HScroll className="home-game-track">
         {games.map((g) => (
-          <GameCard key={g.slug} game={g} deferCover />
+          <GameCard key={g.slug} game={g} deferCover coverSizes={HOME_CARD_SIZES} />
         ))}
       </HScroll>
     </section>
@@ -221,7 +224,7 @@ export function TogetherSection({ games }: { games: Game[] }) {
  * 一个合集都没有时整栏不画 —— 空栏目会让首页看起来是坏的，而这一栏在站点刚上线时
  * 本来就该是空的。
  */
-const HOME_COLLECTION_SAMPLE_SIZE = 4
+const HOME_COLLECTION_SAMPLE_SIZE = 8
 const HOME_COLLECTION_SAMPLE_KEY = '8bitgo.home.collection-sample.v1'
 
 export function CollectionsSection({
@@ -289,7 +292,7 @@ export function CollectionsSection({
         icon="📚"
         moreTo="/collections"
       />
-      <div className="adaptive-entity-grid">
+      <div className="adaptive-entity-grid home-collection-grid">
         {visibleCollections.map((c) => (
           <CollectionCard key={c.id} collection={c} deferCover />
         ))}
@@ -376,7 +379,7 @@ export function GenreGridSection({
       <SectionHeader title={t.sections.genreGridTitle} subtitle={t.sections.genreGridSubtitle} icon="🧭" moreTo="/genres" />
 
       {/* 大类型卡片：横向滑动 */}
-      <HScroll itemClassName="w-64 sm:w-72">
+      <HScroll className="home-wide-track" itemClassName="w-64 sm:w-72">
         {genreList.map((g) => (
           <Link
             key={g.id}

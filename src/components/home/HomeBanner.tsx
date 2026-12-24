@@ -66,7 +66,7 @@ const DEPTH = [
 const STACK_BOX = 'h-56 w-64 lg:h-64 lg:w-72 xl:h-80 xl:w-96'
 const CARD = 'w-[55%]'
 /** 和 STACK_BOX × CARD 一致，预热与实际卡片必须挑同一档缩放封面。 */
-const HERO_COVER_SIZES = '(min-width: 1280px) 211px, (min-width: 1024px) 158px, 141px'
+const HERO_COVER_SIZES = '(min-width: 2048px) 352px, (min-width: 1280px) 211px, (min-width: 1024px) 158px, 141px'
 const HERO_STACK_QUERY = '(min-width: 768px)'
 
 /** 小屏上卡堆本身隐藏，因此也停掉只服务卡堆的标题轮换和封面预取。 */
@@ -266,7 +266,7 @@ function Banner({ className, games }: { className?: string; games?: Game[] }) {
       )}
       <div className="pixel-grid absolute inset-0 z-[2] opacity-40 [mask-image:linear-gradient(to_right,black,transparent)]" aria-hidden />
 
-      <div className="relative z-10 flex min-h-[220px] items-center justify-between gap-6 p-6 sm:p-8">
+      <div className="home-banner-content relative z-10 flex min-h-[220px] items-center justify-between gap-6 p-6 sm:p-8">
         <div className="max-w-lg">
           <span className="inline-flex items-center gap-2 rounded-full border border-brand/40 bg-brand-soft px-3 py-1 text-[11px] font-semibold text-brand-hover">
             <span aria-hidden>🕹️</span> {t.home.pill}

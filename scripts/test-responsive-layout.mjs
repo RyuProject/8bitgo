@@ -53,4 +53,16 @@ for (const [path, className, expectedUses] of pairedGrids) {
 assert.match(read('src/pages/RoomsPage.tsx'), /<ul className="adaptive-room-grid">/, '房间卡片需要按内容宽度自适应')
 assert.match(css, /\.adaptive-room-grid\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\)/s)
 
+// 首页允许铺满超宽屏，其他页面仍使用共享容器的阅读宽度。
+assert.match(css, /@utility container-x\s*\{[^}]*max-w-\[1600px\]/s)
+assert.match(css, /\.home-page \.container-x\s*\{[^}]*max-width:\s*none;[^}]*padding-inline:\s*var\(--home-gutter\)/s)
+assert.match(read('src/pages/HomePage.tsx'), /className="home-page pb-8"/)
+for (const breakpoint of ['112rem', '128rem', '144rem', '160rem']) {
+  assert.match(css, new RegExp(`@container page-content \\(min-width: ${breakpoint}\\)`), `首页缺少 ${breakpoint} 宽屏布局`)
+}
+assert.match(css, /\.home-page \.adaptive-ranked-grid\s*\{[^}]*repeat\(10, minmax\(0, 1fr\)\)/s)
+assert.match(css, /\.home-page \.home-live-track > \.scrollbar-none > \*\s*\{[^}]*flex:\s*1 0/s)
+assert.match(css, /\.home-page \.home-game-track > \.scrollbar-none > \*/s)
+assert.match(css, /\.home-page \.home-card-skeleton-track\[data-home-card-kind="game"\]/)
+
 console.log('✅ 内容区、卡片网格与加载骨架使用统一的自适应布局规则')
