@@ -1,7 +1,21 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { assetIndex, assetKey, cleanupCandidates, gameAssetRefs, payloadAssetRefs } from '../src/game-asset-refs.js'
+import { assetIndex, assetKey, cleanupCandidates, gameAssetRefs, payloadAssetRefs, queueSupersededCover, supersededCoverAssets } from '../src/game-asset-refs.js'
 import { processGameAssetJob } from '../src/game-asset-cleanup.js'
+
+test('封面解绑或换图只排入旧 R2 图片，未变更与外链不排队', async () => {
+  assert.deepEqual(supersededCoverAssets('https://image.8bitgo.com/covers/a.avif?v=2', null),
+    { keys: ['covers/a.avif', 'covers/a-96.avif'], prefixes: [] })
+  assert.deepEqual(supersededCoverAssets('covers/a.webp', 'covers/b.webp'), { keys: ['covers/a.webp'], prefixes: [] })
+  assert.deepEqual(supersededCoverAssets('covers/opaque-id', ''), { keys: ['covers/opaque-id'], prefixes: [] })
+  assert.equal(supersededCoverAssets('covers/a.webp', 'https://image.8bitgo.com/covers/a.webp?v=2'), null)
+  assert.equal(supersededCoverAssets('https://example.com/a.jpg', null), null)
+  assert.equal(supersededCoverAssets('/static/a.jpg', null), null)
+  const calls = []
+  await queueSupersededCover(async (...args) => calls.push(args), 'covers/a.jpg', null)
+  assert.equal(calls.length, 1)
+  assert.deepEqual(JSON.parse(calls[0][1][0]), { keys: ['covers/a.jpg'], prefixes: [] })
+})
 
 test('提取语言、备用、封面、附加文件和 Flash 依赖', () => {
   const refs = gameAssetRefs({ cover: 'https://image.8bitgo.com/covers/a.avif?v=2', video: 'videos/a.mp4',

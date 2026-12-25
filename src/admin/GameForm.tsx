@@ -6021,9 +6021,12 @@ function MediaField({
 
     const sharedBy = allBoundKeys.filter((bound) => bound === key).length
     const shared = sharedBy > 1 ? `当前游戏还有 ${sharedBy - 1} 个字段在使用它；` : ''
-    if (!window.confirm(`${key}\n\n只解除这个${kind === 'covers' ? '封面' : '视频'}绑定，原文件会保留。${shared}这样不会误删其它游戏共用的资源。\n\n继续吗？`)) return
+    const note = kind === 'covers'
+      ? '保存后自动清理不再被引用的 R2 封面，共享图片会保留。'
+      : '原视频文件会保留。'
+    if (!window.confirm(`${key}\n\n解除这个${kind === 'covers' ? '封面' : '视频'}绑定。${shared}${note}\n\n继续吗？`)) return
     onChange('')
-    setMsg({ ok: true, text: '已解除绑定，原文件安全保留' })
+    setMsg({ ok: true, text: kind === 'covers' ? '已解除绑定，保存后自动清理独占封面' : '已解除绑定，原视频文件保留' })
   }
 
   return (
@@ -6051,7 +6054,7 @@ function MediaField({
             type="button"
             className={cx(btnClass.danger, 'shrink-0')}
             onClick={() => void removeMedia()}
-            title="解除当前绑定；原文件会保留"
+            title={kind === 'covers' ? '解除绑定并在保存后清理独占封面' : '解除当前绑定；原文件会保留'}
           >
             解绑
           </button>

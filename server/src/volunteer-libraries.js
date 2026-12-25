@@ -10,7 +10,7 @@
  * (owner_id, slug) 做唯一键，同一个 slug 可以在主库和不同志愿者库同时存在。
  */
 import { query, queryOne, withTransaction } from './db.js'
-import { payloadAssetRefs } from './game-asset-refs.js'
+import { payloadAssetRefs, queueSupersededCover } from './game-asset-refs.js'
 import {
   gameApiToRow,
   gameRowToApi,
@@ -222,12 +222,15 @@ export async function getVolunteerGame(ownerId, slug) {
 export async function saveVolunteerGame(ownerId, slug, game) {
   const normalized = normalizeVolunteerGame(slug, game)
   const payload = payloadJson(normalized, GAME_PAYLOAD_MAX, '游戏')
-  await query(
-    `INSERT INTO volunteer_games (owner_id, slug, payload)
-     VALUES (?, ?, ?)
-     ON DUPLICATE KEY UPDATE payload = VALUES(payload), updated_at = CURRENT_TIMESTAMP`,
-    [ownerId, slug, payload],
-  )
+  await withTransaction(async run => {
+    const [previous] = await run('SELECT payload FROM volunteer_games WHERE owner_id = ? AND slug = ? FOR UPDATE', [ownerId, slug])
+    await run(`INSERT INTO volunteer_games (owner_id, slug, payload)
+      VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE payload = VALUES(payload), updated_at = CURRENT_TIMESTAMP`, [ownerId, slug, payload])
+    if (previous) {
+      const old = typeof previous.payload === 'string' ? JSON.parse(previous.payload) : previous.payload
+      await queueSupersededCover(run, old?.cover, normalized.cover)
+    }
+  })
   return normalized
 }
 

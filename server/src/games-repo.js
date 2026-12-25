@@ -16,7 +16,7 @@ import { boundedSearchLimit, buildGameTokens, queryTerms, tokenMatchSql, normali
 import { BAYES_SCORE_SQL } from './ratings-repo.js'
 import { SITE_LANGUAGES } from '../../shared/site-languages.js'
 import { BUILTIN_WEB_GAME_SLUGS, excludeBuiltinHtml5Sql } from './builtin-web-playability.js'
-import { gameAssetRefs } from './game-asset-refs.js'
+import { gameAssetRefs, queueSupersededCover } from './game-asset-refs.js'
 
 /** 列表页每页最多给多少条，挡住 ?pageSize=100000 这种请求 */
 const MAX_PAGE_SIZE = 100
@@ -942,6 +942,8 @@ async function reindexGame(run, gameId, game) {
  */
 async function persistGameWithRun(run, slug, game, createOnly, actorId = null) {
   const row = gameApiToRow({ ...game, slug })
+  // 锁住旧绑定，保证并发编辑时只回收这次实际替换的封面。
+  const previous = createOnly ? [] : await run('SELECT cover FROM games WHERE slug = ? FOR UPDATE', [slug])
   const cols = Object.keys(row)
   const insert = `INSERT INTO games (${cols.map((c) => `\`${c}\``).join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`
   if (createOnly) {
@@ -950,6 +952,7 @@ async function persistGameWithRun(run, slug, game, createOnly, actorId = null) {
     const updates = cols.filter((c) => c !== 'slug').map((c) => `\`${c}\` = VALUES(\`${c}\`)`).join(', ')
     await run(`${insert} ON DUPLICATE KEY UPDATE ${updates}`, cols.map((c) => row[c]))
   }
+  if (previous.length) await queueSupersededCover(run, previous[0].cover, row.cover)
   // 拿不到 insertId 时（走了 UPDATE 分支）再查一次
   const [{ id }] = await run('SELECT id FROM games WHERE slug = ?', [slug])
   // 整体覆盖：description / description_en 必然都重新写入了，按需缓存全部作废。
@@ -1010,12 +1013,13 @@ export async function upsertGamesInTransaction(run, games) {
 /** 局部更新（PATCH）。只动请求里带到的列和关联表。 */
 export async function patchGame(slug, patchRow, relations, game, actorId = null) {
   return withTransaction(async (run) => {
-    const found = await run('SELECT id FROM games WHERE slug = ?', [slug])
+    const found = await run('SELECT id, cover FROM games WHERE slug = ? FOR UPDATE', [slug])
     if (!found.length) return null
     const id = found[0].id
     if (Object.keys(patchRow).length) {
       const sets = Object.keys(patchRow).map((c) => `\`${c}\` = ?`).join(', ')
       await run(`UPDATE games SET ${sets} WHERE id = ?`, [...Object.values(patchRow), id])
+      if (Object.hasOwn(patchRow, 'cover')) await queueSupersededCover(run, found[0].cover, patchRow.cover)
       // 简介基准一改，所有按需翻译的缓存都失去锚点 —— 一并清掉。
       // 改 cover 之类完全不影响翻译，因此只有碰过基准字段才清
       if ('description' in patchRow || 'description_en' in patchRow) {

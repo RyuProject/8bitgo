@@ -26,6 +26,21 @@ function coverVariant(key) {
   return match && !match[1].endsWith('-96') ? `${match[1]}-96${match[2]}` : null
 }
 
+/** 保存成功时只回收旧封面，外链和站内静态图片不属于 R2。 */
+export function supersededCoverAssets(previous, next) {
+  const oldKey = assetKey(previous)
+  const newKey = assetKey(next)
+  if (!oldKey || oldKey === newKey || (!oldKey.startsWith('covers/') && !/\.(?:png|jpe?g|webp|gif|avif)$/i.test(oldKey))) return null
+  const keys = [oldKey, oldKey.startsWith('covers/') ? coverVariant(oldKey) : null].filter(Boolean)
+  return { keys: [...new Set(keys)], prefixes: [] }
+}
+
+/** 清单随绑定变更一起提交，避免保存失败却删掉仍在使用的图片。 */
+export async function queueSupersededCover(run, previous, next) {
+  const assets = supersededCoverAssets(previous, next)
+  if (assets) await run('INSERT INTO game_asset_cleanup (assets) VALUES (?)', [JSON.stringify(assets)])
+}
+
 /** 同一套提取逻辑同时用于待清理素材和其他条目的引用保护。 */
 export function gameAssetRefs(game = {}, roms = []) {
   const keys = new Set()
