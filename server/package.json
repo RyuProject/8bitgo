@@ -104,6 +104,7 @@
     "test:arcade-bios-infer": "node scripts/test-arcade-bios-infer.mjs",
     "test:sockdrive-conversion": "node scripts/test-sockdrive-conversion.mjs",
     "test:game-media": "node --test scripts/test-game-media.mjs",
+    "test:game-asset-cleanup": "node --test scripts/test-game-asset-cleanup.mjs",
     "test:nowasm-lists": "node scripts/test-nowasm-lists.mjs",
     "test:admin-health": "node scripts/test-admin-health.mjs",
     "test:ssr-parallel": "node scripts/test-ssr-parallel.mjs",

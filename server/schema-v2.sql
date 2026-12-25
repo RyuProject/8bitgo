@@ -276,6 +276,18 @@ CREATE TABLE IF NOT EXISTS game_search_tokens (
 -- 特殊值 '*' 表示不分语言的通用 ROM —— v1 里这是 games.rom 那一列，
 -- 和按语言的 roms JSON 各存一半，两边判断逻辑经常对不上，这里合成一张表。
 -- object_key 是 R2 里的对象键，如 roms/nes/contra.zip
+-- 游戏删除后保留清理清单，R2 暂时不可用时仍可在重启后继续处理。
+CREATE TABLE IF NOT EXISTS game_asset_cleanup (
+  id           BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  assets       JSON NOT NULL,
+  attempts     INT UNSIGNED NOT NULL DEFAULT 0,
+  next_attempt DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  lease        CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NULL,
+  lease_until  DATETIME NULL,
+  created_at   TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  KEY idx_game_asset_cleanup_due (next_attempt, lease_until)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 CREATE TABLE IF NOT EXISTS game_roms (
   game_id    BIGINT UNSIGNED NOT NULL,
   lang       VARCHAR(10)     NOT NULL DEFAULT '*',

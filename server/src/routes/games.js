@@ -10,6 +10,7 @@ import { gameSupportsNetplay, netplayModeFromInput } from '../../../shared/netpl
 import { query } from '../db.js'
 import { attachRelations, writeDescriptionTranslation } from '../games-repo.js'
 import { queueGameSearchPush } from '../search-push.js'
+import { runGameAssetCleanup } from '../game-asset-cleanup.js'
 import {
   listGames,
   getGameBySlug,
@@ -829,11 +830,14 @@ gamesRouter.delete('/:slug', requireAbility('games:edit'), async (req, res, next
       if (!(await deleteVolunteerGame(ownerId, req.params.slug))) {
         return res.status(404).json({ error: '你的游戏库里没有这款游戏' })
       }
+      void runGameAssetCleanup().catch(error => console.warn('[game-assets] 启动清理失败：', error?.message || error))
       return res.json({ ok: true })
     }
     // 删除前先保留平台 / 类型，删除后除了详情 404，聚合页的内容和数量也发生了变化。
     const previous = await getGameBySlug(req.params.slug)
     if (!(await deleteGame(req.params.slug))) return res.status(404).json({ error: '游戏不存在' })
+    // 清理失败不影响已提交的删除，队列会在服务重启后继续重试。
+    void runGameAssetCleanup().catch(error => console.warn('[game-assets] 启动清理失败：', error?.message || error))
     try {
       invalidateContent()
     } catch (error) {

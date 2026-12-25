@@ -83,6 +83,7 @@ import { adminGameSubmissionsRouter } from './routes/admin-game-submissions.js'
 import { adminAiGameImportRouter } from './routes/admin-ai-game-import.js'
 import { startAiGameImportQueue } from './ai-game-import.js'
 import { startGameSubmissionCleanup } from './game-submission-cleanup.js'
+import { startGameAssetCleanup } from './game-asset-cleanup.js'
 import { tvRouter } from './routes/tv.js'
 import { mailProvider, submitMailProvider } from './mail.js'
 import { collectionSitemap, gameSitemap, postSitemap, sitemapIndex, taxonomySitemap } from './routes/sitemaps.js'
@@ -877,6 +878,7 @@ listenWithSystemdSocket(httpServer, {
   void startSockdriveConversionQueue().catch((error) => console.error('[sockdrive-convert] 队列启动失败：', error))
   void startAiGameImportQueue().catch((error) => console.error('[ai-game-import] 队列启动失败：', error))
   startGameSubmissionCleanup()
+  startGameAssetCleanup()
   const flashSaveError = flashSaveConfigurationError()
   if (flashSaveError) console.warn(`[flash-save] ${flashSaveError}：游戏仍可使用本地存档，在线槽未启用`)
   else console.log('[flash-save] Flash 游戏在线存档已启用')

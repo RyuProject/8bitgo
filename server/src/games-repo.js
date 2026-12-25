@@ -16,6 +16,7 @@ import { boundedSearchLimit, buildGameTokens, queryTerms, tokenMatchSql, normali
 import { BAYES_SCORE_SQL } from './ratings-repo.js'
 import { SITE_LANGUAGES } from '../../shared/site-languages.js'
 import { BUILTIN_WEB_GAME_SLUGS, excludeBuiltinHtml5Sql } from './builtin-web-playability.js'
+import { gameAssetRefs } from './game-asset-refs.js'
 
 /** 列表页每页最多给多少条，挡住 ?pageSize=100000 这种请求 */
 const MAX_PAGE_SIZE = 100
@@ -1180,10 +1181,19 @@ export async function writeTitleTranslation(slug, lang, text) {
   return r.affectedRows > 0
 }
 
-/** 删除游戏。关联表、收藏、最近游玩都有外键级联，数据库自己会清干净。 */
+/** 删除前保存素材清单，避免外键级联后丢失关联信息。 */
 export async function deleteGame(slug) {
-  const r = await query('DELETE FROM games WHERE slug = ?', [slug])
-  return r.affectedRows > 0
+  return withTransaction(async (run) => {
+    const [game] = await run('SELECT * FROM games WHERE slug = ? FOR UPDATE', [slug])
+    if (!game) return false
+    const roms = await run('SELECT * FROM game_roms WHERE game_id = ? FOR UPDATE', [game.id])
+    const assets = gameAssetRefs(game, roms)
+    if (assets.keys.length || assets.prefixes.length) {
+      await run('INSERT INTO game_asset_cleanup (assets) VALUES (?)', [JSON.stringify(assets)])
+    }
+    await run('DELETE FROM games WHERE id = ?', [game.id])
+    return true
+  })
 }
 
 /**

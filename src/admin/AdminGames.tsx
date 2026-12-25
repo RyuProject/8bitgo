@@ -240,17 +240,13 @@ export function AdminGames() {
   }
 
   /**
-   * 这里只删数据库记录，绝不顺手删 R2。
-   *
-   * 对象 key 不是游戏的所有权证明：同一份 ROM 可能被另一款游戏、另一语言槽或回退地址共用。
-   * 浏览器先删数据库再删对象时已经失去查询引用关系的机会，而且查询后到删除前仍有竞态。
-   * 保留对象最多产生可审计的孤儿；误删共享对象会让别的游戏立刻 404，代价完全不对称。
+   * 素材清理由服务端执行，浏览器无法完整核对其他条目的引用。
    */
   const remove = async (g: Game) => {
     if (editorOperationBusy || loadingEditor) return
     const scope = personalLibrary
-      ? '只会从你的独立游戏库移除，不影响主游戏库、其他志愿者或 ROM 文件。'
-      : '此操作会从主数据库中移除该游戏；R2 文件会保留，避免误删被其他游戏共用的资源。'
+      ? '会从你的独立游戏库移除，并清理不再被引用的 R2 文件。其他游戏使用的文件会保留。'
+      : '此操作会移除游戏，并自动清理不再被引用的 R2 文件。共享文件会保留。'
     if (!window.confirm(`确定删除「${g.titleZh ?? g.title}」？${scope}`)) return
     if (rowActionRef.current || batchActionRef.current) return
     rowActionRef.current = true
@@ -258,7 +254,7 @@ export function AdminGames() {
 
     try {
       await deleteGame(g.slug)
-      setToast(personalLibrary ? '已从你的游戏库移除' : '已删除游戏；R2 文件已安全保留，可在 ROM 存储中另行核对清理')
+      setToast(personalLibrary ? '已从你的游戏库移除，独占 R2 文件将自动清理' : '已删除游戏，独占 R2 文件将自动清理')
       reload()
     } catch (err) {
       setToast(err instanceof Error ? err.message : '删除失败')

@@ -9,7 +9,8 @@
  * 准备 / 沙盒区，没有前台联表查询、评分、收藏等需求；这种形状让每个账号天然用
  * (owner_id, slug) 做唯一键，同一个 slug 可以在主库和不同志愿者库同时存在。
  */
-import { query, queryOne } from './db.js'
+import { query, queryOne, withTransaction } from './db.js'
+import { payloadAssetRefs } from './game-asset-refs.js'
 import {
   gameApiToRow,
   gameRowToApi,
@@ -251,8 +252,16 @@ export async function patchVolunteerGame(ownerId, slug, patch) {
 }
 
 export async function deleteVolunteerGame(ownerId, slug) {
-  const result = await query('DELETE FROM volunteer_games WHERE owner_id = ? AND slug = ?', [ownerId, slug])
-  return result.affectedRows > 0
+  return withTransaction(async run => {
+    const [row] = await run('SELECT payload FROM volunteer_games WHERE owner_id = ? AND slug = ? FOR UPDATE', [ownerId, slug])
+    if (!row) return false
+    const assets = payloadAssetRefs(row.payload)
+    if (assets.keys.length || assets.prefixes.length) {
+      await run('INSERT INTO game_asset_cleanup (assets) VALUES (?)', [JSON.stringify(assets)])
+    }
+    await run('DELETE FROM volunteer_games WHERE owner_id = ? AND slug = ?', [ownerId, slug])
+    return true
+  })
 }
 
 export async function listVolunteerPosts(ownerId, { summary = false } = {}) {
