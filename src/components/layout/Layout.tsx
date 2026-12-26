@@ -159,7 +159,8 @@ function Shell() {
         aria-hidden={mobileNavigationOpen || undefined}
         inert={mobileNavigationOpen}
         className={cx(
-          'im-dock-push flex min-h-dvh flex-col bg-white transition-[padding] duration-300 ease-out',
+          'site-shell im-dock-push flex min-h-dvh flex-col bg-white transition-[padding] duration-300 ease-out',
+          routePath === '/' && 'site-shell--wide',
           immersive ? 'lg:pl-0' : 'lg:pl-60',
           !immersive && !isTvRoute && !isAdminRoute && 'pb-[calc(4rem+env(safe-area-inset-bottom))] lg:pb-0',
         )}

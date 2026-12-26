@@ -288,10 +288,27 @@ body {
 }
 
 /* ---------- 工具类 ---------- */
+/* 页面外框的宽度和留白由应用壳统一提供，顶栏、正文和页脚共用。 */
+.site-shell {
+  --layout-gutter: 1rem;
+  --layout-content-max: 1600px;
+}
+
+/* 首页允许铺满可用宽度，其余页面保持阅读宽度。 */
+.site-shell--wide {
+  --layout-content-max: none;
+}
+
+@utility layout-frame {
+  @apply mx-auto w-full;
+  max-width: var(--layout-content-max, 1600px);
+  padding-inline: var(--layout-gutter, 1rem);
+}
+
 @utility container-x {
-  /* 内容和横滑轨道共用间距，避免断点切换时轨道撑出页面。 */
-  --container-x-gutter: 1rem;
-  @apply mx-auto w-full max-w-[1600px];
+  @apply layout-frame;
+  /* 横滑轨道与箭头读取同一份留白，避免断点切换时撑宽页面。 */
+  --container-x-gutter: var(--layout-gutter, 1rem);
   padding-inline: var(--container-x-gutter);
 }
 
@@ -310,22 +327,6 @@ body {
 
 html:has(.home-page) {
   overscroll-behavior-x: none;
-}
-
-/* 首页的横向内容较多，超宽屏允许正文铺满可用空间，其他页面仍保留各自的阅读宽度。 */
-.home-page .container-x {
-  /* 与顶栏的 16px 内边距共用左边线，宽屏也保持搜索框和正文对齐。 */
-  --home-gutter: 1rem;
-  max-width: none;
-  padding-inline: var(--home-gutter);
-}
-
-/* 轨道的出血和吸附边距与标题保持一致，宽屏时也能滚到最后一张。 */
-.home-page :is(.home-live-track, .home-game-track, .home-wide-track, .home-platform-track) > .scrollbar-none,
-.home-page .home-card-skeleton-track {
-  margin-inline: calc(-1 * var(--home-gutter));
-  padding-inline: var(--home-gutter);
-  scroll-padding-inline: var(--home-gutter);
 }
 
 .home-page .home-collection-grid > :nth-child(n + 5) {

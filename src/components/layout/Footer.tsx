@@ -18,7 +18,7 @@ export function Footer() {
   const year = new Date().getFullYear()
   return (
     <footer className="mt-12">
-      <div className="flex flex-col gap-3 px-4 py-5 text-xs text-dim sm:px-6 md:flex-row md:items-center md:justify-between lg:px-8">
+      <div className="layout-frame flex flex-col gap-3 py-5 text-xs text-dim md:flex-row md:items-center md:justify-between">
         <nav className="flex flex-wrap gap-x-4 gap-y-2" aria-label={t.footer.aria}>
           {footerLinksFor(t).map((l) =>
             'href' in l ? (

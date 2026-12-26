@@ -44,7 +44,7 @@ export function Topbar() {
       搜索框外圈的灰框是 46px 高，在 64px 里垂直居中，与右侧 36px 的按钮同一条中线。
     */
     <header className="sticky top-0 z-30 bg-white/90 backdrop-blur-xl">
-      <div className="flex h-16 items-center gap-3 px-4">
+      <div className="layout-frame flex h-16 items-center gap-3">
         {/* 移动端：菜单 + Logo */}
         <button
           type="button"
@@ -116,7 +116,7 @@ export function Topbar() {
         )}
       >
         <div className="min-h-0">
-          <div className="border-t border-line px-4 py-3">
+          <div className="layout-frame border-t border-line py-3">
             <SearchBox full onSubmitted={() => setSearchOpen(false)} />
           </div>
         </div>

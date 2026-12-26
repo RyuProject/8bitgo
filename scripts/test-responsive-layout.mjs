@@ -53,12 +53,22 @@ for (const [path, className, expectedUses] of pairedGrids) {
 assert.match(read('src/pages/RoomsPage.tsx'), /<ul className="adaptive-room-grid">/, '房间卡片需要按内容宽度自适应')
 assert.match(css, /\.adaptive-room-grid\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\)/s)
 
-// 首页允许铺满超宽屏，其他页面仍使用共享容器的阅读宽度。
-assert.match(css, /@utility container-x\s*\{[^}]*max-w-\[1600px\]/s)
-assert.match(css, /\.home-page \.container-x\s*\{[^}]*max-width:\s*none;[^}]*padding-inline:\s*var\(--home-gutter\)/s)
-// 搜索框外框与首页内容必须从同一条左边线开始，宽屏也不能扩大首页留白。
-assert.match(css, /\.home-page \.container-x\s*\{[^}]*--home-gutter:\s*1rem;/s)
-assert.match(read('src/components/layout/Topbar.tsx'), /className="flex h-16 items-center gap-3 px-4"/)
+// 顶栏、正文和页脚使用同一份外框尺寸，首页只调整最大宽度。
+assert.match(css, /\.site-shell\s*\{[^}]*--layout-gutter:\s*1rem;[^}]*--layout-content-max:\s*1600px;/s)
+assert.match(css, /\.site-shell--wide\s*\{[^}]*--layout-content-max:\s*none;/s)
+assert.match(css, /@utility layout-frame\s*\{[^}]*max-width:\s*var\(--layout-content-max,\s*1600px\);[^}]*padding-inline:\s*var\(--layout-gutter,\s*1rem\)/s)
+assert.match(container, /@apply layout-frame;/)
+assert.match(container, /--container-x-gutter:\s*var\(--layout-gutter,\s*1rem\);/)
+assert.match(layout, /routePath === '\/' && 'site-shell--wide'/)
+assert.match(read('src/components/layout/Topbar.tsx'), /className="layout-frame flex h-16 items-center gap-3"/)
+assert.match(read('src/components/layout/Topbar.tsx'), /className="layout-frame border-t border-line py-3"/)
+assert.match(read('src/components/layout/Footer.tsx'), /className="layout-frame flex flex-col/)
+assert.doesNotMatch(css, /--home-gutter/, '首页不应再定义独立的横向留白')
+assert.equal((css.match(/--layout-gutter\s*:/g) ?? []).length, 1, '外框留白只能在应用壳中定义')
+assert.equal((css.match(/--layout-content-max\s*:/g) ?? []).length, 2, '内容宽度只允许默认和首页两种配置')
+assert.doesNotMatch(css, /\.home-page\s+\.container-x\s*\{[^}]*(?:padding-inline|margin-inline|max-width)\s*:/s,
+  '首页外框必须继承共享尺寸')
+
 assert.match(read('src/pages/HomePage.tsx'), /className="home-page pb-8"/)
 for (const breakpoint of ['112rem', '128rem', '144rem', '160rem']) {
   assert.match(css, new RegExp(`@container page-content \\(min-width: ${breakpoint}\\)`), `首页缺少 ${breakpoint} 宽屏布局`)
