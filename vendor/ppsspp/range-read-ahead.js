@@ -3,9 +3,8 @@
  * 8BitGo PPSSPP Range 顺序预读层。
  *
  * PPSSPP 的 C++ loader 必须用同步 XHR 阻塞模拟线程，否则 ReadAt() 不能在返回前拿到字节；
- * 但同步请求本身没有“趁核心消费当前 2 MiB 时取下一块”的能力。这里仅包住 Emscripten Fetch
- * 创建的 XHR：真实读取仍由原请求完成，成功后用一个低优先级异步请求预取后续块；核心下次
- * 请求完全相同的 Range 时直接消费这份结果。这样不改变盘内容、校验器或 C++ 的错误语义。
+ * 页面读盘代理合并 pthread 请求并保留已完成的块。正式读取可以接管尚未完成的预读，
+ * 无需取消其它请求；代理不可用时仍回退到核心原生读取。所有交付都校验范围与版本。
  *
  * 这段源码会由 scripts/build-ppsspp.mjs 精确注入生成的 PPSSPPSDL.js。不要在发布产物里
  * 手改副本，否则下一次构建会静默丢失。
@@ -51,6 +50,7 @@
   let lastDemand = null
   let activePrefetches = 0
   let cancellingPrefetches = false
+  let reapingPrefetches = false
   let prefetchHits = 0
   let demandTakeovers = 0
   let prefetchedBytes = 0
@@ -67,6 +67,7 @@
   let sharedPrefetchWaitMs = 0
   let sharedDemandRequests = 0
   let sharedDemandJoins = 0
+  let brokerCacheHits = 0
   let assessedDemandBlocks = 0
   let assessedHits = 0
   let sequentialDemandRun = 0
@@ -308,7 +309,9 @@
     dropCacheEntry(key)
     cache.set(key, entry)
     cachedBytes += entry.response.byteLength
-    const { cacheBytes } = readAheadPolicy()
+    const policyBytes = readAheadPolicy().cacheBytes
+    // 共享代理已经保留 32 MiB；每个 pthread 只留最近两块，避免多线程各复制一个大窗口。
+    const cacheBytes = prefetchWorkerIsShared ? Math.min(policyBytes, 2 * BLOCK_BYTES) : policyBytes
     for (const oldest of cache.keys()) {
       if (cachedBytes <= cacheBytes) break
       dropCacheEntry(oldest)
@@ -323,12 +326,32 @@
     return true
   }
 
+  const waitForShared = (state, progress, timeoutMs) => {
+    const deadline = Date.now() + Math.min(MAX_RANGE_TIMEOUT_MS, timeoutMs)
+    if (Atomics.load(state, 0) === 0) Atomics.wait(state, 0, 0, Math.min(1_000, timeoutMs))
+    let lastProgress = Atomics.load(progress, 0)
+    let lastHeartbeat = Atomics.load(progress, 1)
+    let lastProgressAt = Date.now()
+    let lastAliveAt = Date.now()
+    while (Atomics.load(state, 0) === -1 && Date.now() < deadline) {
+      // Worker 意外退出时 pthread 收不到错误事件；无进展时交回原生读取，避免整局长时间冻结。
+      const now = Date.now()
+      if (now - lastAliveAt >= Math.min(15_000, timeoutMs) || now - lastProgressAt >= Math.min(60_000, timeoutMs)) break
+      Atomics.wait(state, 0, -1, Math.min(5_000, Math.max(0, deadline - Date.now())))
+      const current = Atomics.load(progress, 0)
+      const beat = Atomics.load(progress, 1)
+      if (current !== lastProgress) { lastProgress = current; lastProgressAt = Date.now() }
+      if (beat !== lastHeartbeat) { lastHeartbeat = beat; lastAliveAt = Date.now() }
+    }
+  }
+
   const startSharedPrefetch = (key, job) => {
     if (!prefetchWorkerReady || !prefetchWorker) return false
     const length = job.end - job.start + 1
     try {
       const bytes = new SharedArrayBuffer(length)
-      const state = new Int32Array(new SharedArrayBuffer(8))
+      const state = new Int32Array(new SharedArrayBuffer(1024))
+      const progress = new Int32Array(new SharedArrayBuffer(8))
       const id = `${sharedOwnerId}:${++sharedJobId}`
       const startedAt = Date.now()
       const timeoutMs = rangeTimeoutMs(length)
@@ -343,15 +366,17 @@
         if (Atomics.load(state, 0) === 1) {
           const ifMatch = header(job.headers, 'if-match')
           const ifUnmodifiedSince = header(job.headers, 'if-unmodified-since')
-          const rawHeaders = `content-range: bytes ${job.start}-${job.end}/${job.total}\r\n` +
+          const fallbackHeaders = `content-range: bytes ${job.start}-${job.end}/${job.total}\r\n` +
             (ifMatch ? `etag: ${ifMatch}\r\n` : '') +
             (ifUnmodifiedSince ? `last-modified: ${ifUnmodifiedSince}\r\n` : '')
-          const response = new Uint8Array(bytes).slice().buffer
+          const rawHeaders = new TextDecoder().decode(new Uint8Array(state.buffer, 8).slice()).split('\0', 1)[0] || fallbackHeaders
+          // 保留共享缓冲，只有核心实际读取时才复制成普通 ArrayBuffer。
+          const response = bytes
           prefetchedBytes += response.byteLength
           recordTransferRate(response.byteLength, Date.now() - startedAt)
           store(key, { response, rawHeaders, responseURL: job.url, statusText: 'Partial Content' })
         }
-        if (!cancellingPrefetches) pump()
+        if (!cancellingPrefetches && !reapingPrefetches) pump()
       }
       const cancel = () => {
         if (settled) return
@@ -362,17 +387,17 @@
         }
         try { prefetchWorker?.postMessage({ type: 'cancel', id }) } catch { /* 正式读盘会接管。 */ }
       }
-      const entry = { shared: true, id, state, startedAt, timeoutMs, headers: job.headers, complete: finish, cancel }
+      const entry = { shared: true, id, state, progress, startedAt, timeoutMs, headers: job.headers, complete: finish, cancel }
       inflight.set(key, entry)
       activePrefetches++
       prefetchWorker.postMessage({
-        type: 'fetch', id, key, dedupeKey: key, url: job.url, start: job.start, end: job.end, total: job.total,
+        type: 'fetch', priority: 'prefetch', id, key, dedupeKey: key, url: job.url, start: job.start, end: job.end, total: job.total,
         timeoutMs,
         ifMatch: header(job.headers, 'if-match'),
         ifUnmodifiedSince: header(job.headers, 'if-unmodified-since'),
         // 校验器仍用来核对响应头；只是不放进请求，免得绕过浏览器 HTTP 缓存
         sendValidators: !versionPinned(job.url),
-        bytes, state: state.buffer,
+        bytes, state: state.buffer, progress: progress.buffer,
       })
       return true
     } catch {
@@ -466,6 +491,18 @@
     }
   }
 
+  const reapSharedPrefetches = () => {
+    // Emscripten 模拟线程可能长时间不返回事件循环，不能依赖 MessagePort 的完成回调。
+    // 在下次读盘时直接查看共享状态，及时释放槽位并续上预读窗口。
+    if (reapingPrefetches) return
+    reapingPrefetches = true
+    try {
+      for (const entry of [...inflight.values()]) {
+        if (entry.shared && Atomics.load(entry.state, 0) > 0) entry.complete()
+      }
+    } finally { reapingPrefetches = false }
+  }
+
   const cancelQueuedAndInflight = () => {
     cancellingPrefetches = true
     queued.clear()
@@ -476,6 +513,7 @@
   }
 
   const beforeDemand = (url, requestHeaders) => {
+    reapSharedPrefetches()
     const requested = rangeOf(header(requestHeaders, 'range'))
     if (!requested || requested.start % BLOCK_BYTES !== 0 || requested.end - requested.start + 1 > BLOCK_BYTES) return null
     if (requested.end - requested.start + 1 === BLOCK_BYTES) {
@@ -495,33 +533,27 @@
       header(exactPrefetch.headers, 'if-match') === header(requestHeaders, 'if-match') &&
       header(exactPrefetch.headers, 'if-unmodified-since') === header(requestHeaders, 'if-unmodified-since')
     ) {
-      // 当前正式读盘正等这块时，其余投机连接会与它争夺 CDN/用户带宽。只保留命中的
-      // SharedArrayBuffer 请求，先取消别的预读；否则核心虽然能等到它，仍可能被另三路
-      // 无用的预读拖出数秒卡顿。等完以后再围绕新位置建窗口。
-      queued.clear()
-      cancellingPrefetches = true
-      for (const [otherKey, entry] of [...inflight]) {
-        if (otherKey !== key) entry.cancel()
-      }
-      cancellingPrefetches = false
+      // 正式读取提升已在途的预读优先级，保留其它顺序块，避免每次追上预读都清空流水线。
+      try { prefetchWorker?.postMessage({ type: 'promote', id: exactPrefetch.id }) } catch { /* 仍可等待原请求。 */ }
       // 模拟线程正被同步读盘阻塞时，它自己的 onmessage 也无法执行；独立 Worker 用
       // SharedArrayBuffer 直接唤醒这里，避免取消已下载大半的预读后再取一遍同一块。
       const remaining = Math.max(0, exactPrefetch.timeoutMs - (Date.now() - exactPrefetch.startedAt))
-      if (Atomics.load(exactPrefetch.state, 0) === 0 && remaining > 0) {
+      const status = Atomics.load(exactPrefetch.state, 0)
+      if ((status === 0 || status === -1) && remaining > 0) {
         sharedPrefetchWaits++
         const began = Date.now()
-        Atomics.wait(exactPrefetch.state, 0, 0, remaining)
+        // 代理接手后状态为 -1；只等 0 会立即返回并误取消正在下载的分片。
+        waitForShared(exactPrefetch.state, exactPrefetch.progress, remaining)
         sharedPrefetchWaitMs += Date.now() - began
       }
       if (Atomics.load(exactPrefetch.state, 0) === 1) exactPrefetch.complete()
     }
     if ((exactPrefetch && !cache.has(key)) || exactQueued) {
-      // 正式读取不能和投机请求争抢带宽。核心追上进行中或排队中的预读时全部取消，
-      // 由同步请求立即接管；成功后再围绕新的读取位置重建窗口，避免慢预读继续堵住模拟线程。
+      // 代理失败或版本变化时只取消当前块；其它预读仍能为后续读取服务。
       demandTakeovers++
       pressureLevel = Math.min(2, pressureLevel + 1)
       stableHits = 0
-      cancelQueuedAndInflight()
+      if (exactPrefetch && inflight.get(key) === exactPrefetch) exactPrefetch.cancel()
     }
     queued.delete(key)
 
@@ -540,6 +572,7 @@
       while (discTotals.size > 16) discTotals.delete(discTotals.keys().next().value)
     }
     if (!requested || !(xhr.response instanceof ArrayBuffer)) return
+    reapSharedPrefetches()
     if (
       !actual ||
       actual.start !== requested.start ||
@@ -586,6 +619,7 @@
     // 前两个整数给状态与共享命中数；剩余区域由 Worker 同步返回 ETag / Last-Modified。
     const stateBuffer = new SharedArrayBuffer(1024)
     const state = new Int32Array(stateBuffer)
+    const progress = new Int32Array(new SharedArrayBuffer(8))
     const id = `${sharedOwnerId}:${++sharedJobId}`
     const timeoutMs = Math.max(rangeTimeoutMs(length), xhr._timeout || 0)
     const ifMatch = header(xhr.__8bitgoHeaders, 'if-match')
@@ -594,28 +628,23 @@
     sharedDemandStates.set(id, state)
     try {
       prefetchWorker.postMessage({
-        type: 'fetch', id, key, dedupeKey: key, url: xhr.url_,
+        type: 'fetch', priority: 'demand', id, key, dedupeKey: key, url: xhr.url_,
         start: requested.start, end: requested.end,
         total,
         timeoutMs, ifMatch, ifUnmodifiedSince,
         sendValidators: !versionPinned(xhr.url_),
-        bytes, state: stateBuffer,
+        bytes, state: stateBuffer, progress: progress.buffer,
       })
       const waitMs = Math.min(MAX_RANGE_TIMEOUT_MS + 1_000, timeoutMs + 1_000)
       const deadline = Date.now() + waitMs
       // Worker 先写 -1 表示已接手。若代理意外退出且没人确认，本次最多等 1 秒就回退原生 XHR。
-      let status = Atomics.load(state, 0)
-      if (status === 0) Atomics.wait(state, 0, 0, Math.min(1_000, waitMs))
-      status = Atomics.load(state, 0)
-      if (status === 0) {
-        try { prefetchWorker.postMessage({ type: 'cancel', id }) } catch { /* 同步 XHR 会接手请求。 */ }
-        return false
-      }
-      if (status === -1) Atomics.wait(state, 0, -1, Math.max(0, deadline - Date.now()))
+      waitForShared(state, progress, Math.max(0, deadline - Date.now()))
       if (Atomics.load(state, 0) !== 1) {
         try { prefetchWorker.postMessage({ type: 'cancel', id }) } catch { /* 同步 XHR 会接手请求。 */ }
         return false
       }
+      // 成功的同步请求已证明代理可用，即使 pthread 的 ready 事件尚未派发。
+      prefetchWorkerReady = true
       // Chromium 的 TextDecoder 不接受 SharedArrayBuffer 视图；响应头很短，先复制到普通缓冲区再解码。
       const metadata = new TextDecoder().decode(new Uint8Array(stateBuffer, 8).slice()).split('\0', 1)[0]
       const fallbackHeaders = `content-range: bytes ${requested.start}-${requested.end}/${total}\r\n` +
@@ -629,6 +658,7 @@
       }
       sharedDemandRequests++
       if (Atomics.load(state, 1) > 0) sharedDemandJoins++
+      if (Atomics.load(state, 1) < 0) brokerCacheHits++
       afterDemand(xhr, requested, startedAt)
       xhr.onreadystatechange?.({ target: xhr })
       xhr.onload?.({ target: xhr })
@@ -771,7 +801,9 @@
             pressureLevel--
             stableHits = 0
           }
-          this._fake = dropCacheEntry(key)
+          const cached = dropCacheEntry(key)
+          this._fake = typeof SharedArrayBuffer === 'function' && cached.response instanceof SharedArrayBuffer
+            ? { ...cached, response: new Uint8Array(cached.response).slice().buffer } : cached
           afterDemand(this, requested)
           this.onreadystatechange?.({ target: this })
           this.onload?.({ target: this })
@@ -846,6 +878,7 @@
     sharedPrefetchWaitMs,
     sharedDemandRequests,
     sharedDemandJoins,
+    brokerCacheHits,
     assessedDemandBlocks,
     assessedHits,
     sequentialDemandRun,

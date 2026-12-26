@@ -8,8 +8,8 @@ import { fileURLToPath } from 'node:url'
 
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)))
 const VERSION = '0dbfaca'
-const RUNTIME_GENERATION = 'v35'
-const CORE_ASSET_GENERATION = 'v35'
+const RUNTIME_GENERATION = 'v36'
+const CORE_ASSET_GENERATION = 'v36'
 const useDist = process.argv.includes('--dist')
 const sourceOnly = process.argv.includes('--source-only')
 const publicDir = join(root, 'public', 'ppsspp', `v${VERSION}`, RUNTIME_GENERATION)
@@ -30,6 +30,12 @@ for (const name of ['index.html', 'host.js', 'audio-worklet.js', 'range-prefetch
 const host = need(join(runtimeDir, 'host.js')).toString('utf8')
 const audioWorklet = need(join(runtimeDir, 'audio-worklet.js')).toString('utf8')
 const prefetchWorker = need(join(runtimeDir, 'range-prefetch-worker.js')).toString('utf8')
+if (prefetchWorker !== need(join(root, 'vendor', 'ppsspp', 'range-prefetch-worker.js')).toString('utf8')) {
+  fail('PSP 发布的读盘代理与源码不同，请重新生成运行时')
+}
+for (const marker of ['__8bitgoPspRangeBrokerStats', "type: 'stats'"]) {
+  if (!host.includes(marker)) fail(`PSP 桥缺少读盘代理采样 ${marker}`)
+}
 const localDiscWorker = need(join(runtimeDir, 'local-disc-sw.js')).toString('utf8')
 const adapter = need(join(root, 'src', 'emulator', 'adapters', 'ppsspp.ts')).toString('utf8')
 const prewarm = need(join(root, 'src', 'emulator', 'prewarm.ts')).toString('utf8')
@@ -80,8 +86,8 @@ const expectedHostIntegrity = `sha256-${createHash('sha256').update(host).digest
 if (!hostScriptIntegrity || hostScriptIntegrity !== expectedHostIntegrity) {
   fail('v34 index.html 的 host.js SRI 缺失或与实际脚本不匹配')
 }
-if (!/PPSSPP_RUNTIME_GENERATION = 'v35'/.test(paths) || !/PPSSPP_CORE_ASSET_GENERATION = 'v35'/.test(paths) || !/PPSSPP_FRAME_REVISION = '5'/.test(paths) || !/ppssppFrameUrl/.test(adapter)) {
-  fail('PPSSPP iframe 没有使用 v35 存档运行时')
+if (!/PPSSPP_RUNTIME_GENERATION = 'v36'/.test(paths) || !/PPSSPP_CORE_ASSET_GENERATION = 'v36'/.test(paths) || !/PPSSPP_FRAME_REVISION = '6'/.test(paths) || !/ppssppFrameUrl/.test(adapter)) {
+  fail('PPSSPP iframe 没有使用 v36 流式运行时')
 }
 if (!host.includes('__8bitgoPspRangeUrls') || !adapter.includes('alternateRomUrls')) {
   fail('PPSSPP 远程光盘没有在 Range 探测和核心读取阶段配置备用线路')
@@ -246,11 +252,12 @@ if (manifest.runtimeGeneration !== RUNTIME_GENERATION || manifest.coreAssetGener
 if (manifest.runtimeIntegrityProfile !== 'sha256-2miblocks-v1' || !manifest.integrityBlocks) {
   fail('runtime.json 没有声明 PPSSPP 核心 SHA-256 分块清单')
 }
-if (manifest.rangeReadAheadProfile !== 'adaptive-rolling-buffer-messageport-page-broker-demand-coalescing-v3' ||
+if (manifest.rangeReadAheadProfile !== 'shared-bounded-cache-demand-priority-resume-v1' ||
+    manifest.rangeBrokerCacheBytes !== 32 * 1024 * 1024 || manifest.rangeBrokerMaxActive !== 4 ||
     manifest.rangeTransferTimeoutProfile !== 'conservative-mobile-range-timeout-v4' ||
     manifest.mobileRangeReadAheadConcurrency !== 2 ||
     manifest.mobileSlowRangeReadAheadConcurrency !== 1) {
-  fail('runtime.json 没有声明 v34 MessagePort 去重与 v30 手机并发/超时保护')
+  fail('runtime.json 没有声明共享读盘缓存与手机并发/超时保护')
 }
 if (manifest.touchControlsProfile !== 'mobile-always-visible-portrait-layout-v1' ||
     !host.includes("['mobile', 'qq-compat'].includes(profile.id)") ||
@@ -318,7 +325,7 @@ if (loaderRevision === 4 && (manifest.chdBlockBytes !== 2097152 || manifest.prel
   fail('Range v4 清单没有声明实测 2 MiB CHD 分片或精简的 Web data 包')
 }
 if (
-  manifest.rangeReadAheadProfile !== 'adaptive-rolling-buffer-messageport-page-broker-demand-coalescing-v3' ||
+  manifest.rangeReadAheadProfile !== 'shared-bounded-cache-demand-priority-resume-v1' ||
   manifest.browserHttpCache !== 'romv-pinned-no-conditional-v1' ||
   manifest.rangeReadAheadBlocks !== 10 ||
   manifest.rangeReadAheadConcurrency !== 4 ||
@@ -426,7 +433,7 @@ if (installed) {
     'loadMessage.rangeBrokerPort=rangeBrokerPort',
     'status === -1',
     'new Worker(workerUrl)',
-    'otherKey !== key',
+    "type: 'promote'",
     // v16：romv 钉代次的 Range 不发条件头，浏览器 HTTP 缓存才接得住重复读取
     'const versionPinned = ',
     'validatorHeader(name) && versionPinned(this.url_)',
@@ -441,6 +448,9 @@ if (installed) {
     'offset !== task.bytes.byteLength',
     'job.sendValidators !== false',
     'jobsByKey',
+    'MAX_COMPLETED_BYTES',
+    'function promote(task)',
+    'const canResume =',
     'jobsById',
     'task.clients.set(client.id, client)',
     "data?.cmd === 'connect'",

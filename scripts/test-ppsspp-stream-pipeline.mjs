@@ -1,0 +1,149 @@
+/** 验证读盘代理的续读、缓存、优先级和错误路径，使用可控的分段响应。 */
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import vm from 'node:vm'
+
+const source = readFileSync(new URL('../vendor/ppsspp/range-prefetch-worker.js', import.meta.url), 'utf8')
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
+const wait = async predicate => {
+  for (let i = 0; i < 1000; i++) { if (predicate()) return; await sleep(2) }
+  throw new Error('读盘测试等待超时')
+}
+function setup(fetch) {
+  const context = { Map, Set, Number, String, Uint8Array, Int32Array, SharedArrayBuffer, Atomics,
+    TextEncoder, AbortController, setTimeout, clearTimeout, fetch, postMessage() {} }
+  context.self = context
+  vm.runInNewContext(source, context)
+  const port = { messages: [], postMessage(message) { this.messages.push(message) } }
+  context.onmessage({ data: { cmd: 'connect', port } })
+  let id = 0
+  return {
+    port,
+    request(start, priority = 'demand', extra = {}) {
+      const job = { type: 'fetch', id: 'test:' + ++id, key: 'disc:' + start,
+        url: 'https://assets.test/disc.iso?romv=123', start, end: start + 7, total: 1000,
+        ifMatch: '"v1"', sendValidators: false, priority,
+        bytes: new SharedArrayBuffer(8), state: new SharedArrayBuffer(1024), ...extra }
+      port.onmessage({ data: job })
+      return job
+    },
+    send(data) { port.onmessage({ data }) },
+  }
+}
+const status = job => Atomics.load(new Int32Array(job.state), 0)
+const bytes = job => [...new Uint8Array(job.bytes)]
+function reply(start, { etag = '"v1"', modified = '', failAfter = -1, short = false, hold } = {}) {
+  let n = 0
+  return { status: 206, headers: { get: name => name === 'content-range' ? `bytes ${start}-${Math.floor(start / 8) * 8 + 7}/1000`
+    : name === 'etag' ? etag : name === 'last-modified' ? modified : null }, body: { getReader() { return {
+      async read() {
+        if (hold) await hold
+        if (n === failAfter) throw new Error('连接中断')
+        if (n++ === 0) return { done: false, value: Uint8Array.from({ length: short ? 2 : Math.min(4, 8 - start % 8) }, (_, i) => start + i) }
+        if (n === 2 && !short && start % 8 === 0) return { done: false, value: Uint8Array.from({ length: 4 }, (_, i) => start + 4 + i) }
+        return { done: true }
+      }, async cancel() {},
+    } }, async cancel() {} } }
+}
+{
+  const calls = []
+  const broker = setup(async (_, init) => {
+    const start = Number(/bytes=(\d+)-/.exec(init.headers.Range)[1])
+    calls.push(start)
+    if (calls.length === 2) throw new Error('续读连接失败')
+    return reply(start, { etag: 'W/"weak"', modified: start ? 'new-date' : 'old-date', failAfter: start ? -1 : 1 })
+  })
+  const job = broker.request(0, 'demand', { ifMatch: '', sendValidators: true })
+  await wait(() => status(job) > 0)
+  assert.equal(status(job), 2, '弱 ETag 下 Last-Modified 变化也必须拒绝拼接')
+  assert.deepEqual(calls, [0, 4, 4], '续读连接失败只重试剩余范围')
+}
+{
+  let calls = 0
+  const broker = setup(async (_, init) => {
+    calls++
+    const start = Number(/bytes=(\d+)-/.exec(init.headers.Range)[1])
+    return reply(start, { etag: '', modified: '' })
+  })
+  const first = broker.request(0, 'demand', { ifMatch: '', sendValidators: false })
+  await wait(() => status(first) > 0)
+  const second = broker.request(0, 'demand', { ifMatch: '', sendValidators: false })
+  await wait(() => status(second) > 0)
+  assert.equal(calls, 2, '缺少版本校验的响应不得跨请求缓存')
+}
+{
+  let calls = 0
+  const broker = setup(async (_, init) => {
+    calls++
+    const start = Number(/bytes=(\d+)-/.exec(init.headers.Range)[1])
+    return reply(start)
+  })
+  for (let i = 0; i < 65; i++) {
+    const job = broker.request(i * 8)
+    await wait(() => status(job) > 0)
+    assert.equal(status(job), 1)
+  }
+  const recent = broker.request(64 * 8)
+  assert.equal(status(recent), 1, '最近访问的块应保留')
+  assert.equal(calls, 65)
+  const evicted = broker.request(0)
+  await wait(() => status(evicted) > 0)
+  assert.equal(calls, 66, '超过块数上限时应淘汰最旧的块')
+}
+{
+  const calls = []
+  const broker = setup(async (_, init) => {
+    const start = Number(/bytes=(\d+)-/.exec(init.headers.Range)[1])
+    calls.push(start)
+    return reply(start, { failAfter: start === 0 ? 1 : -1 })
+  })
+  const first = broker.request(0)
+  await wait(() => status(first) > 0)
+  assert.equal(status(first), 1)
+  assert.deepEqual(calls, [0, 4], '断流只请求未收到的后半块')
+  assert.deepEqual(bytes(first), [0,1,2,3,4,5,6,7])
+  const hit = broker.request(0)
+  assert.equal(status(hit), 1)
+  assert.equal(Atomics.load(new Int32Array(hit.state), 1), -1)
+  assert.deepEqual(bytes(hit), bytes(first))
+  assert.equal(calls.length, 2, '完成块跨线程复用不再访问网络')
+}
+{
+  const broker = setup(async (_, init) => {
+    const start = Number(/bytes=(\d+)-/.exec(init.headers.Range)[1])
+    return reply(start, { failAfter: start === 0 ? 1 : -1, etag: start ? '"v2"' : '"v1"' })
+  })
+  const job = broker.request(0)
+  await wait(() => status(job) > 0)
+  assert.equal(status(job), 2, '续读版本变化必须拒绝半块')
+}
+{
+  let release
+  const hold = new Promise(resolve => { release = resolve })
+  const calls = []
+  const broker = setup(async (_, init) => {
+    const start = Number(/bytes=(\d+)-/.exec(init.headers.Range)[1])
+    calls.push(start)
+    return reply(start, { hold })
+  })
+  const jobs = [0,8,16,24,32].map(start => broker.request(start, 'prefetch'))
+  const demand = broker.request(40)
+  await wait(() => calls.length === 4)
+  assert.deepEqual(calls, [0,8,16,40], '预读留一个槽位给正式读盘')
+  broker.send({ type: 'promote', id: jobs[3].id })
+  release()
+  await wait(() => [...jobs, demand].every(job => status(job) === 1))
+}
+{
+  const calls = []
+  const broker = setup(async (_, init) => {
+    const start = Number(/bytes=(\d+)-/.exec(init.headers.Range)[1])
+    calls.push(start)
+    return reply(start, { etag: 'W/"weak"', short: true })
+  })
+  const job = broker.request(0, 'demand', { ifMatch: '', sendValidators: true })
+  await wait(() => status(job) > 0)
+  assert.equal(status(job), 2)
+  assert.deepEqual(calls, [0], '没有可用版本的短响应不能续读')
+}
+console.log('✓ PSP 读盘续传、版本变化、完成块复用和正式读取优先级通过')

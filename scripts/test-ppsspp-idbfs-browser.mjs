@@ -8,9 +8,16 @@ import { extname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)))
-const runtime = join(root, 'public/ppsspp/v0dbfaca/v35')
+const runtime = join(root, 'public/ppsspp/v0dbfaca', process.env.PSP_RUNTIME_GENERATION || 'v36')
 const chrome = process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
 const fixture = process.env.PSP_TEST_DISC ? readFileSync(process.env.PSP_TEST_DISC) : null
+const fixtureName = 'test-disc' + (process.env.PSP_TEST_DISC ? extname(process.env.PSP_TEST_DISC).toLowerCase() : '.iso')
+const benchmark = Boolean(process.env.PSP_STREAM_BENCH)
+const rate = Math.max(0, Number(process.env.PSP_STREAM_MIBPS) || 0)
+const latency = Math.max(0, Number(process.env.PSP_STREAM_LATENCY_MS) || 0)
+const transfers = []
+let nextSendAt = 0
+let cutOnce = false
 
 // 这个函数在浏览器里执行，使用核心实际暴露的 FS 和 IndexedDB。
 function browserMain() {
@@ -39,6 +46,8 @@ function browserMain() {
     frame.style.cssText = 'position:fixed;inset:0;width:100vw;height:100vh;border:0'
     const messages = []
     const logs = []
+    const samples = []
+    let bootAt = 0
     let saved
     let slotPath
     const checkOriginal = () => {
@@ -67,7 +76,7 @@ function browserMain() {
         const status = frame.contentDocument?.getElementById('status')?.textContent
         const canvas = frame.contentDocument?.getElementById('canvas')
         reject(new Error(`原生存档测试超时 ${status} 画布 ${canvas?.width}×${canvas?.height} 核心 ${frame.contentWindow?.Module?.calledRun} ` + messages.slice(-8).join(' | ') + '\n' + logs.slice(-35).join('\n')))
-      }, 35_000)
+      }, window.benchmarkPsp ? 180_000 : 35_000)
       const listener = (event) => {
         if (event.source !== frame.contentWindow || event.origin !== location.origin) return
         const message = event.data
@@ -79,6 +88,7 @@ function browserMain() {
           else resolve({ bytes: saved?.byteLength || 0 })
         }
         if (message.type === 'performance') {
+          samples.push(message.sample)
           messages.push(`performance:${JSON.stringify(message.sample)}`)
           if (messages.length > 30) messages.shift()
         } else messages.push(`${message.type}:${message.requestId || ''}:${message.error || ''}`)
@@ -93,7 +103,7 @@ function browserMain() {
             }
           }
           send('mount-remote', 1, {
-            stateId: 'cube-test', remote: { url: location.origin + '/fixture.iso', name: 'cube.iso', size: info.size },
+            stateId: 'cube-test', remote: { url: location.origin + '/fixture.' + info.name.split('.').pop(), name: info.name, size: info.size },
           })
         }
         if (message.type === 'runtime-error') finish(new Error(message.error))
@@ -104,7 +114,14 @@ function browserMain() {
           return
         }
         if (!message.ok) return finish(new Error(`请求 ${message.requestId} ${message.error} ${message.diagnostics || ''}`))
-        if (message.requestId === 1) send('save-state', 2)
+        if (message.requestId === 1 && window.benchmarkPsp) {
+          bootAt = performance.now()
+          setTimeout(() => {
+            const elapsed = performance.now() - bootAt
+            window.benchmarkResult = { elapsed, samples, broker: frame.contentWindow.__8bitgoPspRangeBrokerStats || null }
+            finish()
+          }, 15000)
+        } else if (message.requestId === 1) send('save-state', 2)
         else if (message.requestId === 2) {
           saved = message.payload?.data
           if (!(saved instanceof ArrayBuffer) || !saved.byteLength) return finish(new Error('原生即时存档为空'))
@@ -202,7 +219,7 @@ function browserMain() {
       assert(FS.readFile(saveDir + '/NEW.BIN')[0] === 11 && FS.readFile(saveDir + '/PARAM.SFO')[0] === 13,
         '游戏内存档没有完整恢复')
       const native = window.testNativePsp ? await testNative() : null
-      await report({ ok: true, native })
+      await report({ ok: true, native, benchmark: window.benchmarkResult })
     } catch (error) { fail(error) }
   }
   const script = document.createElement('script')
@@ -213,6 +230,7 @@ function browserMain() {
 
 const html = `<!doctype html><html><head><meta charset="utf-8"><script>
 window.testNativePsp = ${Boolean(fixture)};
+window.benchmarkPsp = ${benchmark};
 var Module = { noInitialRun: true, locateFile: (name) => '/runtime/' + name,
   onRuntimeInitialized() { window.startPspBrowserTest(window.pspBridge) },
   onAbort(reason) { fetch('/result', {method:'POST', body:JSON.stringify({ok:false,error:String(reason)})}) } };
@@ -238,16 +256,46 @@ const server = createServer((request, response) => {
   }
   try {
     if (path === '/') { response.setHeader('Content-Type', 'text/html'); response.end(html); return }
-    if (path === '/fixture-info' && fixture) { response.setHeader('Content-Type', 'application/json'); response.end(JSON.stringify({ size: fixture.length })); return }
-    if (path === '/fixture.iso' && fixture) {
+    if (path === '/fixture-info' && fixture) { response.setHeader('Content-Type', 'application/json'); response.end(JSON.stringify({ size: fixture.length, name: fixtureName })); return }
+    if (path === '/fixture.' + fixtureName.split('.').pop() && fixture) {
       const match = /^bytes=(\d+)-(\d+)$/.exec(request.headers.range || '')
       response.setHeader('Accept-Ranges', 'bytes')
       response.setHeader('Content-Type', 'application/octet-stream')
       if (match) {
         const start = Number(match[1]), end = Math.min(Number(match[2]), fixture.length - 1)
         if (start > end) { response.writeHead(416).end(); return }
-        response.writeHead(206, { 'Content-Range': `bytes ${start}-${end}/${fixture.length}`, 'Content-Length': end - start + 1 })
-        response.end(fixture.subarray(start, end + 1))
+        const transfer = { start, end, bytes: 0, at: Date.now() }
+        transfers.push(transfer)
+        response.writeHead(206, { 'Content-Range': `bytes ${start}-${end}/${fixture.length}`, 'Content-Length': end - start + 1, ETag: '"fixture-v1"' })
+        if (!benchmark || !rate) {
+          transfer.bytes = end - start + 1
+          response.end(fixture.subarray(start, end + 1))
+        } else {
+          // 所有连接共享带宽，避免并发预读在测试中凭空获得额外带宽。
+          const chunk = 64 * 1024
+          let cursor = start
+          let timer
+          const write = () => {
+            if (response.destroyed) return
+            const next = Math.min(end + 1, cursor + chunk)
+            const now = Date.now()
+            const sendAt = Math.max(now, nextSendAt)
+            nextSendAt = sendAt + (next - cursor) / (rate * 1024 * 1024) * 1000
+            timer = setTimeout(() => {
+              if (response.destroyed) return
+              response.write(fixture.subarray(cursor, next))
+              transfer.bytes += next - cursor
+              cursor = next
+              if (process.env.PSP_STREAM_CUT_ONCE && !cutOnce && end - start > chunk && transfer.bytes >= chunk * 4) {
+                cutOnce = true
+                response.destroy()
+              } else if (cursor > end) response.end()
+              else write()
+            }, Math.max(0, sendAt - now))
+          }
+          timer = setTimeout(write, latency)
+          response.on('close', () => clearTimeout(timer))
+        }
       } else { response.setHeader('Content-Length', fixture.length); response.end(fixture) }
       return
     }
@@ -270,10 +318,16 @@ try {
   child.stderr.on('data', (chunk) => { stderr = (stderr + chunk).slice(-4000) })
   child.on('error', (error) => finish({ ok: false, error: String(error) }))
   child.on('exit', (code) => finish({ ok: false, error: `浏览器提前退出 ${code}` }))
-  timer = setTimeout(() => finish({ ok: false, error: '浏览器测试超时' }), fixture ? 150_000 : 90_000)
+  timer = setTimeout(() => finish({ ok: false, error: '浏览器测试超时' }), fixture ? 300_000 : 90_000)
   const outcome = await result
   if (!outcome.ok) throw new Error(`${outcome.error}\n${stderr}`)
-  console.log('✓ PPSSPP 真实浏览器 IDBFS' + (fixture ? `及原生即时存读档（${outcome.native?.bytes || 0} 字节）` : '') + '检查通过')
+  if (benchmark) {
+    const unique = new Set(transfers.map(t => t.start + '-' + t.end)).size
+    console.log('PSP 流式测试', JSON.stringify({ generation: process.env.PSP_RUNTIME_GENERATION || 'v36',
+      rateMiBps: rate, latencyMs: latency, requests: transfers.length, uniqueRanges: unique,
+      bytes: transfers.reduce((n, t) => n + t.bytes, 0), ...outcome.benchmark }))
+  }
+  console.log('✓ PPSSPP 真实浏览器 IDBFS' + (fixture && !benchmark ? `及原生即时存读档（${outcome.native?.bytes || 0} 字节）` : '') + '检查通过')
 } finally {
   clearTimeout(timer)
   if (child && child.exitCode === null && child.signalCode === null && child.pid) {

@@ -270,7 +270,7 @@ assert.ok(
 assert.match(ssr, /const inlineIsolatedPlayer = data\?\.route === 'game' && isInlineIsolatedPlatform\(data\.game\?\.platform\)/, '行内隔离平台详情页必须由服务端加隔离头')
 assert.match(readFileSync(new URL('../shared/inline-isolated-platforms.js', import.meta.url), 'utf8'), /'psp'/, 'PSP 必须列入服务端行内隔离平台')
 assert.match(ssr, /isolatedDocument[\s\S]*?'Cross-Origin-Opener-Policy': 'same-origin'[\s\S]*?'Cross-Origin-Embedder-Policy': 'require-corp'/, 'PSP 详情页缺少 COOP/COEP')
-assert.match(serverIndex, /app\.get\('\/ppsspp\/v0dbfaca'[\s\S]*?CACHE\.none[\s\S]*?v35\/index\.html\?embed=1&frame=5/, '旧 PSP bundle 的无 index 入口必须跳到当前实体运行时，不能继续 404 或命中旧缓存')
+assert.match(serverIndex, /app\.get\('\/ppsspp\/v0dbfaca'[\s\S]*?CACHE\.none[\s\S]*?v36\/index\.html\?embed=1&frame=6/, '旧 PSP bundle 的无 index 入口必须跳到当前实体运行时，不能继续 404 或命中旧缓存')
 const staticHeaders = new Map()
 staticCacheHeaders({ setHeader: (name, value) => staticHeaders.set(name, value) }, '/dist/client/ppsspp/v0dbfaca/v34/index.html')
 assert.equal(staticHeaders.get('Cache-Control'), CACHE.engine, 'PPSSPP 入口 HTML 不能按 immutable 缓存，避免错误响应长期卡在 iframe')

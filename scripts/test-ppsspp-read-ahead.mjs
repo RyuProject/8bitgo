@@ -22,6 +22,7 @@ function makeRuntime(effectiveType = '4g', saveData = false, deviceMemory = 8, h
   let activeAsync = 0
   let maxActiveAsync = 0
   let sharedWaits = 0
+  let stalledShared = false
   let competingJobsAtWait = 0
   let syncFailures = 0
   let syncFailMode = 'throw'
@@ -35,6 +36,7 @@ function makeRuntime(effectiveType = '4g', saveData = false, deviceMemory = 8, h
     }
 
     postMessage(data) {
+      if (data.type === 'promote') this.promoted = data.id
       if (data.type === 'fetch') this.jobs.set(data.start, data)
       if (data.type === 'cancel') {
         for (const [start, job] of this.jobs) {
@@ -240,8 +242,9 @@ function makeRuntime(effectiveType = '4g', saveData = false, deviceMemory = 8, h
       store: Atomics.store.bind(Atomics),
       add: Atomics.add.bind(Atomics),
       notify: Atomics.notify.bind(Atomics),
-      wait(view, index, expected) {
+      wait(view, index, expected, timeout) {
         sharedWaits++
+        if (stalledShared) { fakeNow += timeout; return 'timed-out' }
         competingJobsAtWait = Math.max(competingJobsAtWait, Math.max(0, (workers[0]?.jobs.size ?? 0) - 1))
         const job = workers[0]?.jobs.values().find((item) => item.state === view.buffer)
         if (job && Atomics.load(view, index) === expected) workers[0].complete(job.start)
@@ -282,9 +285,16 @@ function makeRuntime(effectiveType = '4g', saveData = false, deviceMemory = 8, h
     completeShared: (start, notifyParent = false) => workers[0]?.complete(start, notifyParent),
     sharedJob: (start) => workers[0]?.jobs.get(start),
     deliverSharedDone: (job) => workers[0]?.onmessage?.({ data: { type: 'done', id: job.id, key: job.key } }),
+    promoted: () => workers[0]?.promoted,
     sharedJobs: () => workers[0]?.jobs.size ?? 0,
     sharedWaits: () => sharedWaits,
     competingJobsAtWait: () => competingJobsAtWait,
+    acceptShared: (start) => {
+      const job = workers[0]?.jobs.get(start)
+      assert.ok(job)
+      Atomics.store(new Int32Array(job.state), 0, -1)
+    },
+    stallShared: () => { stalledShared = true },
     failNextSync: (count, mode = 'throw') => { syncFailures = count; syncFailMode = mode },
     timeoutsSeen,
   }
@@ -377,13 +387,38 @@ function makeRuntime(effectiveType = '4g', saveData = false, deviceMemory = 8, h
   runtime.readyWorker()
   runtime.demand(0, BLOCK - 1)
   const before = runtime.requests.filter((request) => !request.async).length
+  const promotedId = runtime.sharedJob(BLOCK).id
   runtime.demand(BLOCK, BLOCK * 2 - 1)
+  assert.equal(runtime.promoted(), promotedId, '正式请求提升在途预读')
   assert.equal(runtime.sharedWaits(), 1, '正式读盘追上进行中的共享预读时必须等待已在路上的数据')
   assert.equal(runtime.requests.filter((request) => !request.async).length, before,
     '等待共享预读完成后不得重复下载同一块')
   runtime.demand(BLOCK * 2, BLOCK * 3 - 1)
-  assert.equal(runtime.competingJobsAtWait(), 0,
-    '正式读盘等待共享分片时，其他投机连接必须先让出带宽')
+  assert.ok(runtime.competingJobsAtWait() > 0, '共享读取保留其它预读')
+}
+
+{
+  const runtime = makeRuntime('4g', false, 8, 8, true)
+  runtime.readyWorker()
+  runtime.demand(0, BLOCK - 1)
+  runtime.acceptShared(BLOCK)
+  const before = runtime.requests.filter((request) => !request.async).length
+  runtime.demand(BLOCK, BLOCK * 2 - 1)
+  assert.equal(runtime.sharedWaits(), 1, '代理接手后的 -1 状态必须等待完成')
+  assert.equal(runtime.requests.filter((request) => !request.async).length, before)
+}
+
+{
+  const runtime = makeRuntime('4g', false, 8, 8, true)
+  runtime.readyWorker()
+  runtime.demand(0, BLOCK - 1)
+  runtime.acceptShared(BLOCK)
+  runtime.stallShared()
+  const before = runtime.requests.filter(request => !request.async).length
+  runtime.demand(BLOCK, BLOCK * 2 - 1)
+  assert.equal(runtime.requests.filter(request => !request.async).length, before + 1,
+    '代理失联后应交回原生读盘，不得一直等待')
+  assert.ok(runtime.sharedWaits() <= 4, '失联检测应早于长 Range 超时')
 }
 
 {
