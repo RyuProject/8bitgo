@@ -21,6 +21,7 @@ import {
 } from '../src/emulator/emulatorjsDownload.ts'
 import { writeFsInjections } from '../src/emulator/fsInjection.ts'
 import { arcadeArchiveLayoutProblem, prepareArcadeArchive } from '../src/lib/arcadeArchive.ts'
+import { selectArcadeSetItems, repairKnownArcadeSet } from '../src/lib/arcadeKnownSetRepair.ts'
 import { matchLocalArcadeHack } from '../src/emulator/arcadeHack.ts'
 import { REQUIRED_SELF_BUILT_CORES } from '../src/config/emulators.ts'
 import { readdir } from 'node:fs/promises'
@@ -53,6 +54,19 @@ console.log('\n街机启动链体检')
 
 const emulatorjsAdapter = await readFile(new URL('../src/emulator/adapters/emulatorjs.ts', import.meta.url), 'utf8')
 const emulatorPlayer = await readFile(new URL('../src/emulator/EmulatorPlayer.tsx', import.meta.url), 'utf8')
+await check('合包按 CRC 和长度提取完整集，缺件时保留原包', async () => {
+  const entries = [
+    { name: 'a/rom', crc32: 12, uncompressedSize: 8 },
+    { name: 'b/rom', crc32: 34, uncompressedSize: 16 },
+    { name: 'wrong', crc32: 12, uncompressedSize: 9 },
+  ]
+  assert.deepEqual(selectArcadeSetItems(entries, [['first', 8, 12], ['second', 16, 34]]), [
+    { entry: entries[0], name: 'first' }, { entry: entries[1], name: 'second' },
+  ])
+  assert.equal(selectArcadeSetItems(entries, [['missing', 8, 34]]), null)
+  assert.equal(await repairKnownArcadeSet(new Blob(), entries, 'kingball.zip'), null)
+})
+
 await check('EmulatorJS 在 ROM 请求发出前报告阶段开始', () => {
   const fetchAt = emulatorjsAdapter.indexOf('win.fetch = async function')
   const fetchStart = emulatorjsAdapter.indexOf('const phase = phaseOf(url)', fetchAt)

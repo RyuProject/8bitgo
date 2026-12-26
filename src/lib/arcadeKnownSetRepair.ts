@@ -1,0 +1,128 @@
+import { arcadeArchiveUnsafePathProblem } from './namcoSystem11'
+import { rewriteZipEntries } from './zipRewrite'
+import { assertValidZipBlob, type ZipFileEntry } from './unzip'
+
+interface KnownSet {
+  driver: string
+  /** FBNeo 驱动清单中的文件名、长度和 CRC；只在全部必需成员一致时重组。 */
+  roms: readonly (readonly [string, number, number])[]
+}
+
+/*
+ * 线上历史包可能混入多个版本，或以父集名保存了完整的克隆集。
+ * 按 FBNeo 的驱动清单选出实际存在的成员，保留原始压缩数据，避免按文件名猜测。
+ * 来源分别为 d_galaxian.cpp 的 Scramble / Kingballj 和 d_dec0.cpp 的 Hbarrelua。
+ * 缺任何一个成员都不改包，防止把相近但无法运行的版本当成完整游戏。
+ */
+const KNOWN_SETS: Readonly<Record<string, KnownSet>> = {
+  scramble: {
+    driver: 'scramble',
+    roms: [
+      ['s1.2d', 0x800, 0xea35ccaa],
+      ['s2.2e', 0x800, 0xe7bba1b3],
+      ['s3.2f', 0x800, 0x12d7fc3e],
+      ['s4.2h', 0x800, 0xb59360eb],
+      ['s5.2j', 0x800, 0x4919a91c],
+      ['s6.2l', 0x800, 0x26a4547b],
+      ['s7.2m', 0x800, 0x0bb49470],
+      ['s8.2p', 0x800, 0x6a5740e5],
+      ['ot1.5c', 0x800, 0xbcd297f0],
+      ['ot2.5d', 0x800, 0xde7912da],
+      ['ot3.5e', 0x800, 0xba2fa933],
+      ['c2.5f', 0x800, 0x4708845b],
+      ['c1.5h', 0x800, 0x11fd2887],
+      ['c01s.6e', 0x20, 0x4e3caeab],
+    ],
+  },
+  kingball: {
+    driver: 'kingballj',
+    roms: [
+      ['prg1.7f', 0x1000, 0x6cb49046],
+      ['prg2.7j', 0x1000, 0xc223b416],
+      ['prg3.7l', 0x800, 0x453634c0],
+      ['kbj1.ic4', 0x800, 0xba16beb7],
+      ['kbj2.ic5', 0x800, 0x56686a63],
+      ['kbj3.ic6', 0x800, 0xfbc570a5],
+      ['kbj2.ic7', 0x800, 0x56686a63],
+      ['chg1.1h', 0x800, 0x9cd550e7],
+      ['chg2.1k', 0x800, 0xa206757d],
+      ['kb2-1', 0x20, 0x15dd5b16],
+    ],
+  },
+  hbarrel: {
+    driver: 'hbarrelua',
+    roms: [
+      ['heavy_barrel_04-1.3c', 0x10000, 0x4877b09e],
+      ['heavy_barrel_01-1.3a', 0x10000, 0x8b41c219],
+      ['heavy_barrel_05.4c', 0x10000, 0x2087d570],
+      ['heavy_barrel_02.4a', 0x10000, 0x815536ae],
+      ['heavy_barrel_06.6c', 0x10000, 0xda4e3fbc],
+      ['heavy_barrel_03.6a', 0x10000, 0x7fed7c46],
+      ['heavy_barrel_07.8a', 0x8000, 0xa127f0f7],
+      ['heavy_barrel_25.15h', 0x10000, 0x8649762c],
+      ['heavy_barrel_26.16h', 0x10000, 0xf8189bbd],
+      ['heavy_barrel_18.14d', 0x10000, 0xef664373],
+      ['heavy_barrel_17.12d', 0x10000, 0xa4f186ac],
+      ['heavy_barrel_20.17d', 0x10000, 0x2fc13be0],
+      ['heavy_barrel_19.15d', 0x10000, 0xd6b47869],
+      ['heavy_barrel_22.14f', 0x10000, 0x50d6a1ad],
+      ['heavy_barrel_21.12f', 0x10000, 0xf01d75c5],
+      ['heavy_barrel_24.17f', 0x10000, 0xae377361],
+      ['heavy_barrel_23.15f', 0x10000, 0xbbdaf771],
+      ['heavy_barrel_29.8h', 0x10000, 0x5514b296],
+      ['heavy_barrel_30.9h', 0x10000, 0x5855e8ef],
+      ['heavy_barrel_27.8f', 0x10000, 0x99db7b9c],
+      ['heavy_barrel_28.9f', 0x10000, 0x33ce2b1a],
+      ['heavy_barrel_15.16c', 0x10000, 0x21816707],
+      ['heavy_barrel_16.17c', 0x10000, 0xa5684574],
+      ['heavy_barrel_11.16a', 0x10000, 0x5c768315],
+      ['heavy_barrel_12.17a', 0x10000, 0x8b64d7a4],
+      ['heavy_barrel_13.13c', 0x10000, 0x56e3ed65],
+      ['heavy_barrel_14.14c', 0x10000, 0xbedfe7f3],
+      ['heavy_barrel_09.13a', 0x10000, 0x26240ea0],
+      ['heavy_barrel_10.14a', 0x10000, 0x47d95447],
+      ['heavy_barrel_08.2c', 0x10000, 0x645c5b68],
+      ['heavy_barrel_31.9a', 0x1000, 0x239d726f],
+    ],
+  },
+}
+
+/** 长度与 CRC 都一致才可复用成员，同名的不同内容不会被误选。 */
+export function selectArcadeSetItems(
+  entries: readonly ZipFileEntry[],
+  roms: KnownSet['roms'],
+): Array<{ entry: ZipFileEntry; name: string }> | null {
+  const byFingerprint = new Map<string, ZipFileEntry>()
+  for (const entry of entries) {
+    const key = `${entry.crc32 >>> 0}:${entry.uncompressedSize}`
+    if (!byFingerprint.has(key)) byFingerprint.set(key, entry)
+  }
+  const items = []
+  for (const [name, size, crc] of roms) {
+    const entry = byFingerprint.get(`${crc}:${size}`)
+    if (!entry) return null
+    items.push({ entry, name })
+  }
+  return items
+}
+
+/** 只处理已核实的归档别名；其它游戏继续走原来的拍平流程。 */
+export async function repairKnownArcadeSet(
+  blob: Blob,
+  entries: readonly ZipFileEntry[],
+  filename: string,
+): Promise<{ blob: Blob; entries: ZipFileEntry[]; name: string } | null> {
+  const base = (filename.split(/[\\/]/).pop() ?? '').replace(/\.zip$/i, '').toLowerCase()
+  const set = Object.hasOwn(KNOWN_SETS, base) ? KNOWN_SETS[base] : undefined
+  if (!set || arcadeArchiveUnsafePathProblem(entries)) return null
+
+  const items = selectArcadeSetItems(entries, set.roms)
+  if (!items) return null
+  const name = `${set.driver}.zip`
+  if (name === filename && entries.length === items.length &&
+      items.every((item) => item.entry.name.toLowerCase() === item.name.toLowerCase())) {
+    return null
+  }
+  const repaired = await rewriteZipEntries(blob, items, '重组')
+  return { blob: repaired, entries: await assertValidZipBlob(repaired, '重组后的街机 ROM'), name }
+}

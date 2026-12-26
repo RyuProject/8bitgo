@@ -2573,10 +2573,10 @@ async function prepareArcadeArchiveForEngine(
   blob: Blob,
   name: string,
   knownEntries?: readonly ZipFileEntry[],
-): Promise<{ blob: Blob; entries: ZipFileEntry[] }> {
+): Promise<{ blob: Blob; entries: ZipFileEntry[]; name: string }> {
   try {
-    const prepared = await prepareArcadeArchive(blob, knownEntries)
-    return { blob: prepared.blob, entries: prepared.entries }
+    const prepared = await prepareArcadeArchive(blob, knownEntries, name)
+    return { blob: prepared.blob, entries: prepared.entries, name: prepared.name ?? name }
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error)
     throw new InvalidArcadeArchiveError(`${name}：${reason}`)
@@ -2874,7 +2874,7 @@ export async function prepareRemoteArcadeRom(
     if (signal.aborted) throw new DOMException('已取消', 'AbortError')
     if (!/\.zip$/i.test(extracted.name)) throw new InvalidArcadeArchiveError(extracted.name)
     const prepared = await prepareArcadeArchiveForEngine(extracted.blob, extracted.name)
-    return arcadeBlobFrom(prepared.blob, extracted.name, prepared.entries)
+    return arcadeBlobFrom(prepared.blob, prepared.name, prepared.entries)
   }
   const name = arcadeRomsetName(url)
   if (!name || (!/\.zip$/i.test(name) && !isRomPackUrl(url))) throw new InvalidArcadeArchiveError(name || 'ROM')
@@ -2909,7 +2909,7 @@ export async function prepareRemoteArcadeRom(
         onProgress?.({ phase: 'rom', loaded: cached.size, total: cached.size, ratio: 1, cached: true, romCacheHit: true })
         // 两个标签页并发下载时，慢的那个可能在完整缓存写好后又留下几片；命中完整包时顺手收尾。
         void downloadResumeStore.clear(cacheKey).catch(() => {})
-        return arcadeBlobFrom(prepared.blob, decoded.name, prepared.entries)
+        return arcadeBlobFrom(prepared.blob, prepared.name, prepared.entries)
       } catch (error) {
         // ZIP 结构有效但不能安全拍平（例如成员重名）时，重下不会改变内容，直接给出原因。
         if (error instanceof InvalidArcadeArchiveError) throw error
@@ -2959,7 +2959,7 @@ export async function prepareRemoteArcadeRom(
   // 内存下载的那份不是真 Blob（这台浏览器的 Blob 存储也写不进），不缓存。
   if (cacheKey && !memoryRomOf(stored)) void romCachePutBlob(cacheKey, stored).catch(() => {})
 
-  return arcadeBlobFrom(prepared.blob, decoded.name, prepared.entries)
+  return arcadeBlobFrom(prepared.blob, prepared.name, prepared.entries)
 }
 
 /**

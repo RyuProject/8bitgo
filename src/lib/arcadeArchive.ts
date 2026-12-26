@@ -1,4 +1,5 @@
 import { flattenArcadeZipBlob } from './flattenArcadeZip'
+import { repairKnownArcadeSet } from './arcadeKnownSetRepair'
 import { assertValidZipBlob, type ZipFileEntry } from './unzip'
 
 /**
@@ -23,8 +24,12 @@ export function arcadeArchiveLayoutProblem(entries: readonly { name: string }[])
 export async function prepareArcadeArchive(
   blob: Blob,
   knownEntries?: readonly ZipFileEntry[],
-): Promise<{ blob: Blob; entries: ZipFileEntry[]; flattenedCount: number }> {
+  name?: string,
+): Promise<{ blob: Blob; entries: ZipFileEntry[]; flattenedCount: number; name?: string }> {
   const entries = knownEntries?.length ? [...knownEntries] : await assertValidZipBlob(blob, '街机 ROM')
+  // 历史合包可能含同名的不同 ROM，须先按完整驱动指纹取出目标集，再做通用拍平。
+  const repaired = name ? await repairKnownArcadeSet(blob, entries, name) : null
+  if (repaired) return { ...repaired, flattenedCount: 0 }
   const flattened = await flattenArcadeZipBlob(blob, entries)
   if (!flattened.flattenedCount) return { blob, entries, flattenedCount: 0 }
 
