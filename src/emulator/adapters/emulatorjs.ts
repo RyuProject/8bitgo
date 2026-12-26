@@ -93,6 +93,7 @@ import { emulatorJsCoreDataKey, emulatorJsCoreRoute, warmEmulatorJsStart } from 
 import { usesBuiltInGbaHleBios } from '../gbaFallback'
 import { writeFsInjections, type FsInjection } from '../fsInjection'
 import { arcadeCoreForRomData, isFbneoCore, supportsFbneoRomData } from '../arcadeCore'
+import { arcadeLegacyCore, prepareLegacyArcadeArchive } from '../../lib/arcadeLegacyCore'
 import { arcadeBiosFingerprint, arcadeCoreAssetFromLog, arcadeCoreBuild, arcadeRomFingerprint, arcadeSaveBuildPrefix, arcadeSaveContextFingerprint, arcadeSaveKeyForCore, legacyArcadeBuildPrefix, legacyArcadeSaveKey, legacyArcadeSaveKeys, parseArcadeSaveKey } from '../arcadeSaveKey'
 import { arcadeBatteryConflictWarning, arcadeBatteryDirectory, arcadeBatteryMigrationPrompt, arcadeBatteryStorageWarning, prepareArcadeBatteryStorage } from '../arcadeBatteryStorage'
 import { createArcadeSavePersistFilter } from '../arcadeSavePersist'
@@ -2641,6 +2642,10 @@ async function arcadeBlobFrom(
   name: string,
   entries: readonly ZipFileEntry[],
 ): Promise<PreparedArcadeRom> {
+  // 旧核心对部分历史包的成员名有要求；按完整目录指纹处理，避免影响其它版本。
+  const legacy = await prepareLegacyArcadeArchive(blob, entries, name)
+  blob = legacy.blob
+  entries = legacy.entries
   const hack = hackOfEntries(entries)
   const mameMedia = identifyKnownMameArcadeMedia(entries, name)
   // FBNeo 索引没有的 Namco System 11/12：按 MAME 源码 CRC 精确认出来，播放器据此纠正核心与包名
@@ -6061,6 +6066,17 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
           arcadeRomFingerprintValue = arcadeRomFingerprint(prepared.entries, options.arcadeMameDisks)
           detectedMameMedia = prepared.mameMedia
           preparedArcadeHack = prepared.hack
+
+          // 新版 FBNeo 需要这些旧包没有的芯片；经实机画面验证的版本可由旧版 MAME 运行。
+          // 显式配置的 RomData 仍交给 FBNeo，避免改变管理员指定的加载方案。
+          const legacyCore = !prepared.hack && !options.arcadeRomData?.trim() && isFbneoCore(core)
+            ? arcadeLegacyCore(prepared.name, prepared.entries)
+            : undefined
+          if (legacyCore) {
+            console.info(`[arcade] 已匹配历史包，使用兼容核心：${core} → ${legacyCore}`)
+            core = legacyCore
+            reportResolvedCore(undefined, false)
+          }
 
           if (prepared.hack?.romDataScope === 'rom' && !prepared.hack.romData) {
             // 在线与本地入口一致：ROM 专属改版没有可用清单时，不能让基础驱动误读未知包。

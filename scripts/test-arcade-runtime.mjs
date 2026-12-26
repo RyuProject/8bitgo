@@ -23,6 +23,7 @@ import { writeFsInjections } from '../src/emulator/fsInjection.ts'
 import { arcadeArchiveLayoutProblem, prepareArcadeArchive } from '../src/lib/arcadeArchive.ts'
 import { assertValidZipBlob } from '../src/lib/unzip.ts'
 import { selectArcadeSetItems, repairKnownArcadeSet } from '../src/lib/arcadeKnownSetRepair.ts'
+import { arcadeLegacyCore, arcadeLegacyFingerprint, prepareLegacyArcadeArchive } from '../src/lib/arcadeLegacyCore.ts'
 import { matchLocalArcadeHack } from '../src/emulator/arcadeHack.ts'
 import { REQUIRED_SELF_BUILT_CORES } from '../src/config/emulators.ts'
 import { readdir } from 'node:fs/promises'
@@ -66,6 +67,42 @@ await check('合包按 CRC 和长度提取完整集，缺件时保留原包', as
   ])
   assert.equal(selectArcadeSetItems(entries, [['missing', 8, 34]]), null)
   assert.equal(await repairKnownArcadeSet(new Blob(), entries, 'kingball.zip'), null)
+})
+
+
+await check('历史街机包按完整目录匹配兼容核心并重写旧名称', async () => {
+  // 只构造测试目录与空白数据，避免把游戏程序提交到仓库。
+  const metadata = [{"name":"if-a-a0.bin","crc32":888024439,"uncompressedSize":65536},{"name":"if-a-a1.bin","crc32":1808958555,"uncompressedSize":65536},{"name":"if-a-a2.bin","crc32":151867621,"uncompressedSize":65536},{"name":"if-a-a3.bin","crc32":982397059,"uncompressedSize":65536},{"name":"if-a-b0.bin","crc32":3022374953,"uncompressedSize":65536},{"name":"if-a-b1.bin","crc32":3921666622,"uncompressedSize":65536},{"name":"if-a-b2.bin","crc32":627986674,"uncompressedSize":65536},{"name":"if-a-b3.bin","crc32":1281894277,"uncompressedSize":65536},{"name":"if-c-00.bin","crc32":1952343608,"uncompressedSize":131072},{"name":"if-c-10.bin","crc32":3071312969,"uncompressedSize":131072},{"name":"if-c-20.bin","crc32":2935176378,"uncompressedSize":131072},{"name":"if-c-30.bin","crc32":530114197,"uncompressedSize":131072},{"name":"if-c-h0-a.bin","crc32":4123608164,"uncompressedSize":65536},{"name":"if-c-h3.bin","crc32":3926066497,"uncompressedSize":131072},{"name":"if-c-l0-a.bin","crc32":2277848318,"uncompressedSize":65536},{"name":"if-c-l3.bin","crc32":3328893768,"uncompressedSize":131072},{"name":"if-c-v0.bin","crc32":3412369812,"uncompressedSize":65536},{"name":"if-c-v1.bin","crc32":1169591285,"uncompressedSize":65536},{"name":"imgfight_i8751h.bin","crc32":4010627224,"uncompressedSize":4096}]
+  assert.equal(arcadeLegacyCore('imgfight.zip', metadata), 'mame2003_plus')
+  assert.equal(arcadeLegacyCore('other.zip', metadata), undefined)
+  assert.equal(arcadeLegacyCore('imgfight.zip', metadata.slice(1)), undefined)
+  assert.equal(arcadeLegacyFingerprint(metadata), arcadeLegacyFingerprint([...metadata].reverse()))
+  const bytes = Uint8Array.from(zipSync(Object.fromEntries(
+    metadata.map((e) => [e.name, new Uint8Array(e.uncompressedSize)]),
+  ), { level: 0 }))
+  const view = new DataView(bytes.buffer)
+  const initial = await assertValidZipBlob(new Blob([bytes.buffer]))
+  const crcByName = new Map(metadata.map((e) => [e.name, e.crc32]))
+  for (const entry of initial) view.setUint32(entry.offset + 14, crcByName.get(entry.name), true)
+  let central = view.getUint32(bytes.length - 22 + 16, true)
+  for (const entry of initial) {
+    view.setUint32(central + 16, crcByName.get(entry.name), true)
+    central += 46 + view.getUint16(central + 28, true) + view.getUint16(central + 30, true) + view.getUint16(central + 32, true)
+  }
+  const blob = new Blob([bytes.buffer])
+  const entries = await assertValidZipBlob(blob)
+  const prepared = await prepareLegacyArcadeArchive(blob, entries, 'imgfight.zip')
+  assert.ok(prepared.entries.some((e) => e.name === 'if-c-h0.bin' && e.crc32 === 0xf5c94464))
+  assert.equal(arcadeLegacyCore('imgfight.zip', prepared.entries), 'mame2003_plus')
+  const untouched = await prepareLegacyArcadeArchive(blob, entries.slice(1), 'imgfight.zip')
+  assert.equal(untouched.blob, blob)
+})
+
+await check('Diamond Run 的归档别名只在全部成员匹配时重组', () => {
+  const metadata = [{"name":"d1","crc32":975496452,"uncompressedSize":16384},{"name":"d10","crc32":1966206413,"uncompressedSize":16384},{"name":"d11","crc32":1967347671,"uncompressedSize":16384},{"name":"d14","crc32":1863524707,"uncompressedSize":16384},{"name":"d17","crc32":2170859525,"uncompressedSize":16384},{"name":"d2","crc32":1633639279,"uncompressedSize":32768},{"name":"d3","crc32":4097234682,"uncompressedSize":32768},{"name":"d3o","crc32":3125541361,"uncompressedSize":16384},{"name":"d5","crc32":1161772958,"uncompressedSize":32768},{"name":"d5o","crc32":2925051194,"uncompressedSize":32768},{"name":"d6","crc32":2136071378,"uncompressedSize":16384},{"name":"d7","crc32":4250489460,"uncompressedSize":16384},{"name":"d8","crc32":1801567840,"uncompressedSize":16384},{"name":"d9","crc32":586074632,"uncompressedSize":16384},{"name":"prom1","crc32":246370648,"uncompressedSize":256},{"name":"prom2","crc32":1242727844,"uncompressedSize":256}]
+  assert.equal(arcadeLegacyCore('diamond.zip', metadata), undefined)
+  assert.equal(arcadeLegacyCore('imgfight.zip', metadata), undefined)
+  assert.ok(metadata.some((e) => e.crc32 === 0x3a24e504 && e.uncompressedSize === 0x4000))
 })
 
 await check('Catacomb 只在六个程序与图形指纹齐全时补共享颜色 PROM', async () => {
@@ -147,7 +184,8 @@ await check('核心遥测只报告 EdgeOne、同源或外部线路类别', () =>
 })
 
 await check('CRC 确认的 MAME 专属街机不会推荐必然无驱动的替代核心', () => {
-  assert.equal((emulatorjsAdapter.match(/reportResolvedCore\(undefined, false\)/g) ?? []).length, 2)
+  assert.equal((emulatorjsAdapter.match(/reportResolvedCore\(undefined, false\)/g) ?? []).length, 3)
+  assert.match(emulatorjsAdapter, /core = legacyCore\s*\n\s*reportResolvedCore\(undefined, false\)/)
 })
 
 await check('RomData 只对实际包含该实现的 FBNeo 开放', () => {

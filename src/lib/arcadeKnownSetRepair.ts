@@ -16,6 +16,28 @@ interface KnownSet {
  * 缺任何一个成员都不改包，防止把相近但无法运行的版本当成完整游戏。
  */
 const KNOWN_SETS: Readonly<Record<string, KnownSet>> = {
+  // 站内的 diamond.zip 实际是 Diamond Run，FBNeo 驱动名为 diamrun。
+  diamond: {
+    driver: 'diamrun',
+    roms: [
+      ['d1', 0x4000, 0x3a24e504],
+      ['d10', 0x4000, 0x7531edcd],
+      ['d11', 0x4000, 0x754357d7],
+      ['d14', 0x4000, 0x6f132163],
+      ['d17', 0x4000, 0x8164b005],
+      ['d2', 0x8000, 0x615f5b6f],
+      ['d3', 0x8000, 0xf436d6fa],
+      ['d3o', 0x4000, 0xba4bf9f1],
+      ['d5', 0x8000, 0x453f3f9e],
+      ['d5o', 0x8000, 0xae58bd3a],
+      ['d6', 0x4000, 0x7f51dcd2],
+      ['d7', 0x4000, 0xfd595274],
+      ['d8', 0x4000, 0x6b61be60],
+      ['d9', 0x4000, 0x22eeca08],
+      ['prom1', 0x100, 0x0eaf5158],
+      ['prom2', 0x100, 0x4a1285a4],
+    ],
+  },
   catacomb: {
     driver: 'catacomb',
     roms: [
