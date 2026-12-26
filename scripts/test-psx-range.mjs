@@ -1,5 +1,20 @@
 import assert from 'node:assert/strict'
 import { canStreamPsxChd, preparePsxRangeDisc, PSX_RANGE_BYTES } from '../src/emulator/psxRangeDisc.ts'
+import { psxReadAheadDepth } from '../src/emulator/psxStreamBroker.ts'
+import { isInlineIsolatedPlatform } from '../shared/inline-isolated-platforms.js'
+import { staticCacheHeaders } from '../server/src/cache.js'
+
+assert(isInlineIsolatedPlatform('psx'), 'PS1 详情页必须启用跨源隔离')
+assert.equal(psxReadAheadDepth(-1, 0, 3), 3)
+assert.equal(psxReadAheadDepth(0, 100, 3), 1)
+assert.equal(psxReadAheadDepth(100, 8, 1), 0)
+assert.equal(psxReadAheadDepth(8, 9, 0), 1)
+assert.equal(psxReadAheadDepth(9, 10, 1), 2)
+assert.equal(psxReadAheadDepth(10, 11, 2), 3)
+const workerHeaders = new Map()
+staticCacheHeaders({ setHeader: (name, value) => workerHeaders.set(name, value) }, '/psx-stream/worker.js')
+assert.equal(workerHeaders.get('Cross-Origin-Embedder-Policy'), 'require-corp')
+assert.equal(workerHeaders.get('Cross-Origin-Resource-Policy'), 'same-origin')
 
 const version = '1234567890abcdef1234567890abcdef'
 const url = `https://assets.8bitgo.com/roms/psx/test.chd?romv=${version}`
@@ -20,7 +35,7 @@ function fakeResponse(start, end, status = 206, etag = `"${version}"`) {
   })
 }
 const fetcher = async (_url, init) => {
-  assert.equal(init.headers['If-Match'], `"${version}"`)
+  assert.equal(init.headers['If-Match'], undefined, '固定版本请求无需跨域条件头')
   const match = /^bytes=(\d+)-(\d+)$/.exec(init.headers.Range)
   assert(match)
   const start = Number(match[1]); const end = Number(match[2])
@@ -55,7 +70,7 @@ class FakeXhr {
   send() {
     const match = /^bytes=(\d+)-(\d+)$/.exec(this.headers.Range)
     assert(match)
-    assert.equal(this.headers['If-Match'], `"${version}"`)
+    assert.equal(this.headers['If-Match'], undefined, '固定版本同步回退也可复用已预读的响应')
     this.start = Number(match[1]); this.end = Number(match[2])
     this.status = 206
     this.responseText = Buffer.from(disc.subarray(this.start, this.end + 1)).toString('latin1')
@@ -98,6 +113,47 @@ const retriedRange = await preparePsxRangeDisc(url, 'retry.chd', new AbortContro
   }, undefined, { includeTail: false, prefetch: false })
 assert.equal(transientAttempts, 2, 'CDN HTTP/2 断流重试一次后继续流式开局')
 retriedRange.dispose()
+
+const resumeRanges = []
+const resumed = await preparePsxRangeDisc(url, 'resume.chd', new AbortController().signal,
+  async (_url, init) => {
+    const [, from, end] = /^bytes=(\d+)-(\d+)$/.exec(init.headers.Range)
+    resumeRanges.push(+from)
+    if (resumeRanges.length > 1) return fakeResponse(+from, +end)
+    let sent = false
+    return new Response(new ReadableStream({
+      pull(stream) {
+        if (sent) stream.error(new TypeError('connection closed'))
+        else { sent = true; stream.enqueue(disc.subarray(0, 65536)) }
+      },
+    }, { highWaterMark: 0 }), {
+      status: 206,
+      headers: { 'Content-Range': `bytes 0-${end}/${disc.length}`, ETag: `"${version}"` },
+    })
+  }, undefined, { includeTail: false, prefetch: false })
+assert.deepEqual(resumeRanges, [0, 65536], '断流应从已接收字节继续')
+assert.deepEqual(resumed.head, disc.subarray(0, 32))
+resumed.dispose()
+
+// CHD 映射表不保证位于最后一个分片，跨块的映射表也应完整预热。
+const mappedDisc = new Uint8Array(PSX_RANGE_BYTES * 4)
+mappedDisc.set(disc.subarray(0, 32))
+const mappedHeader = new DataView(mappedDisc.buffer)
+mappedHeader.setBigUint64(40, BigInt(PSX_RANGE_BYTES * 2 - 32))
+mappedHeader.setUint32(PSX_RANGE_BYTES * 2 - 32, 128)
+mappedHeader.setBigUint64(48, BigInt(PSX_RANGE_BYTES * 3 + 20))
+const mapRequests = []
+const mapped = await preparePsxRangeDisc(url, 'mapped.chd', new AbortController().signal,
+  async (_url, init) => {
+    const [, from, end] = /^bytes=(\d+)-(\d+)$/.exec(init.headers.Range)
+    mapRequests.push({ from: +from, priority: init.priority })
+    return new Response(mappedDisc.subarray(+from, +end + 1), { status: 206,
+      headers: { 'Content-Range': `bytes ${from}-${end}/${mappedDisc.length}`, ETag: `"${version}"` } })
+  }, undefined, { includeTail: false, prefetch: false })
+await Promise.all([mapped.warmDirectory(), mapped.warmDirectory()])
+assert.deepEqual(mapRequests.map(r => r.from), [0, PSX_RANGE_BYTES, PSX_RANGE_BYTES * 2, PSX_RANGE_BYTES * 3])
+assert.equal(mapRequests[1].priority, 'low')
+mapped.dispose()
 
 const fatalMessages = []
 class FaultyXhr extends FakeXhr {
@@ -164,10 +220,14 @@ await assert.rejects(
 )
 await assert.rejects(
   () => preparePsxRangeDisc(url, 'test.chd', new AbortController().signal,
-    async () => new Response(disc.subarray(0, PSX_RANGE_BYTES - 1), {
-      status: 206,
-      headers: { 'Content-Range': `bytes 0-${PSX_RANGE_BYTES - 1}/${disc.length}`, ETag: `"${version}"` },
-    })),
+    async (_url, init) => {
+      const [, from, end] = /^bytes=(\d+)-(\d+)$/.exec(init.headers.Range)
+      // 每次都少最后一个字节，续传也无法完成时必须报错。
+      return new Response(disc.subarray(+from, +end), {
+        status: 206,
+        headers: { 'Content-Range': `bytes ${from}-${end}/${disc.length}`, ETag: `"${version}"` },
+      })
+    }),
   /长度不符/,
 )
 console.log('✅ PS1 CHD Range 校验、分片读盘、预缓存边界与整包回退条件通过')

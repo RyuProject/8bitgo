@@ -5831,6 +5831,9 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
                 logEngine(`[psx-range] ${message}`)
                 reportStreamFatal(message)
               },
+              () => {
+                try { return emuOf()?.gameManager?.getCurrentDisk?.() } catch { return undefined }
+              },
             )
             options.onProgress?.({
               phase: 'rom',
@@ -7287,8 +7290,19 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
                 if (!preparedPsxRange?.multiDisc || !Number.isInteger(count) || count < 2 ||
                     !Number.isInteger(index) || index < 0 || index >= count ||
                     typeof gm?.setCurrentDisk !== 'function') return false
-                gm.setCurrentDisk(index)
-                return true
+                const previous = Number(gm.getCurrentDisk?.())
+                // 原生换盘调用可能立即读盘，先提升新盘预读优先级。
+                preparedPsxRange.selectDisc?.(index)
+                let current: number
+                try {
+                  gm.setCurrentDisk(index)
+                  current = Number(gm.getCurrentDisk?.())
+                } catch (error) {
+                  if (Number.isInteger(previous)) preparedPsxRange.selectDisc?.(previous)
+                  throw error
+                }
+                if (current !== index && Number.isInteger(previous)) preparedPsxRange.selectDisc?.(previous)
+                return current === index
               } catch (error) {
                 logEngine(`[psx] 切换光盘失败：${error instanceof Error ? error.message : String(error)}`)
                 return false

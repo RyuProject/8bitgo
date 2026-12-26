@@ -152,6 +152,13 @@ export function staticCacheHeaders(res, filePath) {
     res.setHeader('Cross-Origin-Resource-Policy', 'same-origin')
   }
 
+  // PS1 读盘线程与隔离详情页共享缓冲区，线程响应也需要 COEP。
+  if (p.endsWith('/psx-stream/worker.js')) {
+    res.setHeader('Cross-Origin-Embedder-Policy', 'require-corp')
+    res.setHeader('Cross-Origin-Resource-Policy', 'same-origin')
+    return set(CACHE.engine)
+  }
+
   // pthread Worker 必须自己声明 COEP；只有顶层 /linux 声明会让 Worker 在加载时失败，
   // QEMU 就永远卡在 Emscripten 的 loading-workers 依赖上，画面一片黑且不报错。
   if (p.endsWith('/qemu-wasm/qemu-system-x86_64.worker.js')) {

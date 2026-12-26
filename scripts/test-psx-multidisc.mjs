@@ -73,6 +73,7 @@ assert.equal(media.size, 8 * 1024 * 1024)
 assert.ok(media.startupBytes < media.size, '开局只读清单和每张盘的必要首块，不把整套盘报成已下载')
 assert.ok(calls.some(call => call.discIndex === 0 && call.start === PSX_RANGE_BYTES), '第一张盘预热尾块')
 assert.ok(!calls.some(call => call.discIndex === 1 && call.start > 0), '非当前盘只探首块，切盘后按需读取')
+assert.ok(calls.some(call => call.discIndex === 1 && call.start === 0 && call.end === 4095), '后续盘开局只读取 CHD 头')
 
 const nodes = new Map()
 const fs = {
@@ -97,6 +98,22 @@ for (const [index, entry] of entries.entries()) {
   assert.equal(out[100], index ? 0x42 : 0x31, '两张盘各自读回自己的 Range 缓存')
 }
 media.dispose()
+
+let currentDisc = 0
+const tracked = await preparePsxRangePlaylist(manifestUrl, new AbortController().signal, fetcher, undefined, () => currentDisc)
+const trackedNodes = new Map()
+tracked.install({
+  writeFile(path, bytes) { trackedNodes.set(path, { usedBytes: bytes.length, stream_ops: {} }) },
+  lookupPath(path) { return { node: trackedNodes.get(path) } },
+}, class {})
+// 核心扫描未选中的盘时，不应误触发切盘和取消当前盘预热。
+trackedNodes.get(`/${entries[1].filename}`).stream_ops.read({}, new Uint8Array(8), 0, 8, 0)
+currentDisc = 1
+trackedNodes.get(`/${entries[1].filename}`).stream_ops.read({}, new Uint8Array(8), 0, 8, 0)
+tracked.selectDisc(0)
+tracked.selectDisc(-1)
+tracked.selectDisc(99)
+tracked.dispose()
 
 const runtimeSource = readFileSync(fileURLToPath(new URL('../src/emulator/adapters/emulatorjs.ts', import.meta.url)), 'utf8')
 const adminSource = readFileSync(fileURLToPath(new URL('../src/admin/GameForm.tsx', import.meta.url)), 'utf8')

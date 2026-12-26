@@ -194,6 +194,7 @@
     "test:disc-upload": "node --experimental-strip-types --import ./scripts/helpers/ts-register.mjs scripts/test-disc-upload.mjs",
     "test:psx-rom-migration": "node --experimental-strip-types --import ./scripts/helpers/ts-register.mjs scripts/test-psx-rom-migration.mjs",
     "test:psx-conversion": "npm --prefix server run test:psx-conversion && node --experimental-strip-types --import ./scripts/helpers/ts-register.mjs scripts/test-psx-iso.mjs",
+    "test:psx-stream-browser": "node scripts/test-psx-stream-browser.mjs",
     "test:psx-range": "node --experimental-strip-types --import ./scripts/helpers/ts-register.mjs scripts/test-psx-range.mjs",
     "test:psx-multidisc": "node --experimental-strip-types --import ./scripts/helpers/ts-register.mjs scripts/test-psx-multidisc.mjs",
     "test:psx-state": "node scripts/test-psx-save-state.mjs",

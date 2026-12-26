@@ -329,12 +329,15 @@ export function GameDetailPage() {
     && isInlineIsolatedPlatform(game?.platform)
     && !window.crossOriginIsolated
   const [pspIsolationReloadFailed, setPspIsolationReloadFailed] = useState(false)
+  // PS1 的共享读盘是可选加速，无法隔离时仍可使用兼容读盘。
+  const needsIsolationPage = pspNeedsDocumentReload && !(game?.platform === 'psx' && pspIsolationReloadFailed)
   useEffect(() => {
     if (!isInlineIsolatedPlatform(game?.platform) || typeof window === 'undefined') {
       setPspIsolationReloadFailed(false)
       return
     }
-    const reloadKey = `8bitgo:psp-isolation:${window.location.pathname}`
+    const isolationKey = game?.platform === 'psx' ? 'psx' : 'psp'
+    const reloadKey = `8bitgo:${isolationKey}-isolation:${window.location.pathname}`
     if (window.crossOriginIsolated) {
       try { window.sessionStorage.removeItem(reloadKey) } catch { /* 无痕/禁存储不影响已经隔离的页面 */ }
       setPspIsolationReloadFailed(false)
@@ -579,7 +582,7 @@ export function GameDetailPage() {
                   只给接下来真会挂 EmulatorPlayer 的非成人游戏：成人游戏核实前不露清晰封面，
                   隔离入口卡 / PSP 重载那两条路的框还是 16:9，给了反而会多跳一次。
                 */
-                checkingFallback={!game.adult && !usesIsolatedLaunchCard && !pspNeedsDocumentReload ? (
+                checkingFallback={!game.adult && !usesIsolatedLaunchCard && !needsIsolationPage ? (
                   <DetailStagePlaceholder
                     backdrop={stageBackdrop}
                     displayTitle={localizedTitle}
@@ -593,7 +596,7 @@ export function GameDetailPage() {
                   PSP / 塞班的普通详情页会自动换成隔离顶层文档；其余登记过的游戏与 PS2 / Dolphin
                   暂时仍显示入口卡，再跳到 /play/<slug>。理由见 shared/isolated-embeds.js。
                 */}
-                {pspNeedsDocumentReload ? (
+                {needsIsolationPage ? (
                   <div className={cx('flex aspect-video w-full flex-col items-center justify-center gap-4 rounded-2xl border border-line bg-black px-6 text-center text-sm text-muted', stageCap)}>
                     <p>
                       {pspIsolationReloadFailed
@@ -603,7 +606,7 @@ export function GameDetailPage() {
                     {pspIsolationReloadFailed && (
                       <Button
                         onClick={() => {
-                          try { window.sessionStorage.removeItem(`8bitgo:psp-isolation:${window.location.pathname}`) } catch { /* 仍允许用户手动再试 */ }
+                          try { window.sessionStorage.removeItem(`8bitgo:${game.platform === 'psx' ? 'psx' : 'psp'}-isolation:${window.location.pathname}`) } catch { /* 仍允许用户手动再试 */ }
                           window.location.reload()
                         }}
                       >

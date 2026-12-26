@@ -1,4 +1,4 @@
-export type InlineIsolatedPlatformId = 'psp' | 'symbian'
+export type InlineIsolatedPlatformId = 'psp' | 'symbian' | 'psx'
 
 export declare const INLINE_ISOLATED_PLATFORMS: readonly InlineIsolatedPlatformId[]
 
