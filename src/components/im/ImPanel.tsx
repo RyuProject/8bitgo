@@ -6,6 +6,7 @@ import { fmt, useT } from '@/services/i18n'
 import { fetchCommentReplies, timeAgo, type CommentReplyNotice } from '@/services/comments'
 import { useLang } from '@/services/lang'
 import { gameTitle, postTitle } from '@/services/i18nData'
+import { GameTitleBadges } from '@/components/GameTitleBadges'
 import { useAuthReady, useCurrentUser } from '@/services/authSession'
 import { avatarForShow } from '../../../shared/avatar.js'
 import { useShell } from '@/components/layout/ShellContext'
@@ -880,6 +881,7 @@ function CommentReplyNotices({
                     <time className="shrink-0 text-[10px] leading-[15px] text-mist-dim">{timeAgo(notice.createdAt)}</time>
                   </span>
                   <span className="block truncate text-[11px] leading-[17px] text-mist-text">{notice.content}</span>
+                  {!!notice.author.titles?.length && <GameTitleBadges titles={notice.author.titles} />}
                 </Link>
               </li>
             )

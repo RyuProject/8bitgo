@@ -6,6 +6,7 @@ import { optionalUser, requireAbility, requireUser } from '../auth.js'
 import { take, takeAnonymous } from '../rateLimit.js'
 import { avatarForShow } from '../../../shared/avatar.js'
 import { parseCommentScore, upsertScoreEntry } from '../score-entries.js'
+import { gameTitlesForUsers } from '../game-titles.js'
 import {
   SCORE_PLATFORMS,
   isScoreSha256,
@@ -381,6 +382,20 @@ export async function listPublicScoreBoards({ platforms, gameSlugs, limit = 4 } 
 function unsupported(reason) {
   return { supported: false, reason, profile: null, layout: null, entries: [], mine: null }
 }
+
+// 评论区按可见作者批量刷新称号，避免每条评论单独请求。
+scoresRouter.get('/titles/batch', async (req, res, next) => {
+  try {
+    const gate = takeAnonymous(req, 'score-titles', { perIp: 180, global: 6000 })
+    if (!gate.ok) return res.status(429).json({ error: '请求太频繁，请稍后再试', retryAfter: gate.retryAfter })
+    const ids = String(req.query.users ?? '').split(',').filter((id) => /^[A-Za-z0-9_-]{1,40}$/.test(id))
+    if (ids.length > 100) return res.status(400).json({ error: '用户数量过多' })
+    const titles = await gameTitlesForUsers(query, ids)
+    return res.json({ titles: Object.fromEntries(titles) })
+  } catch (error) {
+    return next(error)
+  }
+})
 
 /**
  * 不带 romSha256：只回答「这款游戏有没有分数配置」，播放器据此决定画不画奖杯，不用先哈希 ROM。

@@ -717,6 +717,10 @@ const zhHant: Translation = {
     sortFailed: '順序沒儲存成功，已恢復成原本的順序',
   },
   profile: {
+    titlesTitle: "稱號",
+    titlesSubtitle: "依各遊戲排行榜的目前名次獲得，名次變化時稱號隨之更新。",
+    titlesEmpty: "還沒有稱號，進入遊戲排行榜前三名即可獲得。",
+    titlesLoadFailed: "稱號載入失敗。",
     title: '個人中心',
     guestTitle: '登入後查看個人中心',
     guestSubtitle: '把遊戲加進稍後玩、同步最近遊玩紀錄，都需要先登入。',

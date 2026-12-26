@@ -758,6 +758,10 @@ export const zhHans = {
     sortFailed: '顺序没保存上，已恢复成原来的顺序',
   },
   profile: {
+    titlesTitle: "称号",
+    titlesSubtitle: "根据各游戏排行榜的当前名次获得，名次变化时称号随之更新。",
+    titlesEmpty: "还没有称号，进入游戏排行榜前三名即可获得。",
+    titlesLoadFailed: "称号加载失败。",
     title: '个人中心',
     guestTitle: '登录后查看个人中心',
     guestSubtitle: '把游戏加进稍后玩、同步最近游玩记录，都需要先登录。',

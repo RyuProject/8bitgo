@@ -701,6 +701,10 @@ const ja: Translation = {
     sortFailed: '並び順を保存できませんでした。元の順序に戻しました',
   },
   profile: {
+    titlesTitle: "称号",
+    titlesSubtitle: "各ゲームの現在のランキング順位に応じて称号が変わります。",
+    titlesEmpty: "ランキングで3位以内に入ると称号を獲得できます。",
+    titlesLoadFailed: "称号を読み込めませんでした。",
     title: 'マイページ',
     guestTitle: 'ログインするとマイページを表示できます',
     guestSubtitle: 'あとで遊ぶへの追加や、最近プレイした履歴の同期にはログインが必要です。',

@@ -29,6 +29,7 @@ import { take, takeAnonymous, clientKey, isMeaningfulIp } from '../rateLimit.js'
 import { applyRating, recomputeSql } from '../ratings-repo.js'
 import { resolveCommentScore } from './scores.js'
 import { saveCommentScore } from '../score-entries.js'
+import { addCommentGameTitles, gameTitlesForUsers } from '../game-titles.js'
 
 export const commentsRouter = Router()
 
@@ -119,7 +120,7 @@ function pageParams(req) {
  */
 const SELECT_COLS = `
   c.*, u.nickname, u.avatar, u.role, u.email, r.score AS rating_score, r.vote AS rating_vote,
-  p.content AS parent_content, p.hidden AS parent_hidden, p.pending_review AS parent_pending_review,
+  p.user_id AS parent_user_id, p.content AS parent_content, p.hidden AS parent_hidden, p.pending_review AS parent_pending_review,
   p.deleted_at AS parent_deleted_at,
   pu.nickname AS parent_nickname, pu.avatar AS parent_avatar, pu.role AS parent_role`
 
@@ -219,7 +220,7 @@ commentsRouter.get('/admin/list', requireAbility('comments:review'), async (req,
        LIMIT ? OFFSET ?`,
       [...params, size, offset],
     )
-    res.json({ total, page, pageSize: size, items: rows.map((r) => commentRowToApi(r, { admin: true })) })
+    res.json({ total, page, pageSize: size, items: (await addCommentGameTitles(query, rows)).map((r) => commentRowToApi(r, { admin: true })) })
   } catch (e) {
     next(e)
   }
@@ -334,6 +335,7 @@ commentsRouter.get('/replies', requireUser, async (req, res, next) => {
        LIMIT 20`,
       [req.user.id],
     )
+    const titles = await gameTitlesForUsers(query, rows.map((row) => row.user_id))
     res.json({
       items: rows.map((row) => {
         const isGame = row.game_slug != null
@@ -344,6 +346,7 @@ commentsRouter.get('/replies', requireUser, async (req, res, next) => {
           author: {
             nickname: row.nickname ?? '',
             avatar: row.avatar || '🕹️',
+            titles: titles.get(String(row.user_id)) ?? [],
           },
           target: isGame
             ? {
@@ -402,7 +405,7 @@ commentsRouter.get('/', async (req, res, next) => {
       ),
     ])
     const total = Number(countRow?.n ?? 0)
-    res.json({ total, page, pageSize: size, items: rows.map((r) => commentRowToApi(r)) })
+    res.json({ total, page, pageSize: size, items: (await addCommentGameTitles(query, rows)).map((r) => commentRowToApi(r)) })
   } catch (e) {
     next(e)
   }
@@ -411,7 +414,7 @@ commentsRouter.get('/', async (req, res, next) => {
 /** 按 id 取一条（含 join），发表 / 编辑后回给前端用，保证和列表里的结构完全一致 */
 async function loadOne(id, opts) {
   const row = await queryOne(`SELECT ${SELECT_COLS} ${FROM_JOINS} WHERE c.id = ?`, [id])
-  return row ? commentRowToApi(row, opts) : null
+  return row ? commentRowToApi((await addCommentGameTitles(query, [row]))[0], opts) : null
 }
 
 /**

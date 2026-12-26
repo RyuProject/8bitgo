@@ -707,6 +707,10 @@ const fr: Translation = {
     sortFailed: 'L’ordre n’a pas été enregistré ; l’ordre précédent a été rétabli',
   },
   profile: {
+    titlesTitle: "Titres",
+    titlesSubtitle: "Les titres reflètent votre rang actuel dans chaque classement de jeu.",
+    titlesEmpty: "Atteignez les trois premières places pour obtenir un titre.",
+    titlesLoadFailed: "Impossible de charger les titres.",
     title: 'Profil',
     guestTitle: 'Connecte-toi pour voir ton profil',
     guestSubtitle: 'Il faut être connecté pour garder des jeux de côté et synchroniser tes parties récentes.',

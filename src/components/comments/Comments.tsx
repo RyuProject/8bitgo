@@ -6,6 +6,8 @@ import { fmt, useT } from '@/services/i18n'
 import { getLang } from '@/services/lang'
 import { useCommentScore, type CommentGameScore } from '@/services/useCommentScore'
 import type { ScoreMemoryAccess } from '@/emulator/scoreMemory'
+import { useLiveGameTitles, type GameTitleAward } from '@/services/gameTitles'
+import { GameTitleBadges } from '@/components/GameTitleBadges'
 import './CommentsCard.css'
 import {
   COMMENT_EDIT_WINDOW_MS,
@@ -148,6 +150,7 @@ function CommentsPanel({ target, variant = 'default', scoreConfigured = false, g
   draftOwnerRef.current = draftOwnerKey
 
   const [items, setItems] = useState<GameComment[]>([])
+  const liveTitles = useLiveGameTitles(items.flatMap((item) => [item.author.id ?? '', item.quote?.authorId ?? '']), items.map((item) => item.id).join(','))
   const [total, setTotal] = useState(0)
   const [page, setPage] = useState(1)
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading')
@@ -583,6 +586,7 @@ function CommentsPanel({ target, variant = 'default', scoreConfigured = false, g
                   <CommentItem
                     key={item.id}
                     comment={item}
+                    liveTitles={liveTitles}
                     mine={Boolean(user && user.id === item.author.id)}
                     showVote={showVote}
                     onReply={startReply}
@@ -618,6 +622,7 @@ function CommentsPanel({ target, variant = 'default', scoreConfigured = false, g
 /** 一条评论。编辑态就地展开，不弹窗 —— 侧栏这么窄，弹窗盖住的正是上下文。 */
 function CommentItem({
   comment,
+  liveTitles,
   mine,
   showVote,
   onReply,
@@ -625,6 +630,7 @@ function CommentItem({
   onEdited,
 }: {
   comment: GameComment
+  liveTitles: Record<string, GameTitleAward[]> | null
   mine: boolean
   showVote: boolean
   onReply: (c: GameComment) => void
@@ -634,6 +640,8 @@ function CommentItem({
   const t = useT()
   const c = t.comments
   const authorName = comment.author.nickname || c.guestAuthor
+  const authorTitles = liveTitles && comment.author.id ? liveTitles[comment.author.id] ?? [] : comment.author.titles ?? []
+  const quoteTitles = liveTitles && comment.quote?.authorId ? liveTitles[comment.quote.authorId] ?? [] : comment.quote?.titles ?? []
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState(comment.content)
   const [busy, setBusy] = useState(false)
@@ -726,6 +734,8 @@ function CommentItem({
             )}
           </div>
 
+          {!!authorTitles.length && <div className="mt-1"><GameTitleBadges titles={authorTitles} /></div>}
+
           {/* 引用卡片：回复谁、说了什么 */}
           {comment.quote && (
             <div className="mt-1.5 rounded-lg border-l-2 border-brand/50 bg-surface-2 px-2.5 py-1.5 text-[11px]">
@@ -739,6 +749,7 @@ function CommentItem({
                   />
                 </span>
               </p>
+              {!comment.quote.deleted && !!quoteTitles.length && <div className="mt-1"><GameTitleBadges titles={quoteTitles} /></div>}
               <p className={cx('mt-0.5 line-clamp-2 break-words', comment.quote.deleted ? 'italic text-dim' : 'text-muted')}>
                 {comment.quote.deleted ? c.quoteDeleted : comment.quote.content}
               </p>

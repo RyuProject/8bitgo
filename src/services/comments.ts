@@ -13,6 +13,7 @@
  * 评论必须有服务端，不像稍后玩那样能在浏览器里凑一份。
  */
 import type { CommentPage, GameComment, RatingVote } from '@/types'
+import type { GameTitleAward } from './gameTitles'
 import { api, apiEnabled } from './api'
 import { anonId } from './ratings'
 import type { CommentGameScore } from './useCommentScore'
@@ -32,7 +33,7 @@ export interface CommentReplyNotice {
   id: string
   content: string
   createdAt: string
-  author: { nickname: string; avatar: string }
+  author: { nickname: string; avatar: string; titles?: GameTitleAward[] }
   target:
     | { kind: 'game'; slug: string; title: string; titleZh?: string; titleI18n?: Record<string, string>; titleLocalized?: Record<string, string> }
     | { kind: 'post'; slug: string; title: string; titleI18n?: Record<string, string> }

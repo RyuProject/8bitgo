@@ -706,6 +706,10 @@ const de: Translation = {
     sortFailed: 'Die Reihenfolge wurde nicht gespeichert – vorherige Reihenfolge wiederhergestellt',
   },
   profile: {
+    titlesTitle: "Titel",
+    titlesSubtitle: "Titel richten sich nach deinem aktuellen Platz in der Rangliste jedes Spiels.",
+    titlesEmpty: "Erreiche die ersten drei Plätze einer Rangliste, um einen Titel zu erhalten.",
+    titlesLoadFailed: "Titel konnten nicht geladen werden.",
     title: 'Profil',
     guestTitle: 'Melde dich an, um dein Profil zu sehen',
     guestSubtitle:

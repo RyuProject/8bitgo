@@ -1163,6 +1163,7 @@ export function commentRowToApi(r, { admin = false } = {}) {
       id: r.user_id == null ? null : String(r.user_id),
       nickname: r.nickname ?? '',
       avatar: r.avatar || '🕹️',
+      titles: r.author_titles ?? [],
       // 只把「需要让别人认出来」的角色带出去；普通玩家 / 脏数据就不发这一格
       role: r.role === 'admin' || r.role === 'volunteer' ? r.role : undefined,
       // 后台要靠邮箱认人（昵称能改、能重名），前台一律不给
@@ -1176,6 +1177,8 @@ export function commentRowToApi(r, { admin = false } = {}) {
     quote: r.parent_id
       ? {
           id: String(r.parent_id),
+          authorId: r.parent_user_id == null ? null : String(r.parent_user_id),
+          titles: r.parent_titles ?? [],
           nickname: r.parent_nickname ?? '',
           avatar: r.parent_avatar || '🕹️',
           role: r.parent_role === 'admin' || r.parent_role === 'volunteer' ? r.parent_role : undefined,

@@ -5,6 +5,7 @@
 import type { UserRole } from '../shared/roles.js'
 
 import type { RomSlotLang } from '@/config/languages'
+import type { GameTitleAward } from '@/services/gameTitles'
 
 /** 平台（主机）标识；EmulatorJS 平台还会把其中一部分 id 用作核心映射键。 */
 export type PlatformId =
@@ -527,6 +528,7 @@ export interface Post {
 
 /** 评论作者。前台拿不到邮箱（评论区是公开的），只有后台那条接口会带上。 */
 export interface CommentAuthor {
+  titles?: GameTitleAward[]
   /** 游客没有站内账号；空 ID 同时确保头像不会伪装成私信入口 */
   id: string | null
   nickname: string
@@ -542,6 +544,8 @@ export interface CommentAuthor {
  */
 export interface CommentQuote {
   id: string
+  authorId?: string | null
+  titles?: GameTitleAward[]
   nickname: string
   avatar: string
   role?: UserRole

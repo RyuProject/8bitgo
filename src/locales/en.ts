@@ -706,6 +706,10 @@ const en: Translation = {
     sortFailed: 'The new order didn’t save — reverted to the previous order',
   },
   profile: {
+    titlesTitle: "Titles",
+    titlesSubtitle: "Titles reflect your current place on each game leaderboard.",
+    titlesEmpty: "Reach the top three on a game leaderboard to earn a title.",
+    titlesLoadFailed: "Could not load titles.",
     title: 'Profile',
     guestTitle: 'Log in to view your profile',
     guestSubtitle: "You'll need to log in to save games for later and sync your recently played.",

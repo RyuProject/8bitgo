@@ -18,6 +18,7 @@ import { AccountSection } from '@/components/profile/AccountSection'
 import { AuthorizedApps } from '@/components/profile/AuthorizedApps'
 import { CloudSaves } from '@/components/profile/CloudSaves'
 import { MyCollections } from '@/components/profile/MyCollections'
+import { MyGameTitles } from '@/components/profile/MyGameTitles'
 import { DangerZone } from '@/components/profile/DangerZone'
 import { lazyNamed } from '@/routes/lazy'
 import { isStaff } from '../../shared/roles.js'
@@ -28,7 +29,7 @@ import { AVATARS, normalizeAvatar } from '../../shared/avatar.js'
 const GRID = 'adaptive-game-grid'
 const GameRomSubmissions = lazyNamed(() => import('@/components/profile/GameRomSubmissions'), 'GameRomSubmissions')
 
-type Tab = 'games' | 'collections' | 'saves' | 'submissions' | 'account'
+type Tab = 'games' | 'titles' | 'collections' | 'saves' | 'submissions' | 'account'
 
 export function ProfilePage() {
   const t = useT()
@@ -118,6 +119,7 @@ export function ProfilePage() {
 
   const TABS: Array<{ id: Tab; label: string }> = [
     { id: 'games', label: t.profile.title },
+    { id: 'titles', label: t.profile.titlesTitle },
     { id: 'collections', label: t.collections.mine },
     { id: 'saves', label: t.account.savesTitle },
     { id: 'submissions', label: t.profile.romSubmissions },
@@ -280,6 +282,8 @@ export function ProfilePage() {
 
       {/* 两个分栏都只在选中时挂载：云存档一挂载就会去拉列表，
           账号那块也没必要在用户压根没点开的时候先渲染出一堆表单 */}
+      {tab === 'titles' && <MyGameTitles key={user.id} />}
+
       {tab === 'collections' && <MyCollections />}
 
       {tab === 'saves' && <CloudSaves />}

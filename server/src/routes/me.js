@@ -13,6 +13,7 @@ import {
 } from '../auth.js'
 import { sendEmailChangedNotice } from '../mail.js'
 import { userRowToPublic } from '../mappers.js'
+import { gameTitlesForUsers } from '../game-titles.js'
 import { favIds, recentIds, gameIdBySlug, recordRecent } from '../userdata.js'
 // ⚠️ 2026-09-11：这两个在 DELETE /api/me 里用着，但一直没 import ——
 // 自助注销会在消费掉验证码之后抛 ReferenceError 变成 500，用户永远注销不了，
@@ -27,6 +28,15 @@ import { normalizeAvatar } from '../../../shared/avatar.js'
 
 export const meRouter = Router()
 meRouter.use(requireUser)
+
+meRouter.get('/titles', async (req, res, next) => {
+  try {
+    const titles = await gameTitlesForUsers(query, [req.user.id])
+    return res.json({ titles: titles.get(String(req.user.id)) ?? [] })
+  } catch (error) {
+    return next(error)
+  }
+})
 
 async function publicWithData(userRow) {
   const [f, r] = await Promise.all([favIds(userRow.id), recentIds(userRow.id)])
