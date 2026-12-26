@@ -3599,9 +3599,11 @@ export function EmulatorPlayer({
         }
       })
     }
-    begin(romUrl, platform.id, emulatorJsMeta, {
+    // 普通邀请保留当前 NES 核心，通过共用串流房间加入。
+    begin(romUrl, platform.id, platform.id === 'nes' && pageRuntime?.id === 'jsnes' ? pageRuntime : emulatorJsMeta, {
       netplay: {
         gameId: gameIdFor(gameSlug),
+        gameSlug,
         roomName: gameName,
         playerName: playerName(),
         maxPlayers: slots,
@@ -3753,6 +3755,7 @@ export function EmulatorPlayer({
     setRoomChatToken('')
     const ok = handle.openNetplay({
       gameId: gameIdFor(gameSlug),
+      gameSlug,
       roomName: gameName,
       playerName: playerName(),
       maxPlayers: slots,
@@ -3886,7 +3889,7 @@ export function EmulatorPlayer({
   /** NES/jsnes 房间跟随直播生命周期：开播建房，停播或离开时退房。 */
   useEffect(() => {
     const liveHandle = handle
-    if (!liveBroadcastOn || !liveHandle?.openJsnesNetplay || netplayActive || session?.cloud
+    if (!liveBroadcastOn || liveHandle?.openNetplay || !liveHandle?.openJsnesNetplay || netplayActive || session?.cloud
       || !session || session.platform !== 'nes' || session.runtime.id !== 'jsnes') return
 
     const openJsnesNetplay = liveHandle.openJsnesNetplay
@@ -4649,7 +4652,6 @@ export function EmulatorPlayer({
   */
   const canMatch =
     status === 'running' &&
-    !(platform.id === 'nes' && (session?.runtime.id ?? pageRuntime?.id) === 'jsnes') &&
     !session?.live &&
     !netplayActive &&
     !session?.cloud &&
@@ -4741,7 +4743,7 @@ export function EmulatorPlayer({
         standby: true,
       }
     : null
-  const standbyMatch = pageStandby && !(platform.id === 'nes' && pageRuntime?.id === 'jsnes') && onPageMatchRequest && !joining && !liveInvite && !watch && supported
+  const standbyMatch = pageStandby && onPageMatchRequest && !joining && !liveInvite && !watch && supported
     ? {
         on: false,
         label: t.player.match,

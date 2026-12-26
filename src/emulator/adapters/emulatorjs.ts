@@ -1,3 +1,5 @@
+import { hookSeatEvents } from '../netplaySeatEvents'
+import { installEjsStreamAudio } from '../ejsStreamAudio'
 /**
  * EmulatorJS 运行时：主机 / 掌机 / 街机 / DOS，以及 **P2P 联机**。
  *
@@ -425,6 +427,8 @@ async function purgePoisonedEngineCache(): Promise<boolean> {
 
 /** 联机会话参数（MountOptions.netplay） */
 export interface NetplaySession {
+  /** 联机房按目录游戏身份分组。 */
+  gameSlug?: string
   /** 由游戏 slug 派生的数字 id，房间按它分组 */
   gameId: number
   /** 房间显示名 */
@@ -492,33 +496,6 @@ export type SeatEvent =
   | { type: 'cancel'; userid: string }
   | { type: 'decision'; approved: boolean; reason?: string }
 
-/** 把服务端的 seat-* 三条消息翻成 SeatEvent。消息来自服务端，但形状照样核一遍 */
-function hookSeatEvents(sock: { on?: (ev: string, cb: (d: unknown) => void) => void } | undefined, emit: (e: SeatEvent) => void) {
-  if (typeof sock?.on !== 'function') return
-  // 诞生钩子和兜底轮询可能挂到同一条 socket 上：只挂一次，否则房主一条申请弹两张卡
-  const marked = sock as { __8bgSeatHooked?: boolean }
-  if (marked.__8bgSeatHooked) return
-  marked.__8bgSeatHooked = true
-  const obj = (d: unknown) => (d && typeof d === 'object' ? (d as Record<string, unknown>) : {})
-  sock.on('seat-request', (d) => {
-    const m = obj(d)
-    if (typeof m.userid !== 'string' || !m.userid) return
-    emit({
-      type: 'request',
-      userid: m.userid,
-      name: typeof m.name === 'string' ? m.name.slice(0, 40) : '',
-      expiresIn: typeof m.expiresIn === 'number' && m.expiresIn > 0 ? Math.min(m.expiresIn, 60_000) : 15_000,
-    })
-  })
-  sock.on('seat-request-cancel', (d) => {
-    const m = obj(d)
-    if (typeof m.userid === 'string' && m.userid) emit({ type: 'cancel', userid: m.userid })
-  })
-  sock.on('seat-decision', (d) => {
-    const m = obj(d)
-    emit({ type: 'decision', approved: m.approved === true, ...(typeof m.reason === 'string' ? { reason: m.reason } : {}) })
-  })
-}
 
 /**
  * 视频发送参数。
@@ -743,6 +720,7 @@ const FRAME_HTML = `<!doctype html>
 
 /** EmulatorJS 内部对象（只声明我们会用到的部分） */
 interface EjsNetplay {
+  _captureHostAudio?: () => MediaStream | null
   name: string | null
   owner: boolean
   playerID?: string
@@ -3343,6 +3321,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     if (!started && !loadFailed && !destroyed) options.onStartupActivity?.()
   }
   let audioTap: AudioTap | null = null
+  let stopStreamAudio: (() => void) | null = null
   let volume = 0.6
   const caps = new Set<Capability>(['pause', 'saveState', 'volume', 'screenshot', 'record', 'gamepad', 'remapKeys'])
   /** 取 iframe 里的模拟器实例；还没起来时是 undefined */
@@ -3705,7 +3684,9 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
            * 房主迁移时重新开房也会经过同一层，所以不会漏掉第二次开房。
            */
           if (sock?.emit) {
-            const addSlug = Boolean(options.gameSlug && !options.gameSlug.startsWith('local:'))
+            // 存档 slug 可能带语言后缀，房间使用目录中的游戏身份。
+            const roomSlug = netplay?.gameSlug ?? options.catalogSlug ?? options.gameSlug
+            const addSlug = Boolean(roomSlug && !roomSlug.startsWith('local:'))
             const realEmit = sock.emit.bind(sock)
             sock.emit = (event: string, ...emitArgs: unknown[]) => {
               const roomEvent = event === 'open-room' || event === 'join-room'
@@ -3743,7 +3724,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
                   ...payload,
                   extra: {
                     ...extra,
-                    ...(addSlug ? { game_slug: options.gameSlug } : {}),
+                    ...(addSlug ? { game_slug: roomSlug } : {}),
                     ...(asSpectator ? { role: 'spectator' } : {}),
                   },
                 }
@@ -4256,12 +4237,19 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     stateTokenMisses = 0
     const emu = win.EJS_emulator as EjsEmulator | undefined
     const np = emu?.netplay
+    if (np && audioTap?.ctx && audioTap.node) {
+      // 某些核心只通过 WebAudio 输出，复用录像旁路采集声音。
+      stopStreamAudio?.()
+      stopStreamAudio = installEjsStreamAudio(np, audioTap)
+    }
     /**
      * 开局前，带着联机会话挂载进来的玩家联机开不了就走 onError；核心已经可玩后，失败只撤掉联机请求，
      * 保留本地游戏。玩到一半点「联机匹配」的也一样保留游戏，只通知界面复位。
      */
     const fromMount = cfg === options.netplay
     const failNetplay = (message: string, scope?: LoadErrorScope) => {
+      stopStreamAudio?.()
+      stopStreamAudio = null
       // 房间拒绝 / 握手超时只结束联机尝试；无论入口在哪，都要断开这次信令 socket。
       try {
         np?.leaveRoom?.()
@@ -4482,6 +4470,8 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
       //   房主：房间在服务器那边已经进入换房主流程，游戏本身还在跑；进度托管得停，
       //         否则接下来每 10 秒一次 403（以前这里 return 掉，界面一直挂着一个不存在的房间）
       if (connectedOnce && !n.socket?.connected) {
+        stopStreamAudio?.()
+        stopStreamAudio = null
         window.clearInterval(playersTimer)
         window.clearInterval(stateTimer)
         stateTimer = 0
@@ -7043,6 +7033,8 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
   const destroy = () => {
     if (destroyed) return
     destroyed = true
+    stopStreamAudio?.()
+    stopStreamAudio = null
     arcadeStateLoader?.dispose()
     arcadeStateLoader = null
     mahjongGamepad?.stop()
@@ -7510,6 +7502,8 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     /** 主动退房，回到自己一个人玩（游戏继续跑，不重开） */
     closeNetplay() {
       if (!netplay) return
+      stopStreamAudio?.()
+      stopStreamAudio = null
       netplay = undefined
       window.clearInterval(playersTimer)
       window.clearInterval(stateTimer)

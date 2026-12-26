@@ -20,6 +20,8 @@ import { installPadKeyboard } from '../padKeyboard'
 import type { PadAction, Seat } from '@/services/padKeys'
 import { JsnesNetplay, encodeInput, jsnesRomFingerprint, NETPLAY_ACTIONS, releaseNetplaySeatInputs } from '../jsnesNetplay'
 import type { JsnesNetplaySession } from '../types'
+import { JsnesStreamNetplay } from '../jsnesStreamNetplay'
+import type { NetplaySession } from './emulatorjs'
 import { JsnesStateRestoreError, MAX_JSNES_STATE_BYTES, restoreJsnesState, snapshotJsnesState } from '../jsnesState'
 import { prepareJsnesBattery, type JsnesBattery, type JsnesBatteryCore, type JsnesBatteryIssue } from '../jsnesBattery'
 import { hashBytes, memoizedRomHash } from '../scoreMemory'
@@ -227,6 +229,9 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
    * 靠 jsnes 的确定性把两边画面锁在同一条时间线上。详见 jsnesNetplay.ts。 */
   let netplay: JsnesNetplay | null = null
   let netplayActive = false
+  let streamNetplay: JsnesStreamNetplay | null = null
+  let remoteVideo: HTMLVideoElement | null = null
+  let streamGuest = false
   /** 仅开着等待访客的房间仍是单人游戏；收到访客后立即禁止单机暂停。 */
   let netplayHasPeer = false
   /** 内容指纹在 ROM 解包 / 校验之后计算，防止同名的不同版本静默失步。 */
@@ -264,7 +269,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
 
   // 容器：jsnes 会把 canvas 塞进来
   const host = document.createElement('div')
-  host.style.cssText = 'width:100%;height:100%;display:flex;align-items:center;justify-content:center;background:#000'
+  host.style.cssText = 'position:relative;width:100%;height:100%;display:flex;align-items:center;justify-content:center;background:#000'
   container.appendChild(host)
 
   const onResize = () => browser?.fitInParent?.()
@@ -292,6 +297,11 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
    * seat 0 = 一号手柄，1 = 二号。jsnes 的手柄编号是**从 1 开始**的。
    */
   const sendAction = (action: PadAction, down: boolean, seat: Seat = 0) => {
+    // 串流访客只发送输入，避免本机模拟器与房主画面分别推进。
+    if (streamGuest && streamNetplay) {
+      streamNetplay.send(action, down)
+      return
+    }
     /**
      * 联机时本地键盘 / 手柄 / 触屏的输入**不立即施加**，而是先记进 localInput，
      * 由同步帧循环在每帧统一施加「本地 + 对方」两份输入 —— 这才是锁步同步的正确性来源。
@@ -383,7 +393,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     ft.onAnimationFrame = (time: number) => {
       // 联机接管后这套时钟立即退出：任何残留的回调只返回、不再续链，
       // 避免和同步帧循环抢着喂帧把两边锁步打乱。
-      if (netplayActive) return
+      if (netplayActive || streamGuest) return
       // 先续上下一拍，后面无论走哪条分支都不会断链
       ft.requestAnimationFrame()
       lastRafAt = performance.now()
@@ -556,7 +566,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     speakers.onBufferUnderrun = () => {
       const sp = browser?._speakers
       if (destroyed || !sp) return
-      if (netplayActive || soloClockStopped || soloPaused) {
+      if (netplayActive || soloClockStopped || soloPaused || streamGuest) {
         // 只有交出状态、暂停或锁步期间才限制补帧，等待访客的房主仍按单机方式播放声音。
         if (performance.now() - lastCushionAt > CUSHION_REFILL_MS) fillCushion(sp)
         return
@@ -843,9 +853,95 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     return true
   }
 
+  /** 共用房间的访客播放房主画面，房主则继续运行本机 jsnes。 */
+  const startStreamNetplay = (session: NetplaySession): boolean => {
+    if (destroyed || streamNetplay || netplay || !browser?.nes || soloPaused) return false
+    // 不同核心的即时存档不能互读，接管时必须明确告知调用方。
+    if (session.initialState) {
+      session.onConnectionFailed?.('当前核心无法读取房主的即时存档')
+      return false
+    }
+    const release = (seat: number) => {
+      for (const code of Object.values(NES_BUTTON)) browser?.nes?.buttonUp?.(seat + 1, code)
+    }
+    const finish = () => {
+      if (streamNetplay !== np) return
+      streamNetplay = null
+      if (!destroyed) setSoloPauseAvailable(true)
+    }
+    const np = new JsnesStreamNetplay({
+      ...session,
+      onConnectionFailed: (message) => { finish(); session.onConnectionFailed?.(message) },
+      onHostLeft: () => { finish(); session.onHostLeft?.() },
+    }, {
+      canvas,
+      audio: () => gain ? { node: gain, context: gain.context as AudioContext } : null,
+      input: (seat, action, down) => {
+        const nes = browser?.nes
+        if (!nes) return
+        if (down) nes.buttonDown?.(seat + 1, NES_BUTTON[action])
+        else nes.buttonUp?.(seat + 1, NES_BUTTON[action])
+      },
+      release,
+      receive: (stream) => {
+        if (!stream) {
+          remoteVideo?.remove()
+          remoteVideo = null
+          streamGuest = false
+          if (!destroyed) resumeSoloFrameClock()
+          return
+        }
+        if (!stream.getVideoTracks().length || remoteVideo) return
+        // 远端视频就绪才停本机时钟，连接失败时仍可继续单机游玩。
+        streamGuest = true
+        stopSoloFrameClock()
+        release(0)
+        release(1)
+        const video = document.createElement('video')
+        video.autoplay = true
+        video.playsInline = true
+        video.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#000'
+        video.srcObject = stream
+        host.appendChild(video)
+        remoteVideo = video
+        void video.play().catch(() => {
+          // 自动播放声音可能被浏览器拦住，先显示画面，下一次操作再恢复声音。
+          video.muted = true
+          void video.play().catch(() => {})
+          host.addEventListener('pointerdown', () => { video.muted = false }, { once: true })
+        })
+      },
+    })
+    streamNetplay = np
+    setSoloPauseAvailable(false)
+    const connect = async () => {
+      // worklet 比画面晚就绪时，等音频节点接好再采集，避免首个访客永远收不到声音。
+      for (let i = 0; session.mode === 'host' && !gain && browser?._speakers?.audioCtx && i < 40; i++) {
+        await new Promise<void>(resolve => window.setTimeout(resolve, 50))
+        if (destroyed || streamNetplay !== np) return
+      }
+      if (!destroyed && streamNetplay === np) await np.start()
+    }
+    void connect().catch((error: unknown) => {
+      np.close()
+      if (streamNetplay === np) streamNetplay = null
+      if (!destroyed) setSoloPauseAvailable(true)
+      session.onConnectionFailed?.(error instanceof Error ? error.message : '联机连接失败')
+    })
+    return true
+  }
+
+  const closeStreamNetplay = () => {
+    const np = streamNetplay
+    streamNetplay = null
+    np?.close()
+    if (!destroyed) setSoloPauseAvailable(true)
+  }
+
   /** 引擎起来后若带着联机会话，立刻开房 / 进房 */
   const maybeStartNetplay = () => {
     if (netplaySession.current && !netplay) void startNetplay()
+    else if (options.netplay && !streamNetplay) startStreamNetplay(options.netplay)
   }
 
   void (async () => {
@@ -1061,7 +1157,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     },
     setPaused: (paused) => {
       // 等待访客的房主可以暂停。访客出现或锁步开始后，暂停一端会让双方失步。
-      if (netplayActive || (netplay && (netplay.seat !== 0 || netplayHasPeer))) return
+      if (streamNetplay || netplayActive || (netplay && (netplay.seat !== 0 || netplayHasPeer))) return
       if (paused === soloPaused) return
       if (paused) {
         soloPaused = true
@@ -1083,8 +1179,9 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     // 屏幕手柄和物理手柄走同一个入口（见 sendPad）
     sendButton: sendPad,
     // ── jsnes P2P 联机：在已运行的这一局上开 / 加入，不重开（见 startNetplay）──
+    openNetplay: (session) => startStreamNetplay(session),
     openJsnesNetplay: (session) => {
-      if (netplay || !browser?.nes) return false
+      if (netplay || streamNetplay || !browser?.nes) return false
       if (soloPaused && session.mode !== 'host') {
         window.setTimeout(() => session.onError?.('请先恢复游戏，再开始联机'), 0)
         return false
@@ -1094,6 +1191,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
       return true
     },
     closeNetplay: () => {
+      closeStreamNetplay()
       leaveNetplay()
     },
     importBatterySave,
@@ -1184,6 +1282,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     destroy: () => {
       destroyed = true
       aborter.abort()
+      closeStreamNetplay()
       // 旧实现只拆 Browser，WebSocket / PeerConnection 和服务端房间都留到超时才消失。
       leaveNetplay(netplay, false)
       clearCatchup()

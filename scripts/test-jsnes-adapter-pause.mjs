@@ -18,6 +18,7 @@ const stubs = new Map([
   `],
   ['../gamepadInput', 'export function startGamepadInput() { return { stop() {} } }'],
   ['../padKeyboard', 'export function installPadKeyboard() { return () => {} }'],
+  ['../jsnesStreamNetplay', 'export class JsnesStreamNetplay {}'],
   ['../jsnesNetplay', `
     export const NETPLAY_ACTIONS = []
     export function encodeInput() { return 0 }
