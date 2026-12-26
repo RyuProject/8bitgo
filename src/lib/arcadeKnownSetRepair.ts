@@ -11,7 +11,7 @@ interface KnownSet {
 /*
  * 线上历史包可能混入多个版本，或以父集名保存了完整的克隆集。
  * 按 FBNeo 的驱动清单选出实际存在的成员，保留原始压缩数据，避免按文件名猜测。
- * 来源分别为 d_galaxian.cpp 的 Scramble / Kingballj 和 d_dec0.cpp 的 Hbarrelua。
+ * 来源分别为 d_galaxian.cpp 的 Scramble / Kingballj 、d_dec0.cpp 的 Hbarrelua 与 d_pwrinst2.cpp 的 Pwrinst2a。
  * 缺任何一个成员都不改包，防止把相近但无法运行的版本当成完整游戏。
  */
 const KNOWN_SETS: Readonly<Record<string, KnownSet>> = {
@@ -83,6 +83,31 @@ const KNOWN_SETS: Readonly<Record<string, KnownSet>> = {
       ['heavy_barrel_10.14a', 0x10000, 0x47d95447],
       ['heavy_barrel_08.2c', 0x10000, 0x645c5b68],
       ['heavy_barrel_31.9a', 0x1000, 0x239d726f],
+    ],
+  },
+  pwrinst2: {
+    driver: 'pwrinst2a',
+    roms: [
+      ['g02.u45', 0x80000, 0x7b33bc43],
+      ['g02.u44', 0x80000, 0x8f6f6637],
+      ['g02.u43', 0x80000, 0x178e3d24],
+      ['g02.u42', 0x80000, 0xa0b4ee99],
+      ['g02.u3a', 0x20000, 0xebea5e1e],
+      ['g02.u61', 0x200000, 0x91e30398],
+      ['g02.u62', 0x200000, 0xd9455dd7],
+      ['g02.u63', 0x200000, 0x4d20560b],
+      ['g02.u64', 0x200000, 0xb17b9b6e],
+      ['g02.u65', 0x200000, 0x08541878],
+      ['g02.u66', 0x200000, 0xbecf2a36],
+      ['g02.u67', 0x200000, 0x52fe2b8b],
+      ['g02.u78', 0x200000, 0x1eca63d2],
+      ['g02.u81', 0x100000, 0x8a3ff685],
+      ['g02.u89', 0x100000, 0x373e1f73],
+      ['g02.82a', 0x80000, 0x4b3567d6],
+      ['g02.u53', 0x200000, 0xc4bdd9e0],
+      ['g02.u54', 0x200000, 0x1357d50e],
+      ['g02.u55', 0x200000, 0x2d102898],
+      ['g02.u56', 0x200000, 0x9ff50dda],
     ],
   },
 }
