@@ -107,6 +107,7 @@ export function ruffleExecutionLimitFor(slug: string | undefined): { maxExecutio
 export { RUFFLE_PATH } from '../paths'
 import { markRuffleEdgeFailed, RUFFLE_PATH, RUFFLE_VERSION, ruffleBase } from '../paths'
 import { installRuffleRuntimeIntegrity } from '../ruffleIntegrity'
+import { installRuffleCompatibilityBootstrap } from '../ruffleCompatibility'
 
 function ruffleSourceRoot(pageOrigin: string): string {
   try {
@@ -399,7 +400,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     stopCoreActivity?.()
     stopCoreActivity = null
   }
-  const coreWarmTask = warmRuffleCore(ruffleRoot, aborter.signal)
+  const coreWarmTask = warmRuffleCore(ruffleRoot, aborter.signal, Boolean(options.ruffleCompatibility))
   const coreWarmCompletion = coreWarmTask.then(async (warm) => {
     coreWarmFile = warm.wasm
     const succeeded = await warm.done
@@ -571,6 +572,8 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
   /** 音频探针（见 ../audioTap）。ruffle.js 加载前装上，销毁时跟着 iframe 一起没 */
   let audioTap: AudioTap | null = null
   let restoreRuntimeIntegrity: (() => void) | null = null
+  let restoreCompatibility: (() => void) | null = null
+  let wasmInitFailure: string | null = null
 
   const iframe = document.createElement('iframe')
   /** Ruffle 在 pagehide 时把内存里的 SharedObject 刷到浏览器存储。导出前也要先刷一次。 */
@@ -890,6 +893,10 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     // Ruffle 的 build 清单只在构建机核对不够：浏览器还要对动态核心 JS 用 SRI、对 WASM 验 SHA-256。
     // 根目录可在 EdgeOne 故障时切换；两条线路都必须返回同一份经清单锁定的字节。
     restoreRuntimeIntegrity?.()
+    // 增强核心初始化失败后的新播放框只改变 Ruffle 的首次能力选择，成功后立即恢复探针。
+    restoreCompatibility?.()
+    restoreCompatibility = options.ruffleCompatibility ? installRuffleCompatibilityBootstrap(win.WebAssembly) : null
+    if (options.ruffleCompatibility) diagLog('ruffle', 'info', 'iOS WASM 初始化失败，本局使用兼容核心和字节编译')
     restoreRuntimeIntegrity = installRuffleRuntimeIntegrity(
       win,
       doc,
@@ -905,6 +912,16 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
         markRuffleEdgeFailed()
         ruffleRoot = mainRuffleRoot
         markStage('等待 Ruffle 核心', '加速线路失败，改走主站')
+      },
+      (streamError, byteError) => {
+        if (!byteError) diagLog('ruffle', 'warn', 'WASM 流式编译失败，字节编译已恢复：' + streamError)
+      },
+      {
+        preferByteCompilation: Boolean(options.ruffleCompatibility),
+        onWasmFailure: (stage, error) => {
+          wasmInitFailure = `WASM ${stage}: ${describeRuffleFailure(error, 240)}`
+          diagLog('ruffle', 'warn', wasmInitFailure)
+        },
       },
     )
     /*
@@ -1439,6 +1456,8 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
           applyVolume()
         }
         options.onCaps?.(caps)
+        restoreCompatibility?.()
+        restoreCompatibility = null
         options.onStart?.()
       } catch (err) {
         // 销毁之后的报错不再上报：否则玩家刚拖进来的新游戏会被上一个的错误顶掉，
@@ -1448,7 +1467,10 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
         // 再把同一故障当作 ROM 损坏上报，否则会触发重复重试 / 备用 ROM 切换。
         if (runtimeFatalReported) return
         const errorScope = classifyRuffleFailure(err, gameBytesFailureScope)
-        const detail = describeRuffleFailure(err)
+        const reported = describeRuffleFailure(err)
+        const detail = wasmInitFailure && /WASM/i.test(reported) ? `${reported} · ${wasmInitFailure}` : reported
+        restoreCompatibility?.()
+        restoreCompatibility = null
         diagLog('ruffle', 'error', `load() 失败（${errorScope}）：${detail}`)
         options.onError?.(fmt(rt.flashLoadFailed, { msg: detail }), errorScope)
       }
@@ -1926,6 +1948,8 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
       cancelCrashGuard()
       cancelWordShortcutGuard()
       cancelFocusRetry()
+      restoreCompatibility?.()
+      restoreCompatibility = null
       restoreRuntimeIntegrity?.()
       restoreRuntimeIntegrity = null
       if (canvasCapsTimer) window.clearTimeout(canvasCapsTimer)

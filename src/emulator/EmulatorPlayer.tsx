@@ -60,7 +60,7 @@ import type { NetplaySession, SeatEvent } from './adapters/emulatorjs'
 import { createVisibilityTimeout, type VisibilityTimeout } from './visibilityTimeout'
 import { cleanPageRetryUrl, isMemoryPressureMessage, takeCleanPageRetry } from './memoryRecovery'
 import type { CloudSession, CloudState } from './adapters/cloudgame'
-import { p2pPlayable, cloudPlayable, emulatorJsCoreDataFile, emulatorJsCoreFileFor, emulatorJsCoreForGame, NDS_COMPAT_CORE, ndsCoreForWebgl2 } from './paths'
+import { p2pPlayable, cloudPlayable, emulatorJsCoreDataFile, emulatorJsCoreFileFor, emulatorJsCoreForGame, NDS_COMPAT_CORE, ndsCoreForWebgl2, RUFFLE_VERSION } from './paths'
 import { FBNEO_LOWMEM_CORE, fbneoLowmemSaveSlug, fbneoMemoryFallbackCore, prefersFbneoLowmem, rememberFbneoMemoryFailure } from './fbneoLowmem'
 import { fbneoWofcnSaveSlug, FBNEO_WOFCN_CORE } from './wofcnCore'
 import { prefersPsxLowmem, psxLowmemCoreFor, psxMemoryFallbackCore, rememberPsxMemoryFailure } from './psxLowmem'
@@ -77,6 +77,10 @@ import { psxChdSaveSlug, psxCoreForTransfer } from './psxChd'
 import { observeEjsCoreLoadEvent, observeEjsCoreWarmEvent } from './ejsStartWarm'
 import { defaultDos71SystemUrl } from './systemImageDefaults'
 import { canRestartInPlace } from './sessionRestart'
+import {
+  forgetRuffleCompatibility, prefersRuffleCompatibility, rememberRuffleCompatibility,
+  shouldRetryRuffleWithCompatibility, type RuffleCompatibilityContext,
+} from './ruffleCompatibility'
 import {
   canTryManualCoreRecovery,
   coreResolvedForSession,
@@ -314,6 +318,8 @@ interface ActiveSession {
   live?: LiveSession
   /** 当前这次加载已经自动重试了几次；只在启动失败时递增。换核心时清零。 */
   retryAttempt?: number
+  /** 仅本局的 iOS Ruffle 兼容重试，不改变其它游戏的默认核心。 */
+  ruffleCompatibility?: boolean
   /** 同一次开局里一共原地重试 / 刷新重开了几次；换核心也不清零（AUTO_RETRY_TOTAL_LIMIT）。 */
   totalRetries?: number
   /** 只属于这一局的核心覆盖；崩溃兜底不能改后台配置或污染下一次主动启动。 */
@@ -692,6 +698,14 @@ async function probeExtrasBytes(list: readonly DosExtraSource[]): Promise<number
     return total
   } catch {
     return null
+  }
+}
+
+function rufflePreferenceContext(slug: string | undefined): RuffleCompatibilityContext | null {
+  if (!slug || typeof navigator === 'undefined') return null
+  return {
+    slug, version: RUFFLE_VERSION, userAgent: navigator.userAgent,
+    platform: navigator.platform, touchPoints: navigator.maxTouchPoints,
   }
 }
 
@@ -2105,6 +2119,7 @@ export function EmulatorPlayer({
       netplay?: NetplaySession
       cloud?: CloudSession
       retryAttempt?: number
+      ruffleCompatibility?: boolean
       totalRetries?: number
       coreOverride?: string
       coreOverridePinned?: boolean
@@ -2283,9 +2298,13 @@ export function EmulatorPlayer({
     const sessionId = sessionCounter.current
     resolvedCoreRef.current = null
     setExplicitPlayableSignal(false)
+    const rufflePreference = runtime.id === 'ruffle' && typeof game === 'string'
+      ? rufflePreferenceContext(gameSlugRef.current) : null
+    const ruffleCompatibility = extra?.ruffleCompatibility ??
+      Boolean(rufflePreference && prefersRuffleCompatibility(rufflePreference))
     setSession({ id: sessionId, game, platform: targetPlatform, runtime, saveSlug,
       pspLoadMode: runtime.id === 'ppsspp' ? pspLoadModeRef.current : undefined,
-      ...extra, fallbacks, coreOverride, coreOverridePinned, startupAttemptId, startedAt })
+      ...extra, ruffleCompatibility, fallbacks, coreOverride, coreOverridePinned, startupAttemptId, startedAt })
     setNdsPerformanceSuggestion(null)
     const previousNdsPerformanceNotice = ndsPerformanceNoticeRef.current
     ndsPerformanceNoticeRef.current = null
@@ -2359,6 +2378,7 @@ export function EmulatorPlayer({
     let pendingStartupEvents: StartupEvent[] = []
     let startupBatchTimer: number | undefined
     let playableTimer: number | undefined
+    let rufflePreferenceTimer: number | undefined
     const mountedAt = typeof performance !== 'undefined' ? performance.now() : Date.now()
     const startupSlug = gameSlugRef.current
     const flushStartupEvents = (include?: StartupEvent) => {
@@ -2614,6 +2634,7 @@ export function EmulatorPlayer({
       },
       forceRomRefresh: session.forceRomRefresh,
       romRefreshed: session.romRefreshed,
+      ruffleCompatibility: session.ruffleCompatibility,
       mouseCapture: shouldCaptureMouse(session.platform, genresRef.current),
       arcadeRomData: arcadeRomDataRef.current,
       arcadeMameDisks: arcadeMameDisksRef.current?.map((disk) => ({
@@ -2924,6 +2945,14 @@ export function EmulatorPlayer({
       onReady: () => {
         if (!isCurrent() || ready) return
         ready = true
+        // 元数据就绪后仍可能立刻崩溃；稳定运行一小段时间才记住兼容核心。
+        if (session.runtime.id === 'ruffle' && session.ruffleCompatibility && session.retryAttempt &&
+            typeof session.game === 'string') {
+          const preference = rufflePreferenceContext(gameSlugRef.current)
+          if (preference) rufflePreferenceTimer = window.setTimeout(() => {
+            if (isCurrent() && !crashed && playableConfirmed) rememberRuffleCompatibility(preference)
+          }, 5_000)
+        }
         setExplicitPlayableSignal(true)
         if (
           session.platform === 'nds' && session.runtime.id === 'emulatorjs' &&
@@ -3158,6 +3187,7 @@ export function EmulatorPlayer({
       },
       onError: (message: string, errorScope?: 'runtime' | 'content' | 'config' | 'deterministic' | 'network') => {
         if (!isCurrent()) return
+        window.clearTimeout(rufflePreferenceTimer)
         const attempt = session.retryAttempt ?? 0
         // 同一局第一次遇到 Sockdrive 资源错误时，钉到另一条同对象线路；直接更新 ref，确保同步发起的原地重试也拿到新 URL。
         if (session.runtime.id === 'jsdos' && dosSockdriveUrlRef.current && attempt === 0 &&
@@ -3221,12 +3251,22 @@ export function EmulatorPlayer({
         const retryUseless = errorScope === 'config' || errorScope === 'deterministic' ||
           (session.runtime.id === 'j2me' && errorScope === 'runtime')
         const totalRetries = session.totalRetries ?? 0
+        const ruffleWasmFailure = session.runtime.id === 'ruffle' && shouldRetryRuffleWithCompatibility(
+          message, navigator.userAgent, navigator.platform, navigator.maxTouchPoints,
+        )
+        if (!ready && ruffleWasmFailure && session.ruffleCompatibility && typeof session.game === 'string') {
+          // 已记住的兼容核心也失败时撤销偏好，留一次机会让默认核心恢复。
+          const preference = rufflePreferenceContext(gameSlugRef.current)
+          if (preference) forgetRuffleCompatibility(preference)
+        }
         if (!ready && !retryUseless && canRestartInPlace(session) && attempt < AUTO_RETRY_LIMIT &&
             totalRetries < AUTO_RETRY_TOTAL_LIMIT) {
           setError(null)
           // 原地重试沿用本局上下文：已排除的引擎、核心覆盖、GBA 已强制刷新过 ROM（防同一坏输入循环重下）
           begin(session.game, session.platform, session.runtime, {
             retryAttempt: attempt + 1,
+            // WebView 可能通过能力探针却无法初始化增强核心；新播放框改走自带的兼容核心。
+            ruffleCompatibility: ruffleWasmFailure ? !session.ruffleCompatibility : session.ruffleCompatibility,
             totalRetries: totalRetries + 1,
             coreOverride: session.coreOverride,
             coreOverridePinned: session.coreOverridePinned,
@@ -3358,6 +3398,7 @@ export function EmulatorPlayer({
       stopProgressSnapshot()
       flushStartupEvents()
       window.clearTimeout(playableTimer)
+      window.clearTimeout(rufflePreferenceTimer)
       setHandle(null)
       setCaps(new Set())
       setGeometry(null)

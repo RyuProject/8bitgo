@@ -104,7 +104,15 @@ export function installRuffleRuntimeIntegrity(
   getFallbackRoot?: () => string,
   onFallback?: (name: string, primaryUrl: string, fallbackUrl: string) => void,
   onWasmStreamingFallback?: (streamError: string, byteError: string | null) => void,
+  options?: {
+    preferByteCompilation?: boolean
+    onWasmFailure?: (stage: 'fetch' | 'compile', error: unknown) => void
+  },
 ): () => void {
+  const reportWasmFailure = (stage: 'fetch' | 'compile', error: unknown) => {
+    try { options?.onWasmFailure?.(stage, error) }
+    catch { /* 诊断不能阻断核心加载。 */ }
+  }
   const originalFetch = win.fetch
   const wasm = win.WebAssembly
   const originalInstantiateStreaming = wasm?.instantiateStreaming
@@ -139,7 +147,10 @@ export function installRuffleRuntimeIntegrity(
       return await verifyRuffleWasmResponse(response, name, win.Response)
     } catch (primaryError) {
       // 用户取消 / 玩家销毁时不再开启第二条请求；网络、边缘 4xx/5xx 和坏缓存都可改走主站校验同版文件。
-      if (!fallbackUrl || failedFallbacks.has(fallbackUrl) || requestSignal?.aborted || (primaryError as { name?: unknown } | null)?.name === 'AbortError') throw primaryError
+      if (!fallbackUrl || failedFallbacks.has(fallbackUrl) || requestSignal?.aborted || (primaryError as { name?: unknown } | null)?.name === 'AbortError') {
+        if (!requestSignal?.aborted && (primaryError as { name?: unknown } | null)?.name !== 'AbortError') reportWasmFailure('fetch', primaryError)
+        throw primaryError
+      }
       try {
         onFallback?.(name, requested, fallbackUrl)
         const fallbackInput = typeof input === 'object' && input !== null && 'url' in input
@@ -153,6 +164,7 @@ export function installRuffleRuntimeIntegrity(
         failedFallbacks.add(fallbackUrl)
         const failure = new Error(`Ruffle 核心主站回退失败：${fallbackError instanceof Error ? fallbackError.message : String(fallbackError)}`, { cause: fallbackError })
         ;(failure as Error & { primaryError?: unknown }).primaryError = primaryError
+        if (!requestSignal?.aborted) reportWasmFailure('fetch', failure)
         throw failure
       }
     }
@@ -161,6 +173,17 @@ export function installRuffleRuntimeIntegrity(
 
   if (wasm && typeof originalInstantiateStreaming === 'function') {
     wrappedInstantiateStreaming = async function(source, imports) {
+      if (options?.preferByteCompilation) {
+        // WebView 的流式编译可能在正确 MIME 下失败，兼容重试直接使用已校验的完整字节。
+        try {
+          const resolved = await source
+          if (resolved instanceof win.Response) return await wasm.instantiate(await resolved.arrayBuffer(), imports)
+          return await originalInstantiateStreaming.call(wasm, resolved, imports)
+        } catch (error) {
+          reportWasmFailure('compile', error)
+          throw error
+        }
+      }
       // Ruffle 0.7.1 只在 MIME 不正确时会走 arrayBuffer；部分 WebView 对正确 MIME 的流式编译仍会 TypeError。
       // 完整性守卫已核对 WASM 字节，因此只对拿得到同 realm Response 的 TypeError 做一次普通编译回退。
       let response: Response | null = null
@@ -176,12 +199,16 @@ export function installRuffleRuntimeIntegrity(
       try {
         return await originalInstantiateStreaming.call(wasm, source, imports)
       } catch (streamError) {
-        if (!response || (streamError as { name?: unknown } | null)?.name !== 'TypeError') throw streamError
+        if (!response || (streamError as { name?: unknown } | null)?.name !== 'TypeError') {
+          reportWasmFailure('compile', streamError)
+          throw streamError
+        }
         try {
           const result = await wasm.instantiate(await response.arrayBuffer(), imports)
           reportFallback(ruffleWasmErrorSummary(streamError), null)
           return result
         } catch (byteError) {
+          reportWasmFailure('compile', byteError)
           reportFallback(ruffleWasmErrorSummary(streamError), ruffleWasmErrorSummary(byteError))
           const failure = new Error('Ruffle WASM 流式编译与字节编译均失败', { cause: byteError })
           ;(failure as Error & { streamError?: unknown }).streamError = streamError

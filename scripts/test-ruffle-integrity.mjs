@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
+import {
+  installRuffleCompatibilityBootstrap, shouldRetryRuffleWithCompatibility,
+  prefersRuffleCompatibility, rememberRuffleCompatibility, forgetRuffleCompatibility,
+} from '../src/emulator/ruffleCompatibility.ts'
 import { applyRuffleScriptIntegrity, installRuffleRuntimeIntegrity, ruffleAssetFallbackUrl, verifyRuffleWasmResponse } from '../src/emulator/ruffleIntegrity.ts'
 
 const root = 'https://edge.example/ruffle/v0.7.1-8bitgo.1/'
@@ -215,3 +219,91 @@ assert.equal(await win.fetch('https://fonts.example/font.swf'), passthrough, '�
 restore()
 assert.equal(FakeScript.prototype.setAttribute, originalAttribute)
 console.log('✔ Ruffle ruffle.js / 动态核心 JS 使用 SRI；WASM 下载复用原响应验 SHA-256，篡改失败关闭')
+
+// iOS WebView 只在增强核心明确加载失败时换兼容核心，普通浏览器和游戏内容错误不受影响。
+const iphone = 'Mozilla/5.0 (iPhone; CPU iPhone OS 16_6 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148'
+const wasmFailure = 'Failed to begin SWF load: Error: Failed to load Ruffle WASM'
+assert.equal(shouldRetryRuffleWithCompatibility(wasmFailure, iphone), true)
+assert.equal(shouldRetryRuffleWithCompatibility(wasmFailure, 'Mozilla/5.0 Macintosh AppleWebKit/605.1.15', 'MacIntel', 5), true)
+assert.equal(shouldRetryRuffleWithCompatibility(wasmFailure, 'Mozilla/5.0 Macintosh AppleWebKit/605.1.15', 'MacIntel', 0), false)
+assert.equal(shouldRetryRuffleWithCompatibility(wasmFailure, 'Mozilla/5.0 Windows Chrome/157'), false)
+assert.equal(shouldRetryRuffleWithCompatibility('Invalid SWF', iphone), false)
+assert.equal(shouldRetryRuffleWithCompatibility('Ruffle WASM 流式编译与字节编译均失败', iphone), true)
+
+// 从实际发布的加载器读取探针，升级 Ruffle 后探针变化必须显式更新测试和实现。
+const loader = await readFile(new URL('../public/ruffle/v0.7.1-8bitgo.1/ruffle.js', import.meta.url), 'utf8')
+const probeMatch = loader.match(/Xe=async\(\)=>WebAssembly\.validate\(new Uint8Array\((\[[\d,]+\])/)
+assert.ok(probeMatch, 'Ruffle 的首个能力探针变更时需要重新核对兼容选择')
+const probe = new Uint8Array(JSON.parse(probeMatch[1]))
+const validationCalls = []
+const fakeWasm = { validate(bytes) { validationCalls.push(bytes); return true } }
+const originalValidate = fakeWasm.validate
+const restoreProbe = installRuffleCompatibilityBootstrap(fakeWasm)
+assert.equal(fakeWasm.validate(new Uint8Array([0, 97, 115, 109])), true, '其它 WASM 检测保持原样')
+assert.equal(fakeWasm.validate(probe), false, '只让 Ruffle 选择自带的兼容核心')
+assert.equal(fakeWasm.validate, originalValidate, '命中后立即恢复，游戏自己的探针不受影响')
+assert.equal(validationCalls.length, 1)
+restoreProbe()
+const restoreUnusedProbe = installRuffleCompatibilityBootstrap(fakeWasm)
+restoreUnusedProbe()
+assert.equal(fakeWasm.validate, originalValidate, '启动提前结束时恢复原方法')
+
+const compileEvents = []
+let streamCalls = 0
+let byteCalls = 0
+const byteWasm = {
+  async instantiateStreaming() { streamCalls++; throw new Error('不应走流式编译') },
+  async instantiate(bytes) { byteCalls++; assert.equal(bytes.byteLength, wasmBytes.byteLength); return { instance: {}, module: {} } },
+}
+const byteWin = {
+  Response: FrameResponse, WebAssembly: byteWasm, HTMLScriptElement: FakeScript,
+  fetch: async () => new FrameResponse(wasmBytes.slice(), { headers: { 'content-type': 'application/wasm' } }),
+}
+const restoreBytes = installRuffleRuntimeIntegrity(byteWin, doc, () => root, undefined, undefined, undefined, {
+  preferByteCompilation: true, onWasmFailure: (stage, error) => compileEvents.push([stage, error]),
+})
+const byteResponse = await byteWin.fetch(root + modernWasm)
+assert.deepEqual(await byteWasm.instantiateStreaming(Promise.resolve(byteResponse), {}), { instance: {}, module: {} })
+assert.equal(streamCalls, 0)
+assert.equal(byteCalls, 1)
+assert.equal(compileEvents.length, 0)
+byteWasm.instantiate = async () => { throw new WebAssembly.CompileError('unsupported feature') }
+await assert.rejects(() => byteWasm.instantiateStreaming(new FrameResponse(wasmBytes.slice()), {}), WebAssembly.CompileError)
+assert.equal(compileEvents[0][0], 'compile', '编译失败要保留底层错误')
+restoreBytes()
+
+const fetchEvents = []
+const failedWin = {
+  Response: FrameResponse, HTMLScriptElement: FakeScript,
+  fetch: async () => { throw new TypeError('WebView fetch failed') },
+}
+const restoreFailed = installRuffleRuntimeIntegrity(failedWin, doc, () => root, undefined, undefined, undefined, {
+  onWasmFailure: (stage, error) => fetchEvents.push([stage, error]),
+})
+await assert.rejects(() => failedWin.fetch(root + modernWasm), /WebView fetch failed/)
+assert.equal(fetchEvents[0][0], 'fetch', '下载失败要在 Ruffle 包装异常前记录')
+restoreFailed()
+console.log('✔ iOS Ruffle 兼容核心选择、字节编译、失败根因与清理通过')
+
+// 只有成功的兼容开局才记住，换游戏、运行时版本或系统后不能沿用旧选择。
+const preference = { slug: 'doodieman-voodoo', version: 'v1', userAgent: iphone, platform: 'iPhone', touchPoints: 5 }
+const values = new Map()
+const storage = {
+  getItem(key) { return values.get(key) ?? null },
+  setItem(key, value) { values.set(key, value) },
+}
+const now = 1_800_000_000_000
+assert.equal(prefersRuffleCompatibility(preference, storage, now), false)
+rememberRuffleCompatibility(preference, storage, now)
+assert.equal(prefersRuffleCompatibility(preference, storage, now + 1000), true)
+for (const changed of [
+  { slug: 'another-game' }, { version: 'v2' }, { userAgent: iphone.replace('16_6', '17_0') },
+  { userAgent: 'Mozilla/5.0 Windows Chrome/157' },
+]) assert.equal(prefersRuffleCompatibility({ ...preference, ...changed }, storage, now), false)
+assert.equal(prefersRuffleCompatibility(preference, storage, now + 7 * 86400_000), false, '偏好到期后重新尝试默认核心')
+forgetRuffleCompatibility(preference, storage, now)
+assert.equal(prefersRuffleCompatibility(preference, storage, now), false, '兼容核心再次失败时撤销偏好')
+const unavailableStorage = { getItem() { throw Error('disabled') }, setItem() { throw Error('disabled') } }
+assert.equal(prefersRuffleCompatibility(preference, unavailableStorage, now), false)
+assert.doesNotThrow(() => rememberRuffleCompatibility(preference, unavailableStorage, now))
+assert.doesNotThrow(() => forgetRuffleCompatibility(preference, unavailableStorage, now))

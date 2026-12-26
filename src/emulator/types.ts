@@ -98,6 +98,8 @@ export interface MountOptions {
   forceRomRefresh?: boolean
   /** 本次开局之前的一轮已经强制刷新过 ROM；适配器只据此在陷阱复现时清掉坏缓存，不会再丢缓存重下。 */
   romRefreshed?: boolean
+  /** iOS 的 Ruffle WASM 初始化失败后，本局重试使用兼容核心和字节编译。 */
+  ruffleCompatibility?: boolean
   /** PSP 在线镜像的读取方式；整包先落 OPFS 再挂成本地盘，默认按需流式读取。 */
   pspLoadMode?: 'stream' | 'download'
   /** 显示名（存档 / 截图命名用） */

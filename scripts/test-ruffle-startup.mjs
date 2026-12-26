@@ -81,6 +81,10 @@ try {
   const variantJs = warm.wasm === 'aaa.wasm' ? 'core.ruffle.a.js' : 'core.ruffle.b.js'
   assert.deepEqual(new Set(requests), new Set([`${base}bootstrap.json`, `${base}${variantJs}`, `${base}${warm.wasm}`]),
     '只预热一套核心，不能把两份 wasm 都拉下来')
+  const compat = await warmRuffleCore(base, undefined, true)
+  assert.equal(compat.wasm, 'bbb.wasm', '兼容重试只预热备用核心，不能复用增强核心的任务')
+  await compat.done
+  assert.ok(requests.includes(base + 'core.ruffle.b.js'))
   const before = requests.length
   const refreshed = await warmRuffleCore(base)
   assert.notEqual(refreshed, warm, '预热结束后不保留陈旧句柄，下一局应重新检查缓存状态')
@@ -139,7 +143,7 @@ try {
 console.log('── 适配器：挂载即预热、阶段进诊断包 ──')
 const adapter = read('src/emulator/adapters/ruffle.ts')
 const mountAt = adapter.indexOf('export function mount(')
-const warmCall = adapter.indexOf('const coreWarmTask = warmRuffleCore(ruffleRoot, aborter.signal)')
+const warmCall = adapter.indexOf('const coreWarmTask = warmRuffleCore(ruffleRoot, aborter.signal, Boolean(options.ruffleCompatibility))')
 assert.ok(warmCall > mountAt, '挂载时必须预热 Ruffle 核心')
 assert.ok(warmCall < adapter.indexOf("script.src = `${ruffleRoot}ruffle.js`"), '核心预热不能等到 ruffle.js 之后')
 assert.ok(warmCall < adapter.indexOf('const gameBytes = loadGameBytes('), '核心预热要和 SWF 下载同时开始')
@@ -171,5 +175,13 @@ assert.match(adapter, /describeRuffleFailure\(err\)/, 'Ruffle load 包装错误�
 assert.match(adapter, /diagLog\('ruffle', 'error', `load\(\) 失败/, '错误链必须进入失败诊断包')
 assert.match(adapter, /if \(destroyed \|\| ruffleScriptHandled\) return\n\s*ruffleScriptHandled = true/, '迟到的加速脚本不能再建一个播放器')
 assert.match(adapter, /event\.target !== activeRuffleScript\) return/, '换线后迟到的加速脚本报错不能把同源这局也判死')
+
+// 兼容模式必须由开局前的同局重试传到新 iframe，不能重启已经可玩的游戏。
+const playerSource = read('src/emulator/EmulatorPlayer.tsx')
+assert.match(playerSource, /if \(!ready && !retryUseless && canRestartInPlace\(session\)/)
+assert.match(playerSource, /session\.runtime\.id === 'ruffle' && shouldRetryRuffleWithCompatibility\(/)
+assert.match(playerSource, /ruffleCompatibility: session\.ruffleCompatibility,/)
+assert.match(adapter, /installRuffleCompatibilityBootstrap\(win\.WebAssembly\)/)
+assert.match(adapter, /preferByteCompilation: Boolean\(options\.ruffleCompatibility\)/)
 
 console.log('✅ Flash 冷启动：核心与解码器并行预热、启动阶段诊断通过')
