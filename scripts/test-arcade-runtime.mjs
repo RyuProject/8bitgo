@@ -21,6 +21,7 @@ import {
 } from '../src/emulator/emulatorjsDownload.ts'
 import { writeFsInjections } from '../src/emulator/fsInjection.ts'
 import { arcadeArchiveLayoutProblem, prepareArcadeArchive } from '../src/lib/arcadeArchive.ts'
+import { assertValidZipBlob } from '../src/lib/unzip.ts'
 import { selectArcadeSetItems, repairKnownArcadeSet } from '../src/lib/arcadeKnownSetRepair.ts'
 import { matchLocalArcadeHack } from '../src/emulator/arcadeHack.ts'
 import { REQUIRED_SELF_BUILT_CORES } from '../src/config/emulators.ts'
@@ -65,6 +66,40 @@ await check('合包按 CRC 和长度提取完整集，缺件时保留原包', as
   ])
   assert.equal(selectArcadeSetItems(entries, [['missing', 8, 34]]), null)
   assert.equal(await repairKnownArcadeSet(new Blob(), entries, 'kingball.zip'), null)
+})
+
+await check('Catacomb 只在六个程序与图形指纹齐全时补共享颜色 PROM', async () => {
+  // 用模拟中央目录测试重组分支，不把游戏程序放进测试仓库。
+  const fingerprints = new Map([
+    ['catacomb.u', 0x35cc28d2], ['catacomb.v', 0x1d1ce133],
+    ['catacomb.w', 0x479bbde7], ['catacomb.y', 0x5e3da534],
+    ['cat-gfx1', 0xe871e65c], ['cat-gfx2', 0xb14dafaa],
+  ])
+  const bytes = Uint8Array.from(zipSync(Object.fromEntries(
+    [...fingerprints.keys()].map((name) => [name, new Uint8Array(0x800)]),
+  ), { level: 0 }))
+  const view = new DataView(bytes.buffer)
+  const initial = await assertValidZipBlob(new Blob([bytes.buffer]))
+  for (const entry of initial) view.setUint32(entry.offset + 14, fingerprints.get(entry.name), true)
+  let central = view.getUint32(bytes.length - 22 + 16, true)
+  for (const entry of initial) {
+    view.setUint32(central + 16, fingerprints.get(entry.name), true)
+    central += 46 + view.getUint16(central + 28, true) + view.getUint16(central + 30, true) + view.getUint16(central + 32, true)
+  }
+  const blob = new Blob([bytes.buffer])
+  const entries = await assertValidZipBlob(blob)
+  assert.equal(await repairKnownArcadeSet(blob, entries.slice(1), 'catacomb.zip'), null)
+  const repaired = await repairKnownArcadeSet(blob, entries, 'catacomb.zip')
+  assert.ok(repaired)
+  assert.equal(repaired.entries.find((entry) => entry.name === '74s288.bin')?.crc32, 0x7e0b79cb)
+  const prom = unzipSync(new Uint8Array(await repaired.blob.arrayBuffer()))['74s288.bin']
+  assert.equal(prom.length, 32)
+  let crc = 0xffffffff
+  for (const byte of prom) {
+    crc ^= byte
+    for (let i = 0; i < 8; i++) crc = (crc >>> 1) ^ ((crc & 1) ? 0xedb88320 : 0)
+  }
+  assert.equal((crc ^ 0xffffffff) >>> 0, 0x7e0b79cb)
 })
 
 await check('EmulatorJS 在 ROM 请求发出前报告阶段开始', () => {

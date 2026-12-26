@@ -1,3 +1,4 @@
+import { zipSync } from 'fflate'
 import { arcadeArchiveUnsafePathProblem } from './namcoSystem11'
 import { rewriteZipEntries } from './zipRewrite'
 import { assertValidZipBlob, type ZipFileEntry } from './unzip'
@@ -15,6 +16,18 @@ interface KnownSet {
  * 缺任何一个成员都不改包，防止把相近但无法运行的版本当成完整游戏。
  */
 const KNOWN_SETS: Readonly<Record<string, KnownSet>> = {
+  catacomb: {
+    driver: 'catacomb',
+    roms: [
+      ['catacomb.u', 0x800, 0x35cc28d2],
+      ['catacomb.v', 0x800, 0x1d1ce133],
+      ['catacomb.w', 0x800, 0x479bbde7],
+      ['catacomb.y', 0x800, 0x5e3da534],
+      ['cat-gfx1', 0x800, 0xe871e65c],
+      ['cat-gfx2', 0x800, 0xb14dafaa],
+      ['74s288.bin', 0x20, 0x7e0b79cb],
+    ],
+  },
   scramble: {
     driver: 'scramble',
     roms: [
@@ -131,6 +144,16 @@ export function selectArcadeSetItems(
   return items
 }
 
+/*
+ * Catacomb 历史包的程序和图形齐全，缺少 32 字节颜色 PROM。
+ * 这份数据来自本站已有 ckongg 包的 ck_cp.bin，与 FBNeo 要求的 CRC 7e0b79cb 完全一致。
+ * 两个驱动共享该 PROM；只对其余六个成员全部匹配的 Catacomb 补齐。
+ */
+const CATACOMB_COLOR_PROM = new Uint8Array([
+  0x00, 0xf0, 0x3c, 0xd7, 0x00, 0xf6, 0x5e, 0x5c, 0x00, 0x07, 0xc0, 0xf6, 0x00, 0xc0, 0xc4, 0x07,
+  0x00, 0x31, 0x17, 0xf0, 0x00, 0x07, 0x1f, 0x3f, 0x00, 0xf6, 0x07, 0x31, 0xff, 0x1f, 0x15, 0x0b,
+])
+
 /** 只处理已核实的归档别名；其它游戏继续走原来的拍平流程。 */
 export async function repairKnownArcadeSet(
   blob: Blob,
@@ -141,13 +164,28 @@ export async function repairKnownArcadeSet(
   const set = Object.hasOwn(KNOWN_SETS, base) ? KNOWN_SETS[base] : undefined
   if (!set || arcadeArchiveUnsafePathProblem(entries)) return null
 
-  const items = selectArcadeSetItems(entries, set.roms)
+  let source = blob
+  let items = selectArcadeSetItems(entries, set.roms)
+  if (!items && base === 'catacomb') {
+    const original = selectArcadeSetItems(entries, set.roms.slice(0, -1))
+    if (!original) return null
+    const donorBytes = Uint8Array.from(zipSync({ '74s288.bin': CATACOMB_COLOR_PROM }, { level: 0 }))
+    const donor = new Blob([donorBytes.buffer], { type: 'application/zip' })
+    const donorEntries = await assertValidZipBlob(donor, '共享颜色 PROM')
+    const prom = selectArcadeSetItems(donorEntries, set.roms.slice(-1))
+    if (!prom) throw new Error('共享颜色 PROM 的 CRC 不匹配，已取消重组。')
+    // 只拼接 Blob 引用，原包的大块压缩数据不需要解压或复制。
+    source = new Blob([blob, donor], { type: 'application/zip' })
+    items = [...original, ...prom.map(({ entry, name }) => ({
+      entry: { ...entry, offset: entry.offset + blob.size }, name,
+    }))]
+  }
   if (!items) return null
   const name = `${set.driver}.zip`
-  if (name === filename && entries.length === items.length &&
+  if (source === blob && name === filename && entries.length === items.length &&
       items.every((item) => item.entry.name.toLowerCase() === item.name.toLowerCase())) {
     return null
   }
-  const repaired = await rewriteZipEntries(blob, items, '重组')
+  const repaired = await rewriteZipEntries(source, items, '重组')
   return { blob: repaired, entries: await assertValidZipBlob(repaired, '重组后的街机 ROM'), name }
 }
