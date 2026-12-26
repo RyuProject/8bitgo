@@ -224,7 +224,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
   /** 摘掉「点一下唤醒声音」那组一次性监听。没挂过就是 null */
   let unlockAudio: (() => void) | null = null
 
-  /* ── jsnes P2P 联机（与 EmulatorJS netplay 完全独立）────────────────
+  /* ── jsnes P2P 联机（共用房间可协商逐帧同步）────────────────
    * 两端各跑一份 jsnes，每帧把「本地输入 + 对方输入」一起喂进模拟器，
    * 靠 jsnes 的确定性把两边画面锁在同一条时间线上。详见 jsnesNetplay.ts。 */
   let netplay: JsnesNetplay | null = null
@@ -232,6 +232,8 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
   let streamNetplay: JsnesStreamNetplay | null = null
   let remoteVideo: HTMLVideoElement | null = null
   let streamGuest = false
+  /** 共用房间里双方均为兼容的 jsnes 时，才建立独立的逐帧同步连接。 */
+  let hybrid = false
   /** 仅开着等待访客的房间仍是单人游戏；收到访客后立即禁止单机暂停。 */
   let netplayHasPeer = false
   /** 内容指纹在 ROM 解包 / 校验之后计算，防止同名的不同版本静默失步。 */
@@ -297,8 +299,8 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
    * seat 0 = 一号手柄，1 = 二号。jsnes 的手柄编号是**从 1 开始**的。
    */
   const sendAction = (action: PadAction, down: boolean, seat: Seat = 0) => {
-    // 串流访客只发送输入，避免本机模拟器与房主画面分别推进。
-    if (streamGuest && streamNetplay) {
+    // 锁步接管后输入由帧循环发送，串流访客才直接转发手柄。
+    if (streamGuest && streamNetplay && !netplayActive) {
       streamNetplay.send(action, down)
       return
     }
@@ -755,7 +757,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     }
     resetNetplayLoop()
     if (!destroyed) setSoloPauseAvailable(true)
-    if (!resumeSolo || destroyed) return
+    if (!resumeSolo || destroyed || streamGuest) return
     if (peerStateApplied) batteryWarning('peer')
     else battery?.resume()
     // 联机期间音频一直运行；这里只重启被初始状态同步停掉的模拟帧时钟。
@@ -805,6 +807,12 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
           || typeof ft.generateFrame !== 'function' || typeof ft.onWriteFrame !== 'function') {
           throw new Error('模拟器帧时钟不可用，无法开始联机')
         }
+        if (hybrid) {
+          remoteVideo?.remove()
+          remoteVideo = null
+          streamGuest = false
+          streamNetplay?.setLockstep(true)
+        }
         netplayActive = true
         stopSoloFrameClock()
         resetNetplayLoop()
@@ -853,6 +861,26 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     return true
   }
 
+  const stopHybrid = (restoreStream: boolean) => {
+    if (!hybrid) return
+    hybrid = false
+    streamNetplay?.setLockstep(false)
+    leaveNetplay(netplay, !streamGuest)
+    if (restoreStream) streamNetplay?.showRemote()
+  }
+
+  const startHybrid = (mode: 'host' | 'join', roomId?: string) => {
+    if (hybrid || netplay || !streamNetplay || destroyed || soloPaused) return
+    hybrid = true
+    netplaySession.current = {
+      mode, roomId,
+      onRoom: (id, isHost) => { if (isHost && hybrid) streamNetplay?.sendNesRoom(id) },
+      onError: () => stopHybrid(true),
+      onHostLeft: () => stopHybrid(true),
+    }
+    void startNetplay()
+  }
+
   /** 共用房间的访客播放房主画面，房主则继续运行本机 jsnes。 */
   const startStreamNetplay = (session: NetplaySession): boolean => {
     if (destroyed || streamNetplay || netplay || !browser?.nes || soloPaused) return false
@@ -883,15 +911,20 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
         else nes.buttonUp?.(seat + 1, NES_BUTTON[action])
       },
       release,
+      nesId: netplayGameId,
+      onNesPeer: () => startHybrid('host'),
+      onNesRoom: (id) => startHybrid('join', id),
+      onNesPeerLeft: () => stopHybrid(true),
       receive: (stream) => {
         if (!stream) {
+          if (hybrid) stopHybrid(false)
           remoteVideo?.remove()
           remoteVideo = null
           streamGuest = false
           if (!destroyed) resumeSoloFrameClock()
           return
         }
-        if (!stream.getVideoTracks().length || remoteVideo) return
+        if (netplayActive || !stream.getVideoTracks().length || remoteVideo) return
         // 远端视频就绪才停本机时钟，连接失败时仍可继续单机游玩。
         streamGuest = true
         stopSoloFrameClock()
@@ -932,6 +965,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
   }
 
   const closeStreamNetplay = () => {
+    stopHybrid(false)
     const np = streamNetplay
     streamNetplay = null
     np?.close()
@@ -1121,7 +1155,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
   const scoreRomSha256 = memoizedRomHash(() => scoreRomBytes ? hashBytes(scoreRomBytes) : Promise.resolve(null))
 
   const importBatterySave = async (data: Uint8Array, format: string | undefined) => {
-    if (destroyed || netplay || netplayActive || !battery || format !== `battery:jsnes/${netplayGameId}.srm`) {
+    if (destroyed || netplay || streamNetplay || netplayActive || !battery || format !== `battery:jsnes/${netplayGameId}.srm`) {
       throw new Error(rt.stateBad)
     }
     const wasPaused = soloPaused
@@ -1221,7 +1255,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
       const nes = browser?.nes
       if (!nes) return
       // 单边读档会把锁步双方的 CPU/PPU 状态分开；任何一侧都必须先离开房间。
-      if (netplay || netplayActive) throw new Error(rt.stateLoadMultiplayerBlocked)
+      if (netplay || streamNetplay || netplayActive) throw new Error(rt.stateLoadMultiplayerBlocked)
       if (data.byteLength > MAX_JSNES_STATE_BYTES) throw new Error(rt.stateBad)
       let file: unknown
       try {

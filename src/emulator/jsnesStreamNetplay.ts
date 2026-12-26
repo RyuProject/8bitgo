@@ -29,6 +29,8 @@ interface Peer {
   localCandidates: RTCIceCandidateInit[]
   offerSent?: boolean
   seat: number
+  nesCompatible?: boolean
+  lockstepReady?: boolean
 }
 interface StreamOptions {
   canvas: () => HTMLCanvasElement | null
@@ -36,11 +38,15 @@ interface StreamOptions {
   input: (seat: number, action: PadAction, down: boolean) => void
   receive: (stream: MediaStream | null) => void
   release: (seat: number) => void
+  nesId: string
+  onNesPeer: () => void
+  onNesRoom: (roomId: string) => void
+  onNesPeerLeft: () => void
 }
 
 /**
- * 使用现有 EmulatorJS 房间和 WebRTC 消息格式。房主运行 jsnes 时提供视频与声音，
- * 访客无论使用哪个核心都只接收串流，避免跨核心存档和帧时钟不兼容。
+ * 使用现有 EmulatorJS 房间和 WebRTC 消息格式。跨核心时由房主提供画面与声音，
+ * 双方都支持相同 ROM 的 jsnes 时协商逐帧同步，失败后恢复串流。
  */
 export class JsnesStreamNetplay {
   private socket?: Socket
@@ -62,6 +68,8 @@ export class JsnesStreamNetplay {
   private pending = new Map<string, Promise<void>>()
   private turbo = new Map<PadAction, number>()
   private pressed = new Set<NesPadAction>()
+  private lockstep = false
+  private savedTracks = new WeakMap<RTCRtpSender, MediaStreamTrack>()
   constructor(cfg: NetplaySession, opts: StreamOptions) {
     this.cfg = cfg
     this.opts = opts
@@ -120,8 +128,17 @@ export class JsnesStreamNetplay {
         } else {
           const peer = this.peers.get(member.socketId)!
           // 玩家转为观众或换座时先松开旧手柄，避免方向一直按住。
-          if (peer.seat > 0 && peer.seat !== index) this.opts.release(peer.seat)
+          if (peer.seat > 0 && peer.seat !== index) {
+            this.opts.release(peer.seat)
+            if (peer.nesCompatible) this.opts.onNesPeerLeft()
+            peer.nesCompatible = false
+            peer.lockstepReady = false
+          }
+          const previousSeat = peer.seat
           peer.seat = index
+          if (previousSeat !== 1 && index === 1 && peer.channel?.readyState === 'open') {
+            peer.channel.send(JSON.stringify({ type: '8bg-nes-hello', id: this.opts.nesId }))
+          }
         }
       }
       for (const id of this.peers.keys()) if (!active.has(id)) this.dropPeer(id)
@@ -237,6 +254,18 @@ export class JsnesStreamNetplay {
     }
     pc.ondatachannel = (e) => {
       peer.channel = e.channel
+      e.channel.onmessage = ({ data }) => {
+        const message = this.nesMessage(data)
+        if (!message || this.spectator) return
+        if (message.type === 'hello' && message.id === this.opts.nesId) {
+          e.channel.send(JSON.stringify({ type: '8bg-nes-hello', id: this.opts.nesId }))
+        } else if (message.type === 'room' && typeof message.roomId === 'string'
+          && /^[a-f0-9]{16}$/.test(message.roomId)) {
+          this.opts.onNesRoom(message.roomId)
+        } else if (message.type === 'mode' && message.active === false && this.lockstep) {
+          this.opts.onNesPeerLeft()
+        }
+      }
       e.channel.onopen = () => {
         if (!this.spectator) for (const action of this.pressed) this.transmit(action, true)
       }
@@ -253,10 +282,26 @@ export class JsnesStreamNetplay {
       const current = this.peers.get(id)
       if (!current || current.seat < 1 || current.seat > 1 || typeof e.data !== 'string' || e.data.length > 256) return
       try {
+        const message = this.nesMessage(e.data)
+        if (message) {
+          if (message.type === 'hello' && message.id === this.opts.nesId && !current.nesCompatible) {
+            current.nesCompatible = true
+            this.opts.onNesPeer()
+          } else if (message.type === 'mode' && current.nesCompatible) {
+            current.lockstepReady = message.active === true
+            if (!current.lockstepReady) this.opts.onNesPeerLeft()
+            this.updateMedia(current)
+          }
+          return
+        }
         const m = JSON.parse(e.data) as { index?: number; value?: number }
+        if (this.lockstep && current.nesCompatible) return
         const action = retroToAction.get(m.index ?? -1)
         if (action && (m.value === 0 || m.value === 1)) this.opts.input(current.seat, action, m.value === 1)
       } catch { /* 不是手柄消息时忽略 */ }
+    }
+    ch.onopen = () => {
+      if (peer.seat === 1) ch.send(JSON.stringify({ type: '8bg-nes-hello', id: this.opts.nesId }))
     }
     for (const track of this.stream.getTracks()) peer.pc.addTrack(track, this.stream)
     const offer = await peer.pc.createOffer()
@@ -264,6 +309,63 @@ export class JsnesStreamNetplay {
     this.signal(id, { offer: peer.pc.localDescription })
     peer.offerSent = true
     for (const candidate of peer.localCandidates.splice(0)) this.signal(id, { candidate })
+  }
+
+  /** 只识别双方明确支持的 NES 协商消息，旧客户端继续按串流处理。 */
+  private nesMessage(data: unknown): { type: string; id?: string; roomId?: string; active?: boolean } | null {
+    if (typeof data !== 'string' || data.length > 256) return null
+    try {
+      const value = JSON.parse(data) as { type?: string; id?: string; roomId?: string; active?: boolean }
+      if (value.type === '8bg-nes-hello') return { ...value, type: 'hello' }
+      if (value.type === '8bg-nes-room') return { ...value, type: 'room' }
+      if (value.type === '8bg-nes-mode') return { ...value, type: 'mode' }
+    } catch { /* 普通手柄消息由原有路径处理 */ }
+    return null
+  }
+
+  sendNesRoom(roomId: string) {
+    for (const peer of this.peers.values()) {
+      if (peer.seat === 1 && peer.nesCompatible && peer.channel?.readyState === 'open') {
+        peer.channel.send(JSON.stringify({ type: '8bg-nes-room', roomId }))
+      }
+    }
+  }
+
+  setLockstep(active: boolean) {
+    if (this.cfg.mode === 'join' && active) {
+      for (const action of this.pressed) this.transmit(action, false)
+      this.pressed.clear()
+      for (const timer of this.turbo.values()) window.clearInterval(timer)
+      this.turbo.clear()
+    }
+    this.lockstep = active
+    for (const peer of this.peers.values()) {
+      if (peer.channel?.readyState === 'open' && (this.cfg.mode === 'join' || peer.nesCompatible)) {
+        peer.channel.send(JSON.stringify({ type: '8bg-nes-mode', active }))
+      }
+      if (this.cfg.mode === 'host') this.updateMedia(peer)
+    }
+  }
+
+  private updateMedia(peer: Peer) {
+    // 两端都接管时才停止传画面，失败后可用同一条连接恢复串流。
+    const enabled = !(this.lockstep && peer.lockstepReady && peer.nesCompatible)
+    for (const sender of peer.pc.getSenders()) {
+      if (!enabled && sender.track) {
+        const original = sender.track
+        this.savedTracks.set(sender, original)
+        void sender.replaceTrack(null).catch(() => {})
+      } else if (enabled && this.savedTracks.has(sender)) {
+        const original = this.savedTracks.get(sender)!
+        this.savedTracks.delete(sender)
+        void sender.replaceTrack(original).catch(() => {})
+      }
+    }
+  }
+
+  /** 锁步中断时，之前接收的媒体轨道仍可显示。 */
+  showRemote() {
+    if (this.remote.getVideoTracks().length) this.opts.receive(this.remote)
   }
 
   private async flushCandidates(peer: Peer) {
@@ -305,6 +407,7 @@ export class JsnesStreamNetplay {
   }
 
   setSpectator(on: boolean) {
+    if (on && !this.spectator && this.lockstep) this.opts.onNesPeerLeft()
     if (on && !this.spectator) {
       for (const action of this.pressed) this.transmit(action, false)
       this.pressed.clear()
@@ -317,7 +420,10 @@ export class JsnesStreamNetplay {
   private dropPeer(id: string) {
     const peer = this.peers.get(id)
     if (!peer) return
-    if (this.cfg.mode === 'host' && peer.seat > 0) this.opts.release(peer.seat)
+    if (this.cfg.mode === 'host' && peer.seat > 0) {
+      this.opts.release(peer.seat)
+      if (peer.nesCompatible) this.opts.onNesPeerLeft()
+    }
     peer.pc.onconnectionstatechange = null
     peer.pc.close()
     this.peers.delete(id)

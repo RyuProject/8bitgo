@@ -16,6 +16,7 @@ import { buildSync } from 'esbuild'
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { attachNetplay } from '../server/src/netplay.js'
+import { attachJsnesNetplay } from '../server/src/jsnes-netplay.js'
 
 const root = fileURLToPath(new URL('..', import.meta.url))
 const require = createRequire(join(root, 'server/package.json'))
@@ -149,6 +150,7 @@ const server = createServer(app)
 const io = attachNetplay(server, app, ['*'], {
   resolveGamePolicy: async () => ({ gameId: 123, gameSlug: 'test', maxPlayers: 2, adult: false }),
 })
+attachJsnesNetplay(server, ['*'])
 if (process.env.TEST_SIGNAL_LOG) io.of('/netplay').on('connection', s => {
   s.on('webrtc-signal', d => console.log('信令', Object.keys(d).filter(k=>k!=='target').join(',')))
 })
@@ -219,7 +221,7 @@ try {
   const session = (mode, roomId) => JSON.stringify({
     gameId:123, gameSlug:'test', roomName:'test', playerName: mode, maxPlayers:2, mode, roomId,
   })
-  for (const [hostCore, guestCore] of [['jsnes','ejs'],['ejs','jsnes']]) {
+  for (const [hostCore, guestCore] of process.env.TEST_HYBRID_ONLY ? [] : [['jsnes','ejs'],['ejs','jsnes']]) {
     const host = await page(hostCore), guest = await page(guestCore)
     try {
       let room
@@ -303,6 +305,42 @@ try {
       await host.close()
       await guest.close()
     }
+  }
+  // 同一共用房间中，双方都是 jsnes 时应自动切到逐帧同步。
+  const host = await page('jsnes'), guest = await page('jsnes')
+  try {
+    await host.evaluate(`handle.openNetplay({... ${session('host')},onRoom(id){window.room=id},onConnectionFailed(e){window.error=e}})`)
+    const room = await until(() => host.evaluate('window.room'), '混合房开房')
+    await guest.evaluate(`handle.openNetplay({... ${session('join', room)},onConnectionFailed(e){window.error=e}})`)
+    const lockstep = "window.peers.some(p=>p.pc.connectionState==='connected'&&p.channels.some(c=>c.label==='input'&&c.readyState==='open'))"
+    await until(() => host.evaluate(lockstep), '房主锁步通道', 60000)
+    await until(() => guest.evaluate(lockstep), '访客锁步通道', 60000)
+    await until(() => guest.evaluate("!document.querySelector('video') && window.peers.some(p=>p.channels.some(c=>c.label==='input'&&c.readyState==='open'))"), '访客切换锁步')
+    await sleep(1500)
+    const pixel = "(()=>{const c=document.querySelector('canvas');if(!c)return null;return [...c.getContext('2d').getImageData(c.width>>1,c.height>>1,1,1).data].slice(0,3).join(',')})()"
+    const before = await guest.evaluate(pixel)
+    await guest.evaluate("handle.sendButton('a',true)")
+    await until(async () => { const p = await guest.evaluate(pixel); return p && p !== before }, '锁步按键改变画面')
+    await guest.evaluate("handle.sendButton('a',false)")
+    await until(async () => (await guest.evaluate(pixel)) === before, '锁步松键恢复画面')
+    // 锁步通道中断时，共用房间仍保留，应恢复串流供访客继续操作。
+    await guest.evaluate("window.peers.flatMap(p=>p.channels).find(c=>c.label==='input'&&c.readyState==='open').close()")
+    await until(() => guest.evaluate('document.querySelector("video")?.readyState >= 2'), '锁步中断后恢复串流', 40000)
+    const videoPixel = "(()=>{const v=document.querySelector('video');if(!v||v.readyState<2)return null;const c=document.createElement('canvas');c.width=c.height=1;const x=c.getContext('2d');x.drawImage(v,0,0,1,1);return [...x.getImageData(0,0,1,1).data].slice(0,3).join(',')})()"
+    const videoBefore = await guest.evaluate(videoPixel)
+    await guest.evaluate("handle.sendButton('a',true)")
+    await until(async () => { const p = await guest.evaluate(videoPixel); return p && p !== videoBefore }, '恢复串流后按键改变画面', 15000)
+    await guest.evaluate("handle.sendButton('a',false)")
+    console.log('通过 jsnes / jsnes 自动锁步，按键与松键生效，通道中断后恢复串流')
+  } catch (error) {
+    console.error('锁步房主', JSON.stringify(await host.evaluate("({error:window.error,peers:window.peers.map(p=>[p.pc.connectionState,p.channels.map(c=>[c.label,c.readyState])])})").catch(()=>null)), host.logs.slice(-15))
+    console.error('锁步访客', JSON.stringify(await guest.evaluate("({error:window.error,video:!!document.querySelector('video'),peers:window.peers.map(p=>[p.pc.connectionState,p.channels.map(c=>[c.label,c.readyState])])})").catch(()=>null)), guest.logs.slice(-15))
+    throw error
+  } finally {
+    await host.evaluate('handle.closeNetplay()').catch(() => {})
+    await guest.evaluate('handle.closeNetplay()').catch(() => {})
+    await host.close()
+    await guest.close()
   }
 } finally {
   chrome?.kill()
