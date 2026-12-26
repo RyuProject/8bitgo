@@ -141,7 +141,8 @@ ok(/scph5500\.bin[\s\S]{0,320}多区域 ZIP/.test(biosPanelSource), 'PS1 BIOS �
 const biosExtract = /bios:\{name:"BIOS",dontCache:!1,dontExtractIfCore:\[([^\]]+)\]\}/.exec(ejsRuntimeSource)
 ok(Boolean(biosExtract && !biosExtract[1].includes('mednafen_psx')), 'Beetle PS1 会解开多区域 BIOS ZIP，核心能按原文件名查找')
 ok(/options\.platform === 'psx' && core === PSX_CHD_CORE[\s\S]{0,140}PSX_CHD_AUDIO_LATENCY_MS/.test(ejsSource), 'Beetle 音频缓冲计划确实接入开局钩子')
-ok(/get saveMetadata\(\)\s*\{\s*return \{ core, build: options\.platform === 'arcade' \? arcadeBuild\(\) \?\? EJS_RUNTIME_GENERATION : EJS_RUNTIME_GENERATION/.test(ejsSource), '异步切换后存档元数据读取最终核心，不能固化旧 PCSX')
+// 街机核心还可能在异步识别后切换，存档元数据必须读取最终核心和最终构建。
+ok(/get saveMetadata\(\)\s*\{\s*return \{ core: options\.platform === 'arcade' \? arcadeSaveCore\(\) : core, build: options\.platform === 'arcade' \? arcadeBuild\(\) \?\? EJS_RUNTIME_GENERATION : EJS_RUNTIME_GENERATION/.test(ejsSource), '异步切换后存档元数据读取最终核心，不能固化旧核心')
 ok(/resumeAcrossRefresh: Boolean\(romCacheKey\(remoteGameUrl\)\)/.test(ejsSource), '打包 CHD 走已有的版本化 Range 续传')
 
 /* ---------------- 造 zip ---------------- */

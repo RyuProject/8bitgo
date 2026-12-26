@@ -43,9 +43,10 @@ const usersRoute = read('server/src/routes/users.js')
 const repo = read('server/src/games-repo.js')
 const adminRoute = read('server/src/routes/admin.js')
 
-// 删除资料不能再把可能由其它游戏共用的 R2 对象一起删掉。
+// 清理由服务端负责；页面必须说明共享文件保留，不能自行删除对象。
 assert.doesNotMatch(adminGames, /deleteRomObjects/)
-assert.match(adminGames, /R2 文件已安全保留/)
+assert.match(adminGames, /共享文件会保留/)
+assert.match(adminGames, /await deleteGame\(g\.slug\)/)
 
 // 新增必须走数据库唯一索引裁决的 INSERT-only，不能退回有竞态的「先查再 upsert」。
 assert.match(store, /options\.createOnly \? '\?create=1'/)

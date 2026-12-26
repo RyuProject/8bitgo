@@ -140,9 +140,11 @@ assert.ok(layout.includes("me?.role === 'volunteer'"))
 assert.ok(layout.includes('<Navigate to={firstAllowed} replace />'))
 
 const gamesUi = read('src/admin/AdminGames.tsx')
-// 删除资料一律保留 R2：这既保证志愿者不碰对象存储，也避免管理员误删被别的游戏共用的 ROM。
+// 页面只删除游戏记录，独占文件由服务端清理，共享文件必须保留。
 assert.equal(gamesUi.includes('deleteRomObjects'), false)
-assert.ok(gamesUi.includes('R2 文件已安全保留'))
+assert.ok(gamesUi.includes('共享文件会保留'))
+assert.ok(gamesUi.includes('独占 R2 文件将自动清理'))
+assert.ok(gamesUi.includes('await deleteGame(g.slug)'))
 assert.ok(gamesUi.includes('personalLibrary={personalLibrary}'))
 assert.ok(read('src/admin/GameForm.tsx').includes('const canUpload = allowStorage &&'))
 
