@@ -314,7 +314,8 @@ html:has(.home-page) {
 
 /* 首页的横向内容较多，超宽屏允许正文铺满可用空间，其他页面仍保留各自的阅读宽度。 */
 .home-page .container-x {
-  --home-gutter: clamp(1rem, 2vw, 3rem);
+  /* 与顶栏的 16px 内边距共用左边线，宽屏也保持搜索框和正文对齐。 */
+  --home-gutter: 1rem;
   max-width: none;
   padding-inline: var(--home-gutter);
 }

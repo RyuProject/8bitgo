@@ -56,6 +56,9 @@ assert.match(css, /\.adaptive-room-grid\s*\{[^}]*grid-template-columns:\s*minmax
 // 首页允许铺满超宽屏，其他页面仍使用共享容器的阅读宽度。
 assert.match(css, /@utility container-x\s*\{[^}]*max-w-\[1600px\]/s)
 assert.match(css, /\.home-page \.container-x\s*\{[^}]*max-width:\s*none;[^}]*padding-inline:\s*var\(--home-gutter\)/s)
+// 搜索框外框与首页内容必须从同一条左边线开始，宽屏也不能扩大首页留白。
+assert.match(css, /\.home-page \.container-x\s*\{[^}]*--home-gutter:\s*1rem;/s)
+assert.match(read('src/components/layout/Topbar.tsx'), /className="flex h-16 items-center gap-3 px-4"/)
 assert.match(read('src/pages/HomePage.tsx'), /className="home-page pb-8"/)
 for (const breakpoint of ['112rem', '128rem', '144rem', '160rem']) {
   assert.match(css, new RegExp(`@container page-content \\(min-width: ${breakpoint}\\)`), `首页缺少 ${breakpoint} 宽屏布局`)
