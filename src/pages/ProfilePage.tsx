@@ -7,26 +7,32 @@ import { cx } from '@/lib/format'
 import { formatBytes } from '@/lib/emulator'
 import { useSeo } from '@/services/seo'
 import { useT, fmt } from '@/services/i18n'
-import { platformLabel } from '@/services/i18nData'
 import { useLang } from '@/services/lang'
 import { Button } from '@/components/ui/Button'
-import { GameCard } from '@/components/game/GameCard'
-import { SectionHeader } from '@/components/ui/SectionHeader'
+import { ProfileGameCard } from '@/components/profile/ProfileGameCard'
 import { FEATURES } from '@/config/features'
-import { GameGridSkeleton, SkeletonBlock } from '@/components/ui/PageSkeleton'
+import { SkeletonBlock } from '@/components/ui/PageSkeleton'
 import { AccountSection } from '@/components/profile/AccountSection'
 import { AuthorizedApps } from '@/components/profile/AuthorizedApps'
+import { MyGameTitles } from '@/components/profile/MyGameTitles'
+import { fetchMyGameTitles, type GameTitleAward } from '@/services/gameTitles'
 import { CloudSaves } from '@/components/profile/CloudSaves'
 import { MyCollections } from '@/components/profile/MyCollections'
-import { MyGameTitles } from '@/components/profile/MyGameTitles'
 import { DangerZone } from '@/components/profile/DangerZone'
 import { lazyNamed } from '@/routes/lazy'
 import { isStaff } from '../../shared/roles.js'
 // 头像选项和服务端校验共用一张表（shared/avatar.js）——
 // 各写一份就会出现「界面上能选、存进去被 400 拒掉」
 import { AVATARS, normalizeAvatar } from '../../shared/avatar.js'
+import { gameTitle } from '@/services/i18nData'
+import './ProfilePage.css'
+import editIcon from '@/assets/ui/profile/edit.svg'
+import adminIcon from '@/assets/ui/profile/admin.svg'
+import logoutIcon from '@/assets/ui/profile/logout.svg'
+import laterIcon from '@/assets/ui/profile/later.svg'
+import recentIcon from '@/assets/ui/profile/recent.svg'
+import chevronIcon from '@/assets/ui/profile/title-chevron.svg'
 
-const GRID = 'adaptive-game-grid'
 const GameRomSubmissions = lazyNamed(() => import('@/components/profile/GameRomSubmissions'), 'GameRomSubmissions')
 
 type Tab = 'games' | 'titles' | 'collections' | 'saves' | 'submissions' | 'account'
@@ -46,6 +52,9 @@ export function ProfilePage() {
   const [avatar, setAvatar] = useState('🕹️')
   const [error, setError] = useState<string | null>(null)
   const [stats, setStats] = useState<MeStats | null>(null)
+  const [selectedTitle, setSelectedTitle] = useState<{ userId: string; slug: string } | null>(null)
+  const [awards, setAwards] = useState<{ userId: string; titles: GameTitleAward[] } | null>(null)
+  const userId = user?.id
 
   /**
    * ⚠️ 所有 hook 都必须在下面那两个提前 return 之前调用。
@@ -57,6 +66,55 @@ export function ProfilePage() {
    */
   const favorites = useGamesBySlugs(user?.favorites ?? [])
   const recent = useGamesBySlugs(user?.recent ?? [])
+
+  // 称号选择跟账号隔离，避免同一浏览器切换账号后沿用上一位的展示。
+  useEffect(() => {
+    if (!userId) {
+      setSelectedTitle(null)
+      return
+    }
+    try {
+      const slug = localStorage.getItem('8bitgo.profile.title.v1:' + userId)
+      setSelectedTitle(slug ? { userId, slug } : null)
+    } catch {
+      setSelectedTitle(null)
+    }
+  }, [userId])
+
+  // 排名会变化，定时刷新并丢弃切换账号前尚未完成的请求。
+  useEffect(() => {
+    if (!userId) {
+      setAwards(null)
+      return
+    }
+    let active = true
+    let pending: AbortController | null = null
+    const refresh = async () => {
+      if (!active || pending || document.visibilityState === 'hidden') return
+      const controller = new AbortController()
+      pending = controller
+      try {
+        const titles = await fetchMyGameTitles(controller.signal)
+        if (active) setAwards({ userId, titles })
+      } catch {
+        // 称号加载失败时保留上一次成功结果，个人中心仍可使用。
+      } finally {
+        if (pending === controller) pending = null
+      }
+    }
+    void refresh()
+    const timer = window.setInterval(() => void refresh(), 60_000)
+    const onVisible = () => { if (document.visibilityState === 'visible') void refresh() }
+    window.addEventListener('focus', onVisible)
+    document.addEventListener('visibilitychange', onVisible)
+    return () => {
+      active = false
+      pending?.abort()
+      window.clearInterval(timer)
+      window.removeEventListener('focus', onVisible)
+      document.removeEventListener('visibilitychange', onVisible)
+    }
+  }, [userId])
 
   // 等登录态确定后再弹登录框：hydration 首帧的 user 恒为 null（服务端不知道访客是谁），
   // 不等的话已登录用户刷新 /me 会先被弹一次登录框再自动关掉，页面明显闪一下。
@@ -126,156 +184,136 @@ export function ProfilePage() {
     { id: 'account', label: t.account.title },
   ]
 
-  return (
-    <div className="container-x space-y-8 py-8 sm:py-10">
-      {/* 用户卡片 */}
-      <section className="relative overflow-hidden rounded-card border border-line bg-surface p-6">
-        <div className="pixel-grid absolute inset-0 opacity-30 [mask-image:linear-gradient(to_right,black,transparent)]" aria-hidden />
-        <div className="relative flex flex-col gap-5 sm:flex-row sm:items-center">
-          <span className="grid h-20 w-20 shrink-0 place-items-center rounded-2xl bg-brand-soft text-4xl" aria-hidden>
-            {editing ? avatar : user.avatar}
-          </span>
-          <div className="min-w-0 flex-1">
-            {editing ? (
-              <div className="space-y-3">
-                <input
-                  value={nickname}
-                  onChange={(e) => setNickname(e.target.value)}
-                  maxLength={16}
-                  className="h-10 w-full max-w-xs rounded-lg border border-line bg-surface-2 px-3 text-sm focus:border-brand focus:outline-none"
-                  aria-label={t.profile.nickname}
-                />
-                <div className="flex flex-wrap gap-1.5">
-                  {AVATARS.map((a) => (
-                    <button
-                      key={a}
-                      type="button"
-                      onClick={() => setAvatar(a)}
-                      aria-pressed={avatar === a}
-                      className={cx('grid h-9 w-9 place-items-center rounded-lg border text-lg transition', avatar === a ? 'border-brand bg-brand-soft' : 'border-line hover:border-line-strong')}
-                    >
-                      {a}
-                    </button>
-                  ))}
-                </div>
-                {error && <p className="text-xs text-live">{error}</p>}
-                <div className="flex gap-2">
-                  <Button size="sm" onClick={save}>
-                    {t.common.save}
-                  </Button>
-                  <Button size="sm" variant="secondary" onClick={() => setEditing(false)}>
-                    {t.common.cancel}
-                  </Button>
-                </div>
-              </div>
-            ) : (
-              <>
-                <h1 className="text-2xl font-extrabold">{user.nickname}</h1>
-                <p className="mt-1 break-all text-sm text-muted">
-                  {user.email} · {fmt(t.profile.joined, { date: user.createdAt })}
-                </p>
-                <div className="mt-3 flex flex-wrap gap-2">
-                  <Button size="sm" variant="secondary" onClick={() => setEditing(true)}>
-                    {t.profile.edit}
-                  </Button>
-                  {/*
-                    后台入口。**只是个链接，不是一道权限** —— 真正说了算的是服务端：
-                    /api/admin/verify 会自己再读一次 users.role（见 server/src/auth.js 的
-                    roleOfRequest）。这里用 isStaff 只是「别给玩家画一个点进去会 403 的按钮」，
-                    和 shared/roles.js 读同一张表，不会出现界面和服务端两套说法。
+  const titles = awards?.userId === user.id ? awards.titles : []
+  const currentTitle = titles.find((award) => selectedTitle?.userId === user.id && award.gameSlug === selectedTitle.slug) ?? titles[0]
 
-                    ⚠️ user.role 是前端缓存的一份副本，改完角色要刷新页面才会更新。
-                    别把它当凭据用 —— 凭据是登录令牌本身。
-                  */}
-                  {isStaff(user.role) && (
-                    <Button size="sm" variant="secondary" to="/admin">
-                      {t.profile.adminPanel}
-                    </Button>
-                  )}
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    onClick={() => {
-                      logout()
-                      navigate('/')
-                    }}
+  function chooseTitle(slug: string) {
+    setSelectedTitle({ userId: user!.id, slug })
+    try {
+      localStorage.setItem('8bitgo.profile.title.v1:' + user!.id, slug)
+    } catch {
+      // 本地存储不可用时，本次页面仍可切换称号。
+    }
+  }
+
+  return (
+    <div className="profile-page">
+      <section className="profile-hero">
+        <span className="profile-avatar" aria-hidden>{editing ? avatar : user.avatar}</span>
+        <div className="profile-identity">
+          {editing ? (
+            <div className="profile-edit-form">
+              <input
+                value={nickname}
+                onChange={(e) => setNickname(e.target.value)}
+                maxLength={16}
+                className="h-10 w-full max-w-xs rounded-lg border border-line bg-surface-2 px-3 text-sm focus:border-brand focus:outline-none"
+                aria-label={t.profile.nickname}
+              />
+              <div className="flex flex-wrap gap-1.5">
+                {AVATARS.map((a) => (
+                  <button
+                    key={a}
+                    type="button"
+                    onClick={() => setAvatar(a)}
+                    aria-pressed={avatar === a}
+                    className={cx('grid h-9 w-9 place-items-center rounded-lg border text-lg transition', avatar === a ? 'border-brand bg-brand-soft' : 'border-line hover:border-line-strong')}
                   >
-                    {t.common.logout}
-                  </Button>
-                </div>
-              </>
-            )}
-          </div>
-          {FEATURES.coins && (
-            <div className="shrink-0 rounded-xl border border-coin/30 bg-coin-soft px-4 py-3 text-center sm:text-left">
-              <p className="text-[11px] text-muted">{t.profile.coins}</p>
-              <p className="mt-1 text-xl font-semibold text-coin">🪙 {user.coins}</p>
+                    {a}
+                  </button>
+                ))}
+              </div>
+              {error && <p className="text-xs text-live">{error}</p>}
+              <div className="flex gap-2">
+                <Button size="sm" onClick={save}>{t.common.save}</Button>
+                <Button size="sm" variant="secondary" onClick={() => { setEditing(false); setError(null) }}>{t.common.cancel}</Button>
+              </div>
             </div>
+          ) : (
+            <>
+              <div className="profile-name-row">
+                <h1>{user.nickname}</h1>
+                {currentTitle && (
+                  <label className="profile-title-picker">
+                    <span className="profile-title-name">{gameTitle(currentTitle, lang)}</span>
+                    <span aria-hidden>{TITLE_MEDALS[currentTitle.place]}</span>
+                    <img src={chevronIcon} alt="" />
+                    <select
+                      aria-label={TITLE_COPY[lang].choose}
+                      value={currentTitle.gameSlug}
+                      onChange={(event) => chooseTitle(event.target.value)}
+                    >
+                      {titles.map((game) => <option key={game.gameSlug} value={game.gameSlug}>{gameTitle(game, lang)}</option>)}
+                    </select>
+                  </label>
+                )}
+              </div>
+              <p className="profile-email">{user.email} · {fmt(t.profile.joined, { date: user.createdAt })}</p>
+              <div className="profile-actions">
+                <button type="button" className="profile-action" onClick={() => setEditing(true)}>
+                  <img src={editIcon} alt="" />{t.profile.edit.replace(/^\S+\s+/u, '')}
+                </button>
+                {/* 后台入口仅用于导航，实际访问权限仍由服务端判断。 */}
+                {isStaff(user.role) && (
+                  <Link to="/admin" className="profile-action profile-action-admin">
+                    <img src={adminIcon} alt="" />{t.profile.adminPanel.replace(/^\S+\s+/u, '')}
+                  </Link>
+                )}
+                <button type="button" className="profile-action profile-action-logout" onClick={() => { logout(); navigate('/') }}>
+                  <img src={logoutIcon} alt="" />{t.common.logout}
+                </button>
+              </div>
+            </>
           )}
         </div>
+        {FEATURES.coins && (
+          <div className="shrink-0 rounded-xl border border-coin/30 bg-coin-soft px-4 py-3 text-center sm:text-left">
+            <p className="text-[11px] text-muted">{t.profile.coins}</p>
+            <p className="mt-1 text-xl font-semibold text-coin">🪙 {user.coins}</p>
+          </div>
+        )}
       </section>
 
-      {/* 统计小卡片 */}
-      <dl className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+      <dl className="profile-stats">
         <Stat label={t.profile.statsDays} value={stats ? String(stats.days) : '—'} />
         <Stat label={t.profile.favorites} value={String(stats?.favorites ?? favorites.length)} />
         <Stat label={t.profile.recent} value={String(stats?.recent ?? recent.length)} />
-        {stats?.saves ? (
-          <Stat label={t.profile.statsSaves} value={String(stats.saves.count)} sub={formatBytes(stats.saves.bytes)} />
-        ) : (
-          <Stat
-            label={t.profile.statsTopPlatform}
-            value={stats?.topPlatform ? platformLabel(t, stats.topPlatform, stats.topPlatform) : t.profile.statsNone}
-          />
-        )}
+        <Stat label={TITLE_COPY[lang].earned} value={String(titles.length)} />
+        <Stat
+          label={t.profile.statsSaves}
+          value={stats?.saves ? String(stats.saves.count) : '—'}
+          sub={stats?.saves ? formatBytes(stats.saves.bytes) : undefined}
+        />
       </dl>
 
-      {/* 分栏。个人中心装的东西越来越多，一路铺下去要滚很久才能到「账号与安全」 */}
-      <div role="group" aria-label={t.profile.title} className="flex gap-1.5 overflow-x-auto">
-        {TABS.map((x) => (
-          <button
-            key={x.id}
-            type="button"
-            aria-pressed={tab === x.id}
-            onClick={() => setTab(x.id)}
-            className={cx(
-              'h-10 shrink-0 rounded-2xl border-2 px-4 text-sm font-bold transition',
-              tab === x.id
-                ? 'green-action border-brand'
-                : 'border-line-strong bg-surface text-fg hover:bg-surface-2',
-            )}
-          >
-            {x.label}
-          </button>
-        ))}
+      <div className="profile-tabs-row">
+        <div role="group" aria-label={t.profile.title} className="profile-tabs">
+          {TABS.map((x) => (
+            <button key={x.id} type="button" aria-pressed={tab === x.id} onClick={() => setTab(x.id)}>
+              {x.label}
+            </button>
+          ))}
+        </div>
+        <span className="profile-tabs-line" aria-hidden />
       </div>
 
       {tab === 'games' && (
-        <div className="space-y-10">
+        <div className="profile-game-sections">
           <section>
-            <SectionHeader title={t.profile.favoritesTitle} subtitle={t.profile.favoritesSubtitle} icon="🕒" />
+            <ProfileHeading icon={laterIcon} title={t.profile.favoritesTitle} subtitle={t.profile.favoritesSubtitle} />
             {favorites.length ? (
-              <div className={GRID}>
-                {favorites.map((g) => (
-                  <GameCard key={g.slug} game={g} />
-                ))}
+              <div className="profile-game-grid">
+                {favorites.map((g) => <ProfileGameCard key={g.slug} game={g} />)}
               </div>
-            ) : (
-              <Empty text={t.profile.favoritesEmpty} />
-            )}
+            ) : <Empty text={t.profile.favoritesEmpty} />}
           </section>
-
           <section>
-            <SectionHeader title={t.profile.recentTitle} subtitle={t.profile.recentSubtitle} icon="🕘" />
+            <ProfileHeading icon={recentIcon} title={t.profile.recentTitle} subtitle={t.profile.recentSubtitle} />
             {recent.length ? (
-              <div className={GRID}>
-                {recent.map((g) => (
-                  <GameCard key={g.slug} game={g} />
-                ))}
+              <div className="profile-game-grid">
+                {recent.map((g) => <ProfileGameCard key={g.slug} game={g} />)}
               </div>
-            ) : (
-              <Empty text={t.profile.recentEmpty} />
-            )}
+            ) : <Empty text={t.profile.recentEmpty} />}
           </section>
         </div>
       )}
@@ -304,7 +342,7 @@ export function ProfilePage() {
       )}
 
       {stats?.lastPlayedAt && (
-        <p className="text-xs text-dim">
+        <p className={cx('profile-last-played', tab === 'games' && recent.length > 0 && recent.length <= 6 && 'profile-last-played-single-row')}>
           {t.profile.statsLastPlayed}
           {' · '}
           {new Intl.DateTimeFormat(lang, { dateStyle: 'medium' }).format(new Date(stats.lastPlayedAt))}
@@ -314,41 +352,58 @@ export function ProfilePage() {
   )
 }
 
+const TITLE_MEDALS = { 1: '🏆', 2: '🥈', 3: '🥉' } as const
+
+const TITLE_COPY = {
+  'zh-Hans': { earned: '获得称号', choose: '选择展示称号' },
+  'zh-Hant': { earned: '獲得稱號', choose: '選擇展示稱號' },
+  en: { earned: 'Titles earned', choose: 'Choose displayed title' },
+  ja: { earned: '獲得した称号', choose: '表示する称号を選択' },
+  es: { earned: 'Títulos obtenidos', choose: 'Elegir título visible' },
+  fr: { earned: 'Titres obtenus', choose: 'Choisir le titre affiché' },
+  de: { earned: 'Erhaltene Titel', choose: 'Angezeigten Titel wählen' },
+  it: { earned: 'Titoli ottenuti', choose: 'Scegli il titolo mostrato' },
+}
+
 function Stat({ label, value, sub }: { label: string; value: string; sub?: string }) {
   return (
-    <div className="rounded-xl border border-line bg-surface-2 px-4 py-3">
-      <dt className="text-[11px] text-muted">{label}</dt>
-      <dd className="mt-1 truncate text-xl font-semibold" title={value}>
-        {value}
-      </dd>
-      {sub && <dd className="text-[11px] text-dim">{sub}</dd>}
+    <div className="profile-stat">
+      <dt>{label}</dt>
+      <dd title={value}>{value}</dd>
+      {sub && <dd className="profile-stat-sub">{sub}</dd>}
     </div>
+  )
+}
+
+function ProfileHeading({ icon, title, subtitle }: { icon: string; title: string; subtitle: string }) {
+  return (
+    <header className="profile-section-heading">
+      <h2><img src={icon} alt="" />{title}</h2>
+      <p>{subtitle}</p>
+    </header>
   )
 }
 
 /** 登录态从本地恢复前先占住个人卡和游戏列表，避免已登录用户先看到一帧访客页。 */
 function ProfileSkeleton() {
   return (
-    <div className="container-x space-y-10 py-8 sm:py-10" aria-busy="true">
-      <section className="rounded-card border border-line bg-surface p-6" aria-hidden>
-        <div className="flex flex-col gap-5 sm:flex-row sm:items-center">
-          <SkeletonBlock className="h-20 w-20 shrink-0 rounded-2xl" />
-          <div className="min-w-0 flex-1">
-            <SkeletonBlock className="h-7 w-40" />
-            <SkeletonBlock className="mt-3 h-3 w-64 max-w-full" />
-            <SkeletonBlock className="mt-4 h-8 w-20" />
-          </div>
+    <div className="profile-page" aria-busy="true" aria-hidden>
+      <section className="profile-hero">
+        <SkeletonBlock className="profile-avatar" />
+        <div className="min-w-0 flex-1">
+          <SkeletonBlock className="h-7 w-40" />
+          <SkeletonBlock className="mt-2 h-4 w-64 max-w-full" />
+          <SkeletonBlock className="mt-3 h-9 w-32" />
         </div>
       </section>
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4" aria-hidden>
-        {[0, 1, 2, 3].map((i) => (
-          <SkeletonBlock key={i} className="h-[68px] rounded-xl" />
-        ))}
+      <div className="profile-stats">
+        {[0, 1, 2, 3, 4].map((i) => <div key={i} className="profile-stat"><SkeletonBlock className="h-3 w-14" /><SkeletonBlock className="mt-2 h-6 w-10" /></div>)}
       </div>
-      <section aria-hidden>
-        <SkeletonBlock className="mb-4 h-5 w-32" />
-        <GameGridSkeleton count={6} className={GRID} />
-      </section>
+      <div className="profile-tabs-row"><SkeletonBlock className="h-[42px] w-80 max-w-full" /></div>
+      <div className="profile-game-sections">
+        <SkeletonBlock className="h-12 w-48" />
+        <SkeletonBlock className="h-[101px] w-full rounded-2xl" />
+      </div>
     </div>
   )
 }
@@ -356,9 +411,9 @@ function ProfileSkeleton() {
 function Empty({ text }: { text: string }) {
   const t = useT()
   return (
-    <div className="rounded-2xl border border-dashed border-line py-10 text-center text-sm text-muted">
+    <div className="profile-empty">
       {text}，
-      <Link to="/games" className="text-brand-hover hover:underline">
+      <Link to="/games" className="profile-empty-link">
         {t.profile.goLibrary}
       </Link>
     </div>

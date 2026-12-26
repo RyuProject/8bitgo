@@ -1,0 +1,252 @@
+/* 样式限定在个人中心，避免影响全站导航和其他页面的卡片。 */
+.profile-page {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 7px 16px 32px;
+  background: #fff;
+  color: #263329;
+  font-family: "Noto Sans SC", var(--font-sans, sans-serif);
+}
+
+.profile-hero {
+  display: flex;
+  align-items: flex-start;
+  gap: 16px;
+  min-height: 132px;
+  padding: 16px;
+  border: 1px solid #dfdfdf;
+  border-radius: 16px;
+  background: #fff;
+  box-shadow: 0 4px 5px #0000000d;
+}
+
+.profile-avatar {
+  display: grid;
+  flex: 0 0 97px;
+  width: 97px;
+  height: 98px;
+  place-items: center;
+  border-radius: 16px;
+  background: #e6f5d9;
+  font-size: 48px;
+  line-height: 1;
+}
+
+.profile-identity { min-width: 0; flex: 1; }
+.profile-name-row { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
+.profile-name-row h1 { margin: 0; font-size: 24px; font-weight: 700; line-height: 29px; overflow-wrap: anywhere; }
+.profile-title-picker {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  max-width: 100%;
+  min-width: 96px;
+  height: 19px;
+  padding: 0 7px;
+  border: 1px solid #f4d960;
+  border-radius: 8px;
+  background: #fff;
+  font-size: 12px;
+  line-height: 17px;
+}
+.profile-title-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 700;
+  color: #a36d00;
+  background: linear-gradient(78deg, #fdec77 1.4%, #cc8800 74.36%);
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+.profile-title-picker img { flex: none; width: 7px; height: 4px; margin-left: auto; }
+.profile-title-picker select {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  cursor: pointer;
+  opacity: 0;
+}
+.profile-title-picker:focus-within { outline: 2px solid #007fff; outline-offset: 2px; }
+.profile-email { margin: 4px 0 0; color: #858891; font-size: 14px; line-height: 17px; overflow-wrap: anywhere; }
+.profile-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.profile-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 35px;
+  padding: 0 12px;
+  border: 1px solid #dfdfdf;
+  border-radius: 8px;
+  background: #fff;
+  box-shadow: 0 1px 2px #0000000d;
+  color: #25282d;
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 1;
+  text-decoration: none;
+  cursor: pointer;
+}
+.profile-action img { width: 14px; height: 14px; }
+.profile-action:hover { background: #f5f7fa; }
+.profile-action-admin {
+  padding-inline: 16px;
+  gap: 8px;
+  border-color: #0060e6;
+  background: linear-gradient(#0088ff, #0070ff);
+  box-shadow: inset 0 1px 0 #4ba0ff, 0 1px 2px #0000000d;
+  color: white;
+}
+.profile-action-admin:hover { background: #006ee8; }
+.profile-action-logout { min-height: 32px; margin-left: 8px; padding: 0; border: 0; background: transparent; box-shadow: none; color: #f44527; font-size: 12px; font-weight: 500; }
+.profile-action-logout img { width: 12px; height: 11px; }
+.profile-action:focus-visible, .profile-tabs button:focus-visible, .profile-game-card:focus-visible {
+  outline: 2px solid #007fff;
+  outline-offset: 2px;
+}
+.profile-edit-form { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; }
+
+.profile-stats {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  margin: 18px 0 0 5px;
+}
+.profile-stat {
+  min-width: 0;
+  min-height: 90px;
+  padding: 10px 15px;
+  border: 1px solid #dfe4ea;
+  border-right: 0;
+  background: #fdfdfe;
+}
+.profile-stat:first-child { border-radius: 12px 0 0 12px; }
+.profile-stat:last-child { border-right: 1px solid #dfe4ea; border-radius: 0 12px 12px 0; }
+.profile-stat dt { color: #536354; font-size: 11px; line-height: 16px; }
+.profile-stat dd { margin: 4px 0 0; color: #263329; font-size: 20px; font-weight: 500; line-height: 28px; overflow-wrap: anywhere; }
+.profile-stat dd.profile-stat-sub { margin: 0; color: #687668; font-size: 11px; font-weight: 400; line-height: 16px; }
+
+.profile-tabs-row { display: flex; align-items: center; margin: 32px 4px 0; }
+.profile-tabs {
+  display: flex;
+  flex: 0 1 auto;
+  gap: 1px;
+  min-width: 0;
+  padding: 3px;
+  overflow-x: auto;
+  border: 1px solid #efefef;
+  border-radius: 8px;
+  background: #f3f3f3;
+  scrollbar-width: none;
+}
+.profile-tabs::-webkit-scrollbar { display: none; }
+.profile-tabs button {
+  flex: none;
+  height: 34px;
+  padding: 0 11px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  color: #737373;
+  font-size: 14px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.profile-tabs button[aria-pressed="true"] {
+  border-color: #dfdfdf;
+  background: #fff;
+  color: #171717;
+  box-shadow: 0 1px 1.5px #0000000f;
+}
+.profile-tabs button:hover { color: #171717; }
+.profile-tabs-line { flex: 1; height: 1px; background: #efefef; }
+
+.profile-game-sections { display: flex; flex-direction: column; gap: 40px; margin: 16px -4px 0 4px; }
+.profile-section-heading h2 { display: flex; align-items: center; gap: 8px; margin: 0; color: #25282d; font-size: 20px; font-weight: 700; line-height: 28px; }
+.profile-section-heading img { width: 20px; height: 20px; object-fit: contain; }
+.profile-section-heading p { margin: 4px 0 0; color: #858891; font-size: 14px; line-height: 20px; }
+.profile-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 101px;
+  margin-top: 12px;
+  padding: 16px;
+  border: 1px dashed #dce5da;
+  border-radius: 16px;
+  color: #536354;
+  text-align: center;
+  font-size: 14px;
+  line-height: 20px;
+}
+.profile-empty-link { color: #007fff; }
+.profile-empty-link:hover { text-decoration: underline; }
+
+.profile-game-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(210px, 100%), 1fr));
+  gap: 16px;
+  margin-top: 12px;
+}
+.profile-game-card {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid #dce5da;
+  border-radius: 16px;
+  background: #fff;
+  color: #263329;
+  text-decoration: none;
+  transition: border-color 160ms, box-shadow 160ms;
+}
+.profile-game-card:hover { border-color: #a8bea9; box-shadow: 0 4px 14px #26332914; }
+.profile-game-cover { position: relative; }
+.profile-game-platform {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  display: grid;
+  min-width: 42px;
+  height: 22px;
+  padding: 0 6px;
+  place-items: center;
+  border-radius: 5px;
+  background: #25282d;
+  color: #fff;
+  font-size: 10px;
+  font-weight: 500;
+}
+.profile-game-info { display: flex; flex-direction: column; gap: 6px; padding: 10px 11px 17px; }
+.profile-game-info h3 { overflow: hidden; margin: 0; font-size: 14px; font-weight: 500; line-height: 20px; text-overflow: ellipsis; white-space: nowrap; }
+.profile-game-meta { display: flex; justify-content: space-between; gap: 6px; color: #536354; font-size: 11px; line-height: 17px; }
+.profile-game-meta > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.profile-game-plays { flex: none; }
+.profile-last-played { margin: 24px 0 0; color: #687668; font-size: 12px; line-height: 18px; }
+
+/* 宽屏单行卡片下保留设计稿中的留白，多行和窄屏维持自然间距。 */
+@media (min-width: 1620px) {
+  .profile-last-played-single-row { margin-top: 143px; }
+}
+
+@media (max-width: 700px) {
+  .profile-page { padding: 12px 16px 28px; }
+  .profile-hero { gap: 12px; padding: 12px; }
+  .profile-avatar { flex-basis: 64px; width: 64px; height: 64px; border-radius: 12px; font-size: 34px; }
+  .profile-name-row { gap: 6px; }
+  .profile-name-row h1 { font-size: 20px; line-height: 26px; }
+  .profile-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-left: 0; }
+  .profile-stat, .profile-stat:first-child, .profile-stat:last-child { min-height: 76px; border: 1px solid #dfe4ea; border-radius: 10px; }
+  .profile-tabs-row { margin-top: 20px; }
+  .profile-game-sections { gap: 28px; }
+  .profile-game-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+}
+@media (max-width: 420px) {
+  .profile-hero { flex-wrap: wrap; }
+  .profile-identity { flex-basis: calc(100% - 76px); }
+  .profile-actions { gap: 6px; }
+  .profile-action { padding-inline: 8px; font-size: 12px; }
+  .profile-action-logout { margin-left: 0; }
+  .profile-game-info { padding: 8px; }
+}
