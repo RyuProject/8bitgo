@@ -1807,6 +1807,7 @@ const de: Translation = {
     memoryCleanRetry: 'Nicht genug Speicher. Wird in einer frischen Seite neu geöffnet …',
     originAssetsRetry: 'Die schnelle Route ist zu langsam; wird von der Hauptseite neu geladen…',
     ejsWebglUnavailable: 'Dieser Browser kann keinen WebGL-Kontext erstellen. Aktiviere die Hardwarebeschleunigung oder verwende einen WebGL-fähigen Browser oder ein entsprechendes Gerät.',
+    ejsArcadeJsCoreUnavailable: 'Der Arcade-Kern dieses Spiels benötigt WebAssembly',
     ejsScriptConflict: 'Ein anderes Skript im Browser (meist eine Erweiterung) verwendet denselben globalen Namen „{name}“ wie der Emulator, daher kann der Emulator nicht starten. Deaktiviere deine Browser-Erweiterungen oder öffne die Seite in einem privaten Fenster und versuche es erneut.',
     ejsArcadeRomInvalid: 'Die Arcade-Datei ist unvollständig oder keine gültige ZIP-Datei: {name}',
     ejsStateLoadFailed: "Der Emulatorkern konnte diesen Spielstand nicht laden",

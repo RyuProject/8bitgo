@@ -1806,6 +1806,7 @@ const en: Translation = {
     memoryCleanRetry: 'Not enough memory. Reopening in a fresh page…',
     originAssetsRetry: 'The fast route is too slow; reloading from the main site…',
     ejsWebglUnavailable: 'This browser cannot create a WebGL context. Turn on hardware acceleration or use a browser or device that supports WebGL.',
+    ejsArcadeJsCoreUnavailable: 'This game requires an arcade core that needs WebAssembly',
     ejsScriptConflict: 'Another script in this browser (usually a browser extension) uses the same global name “{name}” as the emulator, so the emulator cannot start. Disable your browser extensions or open this page in a private window and try again.',
     ejsArcadeRomInvalid: 'The arcade game file is incomplete or is not a valid ZIP: {name}',
     ejsStateLoadFailed: "The emulator core could not load this save state",

@@ -1828,6 +1828,7 @@ export const zhHans = {
     memoryCleanRetry: '内存不够，正在换一个干净的页面重开一次…',
     originAssetsRetry: '加速线路太慢，正在改从主站重新载入…',
     ejsWebglUnavailable: '浏览器无法创建 WebGL 画面。请开启硬件加速，或换用支持 WebGL 的浏览器或设备',
+    ejsArcadeJsCoreUnavailable: '此游戏需要的街机核心暂不支持无 WebAssembly 环境',
     ejsScriptConflict: '浏览器里有别的脚本（常见是浏览器扩展）和模拟器用了同一个全局名「{name}」，模拟器无法启动。请停用浏览器扩展，或在无痕窗口里打开再试',
     ejsArcadeRomInvalid: '街机游戏文件不完整或不是有效的 ZIP：{name}',
     ejsStateLoadFailed: "模拟核心无法读取这份存档",

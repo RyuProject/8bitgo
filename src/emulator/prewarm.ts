@@ -5,6 +5,8 @@
  */
 import type { MameArcadeDiskSource, RuntimeId } from './types'
 import type { PlatformId } from '@/types'
+import { webAssemblyAvailable } from './browserSupport'
+import { canUseFbneoJs, FBNEO_JS_ASSET } from './fbneoJs'
 import {
   J2ME_PATH,
   JSDOS_PATH,
@@ -348,6 +350,14 @@ export function prewarmEjsCoreAfterExplicitStart(
   signal?: AbortSignal,
 ): void | Promise<void> {
   if (signal?.aborted) return
+  if (!webAssemblyAvailable()) {
+    const selected = emulatorJsCoreFileFor(plan.core || plan.platformCore || '')
+    if ((plan.runtime ?? plan.platformRuntime) !== 'emulatorjs' || !supportsModernRuntimeSyntax() ||
+        !canUseFbneoJs(plan.platform, selected)) return
+    return prewarmRuntime('emulatorjs', selected, true, {
+      userInitiated: true, waitForCoreWarm: true, onEjsCoreWarmEvent: onCoreWarmEvent, signal,
+    })
+  }
   const basePlan = { ...plan, hasWebAssembly: true, modernSyntax: true, hasWebgl: true }
   if (!ejsCoreForExplicitStart(basePlan)) return
   const selectedCore = ejsCoreForExplicitStart({
@@ -435,6 +445,18 @@ export function prewarmRuntime(
   if (runtime !== 'emulatorjs') return
   watchEjsEdge()
   warmHttpCache(ejsRuntimeAsset('loader.js'), options.signal)
+  if (!webAssemblyAvailable()) {
+    const selected = core ? emulatorJsCoreFileFor(core) : undefined
+    if (selected && canUseFbneoJs('arcade', selected) && allowsLargePlayerPreload() &&
+        (options.userInitiated || (aggressive && hasHoverIntent()))) {
+      const url = ejsCoreAsset(`cores/${FBNEO_JS_ASSET}`)
+      return warmEmulatorJsStart({ always: [], large: [url] }, {
+        coreDataUrl: url, coreKey: FBNEO_JS_ASSET, onCoreWarmEvent: options.onEjsCoreWarmEvent,
+        waitForCoreWarm: options.waitForCoreWarm, signal: options.signal,
+      }).then(() => {}, () => {})
+    }
+    return
+  }
   /*
     EJS_core 可以写平台别名，但公开目录只存在实际核心名；gb 必须预热 gambatte，不能请求 gb-wasm.data。
 

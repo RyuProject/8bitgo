@@ -1812,6 +1812,7 @@ const fr: Translation = {
     memoryCleanRetry: 'Mémoire insuffisante. Réouverture dans une page vierge…',
     originAssetsRetry: 'La route rapide est trop lente ; rechargement depuis le site principal…',
     ejsWebglUnavailable: 'Ce navigateur ne peut pas créer de contexte WebGL. Active l’accélération matérielle ou utilise un navigateur ou appareil compatible WebGL.',
+    ejsArcadeJsCoreUnavailable: 'Le cœur arcade de ce jeu nécessite WebAssembly',
     ejsScriptConflict: 'Un autre script du navigateur (souvent une extension) utilise le même nom global « {name} » que l’émulateur, qui ne peut donc pas démarrer. Désactive tes extensions ou ouvre cette page dans une fenêtre de navigation privée, puis réessaie.',
     ejsArcadeRomInvalid: "Le fichier d'arcade est incomplet ou n'est pas un ZIP valide : {name}",
     ejsStateLoadFailed: "Le cœur de l’émulateur n’a pas pu charger cet état",

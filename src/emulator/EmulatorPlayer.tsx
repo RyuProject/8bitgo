@@ -14,6 +14,7 @@ import { resolveRuntime, runtimesFor, extOf } from './registry'
 import { canAutoFallbackRuntime } from './runtimeFallback'
 import { isDeterministicStartupFailure } from './startupRetryPolicy'
 import { canCreateWebgl, canCreateWebgl2 } from './webglSupport'
+import { canUseFbneoJs } from './fbneoJs'
 import { emulatorJsCoreRequiresWasmSimd, modernRuntimeSyntaxSupported, runtimeNeedsModernBrowser, runtimeRunsWithoutWasm, webAssemblyAvailable, webAssemblySimdAvailable } from './browserSupport'
 import { awayflForcedByUrl, useAwayflChoice } from './awayflPolicy'
 import { romArchiveRef } from '@/lib/romArchiveUrl'
@@ -2135,7 +2136,8 @@ export function EmulatorPlayer({
       没有 WebAssembly（Edge 增强安全性、iOS 锁定模式、关了 JIT 的安卓模拟器）：核心和 8BG 解码器都跑不了，
       开局前说清楚原因，不下载也不进必然失败的引擎（browserSupport.ts）。
     */
-    if (!webAssemblyAvailable() && !runtimeRunsWithoutWasm(runtime.id, game)) {
+    const arcadeJs = runtime.id === 'emulatorjs' && canUseFbneoJs(targetPlatform, extra?.coreOverride ?? coreRef.current)
+    if (!webAssemblyAvailable() && !arcadeJs && !runtimeRunsWithoutWasm(runtime.id, game)) {
       console.warn(`[8bitgo/runtime] 浏览器没有 WebAssembly，${runtime.id} 无法运行`)
       setError(t.player.browserNoWasm)
       setStatus('error')

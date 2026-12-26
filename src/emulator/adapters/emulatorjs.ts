@@ -26,6 +26,8 @@ import type { ArcadeButtonCount, PlatformId } from '@/types'
 import { arcadeButtonIdsFor, EJS_ARCADE_DEFAULT_CONTROLS, EJS_DEFAULT_CONTROLS, EJS_P2_KEYS } from '@/lib/keymapData'
 import type { Capability, CaptureSources, LoadPhase, LoadProgress, MameArcadeDiskSource, MountOptions, RuntimeHandle, StageMode } from '../types'
 import { canCreateWebgl, canCreateWebgl2 } from '../webglSupport'
+import { webAssemblyAvailable } from '../browserSupport'
+import { canUseFbneoJs, FBNEO_JS_ASSET } from '../fbneoJs'
 import { cancelBlobChunkWarm, fetchBlobWithProgress, fetchWithProgress, isRomNetworkFailure, throttleProgress, withResumeTimeout } from '../loadProgress'
 import { emulatorJsDownloadPhase, isCriticalEmulatorJsDownload, isHttpEmulatorJsRequest } from '../emulatorjsDownload'
 import { downloadResumeStore, mameChdResumeStore } from '../downloadResume'
@@ -3204,7 +3206,9 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
   // 无 WebGL 时只给已经选定的 FBNeo 街机核心和 GBA 的 mGBA 核心接 Canvas 2D 兼容层。
   // mGBA 仍需 WebAssembly，但内置 HLE BIOS；无 WASM 的 GBA 会在运行时选择阶段退到 gbajs2-fix。
   // 不把 MAME / FBA 核心强改成 FBNeo：它们的驱动表、CHD 和启动参数并不等价。
-  const softwareWebglFallback = !webglAvailable && (
+  // 无 WASM 的默认 FBNeo 使用同一驱动的纯 JS 构建，画面固定走 Canvas 2D。
+  const fbneoJs = !webAssemblyAvailable() && canUseFbneoJs(options.platform, core)
+  const softwareWebglFallback = fbneoJs || !webglAvailable && (
     (options.platform === 'arcade' && isFbneoCore(core)) ||
     (options.platform === 'gba' && core === 'mgba' && typeof WebAssembly !== 'undefined')
   )
@@ -3219,7 +3223,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     NDS 的播放器已在开局前换旧核心；走到这里说明是显式指定的核心（联机 / 后台固定），
     在下载 ROM 之前就停下，'config' 让播放器别重试、别换语言 ROM。
   */
-  if (webglAvailable && ejsCoreNeedsWebgl2(core) && !canCreateWebgl2()) {
+  if (!fbneoJs && webglAvailable && ejsCoreNeedsWebgl2(core) && !canCreateWebgl2()) {
     console.warn(`[emulatorjs] 当前浏览器建不出 WebGL2，${core} 没有 WebGL1（legacy）构建`)
     options.onError?.(rt.ejsWebglUnavailable, 'config')
     return { destroy: () => {}, caps: new Set<Capability>() }
@@ -4142,6 +4146,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
   let preflightPassedCore: string | null = null
   const preflightCoreMemory = (stage: 'before-rom' | 'before-engine'): boolean => {
     if (destroyed || started || loadFailed || crashReported) return false
+    if (fbneoJs) return true
     /*
       同一个核心只预检一次：探针建的那块内存要等 GC 才还，正常机器上连着两块 512 MiB 再加核心自己那块，
       临界的机器反而可能被探针挤爆。下载期间内存被占走的情况交给实例化失败后的 onOutOfMemory（ROM 已在缓存里）。
@@ -4179,6 +4184,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
       : options.gameSlug ? parseArcadeSaveKey(options.gameSlug) : undefined
   let arcadeCoreAsset: string | undefined
   const arcadeBuild = () => arcadeCoreBuild(arcadeCoreAsset, EJS_CORE_VERSIONS)
+  const arcadeSaveCore = () => fbneoJs ? 'fbneo-js' : core
   const remoteGameUrl = isFile ? '' : (options.game as string)
   let arcadeRomFingerprintValue: string | undefined
   let arcadeBiosIdentityUncertain = false
@@ -6181,6 +6187,10 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
         }
         // 核心定稿后若与下载前预检过的不同（CHD 刚从 PCSX 换成 Beetle），再预检一次；
         // 这一步在拉引擎、解 7z、编译核心之前，给不出就省掉那十几秒并换低内存核心 / 照实报错。
+        if (fbneoJs && core !== 'fbneo') {
+          failLoad(rt.ejsArcadeJsCoreUnavailable, 'config')
+          return
+        }
         if (!preflightCoreMemory('before-engine')) return
 
 
@@ -6275,6 +6285,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
           */
           ...(options.debug ? { EJS_DEBUG: true, EJS_LOG_VERBOSITY: 3 } : {}),
           EJS_core: core,
+          ...(fbneoJs ? { EJS_forceLegacyCores: true, EJS_threads: false } : {}),
           /*
             真实核心名不能反推出唯一手柄：genesis_plus_gx 同时跑 MD、Master System、
             Game Gear 和 Mega CD，引擎会按别名表里第一个命中的 segaMS 误画两键手柄。
@@ -6294,7 +6305,13 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
           // 固定文件名会被 CDN 缓存一个月；显式版本化，避免旧引擎继续索取已删除的 NDS 核心。
           // 核心、样式与构建报告共用一份版本化映射。报告改走 metadata 别名，避免浏览器
           // 把 `/reports/` 当追踪接口拦掉后，EmulatorJS 静默禁用核心缓存。
-          EJS_paths: emulatorJsRuntimePaths(core, EJS_LANG[getLang()]),
+          EJS_paths: {
+            ...emulatorJsRuntimePaths(core, EJS_LANG[getLang()]),
+            ...(fbneoJs ? {
+              'fbneo-legacy-wasm.data': ejsCoreAsset(`cores/${FBNEO_JS_ASSET}`),
+              'fbneo-thread-legacy-wasm.data': ejsCoreAsset(`cores/${FBNEO_JS_ASSET}`),
+            } : {}),
+          },
           /*
             平台级 BIOS。Neo Geo 这类平台不给就直接起不来；不需要 BIOS 的平台这里是空串。
 
@@ -6355,7 +6372,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
                 // 不能直接给 NETPLAY_URL（/netplay）：这个 iframe 的 location 是 about:srcdoc，
                 // socket.io 会把相对地址算成 http://about:80/…，HTTPS 页面上被 Mixed Content 拦掉，
                 // 信令永远连不上。先在父页面这边解析成绝对地址
-                EJS_netplayUrl: netplayUrlForFrame(),
+                EJS_netplayServer: netplayUrlForFrame(),
                 EJS_netplayICEServers: ICE_SERVERS,
                 // ⚠️ loader.js 读的是 EJS_gameID（大写 ID），写成 EJS_gameId 等于没设：
                 // 房间的 game_id 会是 undefined，大厅永远认不出这个房间是哪款游戏。
@@ -6395,7 +6412,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
           },
           isMameCurrentCore(core),
           (line) => {
-            if (options.platform === 'arcade') arcadeCoreAsset = arcadeCoreAssetFromLog(line) ?? arcadeCoreAsset
+            if (options.platform === 'arcade') arcadeCoreAsset = fbneoJs ? FBNEO_JS_ASSET : arcadeCoreAssetFromLog(line) ?? arcadeCoreAsset
             arcadeStateLoader?.observe(line)
           })
         // 预下载好的 ROM：引擎取 blob: 地址时直接拿 Blob 回应，不走 Safari 的 blob URL 加载（见 installBlobFetchShortcut）
@@ -6926,7 +6943,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
           // FBNeo legacy 与 mGBA legacy 的 Emscripten GL 包装都无条件校验 `instanceof WebGLRenderingContext`
           // （canvas.getContextSafariWebGL2Fixed）；只给 GBA 挂原型时，FBNeo 的软件画面每次都被丢成 null，
           // 报「Failed to initialize webgl … GLctx」（2026-12-02 大陆 Edge 116《三国战纪》《King of Gladiator Plus》9 次）。
-          }, true)
+          }, true, fbneoJs)
           if (!installed) {
             failLoad(rt.ejsWebglUnavailable, 'config')
             return
@@ -7266,21 +7283,21 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
       : {}),
     // CHD / 改版街机的核心在异步准备 ROM 后才最终确定；存档时必须读最终核心，不能固定挂载时的旧值。
     get saveArchiveKey() {
-      return arcadeBaseSaveKey ? arcadeSaveKeyForCore(arcadeBaseSaveKey, core, arcadeRomFingerprintValue, arcadeBuild()) : undefined
+      return arcadeBaseSaveKey ? arcadeSaveKeyForCore(arcadeBaseSaveKey, arcadeSaveCore(), arcadeRomFingerprintValue, arcadeBuild()) : undefined
     },
     get legacySaveArchiveKey() {
-      return arcadeBaseSaveKey ? legacyArcadeSaveKey(arcadeBaseSaveKey, core, arcadeRomFingerprintValue) : undefined
+      return arcadeBaseSaveKey && !fbneoJs ? legacyArcadeSaveKey(arcadeBaseSaveKey, core, arcadeRomFingerprintValue) : undefined
     },
     get legacySaveArchiveKeys() {
-      if (!arcadeBaseSaveKey) return undefined
-      const current = arcadeSaveKeyForCore(arcadeBaseSaveKey, core, arcadeRomFingerprintValue, arcadeBuild())
+      if (!arcadeBaseSaveKey || fbneoJs) return undefined
+      const current = arcadeSaveKeyForCore(arcadeBaseSaveKey, arcadeSaveCore(), arcadeRomFingerprintValue, arcadeBuild())
       return legacyArcadeSaveKeys(arcadeBaseSaveKey, core, arcadeRomFingerprintValue, arcadeBuild()).filter((key) => key !== current)
     },
     get saveArchiveFamilyPrefix() {
-      return arcadeBaseSaveKey ? arcadeSaveBuildPrefix(arcadeBaseSaveKey, core, arcadeRomFingerprintValue) : undefined
+      return arcadeBaseSaveKey ? arcadeSaveBuildPrefix(arcadeBaseSaveKey, arcadeSaveCore(), arcadeRomFingerprintValue) : undefined
     },
     get saveArchiveLegacyFamilyPrefix() {
-      if (!arcadeBaseSaveKey) return undefined
+      if (!arcadeBaseSaveKey || fbneoJs) return undefined
       const previous = legacyArcadeBuildPrefix(arcadeBaseSaveKey, core, arcadeRomFingerprintValue)
       return previous !== arcadeSaveBuildPrefix(arcadeBaseSaveKey, core, arcadeRomFingerprintValue) ? previous : undefined
     },
@@ -7289,7 +7306,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
       return options.platform === 'arcade' && (!arcadeRomFingerprintValue || !arcadeBuild() || arcadeBiosIdentityUncertain)
     },
     get saveMetadata() {
-      return { core, build: options.platform === 'arcade' ? arcadeBuild() ?? EJS_RUNTIME_GENERATION : EJS_RUNTIME_GENERATION,
+      return { core: options.platform === 'arcade' ? arcadeSaveCore() : core, build: options.platform === 'arcade' ? arcadeBuild() ?? EJS_RUNTIME_GENERATION : EJS_RUNTIME_GENERATION,
         format: 'emulatorjs-state', romFingerprint: arcadeBiosIdentityUncertain ? undefined : arcadeRomFingerprintValue }
     },
     // EmulatorJS 默认 0.6，工具栏滑块要跟它对上

@@ -6,6 +6,11 @@
  * 所以把共性决策拆成纯函数后集中守住，避免只测某一款 ROM 的偶然通过。
  */
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { readFileSync } from 'node:fs'
+import { canUseFbneoJs, FBNEO_JS_ASSET } from '../src/emulator/fbneoJs.ts'
+import { arcadeCoreBuild } from '../src/emulator/arcadeSaveKey.ts'
+import { EJS_CORE_VERSIONS } from '../src/emulator/ejsCoreVersionsData.ts'
 import { readFile } from 'node:fs/promises'
 import { unzipSync, zipSync } from 'fflate'
 import { arcadeCoreForRomData, supportsFbneoRomData } from '../src/emulator/arcadeCore.ts'
@@ -717,4 +722,25 @@ await check('mame-current 内容名：不可能是驱动名的上传名要纠正
 })
 
 console.log(failed === 0 ? '\n街机启动链体检通过\n' : `\n街机启动链体检失败：${failed} 项\n`)
+await check('纯 JS 街机后备只接默认 FBNeo 且资源版本匹配', async () => {
+  assert.equal(canUseFbneoJs('arcade', 'fbneo'), true)
+  assert.equal(canUseFbneoJs('arcade', 'arcade'), true)
+  assert.equal(canUseFbneoJs('arcade', 'mame-current'), false)
+  assert.equal(canUseFbneoJs('arcade', 'fbneo-lowmem'), false)
+  assert.equal(canUseFbneoJs('gba', 'fbneo'), false)
+  const bytes = await readFile(new URL(`../public/emulatorjs/cores/${FBNEO_JS_ASSET}`, import.meta.url))
+  assert.equal(bytes.subarray(0, 6).toString('hex'), '377abcaf271c', '核心须为 7z 包')
+  assert.equal(createHash('sha256').update(bytes).digest('hex').slice(0, 16), EJS_CORE_VERSIONS[`cores/${FBNEO_JS_ASSET}`])
+  assert.ok(arcadeCoreBuild(FBNEO_JS_ASSET, EJS_CORE_VERSIONS), '纯 JS 房主也要有明确的存档构建身份')
+})
+
+await check('纯 JS 街机保留联机入口并把信令地址交给引擎', () => {
+  const loader = readFileSync(new URL('../public/emulatorjs/loader.js', import.meta.url), 'utf8')
+  assert.match(loader, /netplayUrl:\s*window\.EJS_netplayServer/)
+  assert.match(emulatorjsAdapter, /EJS_netplayServer:\s*netplayUrlForFrame\(\)/)
+  assert.match(emulatorjsAdapter, /let netplay = options\.netplay/)
+  assert.match(emulatorjsAdapter, /openNetplay\(session: NetplaySession\): boolean \{\s*if \(destroyed \|\| !started \|\| netplay\) return false/)
+  assert.doesNotMatch(emulatorjsAdapter, /NETPLAY_URL && !fbneoJs/, '软件核心也需要安装联机连接钩子')
+})
+
 process.exit(failed === 0 ? 0 : 1)

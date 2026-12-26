@@ -139,7 +139,8 @@ const PRINT_ERR_TO = 'printErr:t=>{console.warn(t)}'
  * EJS_DEBUG_XX 下输出。这样既能让错误探针和运维拿到根因，也不增加正常游戏的日志开销。
  */
 const PRINT_OUT_FROM = 'print:t=>{this.debug&&console.log(t)}'
-const PRINT_OUT_TO = 'print:t=>{this.debug&&console.log(t),/^\\[libretro ERROR\\]/i.test(t)&&console.warn(t)}'
+const PRINT_OUT_PREVIOUS = 'print:t=>{this.debug&&console.log(t),/^\\[libretro ERROR\\]/i.test(t)&&console.warn(t)}'
+const PRINT_OUT_TO = 'print:t=>{this.debug&&console.log(t),/^\\[libretro ERROR\\]/i.test(t)&&console.warn(t),!this.debug&&t.includes("[State]:")&&console.log(t)}'
 
 /**
  * EmulatorJS 解压核心时已经拿到 wasm 的 Uint8Array，却只通过 locateFile 建 blob URL 给 Emscripten。
@@ -680,6 +681,7 @@ const GROUPS = [
   {
     name: 'libretro ERROR 出得来',
     patches: [[PRINT_OUT_FROM, PRINT_OUT_TO]],
+    legacy: () => PRINT_OUT_PREVIOUS,
     hint: [
       '在 initModule 里找 Emscripten 的 print 回调；',
       '只无条件输出 `[libretro ERROR]`，其余 stdout 仍受 debug 控制，避免 MAME 日志刷屏。',

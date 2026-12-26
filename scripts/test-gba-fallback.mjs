@@ -71,11 +71,11 @@ assert.match(adapter, /skipPlatformBios \|\| noBiosNeeded \|\| gbaUsesHleBios \?
   'mGBA HLE BIOS 开局不得探测、预热或交给引擎下载远端 GBA BIOS')
 assert.match(adapter, /gbaUsesHleBios && options\.biosUrl[\s\S]*?内置 HLE BIOS/,
   '跳过远端 BIOS 时要说明 mGBA 使用内置 HLE BIOS')
-assert.match(adapter, /const softwareWebglFallback = !webglAvailable/,
-  '软件画面只在浏览器无法创建真实 WebGL 时启用')
+assert.match(adapter, /const softwareWebglFallback = fbneoJs \|\| !webglAvailable/,
+  '无 WASM 的 FBNeo 固定使用软件画面，其余仅在无法创建真实 WebGL 时启用')
 assert.match(adapter, /Canvas 2D context 已创建/,
   '诊断包能区分软件画面层是否成功创建')
-assert.match(adapter, /Canvas 2D context 已创建`\)\n[\s\S]{0,400}?\}, true\)/,
+assert.match(adapter, /Canvas 2D context 已创建`\)\n[\s\S]{0,400}?\}, true, fbneoJs\)/,
   'mGBA 与 FBNeo 的软件画面都要挂 WebGLRenderingContext 原型：两者 legacy glue 都无条件做 instanceof 校验')
 assert.match(softwareWebgl, /Object\.setPrototypeOf\(impl, webglPrototype\)/,
   'mGBA 伪上下文通过 legacy glue 的 instanceof 检查')

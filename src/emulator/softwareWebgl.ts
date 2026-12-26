@@ -62,10 +62,15 @@ interface TexObj extends FakeObject {
   smooth: boolean
 }
 interface BufObj extends FakeObject { kind: 'buffer'; bytes: Uint8Array }
+interface ShaderObj extends FakeObject { type: number; source: string }
+interface ActiveVariable { name: string; size: number; type: number }
 interface ProgObj extends FakeObject {
   kind: 'program'
   attribs: Map<string, number>
   uniforms: Map<string, Float32Array | number[] | number>
+  shaders: ShaderObj[]
+  activeUniforms: ActiveVariable[]
+  activeAttribs: ActiveVariable[]
 }
 interface UniformLoc { kind: 'uniform'; program: ProgObj; name: string }
 interface AttribPtr { buffer: BufObj | null; size: number; type: number; normalized: boolean; stride: number; offset: number }
@@ -336,6 +341,11 @@ function createSoftwareContext(
 
   const impl: Record<string, unknown> = {
     canvas,
+    // Emscripten 用这些属性区分缓冲区与客户端数组；未初始化时代理的通用方法兜底会被当成已绑定。
+    currentArrayBufferBinding: 0,
+    currentElementArrayBufferBinding: 0,
+    currentPixelPackBufferBinding: 0,
+    currentPixelUnpackBufferBinding: 0,
     get drawingBufferWidth() { return canvas.width },
     get drawingBufferHeight() { return canvas.height },
     __8bitgoSoftware: true,
@@ -384,21 +394,41 @@ function createSoftwareContext(
       ctx2d.restore()
     },
     // —— 着色器：不编译，只记属性 / uniform 名字 ——
-    createShader: (type: number) => make({ kind: 'shader', type, source: '' }),
-    shaderSource(sh: { source: string }, src: string) { if (sh) sh.source = src },
+    createShader: (type: number) => make<ShaderObj>({ kind: 'shader', type, source: '' }),
+    shaderSource(sh: ShaderObj, src: string) { if (sh) sh.source = src },
     compileShader() {},
     getShaderParameter(_s: unknown, p: number) { return p === GL.COMPILE_STATUS ? true : p === GL.DELETE_STATUS ? false : 0 },
     getShaderInfoLog: () => '',
     getShaderSource: (sh: { source: string }) => sh?.source ?? '',
     deleteShader() {},
-    createProgram: () => make<ProgObj>({ kind: 'program', attribs: new Map(), uniforms: new Map() }),
-    attachShader() {},
+    createProgram: () => make<ProgObj>({ kind: 'program', attribs: new Map(), uniforms: new Map(), shaders: [], activeUniforms: [], activeAttribs: [] }),
+    attachShader(p: ProgObj, sh: ShaderObj) { if (p && sh) p.shaders.push(sh) },
     detachShader() {},
-    linkProgram() {},
+    linkProgram(p: ProgObj) {
+      if (!p) return
+      // 胶水靠活动 uniform 清单建立位置表，MVP 缺失会让画面只占角落。
+      const types: Record<string, number> = { float: 0x1406, vec2: 0x8b50, vec3: 0x8b51, vec4: 0x8b52,
+        mat4: 0x8b5c, int: 0x1404, sampler2D: 0x8b5e }
+      const seen = new Set<string>()
+      for (const sh of p.shaders) {
+        const declarations = /\b(uniform|attribute|in)\s+(?:(?:lowp|mediump|highp)\s+)?(\w+)\s+(\w+)(?:\[(\d+)\])?\s*;/g
+        for (const match of sh.source.matchAll(declarations)) {
+          const [, qualifier, type, name, count] = match
+          if (qualifier === 'in' && sh.type !== 0x8b31) continue
+          if (seen.has(qualifier === 'uniform' ? 'u:' + name : 'a:' + name)) continue
+          seen.add(qualifier === 'uniform' ? 'u:' + name : 'a:' + name)
+          const variable = { name: count ? name + '[0]' : name, size: Number(count) || 1, type: types[type] ?? 0x1406 }
+          if (qualifier === 'uniform') p.activeUniforms.push(variable)
+          else if (sh.type === 0x8b31) p.activeAttribs.push(variable)
+        }
+      }
+    },
     validateProgram() {},
-    getProgramParameter(_p: unknown, pname: number) {
+    getProgramParameter(p: ProgObj, pname: number) {
       if (pname === GL.LINK_STATUS || pname === GL.VALIDATE_STATUS) return true
       if (pname === GL.DELETE_STATUS) return false
+      if (pname === GL.ACTIVE_UNIFORMS) return p?.activeUniforms.length ?? 0
+      if (pname === GL.ACTIVE_ATTRIBUTES) return p?.activeAttribs.length ?? 0
       return 0
     },
     getProgramInfoLog: () => '',
@@ -411,8 +441,8 @@ function createSoftwareContext(
       return p.attribs.get(name)!
     },
     getUniformLocation(p: ProgObj, name: string): UniformLoc | null { return p ? { kind: 'uniform', program: p, name } : null },
-    getActiveAttrib: () => null,
-    getActiveUniform: () => null,
+    getActiveAttrib: (p: ProgObj, i: number) => p?.activeAttribs[i] ?? null,
+    getActiveUniform: (p: ProgObj, i: number) => p?.activeUniforms[i] ?? null,
     getUniform(_p: ProgObj, loc: UniformLoc) { return loc?.program.uniforms.get(loc.name) ?? null },
     uniform1i(loc: UniformLoc | null, v: number) { loc?.program.uniforms.set(loc.name, v) },
     uniform1f(loc: UniformLoc | null, v: number) { loc?.program.uniforms.set(loc.name, v) },
@@ -595,19 +625,25 @@ function createSoftwareContext(
  * 原生 getContext('webgl') 先试，返回 null 才给假的；'webgl2' 一律保持原生结果（null），
  * 引擎据此选 legacy 核心。返回 true 表示装上了。
  */
-export function installSoftwareWebgl(win: Win, onUse?: () => void, webgl1InstanceCheck = false): boolean {
+export function installSoftwareWebgl(win: Win, onUse?: () => void, webgl1InstanceCheck = false, forceSoftware = false): boolean {
   const proto = win.HTMLCanvasElement?.prototype
   if (!proto) return false
   if ((proto as unknown as { __8bitgoSoftwareGl?: boolean }).__8bitgoSoftwareGl) return true
   const native = proto.getContext
+  // 部分精简浏览器连构造器都没有，Emscripten 的 instanceof 仍要求右侧存在。
+  if (webgl1InstanceCheck && typeof win.WebGLRenderingContext === 'undefined') {
+    try { Object.defineProperty(win, 'WebGLRenderingContext', { configurable: true, value: class SoftwareWebGLContext {} }) } catch { /* 由核心处理不可用环境 */ }
+  }
   const contexts = new WeakMap<HTMLCanvasElement, WebGLRenderingContext>()
   ;(proto as unknown as { __8bitgoSoftwareGl?: boolean }).__8bitgoSoftwareGl = true
   proto.getContext = function (this: HTMLCanvasElement, type: string, attrs?: Record<string, unknown>) {
+    // 纯 JS 后备固定使用软件画面，避免引擎探测到真实 WebGL2 后选错核心。
+    if (forceSoftware && type === 'webgl2') return null
     if (type === 'webgl' || type === 'experimental-webgl') {
       const existing = contexts.get(this)
       if (existing) return existing
       let real: RenderingContext | null = null
-      try { real = native.call(this, type, attrs) as RenderingContext | null } catch { real = null }
+      try { if (!forceSoftware) real = native.call(this, type, attrs) as RenderingContext | null } catch { real = null }
       if (real) return real
       const ctx2d = native.call(this, '2d') as CanvasRenderingContext2D | null
       if (!ctx2d) return null

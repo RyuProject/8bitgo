@@ -84,7 +84,7 @@ for (const id of ['liveview', 'cloudgame', 'html5']) assert.equal(b.runtimeRunsW
     assert.deepEqual(offenders, [], '主线程模块不能在求值时依赖 WebAssembly')
   }
   const p = read('src/emulator/EmulatorPlayer.tsx')
-  assert.match(p, /if \(!webAssemblyAvailable\(\) && !runtimeRunsWithoutWasm\(runtime\.id, game\)\)/)
+  assert.match(p, /if \(!webAssemblyAvailable\(\) && !arcadeJs && !runtimeRunsWithoutWasm\(runtime\.id, game\)\)/)
   assert.match(p, /setError\(t\.player\.browserNoWasm\)/)
   assert.match(p, /emulatorJsCoreRequiresWasmSimd\(targetPlatform, runtime\.id\) && !webAssemblySimdAvailable\(\)/,
     'PS1 缺 SIMD 时必须在创建启动会话和下载核心前阻止启动')

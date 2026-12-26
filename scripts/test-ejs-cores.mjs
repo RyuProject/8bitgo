@@ -247,7 +247,7 @@ check('固定名核心与悬停预热共用版本化 URL，不会把两代核心
   assert.match(patcher, /gen-ejs-core-versions\.mjs/, 'npm run ejspatch 会自动重跑 gen-ejs-core-versions')
   const adapter = readFileSync(join(root, 'src/emulator/adapters/emulatorjs.ts'), 'utf8')
   const prewarm = readFileSync(join(root, 'src/emulator/prewarm.ts'), 'utf8')
-  assert.match(adapter, /EJS_paths: emulatorJsRuntimePaths\(core, EJS_LANG\[getLang\(\)\]\)/)
+  assert.match(adapter, /EJS_paths: \{\s*\.\.\.emulatorJsRuntimePaths\(core, EJS_LANG\[getLang\(\)\]\)/)
   // 语言包走版本化 URL（引擎等它回来才起核心，不带 ?v 只有 5 分钟缓存）
   const zhPaths = emulatorJsRuntimePaths('mame-current', 'zh')
   assert.equal(zhPaths.zh, ejsRuntimeAsset('localization/zh.json'))
@@ -476,7 +476,7 @@ console.log('\n五、FATAL 判定（打通核心 stderr 之后的必要收紧）
   })
   check('⭐ libretro ERROR 不再被 debug 开关吞掉（melonDS 拒绝 ROM 时必须能看到根因）', () => {
     assert.ok(
-      engine.includes('print:t=>{this.debug&&console.log(t),/^\\[libretro ERROR\\]/i.test(t)&&console.warn(t)}'),
+      engine.includes('print:t=>{this.debug&&console.log(t),/^\\[libretro ERROR\\]/i.test(t)&&console.warn(t),!this.debug&&t.includes("[State]:")&&console.log(t)}'),
       '跑一次 npm run ejspatch',
     )
   })
