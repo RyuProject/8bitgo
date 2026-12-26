@@ -179,8 +179,10 @@ const KEEP_ZIP_FROM = 'e.dontExtractIfCore?.includes(this.getCore())'
  * 旧版补丁（只有 mame-current）由下面 legacy 接管升级。
  */
 const KEEP_ZIP_TO_V1 = '(e.dontExtractIfCore?.includes(this.getCore())||"mame-current"===this.getCore())'
-const KEEP_ZIP_TO =
+const KEEP_ZIP_TO_V2 =
   '(e.dontExtractIfCore?.includes(this.getCore())||"mame-current"===this.getCore()||"fbneo-lowmem"===this.getCore()||"fbneo-wofcn"===this.getCore())'
+const KEEP_ZIP_TO =
+  '(e.dontExtractIfCore?.includes(this.getCore())||"mame-current"===this.getCore()||"fbneo-lowmem"===this.getCore()||"fbneo-wofcn"===this.getCore()||"fbneo-csilver"===this.getCore())'
 
 /**
  * 2026-11-16 补上 pcsx_rearmed-lowmem：它是 PS1 默认核心内存不足时的退路（src/emulator/psxLowmem.ts），
@@ -709,7 +711,7 @@ const GROUPS = [
   {
     name: '街机 ROM 保持 zip（mame-current / FBNeo 自建变体）',
     patches: [[KEEP_ZIP_FROM, KEEP_ZIP_TO]],
-    legacy: () => KEEP_ZIP_TO_V1,
+    legacy: () => [KEEP_ZIP_TO_V2, KEEP_ZIP_TO_V1],
     hint: [
       '在 download() 里找 `dontExtractIfCore?.includes(this.getCore())` 那个三元条件；',
       '把 mame-current / fbneo-lowmem / fbneo-wofcn 也判成「不解压」—— 否则 FBNeo 拿到散文件报 Romset is unknown。',

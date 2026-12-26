@@ -297,7 +297,7 @@ export interface EjsExplicitStartPlan {
   hasWebgl: boolean
 }
 
-const FBNEO_CORES = new Set(['fbneo', 'fbneo-lowmem', 'fbneo-wofcn'])
+const FBNEO_CORES = new Set(['fbneo', 'fbneo-lowmem', 'fbneo-wofcn', 'fbneo-csilver'])
 let modernRuntimeSyntax: boolean | undefined
 
 /** 与玩家运行时相同的能力门槛；SyntaxError 才表示旧语法，CSP 的 EvalError 不误判。 */

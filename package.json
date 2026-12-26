@@ -94,6 +94,7 @@
     "build:melondsds": "node scripts/build-melondsds-core.mjs",
     "build:fbneo-lowmem": "node scripts/build-fbneo-lowmem-core.mjs",
     "build:fbneo-wofcn": "node scripts/build-fbneo-wofcn-core.mjs",
+    "build:fbneo-csilver": "node scripts/build-fbneo-csilver-core.mjs",
     "build:pcsx-lowmem": "node scripts/build-pcsx-lowmem-core.mjs",
     "test:melondsds-abi": "node scripts/test-melondsds-abi.mjs",
     "test:fs-write": "node --experimental-strip-types --import ./scripts/helpers/ts-register.mjs scripts/test-fs-write.mjs",

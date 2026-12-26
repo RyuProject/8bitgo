@@ -6,7 +6,8 @@ import { assertValidZipBlob, type ZipFileEntry } from './unzip'
  * 仅按完整中央目录指纹和短名选择，避免把同名的其它版本切到不兼容核心。
  * 少数包的旧核心使用不同的成员名，重写 ZIP 头即可保留原始压缩数据。
  */
-const LEGACY_SETS: Readonly<Record<string, { fingerprint: string; aliases?: Readonly<Record<string, string>> }>> = {
+const LEGACY_SETS: Readonly<Record<string, { fingerprint: string; core?: 'fbneo-csilver'; aliases?: Readonly<Record<string, string>> }>> = {
+  csilver: { fingerprint: '15:a265a6f1', core: 'fbneo-csilver' },
   srdarwin: { fingerprint: '13:55f858e0' },
   nspirit: { fingerprint: '27:071fcbc7' },
   loht: { fingerprint: '17:8a746c8d' },
@@ -41,8 +42,9 @@ function legacySet(name: string, entries: readonly LegacyEntry[]) {
 }
 
 /** 未命中时保持玩家原先选择的核心。 */
-export function arcadeLegacyCore(name: string, entries: readonly LegacyEntry[]): 'mame2003_plus' | undefined {
-  return legacySet(name, entries) ? 'mame2003_plus' : undefined
+export function arcadeLegacyCore(name: string, entries: readonly LegacyEntry[]): 'mame2003_plus' | 'fbneo-csilver' | undefined {
+  const set = legacySet(name, entries)
+  return set ? (set.core ?? 'mame2003_plus') : undefined
 }
 
 /** 旧核心按成员名查找少数不同命名的版本，保留原数据并重写对应头部。 */

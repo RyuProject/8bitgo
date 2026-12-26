@@ -98,6 +98,14 @@ await check('历史街机包按完整目录匹配兼容核心并重写旧名称'
   assert.equal(untouched.blob, blob)
 })
 
+await check('Captain Silver 仅为已验证的缺 MCU 旧包选择独立核心', () => {
+  const entries = [{"name":"dx00.3d","crc32":4028561797,"uncompressedSize":32768},{"name":"dx01.12d","crc32":1460647180,"uncompressedSize":65536},{"name":"dx02.13d","crc32":1482840208,"uncompressedSize":65536},{"name":"dx03-12.18d","crc32":764571260,"uncompressedSize":32768},{"name":"dx04-1.19d","crc32":692266641,"uncompressedSize":65536},{"name":"dx05.3f","crc32":3945975589,"uncompressedSize":65536},{"name":"dx06.5f","crc32":3069911180,"uncompressedSize":65536},{"name":"dx07.7f","crc32":3997046807,"uncompressedSize":65536},{"name":"dx08.8f","crc32":1884881150,"uncompressedSize":65536},{"name":"dx09.10f","crc32":831674141,"uncompressedSize":65536},{"name":"dx10.12f","crc32":1056406066,"uncompressedSize":65536},{"name":"dx11.13f","crc32":2633225656,"uncompressedSize":65536},{"name":"dx12.10k","crc32":2893592427,"uncompressedSize":65536},{"name":"dx13.13k","crc32":3542876903,"uncompressedSize":65536},{"name":"dx14.15k","crc32":2163243285,"uncompressedSize":65536}]
+  assert.equal(arcadeLegacyCore('csilver.zip', entries), 'fbneo-csilver')
+  assert.equal(arcadeLegacyCore('csilver.zip', entries.slice(1)), undefined)
+  assert.equal(arcadeLegacyCore('other.zip', entries), undefined)
+  assert.equal(arcadeLegacyCore('csilver.zip', [...entries, { name: 'dx-8.19a', crc32: 0xc0266263, uncompressedSize: 4096 }]), undefined)
+})
+
 await check('Diamond Run 的归档别名只在全部成员匹配时重组', () => {
   const metadata = [{"name":"d1","crc32":975496452,"uncompressedSize":16384},{"name":"d10","crc32":1966206413,"uncompressedSize":16384},{"name":"d11","crc32":1967347671,"uncompressedSize":16384},{"name":"d14","crc32":1863524707,"uncompressedSize":16384},{"name":"d17","crc32":2170859525,"uncompressedSize":16384},{"name":"d2","crc32":1633639279,"uncompressedSize":32768},{"name":"d3","crc32":4097234682,"uncompressedSize":32768},{"name":"d3o","crc32":3125541361,"uncompressedSize":16384},{"name":"d5","crc32":1161772958,"uncompressedSize":32768},{"name":"d5o","crc32":2925051194,"uncompressedSize":32768},{"name":"d6","crc32":2136071378,"uncompressedSize":16384},{"name":"d7","crc32":4250489460,"uncompressedSize":16384},{"name":"d8","crc32":1801567840,"uncompressedSize":16384},{"name":"d9","crc32":586074632,"uncompressedSize":16384},{"name":"prom1","crc32":246370648,"uncompressedSize":256},{"name":"prom2","crc32":1242727844,"uncompressedSize":256}]
   assert.equal(arcadeLegacyCore('diamond.zip', metadata), undefined)

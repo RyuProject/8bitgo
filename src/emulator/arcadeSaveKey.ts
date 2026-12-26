@@ -3,7 +3,7 @@ import { FBNEO_WOFCN_CORE } from './wofcnCore'
 import { createSaveBytesFingerprint, saveBytesFingerprint } from './saveBytesFingerprint'
 import type { ZipFileEntry } from '@/lib/unzip'
 
-const ARCADE_CORE_SUFFIX = /:(?:fbneo-lowmem|fbneo-wofcn|arcade-[a-z0-9_-]+|arc2-[0-9a-f]{16}-[0-9a-f]{16}|a[34][a-z2-7]{26})$/
+const ARCADE_CORE_SUFFIX = /:(?:fbneo-lowmem|fbneo-wofcn|fbneo-csilver|arcade-[a-z0-9_-]+|arc2-[0-9a-f]{16}-[0-9a-f]{16}|a[34][a-z2-7]{26})$/
 const COMPACT_LANGUAGE_SUFFIX = /~rom-([A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*)$/
 const ARCADE_ROM_SUFFIX = /:rom-[0-9a-f]+-\d+-[0-9a-f]+$/
 const MAX_SLUG_LENGTH = 160
