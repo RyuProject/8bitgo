@@ -10,6 +10,7 @@ import { useT, fmt } from '@/services/i18n'
 import { useLang } from '@/services/lang'
 import { Button } from '@/components/ui/Button'
 import { ProfileGameCard } from '@/components/profile/ProfileGameCard'
+import { ProfileTabs } from '@/components/profile/ProfileTabs'
 import { FEATURES } from '@/config/features'
 import { SkeletonBlock } from '@/components/ui/PageSkeleton'
 import { AccountSection } from '@/components/profile/AccountSection'
@@ -286,16 +287,7 @@ export function ProfilePage() {
         />
       </dl>
 
-      <div className="profile-tabs-row">
-        <div role="group" aria-label={t.profile.title} className="profile-tabs">
-          {TABS.map((x) => (
-            <button key={x.id} type="button" aria-pressed={tab === x.id} onClick={() => setTab(x.id)}>
-              {x.label}
-            </button>
-          ))}
-        </div>
-        <span className="profile-tabs-line" aria-hidden />
-      </div>
+      <ProfileTabs tabs={TABS} active={tab} label={t.profile.title} onChange={setTab} />
 
       {tab === 'games' && (
         <div className="profile-game-sections">

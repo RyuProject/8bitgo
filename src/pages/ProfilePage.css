@@ -128,8 +128,9 @@
 .profile-stat dd { margin: 4px 0 0; color: #263329; font-size: 20px; font-weight: 500; line-height: 28px; overflow-wrap: anywhere; }
 .profile-stat dd.profile-stat-sub { margin: 0; color: #687668; font-size: 11px; font-weight: 400; line-height: 16px; }
 
-.profile-tabs-row { display: flex; align-items: center; margin: 32px 4px 0; }
+.profile-tabs-row { display: flex; align-items: center; margin: 32px 4px 16px; }
 .profile-tabs {
+  position: relative;
   display: flex;
   flex: 0 1 auto;
   gap: 1px;
@@ -143,6 +144,8 @@
 }
 .profile-tabs::-webkit-scrollbar { display: none; }
 .profile-tabs button {
+  position: relative;
+  z-index: 1;
   flex: none;
   height: 34px;
   padding: 0 11px;
@@ -154,16 +157,37 @@
   white-space: nowrap;
   cursor: pointer;
 }
-.profile-tabs button[aria-pressed="true"] {
+.profile-tabs button[aria-pressed="true"] { color: #171717; }
+/* 首次测量前保留选中样式，避免服务端渲染和水合之间出现空白。 */
+.profile-tabs:not([data-indicator-ready]) button[aria-pressed="true"] {
   border-color: #dfdfdf;
   background: #fff;
-  color: #171717;
   box-shadow: 0 1px 1.5px #0000000f;
+}
+.profile-tab-indicator {
+  position: absolute;
+  z-index: 0;
+  top: 3px;
+  left: 0;
+  height: 34px;
+  border: 1px solid #dfdfdf;
+  border-radius: 5px;
+  background: #fff;
+  box-shadow: 0 1px 1.5px #0000000f;
+  pointer-events: none;
+  visibility: hidden;
+}
+.profile-tabs[data-indicator-ready] .profile-tab-indicator { visibility: visible; }
+.profile-tab-indicator[data-animate] {
+  transition: transform 200ms cubic-bezier(0.4, 0, 0.2, 1), width 200ms cubic-bezier(0.4, 0, 0.2, 1);
+}
+@media (prefers-reduced-motion: reduce) {
+  .profile-tab-indicator[data-animate] { transition: none; }
 }
 .profile-tabs button:hover { color: #171717; }
 .profile-tabs-line { flex: 1; height: 1px; background: #efefef; }
 
-.profile-game-sections { display: flex; flex-direction: column; gap: 40px; margin: 16px -4px 0 4px; }
+.profile-game-sections { display: flex; flex-direction: column; gap: 40px; margin: 0 -4px 0 4px; }
 .profile-section-heading h2 { display: flex; align-items: center; gap: 8px; margin: 0; color: #25282d; font-size: 20px; font-weight: 700; line-height: 28px; }
 .profile-section-heading img { width: 20px; height: 20px; object-fit: contain; }
 .profile-section-heading p { margin: 4px 0 0; color: #858891; font-size: 14px; line-height: 20px; }
