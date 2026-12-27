@@ -18,6 +18,7 @@ export function Panel({
   titleExtra,
   desc,
   danger,
+  className,
   children,
 }: {
   title: string
@@ -25,6 +26,7 @@ export function Panel({
   desc?: string
   /** 危险操作（注销账号）用红描边，视觉上和别的区块区分开 */
   danger?: boolean
+  className?: string
   children: ReactNode
 }) {
   return (
@@ -32,6 +34,7 @@ export function Panel({
       className={cx(
         'rounded-card border bg-surface p-5 sm:p-6',
         danger ? 'border-live/40 bg-live/[0.03]' : 'border-line',
+        className,
       )}
     >
       <div className="flex flex-wrap items-center gap-2">

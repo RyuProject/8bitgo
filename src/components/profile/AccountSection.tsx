@@ -24,26 +24,20 @@ import { isAdultByBirthDate } from '@/lib/age'
 import { CodeInput, Notice, Panel, inputClass, useCooldown } from './shared'
 import { cx } from '@/lib/format'
 import { FEATURES } from '@/config/features'
+import editIcon from '@/assets/ui/profile/account-figma/edit.svg'
+import deviceIcon from '@/assets/ui/profile/account-figma/logout.svg'
+import './AccountSection.css'
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 
 export function AccountSection({ user }: { user: PublicUser }) {
   return (
-    <div className="grid gap-4 lg:grid-cols-2">
-      {/* 密码面板收起来时邮箱要占满整行，否则右半边空着一块，像是有东西没加载出来 */}
-      <div className={FEATURES.passwordLogin ? undefined : 'lg:col-span-2'}>
-        <EmailPanel user={user} />
-      </div>
+    <div className="profile-account-layout grid gap-4">
+      <EmailPanel user={user} />
       {/* 密码登录关着的时候这里也要收起来：设得了、用不上，等于给用户挖坑 */}
       {FEATURES.passwordLogin && <PasswordPanel user={user} />}
-      {/* 出生日期也横跨两列：填过之后它只是一行状态，占半栏反而显得空 */}
-      <div className="lg:col-span-2">
-        <BirthDatePanel user={user} />
-      </div>
-      {/* 「退出其它设备」横跨两列：它是一个动作而不是一组表单，挤在半栏里会被当成邮箱那块的一部分 */}
-      <div className="lg:col-span-2">
-        <DevicesPanel />
-      </div>
+      <BirthDatePanel user={user} />
+      <DevicesPanel />
     </div>
   )
 }
@@ -219,13 +213,14 @@ function EmailPanel({ user }: { user: PublicUser }) {
   }
 
   return (
-    <Panel title={t.account.emailTitle}>
+    <Panel title={t.account.emailTitle} className={!open ? 'profile-account-card profile-account-email' : undefined}>
       <p className="break-all text-sm font-semibold text-fg">{user.email}</p>
 
       {!open ? (
         <div className="mt-4 space-y-3">
           {done && <Notice ok text={t.account.emailChanged} />}
           <Button size="sm" variant="secondary" onClick={() => { setDone(false); setOpen(true) }}>
+            <img src={editIcon} alt="" aria-hidden="true" />
             {t.account.emailChange}
           </Button>
         </div>
@@ -441,14 +436,18 @@ function BirthDatePanel({ user }: { user: PublicUser }) {
   if (user.birthDate) {
     const adult = isAdultByBirthDate(user.birthDate)
     return (
-      <Panel title={t.account.birthTitle} desc={t.account.birthDesc}>
-        <div className="space-y-3">
-          {saved && <Notice ok text={t.account.birthSaved} />}
-          <p className="text-sm font-semibold tabular-nums">{formatBirthDate(user.birthDate, lang)}</p>
-          <p className="text-sm text-muted">{adult ? t.account.birthAdult : t.account.birthUnderage}</p>
-          <p className="text-xs text-dim">{t.account.birthLocked}</p>
+      <section className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-2xl border border-[#dfe4ea] bg-white px-6 py-4 text-[#263329] shadow-[0_4px_5px_#0000000d]">
+        <div className="min-w-0">
+          <h3 className="text-base font-bold leading-6">{t.account.birthTitle}</h3>
+          <p className="mt-0.5 text-sm leading-[23px] text-[#536354]">{t.account.birthDesc}</p>
         </div>
-      </Panel>
+        <div>
+          <p className="text-sm font-medium leading-5 tabular-nums">{formatBirthDate(user.birthDate, lang)}</p>
+          <p className="sr-only">{adult ? t.account.birthAdult : t.account.birthUnderage}</p>
+          <p className="sr-only">{t.account.birthLocked}</p>
+        </div>
+        {saved && <Notice ok text={t.account.birthSaved} />}
+      </section>
     )
   }
 
@@ -499,11 +498,12 @@ function DevicesPanel() {
   }
 
   return (
-    <Panel title={t.account.devicesTitle} desc={t.account.devicesDesc}>
+    <Panel title={t.account.devicesTitle} desc={t.account.devicesDesc} className="profile-account-card profile-account-devices">
       <div className="space-y-3">
         {done && <Notice ok text={t.account.loggedOutAll} />}
         {error && <Notice text={error} />}
         <Button size="sm" variant="secondary" onClick={run} disabled={busy}>
+          <img src={deviceIcon} alt="" aria-hidden="true" />
           {busy ? t.account.saving : t.account.logoutAll}
         </Button>
       </div>
