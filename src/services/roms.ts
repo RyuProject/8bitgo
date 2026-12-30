@@ -1484,7 +1484,7 @@ export function useRomUrl(game: Game | undefined, prefer?: RomSlotLang | null): 
       const { primary, mirror } = routeForCandidate(url, key)
       return resolveHostRoute(primary, mirror)
     }
-    if (!mirrorFailed.current && getRomMirrorBase()) {
+    if (game.platform !== 'psp' && !mirrorFailed.current && getRomMirrorBase()) {
       const candidates = [
         ...playbackRomCandidatesForSelection(game, lang, prefer),
         ...conventionalKeys(game, prefer).map((key) => ({ key, lang: prefer ?? undefined })),
@@ -1496,6 +1496,8 @@ export function useRomUrl(game: Game | undefined, prefer?: RomSlotLang | null): 
       }
     }
     const preferFasterHost = async (url: string, key: string): Promise<string> => {
+      // PSP 光盘保留刚通过 HEAD 验证的线路，避免重新选回未验证的地址。
+      if (game.platform === 'psp') return url
       if (mirrorFailed.current) return url
       const route = startHostChoice(url, key)
       if (!route) return url

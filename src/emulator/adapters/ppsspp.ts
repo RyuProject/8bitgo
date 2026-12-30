@@ -13,6 +13,7 @@ import { focusFrame, frameGamepads } from '../frameFocus'
 import { captureCanvasScreenshot } from '../recorder'
 import { PPSSPP_VERSION, ppssppFrameUrl } from '../paths'
 import { probeRange, type ProbeResult } from '../remoteDisc'
+import { selectPspRangeRoute } from '../pspRangeProbe'
 import { isRomContentFailure, isRomNetworkFailure, markRomContentFailure, markRomNetworkFailure } from '../loadProgress'
 import { downloadPspDisc, PspDiscStorageError } from '../pspFullDownload'
 import { alternateRomUrls, rememberRomHostForUrl } from '@/services/romHosts'
@@ -191,37 +192,17 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     if (!remoteProbe) {
       // 按线路记分板排序（services/romRouteHealth.ts）：熔断中 / 明显更慢的线路排到后面，不再每局先撞它
       const candidates = rankRomRoutes([game, ...alternateRomUrls(game)])
-      remoteProbe = (async () => {
-        let networkFailure = false
-        let missingResource = false
-        let lastResult: ProbeResult = { rangeSupported: false, size: 0 }
-        for (const candidate of candidates) {
-          const result = await probeRange(candidate, probeController.signal, candidates.length > 1 ? 5_000 : undefined)
-          lastResult = result
-          networkFailure ||= Boolean(result.networkFailure)
-          missingResource ||= Boolean(result.missingResource)
-          if (result.rangeSupported && result.size) {
-            remoteDiscUrl = candidate
-            remoteDiscAlternates = candidates.filter((url) => url !== candidate)
-            if (candidate !== game) {
-              rememberRomHostForUrl(candidate)
-              diagLog('download', 'warn', 'PPSSPP Range 探测切换线路：', game, '→', candidate)
-            }
-            return { url: candidate, result }
+      remoteProbe = selectPspRangeRoute(candidates, probeController.signal, probeRange).then(({ url, result }) => {
+        if (result.rangeSupported && result.size) {
+          remoteDiscUrl = url
+          remoteDiscAlternates = candidates.filter((candidate) => candidate !== url)
+          if (url !== game) {
+            rememberRomHostForUrl(url)
+            diagLog('download', 'warn', 'PPSSPP Range 探测切换线路：', game, '→', url)
           }
-          if (probeController.signal.aborted) break
         }
-        return {
-          url: game,
-          result: {
-            ...lastResult,
-            rangeSupported: false,
-            size: 0,
-            ...(networkFailure ? { networkFailure: true } : {}),
-            ...(missingResource ? { missingResource: true } : {}),
-          },
-        }
-      })()
+        return { url, result }
+      })
       // 冷启动时探测会早于 iframe 的 host-ready 完成；先接住拒绝，等 boot 消费原始错误。
       void remoteProbe.catch(() => {})
     }

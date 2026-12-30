@@ -280,7 +280,7 @@ assert.match(workerIndex, /\^\\\/roms\\\/\(\?:psx\|psp\|ps2\|gamecube\|wii\)\\\/
 assert.match(workerIndex, /\^\\\/roms\\\/\[\^\/\]\+\\\/\.\+/, '完整下载型 ROM 必须进入 8 MiB 分片缓存计划')
 assert.match(workerIndex, /ifMatch && !contentAddressed && ifMatch !== `"\$\{version\}"`/, 'romv 分片必须拒绝不匹配的 If-Match；只有路径含内容哈希且无 romv 的 CHD 可免于 R2 ETag 比对')
 assert.match(workerConfig, /image\.8bitgo\.com\/\*/, '封面域名必须经过会添加 CORP 的 R2 Worker')
-assert.match(adapter, /const candidates = rankRomRoutes\(\[game, \.\.\.alternateRomUrls\(game\)\]\)[\s\S]*?probeRange\(candidate, probeController\.signal/, 'PPSSPP 必须按线路记分板排序后逐条探测当前 ROM 线路与备用线路')
+assert.match(adapter, /const candidates = rankRomRoutes\(\[game, \.\.\.alternateRomUrls\(game\)\]\)[\s\S]*?selectPspRangeRoute\(candidates, probeController\.signal, probeRange\)/, 'PPSSPP 必须按线路记分板排序后对冲探测当前 ROM 线路与备用线路')
 assert.match(adapter, /void remoteProbe\.catch\(\(\) => \{\}\)/, '提前探测失败不能在 host-ready 前产生未处理拒绝')
 assert.match(adapter, /let selected = await startRemoteProbe\(options\.game\)/, '挂盘必须等待已提前启动的探测结果')
 assert.match(adapter, /if \(speculativeProbe && !probe\.rangeSupported && !probeController\.signal\.aborted\) \{[\s\S]*?remoteProbe = null[\s\S]*?selected = await startRemoteProbe\(options\.game\)/, '提前探测碰到短暂断网后，正式挂盘前必须允许补探一次')
@@ -442,3 +442,6 @@ assert.match(adapter, /const mountHeartbeat = window\.setInterval\(/, 'mount 期
 assert.match(adapter, /\} finally \{\n\s*window\.clearInterval\(mountHeartbeat\)/, 'mount 结束必须停掉报活')
 
 console.log('✔ PSP 平台、ISO/CSO 识别、隔离路由与 Range 核心约束通过')
+
+// 两条线路同时探测时，慢线路必须取消，全部失败时仍保留失败原因。
+await import('./test-psp-range-probe.mjs')
