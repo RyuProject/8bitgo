@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createRomIntegrityManifest } from '../src/services/romIntegrityData.ts'
-import { downloadPspDisc } from '../src/emulator/pspFullDownload.ts'
+import { downloadPspDisc, PspDiscStorageError } from '../src/emulator/pspFullDownload.ts'
 import { isRomNetworkFailure } from '../src/emulator/loadProgress.ts'
 import { rankRomRoutes, resetRomRouteHealth, romRouteRate } from '../src/services/romRouteHealth.ts'
 
@@ -388,5 +388,31 @@ await assert.rejects(downloadPspDisc(`${url}-bad`, 'bad.chd', size, new AbortCon
 const cache = await root.getDirectoryHandle('8bitgo-psp-discs')
 assert.equal([...cache.directories.values()].filter((dir) => dir.files.has('bad.chd')).length, 0,
   '错误的 Range 响应不能留下可误用的半张盘')
+
+// 部分 WebView 有目录接口但没有 createWritable，另一些会在打开或写盘时失败。
+const originalFileHandle = MemoryDirectory.prototype.getFileHandle
+for (const mode of ['missing', 'open-failed', 'write-failed']) {
+  MemoryDirectory.prototype.getFileHandle = async function (name, options) {
+    const handle = await originalFileHandle.call(this, name, options)
+    if (mode === 'missing') return { ...handle, createWritable: undefined }
+    if (mode === 'open-failed') return { ...handle, createWritable: async () => { throw new Error('storage unavailable') } }
+    return { ...handle, createWritable: async () => ({
+      write: async () => { throw new Error('storage full') },
+      close: async () => {},
+      abort: async () => {},
+    }) }
+  }
+  globalThis.fetch = successfulFetch
+  try {
+    await assert.rejects(
+      downloadPspDisc(`https://cdn.example.net/roms/psp/${mode}.chd`, `${mode}.chd`, size, new AbortController().signal),
+      (error) => error instanceof PspDiscStorageError,
+      `${mode} 应识别为本地存储故障，供播放器切换流式读盘`,
+    )
+    if (mode === 'write-failed') assert.equal([...cache.directories.values()].some(dir => dir.files.has(`${mode}.chd`)), false)
+  } finally {
+    MemoryDirectory.prototype.getFileHandle = originalFileHandle
+  }
+}
 
 console.log('✔ PSP 整包下载：有界 Range、版本校验、本地复用和失败清理通过')

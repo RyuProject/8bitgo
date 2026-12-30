@@ -739,6 +739,7 @@ type DosFn = (el: HTMLElement, options: Record<string, unknown>) => DosProps
  * 正常会话 ci-ready 一到就立即放行，不会因此多等。
  */
 const PLAIN_DOS_CI_BUDGET_MS = 180_000
+const PLAIN_DOS_ENGINE_BUDGET_MS = 60_000
 /**
  * 自动检查点：定期把游戏盘差异落到浏览器，离开 / 切后台 / 拆会话时再补一次。
  * 最早只给 Windows 客体（内存盘不能靠关页保存）；2026-11-15 起普通 DOS 和纯 DOS 流式盘也一样，
@@ -1493,6 +1494,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
   const abort = new AbortController()
   /** emu-ready 到过没有（引擎壳起来了）；ci-ready 才是 DOSBox 真的在跑 */
   let engineUp = false
+  let plainDosWaitingForEngine = false
   /** 存档按 slug 归档；见下面 fsChanges 那段的说明 */
   let saveKey = ''
   /** 鼠标上下反转（见 hookMouseInvert）。按游戏记忆，本地文件退回显示名 */
@@ -1793,6 +1795,14 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     cancelGuestStartupTimeout?.()
     cancelGuestStartupTimeout = null
     options.onReady?.()
+  }
+  const armPlainDosCiTimeout = () => {
+    cancelGuestStartupTimeout?.()
+    plainDosWaitingForEngine = false
+    cancelGuestStartupTimeout = startAdapterOwnedTimeout(
+      PLAIN_DOS_CI_BUDGET_MS,
+      () => failLoad(fmt(rt.jsdosRunFailed, { msg: 'DOSBox did not start' })),
+    )
   }
 
   const caps = new Set<Capability>(['pause', 'volume', 'screenshot', 'record'])
@@ -2362,6 +2372,8 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
             // js-dos 已经在内存里，emu-ready 在 Dos() 里同步就到 —— 遮罩当场撤掉，玩家对着黑屏
             // 等大包解压；之后包加载失败的 onError 也落在 ready 之后，直接拆会话而不是自动重试
             engineUp = true
+            // 加速线路上的 emulators.js 可能在八秒后才到，壳就绪时才开始计算 DOSBox 的预算。
+            if (!guest && plainDosWaitingForEngine && !readySent) armPlainDosCiTimeout()
           }
           else if (event === 'bnd-play' || event === 'ci-ready') {
             if (event === 'ci-ready' && arg) {
@@ -2518,9 +2530,13 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
             markReady()
             return
           }
-          // 连壳都没起来（wasm 没下到、包 404）：报错，让播放器走自动重试那条路。
+          // 慢网下 emulators.js 可能仍在下载，八秒就报错会中止正常加载并反复重下。
           if (!engineUp) {
-            failLoad(fmt(rt.jsdosRunFailed, { msg: 'DOSBox did not start' }))
+            plainDosWaitingForEngine = true
+            cancelGuestStartupTimeout = startAdapterOwnedTimeout(
+              PLAIN_DOS_ENGINE_BUDGET_MS - 8_000,
+              () => failLoad(fmt(rt.jsdosRunFailed, { msg: 'DOSBox engine did not load' })),
+            )
             return
           }
           /*
@@ -2529,11 +2545,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
             大包或弱网下遮罩提前撤掉、玩家对着黑屏，之后真正的 bnd-error / emu-error 又落在
             ready 之后，播放器既不自动重试也不换语言 ROM。现在继续等 ci-ready，按前台时间计时。
           */
-          cancelGuestStartupTimeout?.()
-          cancelGuestStartupTimeout = startAdapterOwnedTimeout(
-            PLAIN_DOS_CI_BUDGET_MS,
-            () => failLoad(fmt(rt.jsdosRunFailed, { msg: 'DOSBox did not start' })),
-          )
+          armPlainDosCiTimeout()
         }, 8000)
       }
     } catch (e) {

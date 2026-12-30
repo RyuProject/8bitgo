@@ -612,6 +612,9 @@ check('普通 DOS：引擎壳起来不等于 DOSBox 在跑，8 秒兜底不能�
   assert.doesNotMatch(jsdos, /if \(engineUp \|\| ci\) markReady\(\)/)
   assert.match(jsdos, /if \(ci\) \{\s*markReady\(\)\s*return\s*\}/)
   assert.match(jsdos, /startAdapterOwnedTimeout\(\s*PLAIN_DOS_CI_BUDGET_MS,/)
+  assert.match(jsdos, /if \(!engineUp\) \{\s*plainDosWaitingForEngine = true\s*cancelGuestStartupTimeout = startAdapterOwnedTimeout\(\s*PLAIN_DOS_ENGINE_BUDGET_MS - 8_000,/)
+  assert.match(jsdos, /if \(!guest && plainDosWaitingForEngine && !readySent\) armPlainDosCiTimeout\(\)/,
+    '慢网下引擎壳迟到时应转入完整 DOSBox 启动预算')
 })
 
 check('点了开始就与系统盘 / 游戏包并行预热本局核心，且后端判断与 Dos() 一致', () => {

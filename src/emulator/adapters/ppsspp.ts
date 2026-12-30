@@ -14,7 +14,7 @@ import { captureCanvasScreenshot } from '../recorder'
 import { PPSSPP_VERSION, ppssppFrameUrl } from '../paths'
 import { probeRange, type ProbeResult } from '../remoteDisc'
 import { isRomContentFailure, isRomNetworkFailure, markRomContentFailure, markRomNetworkFailure } from '../loadProgress'
-import { downloadPspDisc } from '../pspFullDownload'
+import { downloadPspDisc, PspDiscStorageError } from '../pspFullDownload'
 import { alternateRomUrls, rememberRomHostForUrl } from '@/services/romHosts'
 import { rankRomRoutes } from '@/services/romRouteHealth'
 import { fmt, getT } from '@/services/i18n'
@@ -276,14 +276,20 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
       throw new Error(rt.ppssppNoRange)
     }
     if (options.pspLoadMode === 'download') {
-      return downloadPspDisc(
-        remoteDiscUrl || options.game,
-        discNameOf(options.game, options.gameName),
-        probe.size,
-        probeController.signal,
-        options.onProgress,
-        remoteDiscAlternates,
-      )
+      try {
+        return await downloadPspDisc(
+          remoteDiscUrl || options.game,
+          discNameOf(options.game, options.gameName),
+          probe.size,
+          probeController.signal,
+          options.onProgress,
+          remoteDiscAlternates,
+        )
+      } catch (error) {
+        if (!(error instanceof PspDiscStorageError) || probeController.signal.aborted) throw error
+        // WebView 可能只有目录接口，没有可写文件。远端盘已通过 Range 探测，可以直接流式启动。
+        diagLog('ppsspp', 'warn', '完整镜像无法写入浏览器存储，改用流式读盘')
+      }
     }
     streamDiscSize = probe.size
     return {

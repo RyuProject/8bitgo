@@ -32,7 +32,7 @@ try {
   chrome = spawn(chromePath, [
     '--headless=new', '--disable-gpu', '--no-first-run', '--disable-background-networking',
     '--remote-debugging-port=0', '--user-data-dir=' + join(temp, 'chrome'), 'about:blank',
-  ], { stdio: 'ignore' })
+  ], { stdio: 'ignore', detached: true })
   let chromeError
   chrome.on('error', (error) => { chromeError = error })
   let port
@@ -138,12 +138,18 @@ try {
 } finally {
   socket?.close()
   if (chrome && chrome.exitCode === null) {
-    chrome.kill()
+    // 渲染子进程可能在主进程退出后继续写配置目录，整组结束才能安全清理。
+    const stopGroup = (signal) => {
+      try { process.kill(-chrome.pid, signal) } catch { try { chrome.kill(signal) } catch {} }
+    }
+    stopGroup('SIGTERM')
     await new Promise((resolve) => {
-      const timer = setTimeout(() => { chrome.kill('SIGKILL'); resolve() }, 3000)
+      const timer = setTimeout(() => { stopGroup('SIGKILL'); resolve() }, 3000)
       chrome.once('exit', () => { clearTimeout(timer); resolve() })
     })
+    stopGroup('SIGKILL')
   }
   await vite?.close()
-  rmSync(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
+  try { rmSync(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }) }
+  catch (error) { console.warn('Chrome 临时目录清理失败：' + (error?.code || error)) }
 }

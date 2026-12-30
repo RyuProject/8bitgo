@@ -12,6 +12,12 @@ const CACHE_DIR = '8bitgo-psp-discs'
 
 export class PspDiscStorageError extends Error {}
 
+// 部分 WebView 暴露了目录 API，却没有实现可写文件；把存储故障单独标记，允许改用流式读盘。
+async function pspStorageOperation<T>(operation: () => Promise<T>): Promise<T> {
+  try { return await operation() }
+  catch (cause) { throw new PspDiscStorageError('当前浏览器无法写入完整 PSP 镜像，请改用流式传输', { cause }) }
+}
+
 function exactRange(value: string | null, start: number, end: number, total: number): boolean {
   const match = /^bytes (\d+)-(\d+)\/(\d+)$/i.exec(value ?? '')
   return Boolean(match && Number(match[1]) === start && Number(match[2]) === end && Number(match[3]) === total)
@@ -156,11 +162,11 @@ async function downloadPspDiscUnlocked(
   // 只有本站 ROM Worker 会按 romv 拒绝过期对象；外站可以带同名查询串但不执行版本锁。
   // 不信任外站自称的 romv，否则它无 ETag / Last-Modified 时也会被拼成跨版本整盘。
   const versioned = Boolean(new URL(url, location.href).searchParams.get('romv')?.trim() && romIntegrityKey(url))
-  const root = await navigator.storage.getDirectory()
-  const cache = await root.getDirectoryHandle(CACHE_DIR, { create: true })
-  const dir = await cache.getDirectoryHandle(key, { create: true })
+  const root = await pspStorageOperation(() => navigator.storage.getDirectory())
+  const cache = await pspStorageOperation(() => root.getDirectoryHandle(CACHE_DIR, { create: true }))
+  const dir = await pspStorageOperation(() => cache.getDirectoryHandle(key, { create: true }))
   const discName = name.split(/[\\/]/).pop() || 'game.iso'
-  let disc = await dir.getFileHandle(discName, { create: true })
+  let disc = await pspStorageOperation(() => dir.getFileHandle(discName, { create: true }))
   if (versioned) {
     let cacheVersion: string | null = null
     try {
@@ -196,13 +202,16 @@ async function downloadPspDiscUnlocked(
   // 白白占着配额导致本次重试在下载前就被判“空间不足”。
   await dir.removeEntry('complete').catch(() => {})
   await dir.removeEntry(discName).catch(() => {})
-  disc = await dir.getFileHandle(discName, { create: true })
+  disc = await pspStorageOperation(() => dir.getFileHandle(discName, { create: true }))
 
-  const estimate = await navigator.storage.estimate().catch(() => null)
+  const estimate = await navigator.storage.estimate?.().catch(() => null)
   if (estimate?.quota && estimate.usage !== undefined && estimate.quota - estimate.usage < size + 64 * 1024 * 1024) {
     throw new PspDiscStorageError('浏览器本地空间不足以保存完整 PSP 镜像，请改用流式传输')
   }
-  const writer = await disc.createWritable({ keepExistingData: false })
+  if (typeof disc.createWritable !== 'function') {
+    throw new PspDiscStorageError('当前浏览器不支持写入完整 PSP 镜像，请改用流式传输')
+  }
+  const writer = await pspStorageOperation(() => disc.createWritable({ keepExistingData: false }))
   const controller = new AbortController()
   const cancel = () => controller.abort(signal.reason)
   if (signal.aborted) cancel()
@@ -235,7 +244,7 @@ async function downloadPspDiscUnlocked(
     const hasStrongEtag = first.etag && !/^W\//i.test(first.etag)
     if (!versioned && !hasStrongEtag && !first.modified) throw new Error('镜像没有可安全使用的版本校验信息，无法安全下载整包')
     const validator = { etag: first.etag, modified: first.modified }
-    await writer.write({ type: 'write', position: 0, data: first.bytes })
+    await pspStorageOperation(() => writer.write({ type: 'write', position: 0, data: first.bytes }))
     loaded = first.bytes.byteLength
     onProgress?.({ phase: 'rom', loaded, total: size, ratio: loaded / size })
     const count = Math.ceil(size / PART_BYTES)
@@ -252,7 +261,7 @@ async function downloadPspDiscUnlocked(
             await verifyRomRange(url, part.bytes, start, integrity, controller.signal)
           }
           // OPFS 单个 writer 的写操作必须串行；网络并发不代表可以同时改写文件游标。
-          writeTail = writeTail.then(() => writer.write({ type: 'write', position: start, data: part.bytes }))
+          writeTail = writeTail.then(() => pspStorageOperation(() => writer.write({ type: 'write', position: start, data: part.bytes })))
           await writeTail
           loaded += part.bytes.byteLength
           onProgress?.({ phase: 'rom', loaded, total: size, ratio: loaded / size })
@@ -264,17 +273,19 @@ async function downloadPspDiscUnlocked(
     })
     const results = await Promise.allSettled(workers)
     const failed = results.find((result): result is PromiseRejectedResult => result.status === 'rejected')
+    // 其它分片可能先收到取消异常，保留最初的写盘故障以便切换流式读盘。
+    if (controller.signal.reason instanceof PspDiscStorageError) throw controller.signal.reason
     if (failed) throw failed.reason
     if (controller.signal.aborted) throw controller.signal.reason ?? new Error('下载已取消')
     if (loaded !== size) throw new Error('镜像下载未完成')
-    await writer.close()
-    const file = await disc.getFile()
+    await pspStorageOperation(() => writer.close())
+    const file = await pspStorageOperation(() => disc.getFile())
     if (file.size !== size) throw new Error('本地镜像长度校验失败')
     // 有 SHA-256 清单时，每个网络分片都已在写入前校验；再从 OPFS 读回整张盘哈希会重复扫过数 GB。
-    const marker = await dir.getFileHandle('complete', { create: true })
-    const markWriter = await marker.createWritable()
-    await markWriter.write(integrity ? `${size}\\n${integrity.etag}` : String(size))
-    await markWriter.close()
+    const marker = await pspStorageOperation(() => dir.getFileHandle('complete', { create: true }))
+    const markWriter = await pspStorageOperation(() => marker.createWritable())
+    await pspStorageOperation(() => markWriter.write(integrity ? `${size}\\n${integrity.etag}` : String(size)))
+    await pspStorageOperation(() => markWriter.close())
     onProgress?.({ phase: 'rom', loaded: size, total: size, ratio: 1 })
     return file
   } catch (error) {
