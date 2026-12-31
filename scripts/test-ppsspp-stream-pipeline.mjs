@@ -72,6 +72,23 @@ function reply(start, { etag = '"v1"', modified = '', failAfter = -1, short = fa
   assert.equal(calls, 2, '缺少版本校验的响应不得跨请求缓存')
 }
 {
+  const calls = []
+  const broker = setup(async (_, init) => {
+    const start = Number(/bytes=(\d+)-/.exec(init.headers.Range)[1])
+    calls.push(start)
+    return reply(start)
+  })
+  const hot = broker.request(0)
+  await wait(() => status(hot) === 1)
+  for (let i = 1; i <= 64; i++) {
+    const cold = broker.request(i * 8, 'prefetch')
+    await wait(() => status(cold) === 1)
+  }
+  const reread = broker.request(0)
+  assert.equal(status(reread), 1, '顺序预读不能挤掉近期正式读取的热块')
+  assert.equal(calls.length, 65, '回读热块应直接复用缓存')
+}
+{
   let calls = 0
   const broker = setup(async (_, init) => {
     calls++
@@ -131,8 +148,9 @@ function reply(start, { etag = '"v1"', modified = '', failAfter = -1, short = fa
   await wait(() => calls.length === 4)
   assert.deepEqual(calls, [0,8,16,40], '预读留一个槽位给正式读盘')
   broker.send({ type: 'promote', id: jobs[3].id })
+  assert.equal(status(jobs[0]), 2, '第二个正式请求应抢占一个尚未完成的预读')
   release()
-  await wait(() => [...jobs, demand].every(job => status(job) === 1))
+  await wait(() => [...jobs.slice(1), demand].every(job => status(job) === 1))
 }
 {
   const calls = []

@@ -16,7 +16,8 @@ const MAX_COMPLETED_BLOCKS = 64
 let completedBytes = 0
 let active = 0
 let activePrefetch = 0
-const stats = { requests: 0, cacheHits: 0, joins: 0, resumes: 0, bytes: 0, failures: 0, cancelled: 0, peakActive: 0 }
+let preempting = 0
+const stats = { requests: 0, cacheHits: 0, joins: 0, resumes: 0, bytes: 0, failures: 0, cancelled: 0, peakActive: 0, preemptions: 0 }
 
 function validRange(value, start, end, total) {
   const match = /^bytes\s+(\d+)-(\d+)\/(\d+)$/i.exec(String(value || '').trim())
@@ -50,6 +51,26 @@ function removeCompleted(key) {
   completedBytes -= item.bytes.byteLength
 }
 
+function protectDemand(key) {
+  const item = completed.get(key)
+  if (!item) return
+  item.demanded = true
+  // 正式读过的块保留一半缓存预算，随机回读时不被顺序预读挤走。
+  let protectedBytes = 0
+  let protectedBlocks = 0
+  for (const entry of completed.values()) if (entry.demanded) {
+    protectedBytes += entry.bytes.byteLength
+    protectedBlocks++
+  }
+  for (const entry of completed.values()) {
+    if (protectedBytes <= MAX_COMPLETED_BYTES / 2 && protectedBlocks <= MAX_COMPLETED_BLOCKS / 2) break
+    if (!entry.demanded) continue
+    entry.demanded = false
+    protectedBytes -= entry.bytes.byteLength
+    protectedBlocks--
+  }
+}
+
 function remember(task) {
   // 没有版本或响应校验器的对象可能被原地替换，不能跨请求复用。
   const job = task.job
@@ -58,10 +79,12 @@ function remember(task) {
   if (!job.ifMatch && !job.ifUnmodifiedSince && !pinned) return
   if (task.bytes.byteLength > MAX_COMPLETED_BYTES) return
   removeCompleted(task.sharedKey)
-  completed.set(task.sharedKey, { bytes: task.bytes, rawHeaders: task.rawHeaders })
+  completed.set(task.sharedKey, { bytes: task.bytes, rawHeaders: task.rawHeaders, demanded: task.demanded })
   completedBytes += task.bytes.byteLength
+  if (task.demanded) protectDemand(task.sharedKey)
   while (completedBytes > MAX_COMPLETED_BYTES || completed.size > MAX_COMPLETED_BLOCKS) {
-    removeCompleted(completed.keys().next().value)
+    const cold = [...completed].find(([, entry]) => !entry.demanded)
+    removeCompleted(cold?.[0] ?? completed.keys().next().value)
   }
 }
 
@@ -163,6 +186,7 @@ async function run(task) {
           }
           task.bytes.set(value, offset)
           offset += value.byteLength
+          task.received = offset
           stats.bytes += value.byteLength
           // 等待线程用进度判断代理是否失联，避免 Worker 异常退出后同步等待到长时限。
           for (const client of task.clients.values()) {
@@ -191,12 +215,14 @@ async function run(task) {
   } finally {
     active--
     if (task.prefetchSlot) activePrefetch--
+    if (task.preempted) preempting--
     pump()
   }
 }
 
 function promote(task) {
   // 预读转为正式读取时保留已下载的字节，并立即释放投机配额。
+  task.demanded = true
   if (task.prefetchSlot) {
     task.prefetchSlot = false
     activePrefetch--
@@ -206,6 +232,21 @@ function promote(task) {
 }
 
 function pump() {
+  // 多个模拟线程同时读盘时，正式请求可能挤在三个预读后面。释放进度最少的投机请求，
+  // 让正式读盘先拿到连接。已提升为正式读取的任务不会被中止。
+  if (active >= MAX_ACTIVE && demandQueue.size > preempting && !preempting) {
+    const candidates = [...jobsByKey.values()].filter(task => task.started && task.prefetchSlot && !task.settled)
+    candidates.sort((a, b) => (a.received || 0) - (b.received || 0))
+    const victim = candidates[0]
+    if (victim) {
+      victim.preempted = true
+      preempting++
+      stats.preemptions++
+      // 先移除索引，后来的同范围请求不能加入正在中止的任务。
+      settle(victim, false)
+      victim.controller.abort()
+    }
+  }
   while (active < MAX_ACTIVE && (demandQueue.size || (prefetchQueue.size && activePrefetch < MAX_PREFETCH_ACTIVE))) {
     const queue = demandQueue.size ? demandQueue : prefetchQueue
     const task = queue.values().next().value
@@ -274,6 +315,7 @@ function handle(message, port) {
     // 最近使用的块移到末尾，供后续 pthread 直接复制。
     completed.delete(key)
     completed.set(key, hit)
+    if (message.priority !== 'prefetch') protectDemand(key)
     stats.cacheHits++
     if (state.length > 1) Atomics.store(state, 1, -1)
     notifyClient(hit, client, true)
@@ -294,7 +336,7 @@ function handle(message, port) {
   }
   task = { sharedKey: key, job: message, bytes, controller: new AbortController(),
     clients: new Map(), timeout: null, timeoutMs: Number(message.timeoutMs) || MIN_TIMEOUT_MS,
-    settled: false, started: false }
+    settled: false, started: false, demanded: message.priority !== 'prefetch' }
   client.task = task
   task.clients.set(client.id, client)
   jobsById.set(client.id, client)

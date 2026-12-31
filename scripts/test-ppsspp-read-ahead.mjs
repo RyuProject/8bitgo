@@ -556,6 +556,21 @@ function makeRuntime(effectiveType = '4g', saveData = false, deviceMemory = 8, h
 }
 
 {
+  // 两条模拟线程交错读同一块时，重复读取不能撤销下一块的在途预读。
+  const runtime = makeRuntime('4g', false, 8, 8, false, 12)
+  runtime.demand(0, BLOCK - 1)
+  runtime.demand(0, BLOCK - 1)
+  assert.equal(runtime.activeAsync(), 1)
+  assert.equal(runtime.requests.filter(request => request.async && request.start === BLOCK).length, 1,
+    '重复读同一块应保留在途预读')
+  runtime.flushOne()
+  const before = runtime.requests.filter(request => !request.async).length
+  runtime.demand(BLOCK, BLOCK * 2 - 1)
+  assert.equal(runtime.requests.filter(request => !request.async).length, before,
+    '交错读取后仍能命中原来的预读块')
+}
+
+{
   const runtime = makeRuntime('3g')
   runtime.demand(0, BLOCK - 1)
   assert.equal(runtime.activeAsync(), 1)

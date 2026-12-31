@@ -211,4 +211,36 @@ await runSharedPair(true)
 await runPortPair()
 await runPortPair(true)
 
+// 四路已满时，后来的正式读盘应抢占投机请求，已提升的请求必须保留。
+{
+  const calls = []
+  const context = {
+    Map, Number, String, Uint8Array, Int32Array, SharedArrayBuffer, Atomics, AbortController,
+    TextEncoder, setTimeout, clearTimeout,
+    fetch(url, { signal }) {
+      calls.push({ url, signal })
+      return new Promise((resolve, reject) => signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true }))
+    },
+    postMessage() {},
+  }
+  context.self = context
+  vm.runInNewContext(source, context)
+  const send = (id, priority) => context.onmessage({ data: {
+    type: 'fetch', id, key: id, url: `https://assets.test/${id}?romv=1`, start: 0, end: 3, total: 8,
+    priority, bytes: new SharedArrayBuffer(4), state: new SharedArrayBuffer(1024), timeoutMs: 90_000,
+    sendValidators: false,
+  } })
+  send('p1', 'prefetch')
+  send('p2', 'prefetch')
+  send('p3', 'prefetch')
+  send('d1', 'demand')
+  send('d2', 'demand')
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal(calls.filter(call => call.signal.aborted).length, 1, '仅释放一条预读连接')
+  assert.equal(calls.find(call => call.url.includes('/d1?')).signal.aborted, false)
+  assert.ok(calls.some(call => call.url.includes('/d2?')), '正式读取无需等待投机下载完成')
+  for (const id of ['p1', 'p2', 'p3', 'd1', 'd2']) context.onmessage({ data: { type: 'cancel', id } })
+  await new Promise(resolve => setTimeout(resolve, 10))
+}
+
 console.log('✔ PSP Range Broker：SharedWorker / MessagePort 精确响应、跨 pthread 去重和独立取消均通过')

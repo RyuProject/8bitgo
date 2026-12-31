@@ -6,12 +6,24 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { extname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { Readable } from 'node:stream'
+import { pipeline } from 'node:stream/promises'
 
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)))
 const runtime = join(root, 'public/ppsspp/v0dbfaca', process.env.PSP_RUNTIME_GENERATION || 'v36')
 const chrome = process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
 const fixture = process.env.PSP_TEST_DISC ? readFileSync(process.env.PSP_TEST_DISC) : null
-const fixtureName = 'test-disc' + (process.env.PSP_TEST_DISC ? extname(process.env.PSP_TEST_DISC).toLowerCase() : '.iso')
+const remoteFixtureUrl = process.env.PSP_TEST_DISC_URL || ''
+if (fixture && remoteFixtureUrl) throw new Error('本地和远程测试镜像只能选择一个')
+let remoteFixtureSize = 0
+if (remoteFixtureUrl) {
+  const probe = await fetch(remoteFixtureUrl, { headers: { Range: 'bytes=0-0' }, signal: AbortSignal.timeout(30_000) })
+  const match = /^bytes 0-0\/(\d+)$/.exec(probe.headers.get('content-range') || '')
+  await probe.body?.cancel()
+  if (probe.status !== 206 || !match) throw new Error('远程测试镜像不支持 Range')
+  remoteFixtureSize = Number(match[1])
+}
+const fixtureName = 'test-disc' + (process.env.PSP_TEST_DISC ? extname(process.env.PSP_TEST_DISC).toLowerCase() : remoteFixtureUrl ? extname(new URL(remoteFixtureUrl).pathname) : '.iso')
 const benchmark = Boolean(process.env.PSP_STREAM_BENCH)
 const rate = Math.max(0, Number(process.env.PSP_STREAM_MIBPS) || 0)
 const latency = Math.max(0, Number(process.env.PSP_STREAM_LATENCY_MS) || 0)
@@ -229,7 +241,7 @@ function browserMain() {
 }
 
 const html = `<!doctype html><html><head><meta charset="utf-8"><script>
-window.testNativePsp = ${Boolean(fixture)};
+window.testNativePsp = ${Boolean(fixture || remoteFixtureSize)};
 window.benchmarkPsp = ${benchmark};
 var Module = { noInitialRun: true, locateFile: (name) => '/runtime/' + name,
   onRuntimeInitialized() { window.startPspBrowserTest(window.pspBridge) },
@@ -240,7 +252,7 @@ import('/bridge.js').then((bridge) => { window.pspBridge = bridge; (${browserMai
 const types = { '.html': 'text/html', '.js': 'text/javascript', '.wasm': 'application/wasm', '.data': 'application/octet-stream' }
 let finish
 const result = new Promise((resolve) => { finish = resolve })
-const server = createServer((request, response) => {
+const server = createServer(async (request, response) => {
   response.setHeader('Cross-Origin-Opener-Policy', 'same-origin')
   response.setHeader('Cross-Origin-Embedder-Policy', 'require-corp')
   response.setHeader('Cross-Origin-Resource-Policy', 'same-origin')
@@ -256,7 +268,36 @@ const server = createServer((request, response) => {
   }
   try {
     if (path === '/') { response.setHeader('Content-Type', 'text/html'); response.end(html); return }
-    if (path === '/fixture-info' && fixture) { response.setHeader('Content-Type', 'application/json'); response.end(JSON.stringify({ size: fixture.length, name: fixtureName })); return }
+    if (path === '/fixture-info' && (fixture || remoteFixtureSize)) { response.setHeader('Content-Type', 'application/json'); response.end(JSON.stringify({ size: fixture?.length || remoteFixtureSize, name: fixtureName })); return }
+    if (path === '/fixture.' + fixtureName.split('.').pop() && remoteFixtureSize) {
+      // 只转发当前测试所需的分片，避免把整张盘装进测试进程内存。
+      const controller = new AbortController()
+      response.on('close', () => controller.abort())
+      const upstream = await fetch(remoteFixtureUrl, { headers: { Range: request.headers.range || `bytes=0-${remoteFixtureSize - 1}` }, signal: controller.signal })
+      response.writeHead(upstream.status, Object.fromEntries([...upstream.headers].filter(([key]) =>
+        ['content-range', 'content-length', 'content-type', 'etag', 'last-modified', 'accept-ranges'].includes(key))))
+      if (upstream.body && benchmark && rate) {
+        const transfer = { bytes: 0 }
+        transfers.push(transfer)
+        const paced = async function* () {
+          await new Promise(resolve => setTimeout(resolve, latency))
+          for await (const chunk of Readable.fromWeb(upstream.body)) {
+            for (let offset = 0; offset < chunk.length; offset += 64 * 1024) {
+              const part = chunk.subarray(offset, offset + 64 * 1024)
+              const now = Date.now()
+              const sendAt = Math.max(now, nextSendAt)
+              nextSendAt = sendAt + part.length / (rate * 1024 * 1024) * 1000
+              await new Promise(resolve => setTimeout(resolve, Math.max(0, sendAt - now)))
+              transfer.bytes += part.length
+              yield part
+            }
+          }
+        }
+        await pipeline(Readable.from(paced()), response)
+      } else if (upstream.body) await pipeline(Readable.fromWeb(upstream.body), response)
+      else response.end()
+      return
+    }
     if (path === '/fixture.' + fixtureName.split('.').pop() && fixture) {
       const match = /^bytes=(\d+)-(\d+)$/.exec(request.headers.range || '')
       response.setHeader('Accept-Ranges', 'bytes')
@@ -305,20 +346,28 @@ const server = createServer((request, response) => {
     if (!file) { response.writeHead(404).end(); return }
     const type = types[extname(file)] || 'application/octet-stream'
     response.setHeader('Content-Type', type === 'text/javascript' ? type + '; charset=utf-8' : type)
-    response.end(readFileSync(file))
-  } catch { response.writeHead(404).end() }
+    if (benchmark && name === 'index.html') {
+      // 两次对比使用相同设备档位，避免浏览器动态估算网络导致画质档位变化。
+      const profile = `<script>Object.defineProperty(navigator,'connection',{value:{effectiveType:'4g',downlink:10,rtt:80,saveData:false}});Object.defineProperty(navigator,'hardwareConcurrency',{value:8});Object.defineProperty(navigator,'deviceMemory',{value:8});</script>`
+      response.end(readFileSync(file, 'utf8').replace('<head>', '<head>' + profile))
+    } else response.end(readFileSync(file))
+  } catch {
+    // 浏览器取消投机读取后连接可能已关闭，不能再写响应头。
+    if (response.headersSent || response.destroyed) response.destroy()
+    else response.writeHead(404).end()
+  }
 })
 const profile = mkdtempSync(join(tmpdir(), '8bitgo-psp-browser-'))
 let child, timer, stderr = ''
 try {
   await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve) })
-  child = spawn(chrome, ['--headless=new', ...(fixture ? ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] : ['--disable-gpu']), '--no-first-run', '--no-default-browser-check',
+  child = spawn(chrome, ['--headless=new', ...(fixture || remoteFixtureSize ? ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] : ['--disable-gpu']), '--no-first-run', '--no-default-browser-check',
     '--disable-background-networking', '--disable-extensions', '--disable-sync', '--remote-debugging-port=0',
     `--user-data-dir=${profile}`, `http://127.0.0.1:${server.address().port}/`], { stdio: ['ignore', 'ignore', 'pipe'], detached: true })
   child.stderr.on('data', (chunk) => { stderr = (stderr + chunk).slice(-4000) })
   child.on('error', (error) => finish({ ok: false, error: String(error) }))
   child.on('exit', (code) => finish({ ok: false, error: `浏览器提前退出 ${code}` }))
-  timer = setTimeout(() => finish({ ok: false, error: '浏览器测试超时' }), fixture ? 300_000 : 90_000)
+  timer = setTimeout(() => finish({ ok: false, error: '浏览器测试超时' }), fixture || remoteFixtureSize ? 300_000 : 90_000)
   const outcome = await result
   if (!outcome.ok) throw new Error(`${outcome.error}\n${stderr}`)
   if (benchmark) {

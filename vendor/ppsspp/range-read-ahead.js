@@ -517,8 +517,9 @@
     const requested = rangeOf(header(requestHeaders, 'range'))
     if (!requested || requested.start % BLOCK_BYTES !== 0 || requested.end - requested.start + 1 > BLOCK_BYTES) return null
     if (requested.end - requested.start + 1 === BLOCK_BYTES) {
-      sequentialDemandRun = lastDemand?.url === url && requested.start === lastDemand.start + BLOCK_BYTES
-        ? sequentialDemandRun + 1 : 0
+      if (lastDemand?.url === url && requested.start === lastDemand.start + BLOCK_BYTES) sequentialDemandRun++
+      else if (!lastDemand || lastDemand.url !== url || requested.start > lastDemand.start ||
+        lastDemand.start - requested.start > 2 * BLOCK_BYTES) sequentialDemandRun = 0
       assessedDemandBlocks++
       if (assessedDemandBlocks >= 32) {
         assessedDemandBlocks = Math.ceil(assessedDemandBlocks / 2)
@@ -557,7 +558,9 @@
     }
     queued.delete(key)
 
-    if (lastDemand && (lastDemand.url !== url || requested.start !== lastDemand.start + BLOCK_BYTES)) {
+    // 两个模拟线程可能交错读取同一块或相邻旧块。保留仍有用的窗口，远距离寻道才清空。
+    if (lastDemand && (lastDemand.url !== url || requested.start > lastDemand.start + 2 * BLOCK_BYTES ||
+      lastDemand.start - requested.start > 2 * BLOCK_BYTES)) {
       cancelQueuedAndInflight()
     }
     return requested
@@ -586,11 +589,13 @@
 
     // 只记录真实盘块；1 字节探测和任意非对齐读取不能代表持续读盘吞吐。
     if (Number.isFinite(startedAt)) recordTransferRate(xhr.response.byteLength, Date.now() - startedAt)
-    lastDemand = { url: xhr.url_, start: requested.start }
+    const anchor = lastDemand?.url === xhr.url_ && requested.start < lastDemand.start &&
+      lastDemand.start - requested.start <= 2 * BLOCK_BYTES ? lastDemand.start : requested.start
+    lastDemand = { url: xhr.url_, start: anchor }
 
     const { depth } = readAheadPolicy()
     for (let step = 1; step <= depth; step++) {
-      const start = requested.start + step * BLOCK_BYTES
+      const start = anchor + step * BLOCK_BYTES
       if (start >= actual.total) break
       const end = Math.min(actual.total, start + BLOCK_BYTES) - 1
       const key = cacheKey(xhr.url_, start, end)
