@@ -26,6 +26,7 @@
  *   3.（可选）在 src/config/emulators.ts 里把某个扩展名指过去
  */
 import type { ArcadeButtonCount, DosBackend, DosWindowsVersion, FlashControls, PlatformId } from '@/types'
+import type { ArcadeP2KeyboardHandle } from './arcadeP2Keyboard'
 import type { RomRouteClass } from '@/services/romHostConfig'
 import type { RomCacheStatus } from '@/services/romCacheStatus'
 import type { ScoreMemoryAccess } from './scoreMemory'
@@ -880,6 +881,8 @@ export interface RuntimeHandle {
    * 让开始页和详情页的操作说明立即跟上。
    */
   resetControls?: () => void
+  /** 普通街机的 2P 键盘设置；麻将面板走独立输入，不提供此入口。 */
+  arcadeP2Keyboard?: ArcadeP2KeyboardHandle
   /**
    * 引擎自己正开着弹窗吗（改键 / 金手指 / 联机 / 输入框）。
    *

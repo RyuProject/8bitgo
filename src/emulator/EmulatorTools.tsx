@@ -13,6 +13,7 @@ import { layoutToken, showsTouchScreen } from './dualScreen'
 import { canRecord, downloadBlob, mediaFileName, startRecording, MAX_RECORD_MS, type Recorder } from './recorder'
 import { useT, fmt } from '@/services/i18n'
 import { NesKeyBinder } from './NesKeyBinder'
+import { ArcadeP2Keyboard } from './ArcadePlayer2Settings'
 import { useLang } from '@/services/lang'
 import {
   asSaveRuntime,
@@ -1777,7 +1778,7 @@ function ReadyEmulatorTools({ handle, caps, droppedSaveRequest, onDroppedSaveFil
             'absolute bottom-full left-0 z-20 mb-2 max-w-[calc(100vw-2rem)] overflow-y-auto rounded-lg border border-line bg-surface px-3 py-2 shadow-lg',
             // 红白机那一路多一整块改键表格，w-64 摆不下两列；
             // 双屏布局那一排是八个中文选项，同样要宽一点，并且要能滚
-            runtimeId === 'jsnes' || layoutValues.length > 1 || handle.setMouseSensitivity
+            runtimeId === 'jsnes' || handle.arcadeP2Keyboard || layoutValues.length > 1 || handle.setMouseSensitivity
               ? 'max-h-[70vh] w-72'
               : 'w-64',
           )}
@@ -1855,6 +1856,7 @@ function ReadyEmulatorTools({ handle, caps, droppedSaveRequest, onDroppedSaveFil
             默认键盘映射下就是 `R` 键，玩家看着键位表也想不到那是油门。能改就够了。
           */}
           {runtimeId === 'jsnes' && <NesKeyBinder />}
+          {handle.arcadeP2Keyboard && <ArcadeP2Keyboard controls={handle.arcadeP2Keyboard} />}
           {caps.has('remapKeys') && handle?.openControls && (
             <div className="mt-2 border-t border-line pt-2">
               <div className="flex flex-wrap gap-1.5">

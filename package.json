@@ -71,6 +71,7 @@
     "test:romdata": "node --experimental-strip-types --import ./scripts/helpers/ts-register.mjs scripts/test-romdata.mjs",
     "test:rom-delete": "node --experimental-strip-types --import ./scripts/helpers/ts-register.mjs scripts/test-rom-delete-plan.mjs",
     "test:arcade-dip": "node --experimental-strip-types --import ./scripts/helpers/ts-register.mjs scripts/test-arcade-dip.mjs",
+    "test:arcade-p2-keyboard": "node --experimental-strip-types --import ./scripts/helpers/ts-register.mjs scripts/test-arcade-p2-keyboard.mjs",
     "test:namco-system11-upload": "node --experimental-strip-types --import ./scripts/helpers/ts-register.mjs scripts/test-namco-system11-upload.mjs",
     "test:mame-arcade-media": "node --experimental-strip-types --import ./scripts/helpers/ts-register.mjs scripts/test-mame-arcade-media.mjs",
     "test:mame-set-catalog": "node --experimental-strip-types --import ./scripts/helpers/ts-register.mjs scripts/test-mame-set-catalog.mjs",

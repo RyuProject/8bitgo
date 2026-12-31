@@ -24,6 +24,13 @@
  */
 import type { ArcadeButtonCount, PlatformId } from '@/types'
 import { arcadeButtonIdsFor, EJS_ARCADE_DEFAULT_CONTROLS, EJS_DEFAULT_CONTROLS, EJS_P2_KEYS } from '@/lib/keymapData'
+import { getHotkeys } from '@/services/hotkeys'
+import {
+  ARCADE_P2_IDS, ARCADE_PAIRED_KEYS, arcadeCodeForCombo, arcadeControlCode, checkArcadeP2Keys, checkArcadePairedKeys, loadArcadeP2Preference,
+  hasArcadeP2GameOverride, loadArcadeP2ManagedKeys, readArcadeP2Keys, readArcadeSeatKeys, sameArcadeP2Keys,
+  saveArcadeP2Preference, setArcadeP2GameOverride, setArcadeP2ManagedKeys,
+  type ArcadeKeyResult, type ArcadeP2Keys,
+} from '../arcadeP2Keyboard'
 import type { Capability, CaptureSources, LoadPhase, LoadProgress, MameArcadeDiskSource, MountOptions, RuntimeHandle, StageMode } from '../types'
 import { canCreateWebgl, canCreateWebgl2 } from '../webglSupport'
 import { webAssemblyAvailable } from '../browserSupport'
@@ -764,6 +771,7 @@ interface EjsNetplay {
   currentFrame?: number
 }
 interface EjsGameManager {
+  simulateInput?: (player: number, index: number, value: number) => void
   getState: () => Uint8Array
   /** EmulatorJS 的光盘控制封装；M3U 多盘游戏可在运行中切换当前盘。 */
   getDiskCount?: () => number
@@ -909,10 +917,12 @@ interface EjsEmulator {
   keyMap?: Record<number, string>
   /** 引擎的键名 → keyCode（认不得返回 -1）。ejsSeats 拿它判断补的键会不会和已绑的撞 */
   keyLookup?: (key: string | number) => string | number
+  getLocalStorageKey?: () => string
   setupKeys?: () => void
   checkGamepadInputs?: () => void
   saveSettings?: () => unknown
   stopAllAutofire?: () => void
+  stopAutofire?: (seat: number, id: number) => void
   /** 引擎自己有没有开着弹窗（改键 / 金手指 / 联机 / 输入框）。给 hotkeyBridge 让路用 */
   isPopupOpen?: () => boolean
   /**
@@ -3377,6 +3387,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
   let keymapSyncTimer = 0
   let lastKeymapFingerprint = ''
   let keymapSaveHooked = false
+  const p2KeyboardListeners = new Set<() => void>()
 
   const readKeyboardMap = (emu: EjsEmulator): Record<number, string> => {
     const controls = emu.controls?.[0]
@@ -3429,6 +3440,92 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     syncKeyboardMap()
   }
 
+  const shortcutCodes = () => new Set(Object.values(getHotkeys()).map(arcadeCodeForCombo).filter(Boolean))
+  const checkP2Keys = (emu: EjsEmulator, keys: ArcadeP2Keys): ArcadeKeyResult =>
+    checkArcadeP2Keys(keys, emu.controls, emu.keyLookup,
+      shortcutCodes())
+
+  /** 只改键盘值，保留每颗按钮的手柄、连发等设置。换键前释放旧输入，避免按住时留下方向。 */
+  const writeSeatKeys = (emu: EjsEmulator, seat: number, keys: Readonly<ArcadeP2Keys>) => {
+    const controls = emu.controls?.[seat]
+    if (!controls) return
+    for (const id of ARCADE_P2_IDS) {
+      if (arcadeControlCode(controls[id]?.value, emu.keyLookup) !== keys[id]) {
+        try {
+          emu.stopAutofire?.(seat, id)
+          emu.gameManager?.simulateInput?.(seat, id, 0)
+        } catch (error) {
+          console.warn('[emulatorjs] 释放旧键位失败：', error)
+        }
+      }
+      controls[id] = { ...controls[id], value: keys[id] }
+    }
+  }
+
+  const updateP2Keys = (keys: ArcadeP2Keys, keepPaired = false): ArcadeKeyResult => {
+    const emu = emuOf()
+    if (!emu || destroyed || mahjongPanel || netplay) return { ok: false, reason: 'unavailable' }
+    const result = checkP2Keys(emu, keys)
+    if (!result.ok) return result
+    writeSeatKeys(emu, 1, keys)
+    setArcadeP2GameOverride(emu.getLocalStorageKey?.(), false)
+    setArcadeP2ManagedKeys(emu.getLocalStorageKey?.(), keys)
+    // 引擎设置与跨游戏偏好各自保存；存储被禁用时仍让本局立即生效。
+    let engineSaved = true
+    try { saveControls(emu) } catch (error) {
+      engineSaved = false
+      console.warn('[emulatorjs] 2P 键位未能写入引擎设置：', error)
+    }
+    const paired = keepPaired && loadArcadeP2Preference()?.paired === true &&
+      sameArcadeP2Keys(readArcadeSeatKeys(emu.controls, emu.keyLookup, 0), ARCADE_PAIRED_KEYS.p1)
+    const preferenceSaved = saveArcadeP2Preference(keys, paired)
+    return { ok: true, saved: engineSaved && preferenceSaved }
+  }
+
+  const applyPairedKeys = (): ArcadeKeyResult => {
+    const emu = emuOf()
+    if (!emu || destroyed || mahjongPanel || netplay) return { ok: false, reason: 'unavailable' }
+    const result = checkArcadePairedKeys(emu.controls, emu.keyLookup, shortcutCodes())
+    if (!result.ok) return result
+    writeSeatKeys(emu, 0, ARCADE_PAIRED_KEYS.p1)
+    writeSeatKeys(emu, 1, ARCADE_PAIRED_KEYS.p2)
+    setArcadeP2GameOverride(emu.getLocalStorageKey?.(), false)
+    setArcadeP2ManagedKeys(emu.getLocalStorageKey?.(), ARCADE_PAIRED_KEYS.p2)
+    let engineSaved = true
+    try { saveControls(emu) } catch (error) {
+      engineSaved = false
+      console.warn('[emulatorjs] 双人键位未能写入引擎设置：', error)
+    }
+    const preferenceSaved = saveArcadeP2Preference(ARCADE_PAIRED_KEYS.p2, true)
+    return { ok: true, saved: engineSaved && preferenceSaved }
+  }
+
+  /** 已有逐游戏改键优先；只更新出厂键位或本站上次套用后未被改动的键位。 */
+  const restoreP2Preference = (emu: EjsEmulator): boolean => {
+    if (options.platform !== 'arcade' || mahjongPanel || netplay) return false
+    if (hasArcadeP2GameOverride(emu.getLocalStorageKey?.())) return false
+    const preference = loadArcadeP2Preference()
+    const current = readArcadeP2Keys(emu.controls, emu.keyLookup)
+    const stock = readArcadeP2Keys(emu.defaultControllers, emu.keyLookup)
+    const managed = loadArcadeP2ManagedKeys(emu.getLocalStorageKey?.())
+    if (!preference || !stock || (!sameArcadeP2Keys(current, stock) && (!managed || !sameArcadeP2Keys(current, managed)))) return false
+    let changed = !sameArcadeP2Keys(current, preference.keys)
+    if (preference.paired) {
+      const p1 = readArcadeSeatKeys(emu.controls, emu.keyLookup, 0)
+      const stockP1 = readArcadeSeatKeys(emu.defaultControllers, emu.keyLookup, 0)
+      if (!stockP1 || (!sameArcadeP2Keys(p1, stockP1) && !sameArcadeP2Keys(p1, ARCADE_PAIRED_KEYS.p1))) return false
+      if (!checkArcadePairedKeys(emu.controls, emu.keyLookup, shortcutCodes(), preference.keys).ok) return false
+      if (!sameArcadeP2Keys(p1, ARCADE_PAIRED_KEYS.p1)) {
+        writeSeatKeys(emu, 0, ARCADE_PAIRED_KEYS.p1)
+        changed = true
+      }
+    } else if (!checkP2Keys(emu, preference.keys).ok) return false
+    if (!changed) return false
+    writeSeatKeys(emu, 1, preference.keys)
+    setArcadeP2ManagedKeys(emu.getLocalStorageKey?.(), preference.keys)
+    return true
+  }
+
   /**
    * 默认键位换代时只改玩家 0 的键盘 value；value2（手柄）、连发和 2P~4P 全保留。
    * 是否允许迁移由本站缓存里的 customized 标志决定，旧版就主动改过键的人不会被覆盖。
@@ -3451,11 +3548,29 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     if (keymapSaveHooked) return
     keymapSaveHooked = true
     const original = emu.saveSettings
+    let previousP2 = readArcadeP2Keys(emu.controls, emu.keyLookup)
     if (original) {
       emu.saveSettings = function () {
-        const result = original.call(this)
-        scheduleKeyboardMapSync()
-        return result
+        try { return original.call(this) }
+        finally {
+          if (options.platform === 'arcade') {
+            const current = readArcadeP2Keys(emu.controls, emu.keyLookup)
+            const stock = readArcadeP2Keys(emu.defaultControllers, emu.keyLookup)
+            const game = emu.getLocalStorageKey?.()
+            const managed = loadArcadeP2ManagedKeys(game)
+            if (managed && !sameArcadeP2Keys(current, managed)) setArcadeP2ManagedKeys(game, null)
+            // 引擎自己的 Reset 也走这里，记录玩家对本游戏恢复默认的决定。
+            if (stock && !sameArcadeP2Keys(previousP2, stock) && sameArcadeP2Keys(current, stock) &&
+                (!managed || !sameArcadeP2Keys(current, managed))) {
+              setArcadeP2GameOverride(game, true)
+            }
+            previousP2 = current
+          }
+          scheduleKeyboardMapSync()
+          for (const listener of p2KeyboardListeners) {
+            try { listener() } catch { /* 设置面板异常不能影响引擎保存 */ }
+          }
+        }
       }
     }
     /*
@@ -3463,6 +3578,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
       存档里的控制设置，补的只是缺的；玩家配过的座位不动。补完下面的迁移 / 保存会一并落盘。
     */
     const seats = repairEjsSeats(emu, options.platform, core)
+    previousP2 = readArcadeP2Keys(emu.controls, emu.keyLookup)
     const seatsChanged = seats.restored.length + seats.seatPads.length + seats.p2Keys > 0
     if (seatsChanged) {
       console.info(`[emulatorjs] 补齐输入：连发 ${seats.restored.join(',') || '—'}，手柄座位 ${seats.seatPads.join(',') || '—'}，2P 键盘 ${seats.p2Keys} 颗`)
@@ -3472,10 +3588,11 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     const repaired = options.platform === 'arcade'
       ? repairLegacyArcadeKeyCollisions(emu.controls?.[0], emu.defaultControllers?.[0])
       : []
+    const p2PreferenceApplied = restoreP2Preference(emu)
     if (repaired.length) {
       console.info(`[emulatorjs] 已修复旧街机重复键位：libretro ${repaired.join(', ')}，避免 J/K/I 一次触发两路输入`)
       saveControls(emu)
-    } else if (seatsChanged && !migrated) {
+    } else if ((seatsChanged || p2PreferenceApplied) && (!migrated || p2PreferenceApplied)) {
       saveControls(emu)
     } else if (!migrated) {
       syncKeyboardMap()
@@ -3489,6 +3606,10 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     try {
       emu.stopAllAutofire?.()
       emu.controls = JSON.parse(JSON.stringify(emu.defaultControllers)) as NonNullable<EjsEmulator['controls']>
+      if (options.platform === 'arcade') {
+        setArcadeP2GameOverride(emu.getLocalStorageKey?.(), true)
+        setArcadeP2ManagedKeys(emu.getLocalStorageKey?.(), null)
+      }
       saveControls(emu)
     } catch (error) {
       console.warn('[emulatorjs] 恢复默认键位失败，保留现有设置：', error)
@@ -7358,6 +7479,19 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
       }
     },
     resetControls,
+    get arcadeP2Keyboard() {
+      if (options.platform !== 'arcade' || mahjongPanel || netplay) return undefined
+      return {
+        read: () => readArcadeP2Keys(emuOf()?.controls, emuOf()?.keyLookup),
+        subscribe: (listener: () => void) => {
+          p2KeyboardListeners.add(listener)
+          return () => { p2KeyboardListeners.delete(listener) }
+        },
+        update: updateP2Keys,
+        applyPaired: applyPairedKeys,
+        buttonIds: arcadeButtonIdsFor(core),
+      }
+    },
     popupOpen() {
       try {
         return emuOf()?.isPopupOpen?.() === true
