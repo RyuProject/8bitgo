@@ -510,5 +510,13 @@ check('大陆入口：封面 preconnect / dns-prefetch 换成 EdgeOne 封面域�
   assert.match(src, /render\(\{ url, data, tvHost, cnSite, coverHint \}\)/, 'SSR 没把大陆入口与封面域标记传给 render')
 })
 
+check('首页 Logo 使用可缓存资源，避免在 SSR 中重复内联', () => {
+  const logo = read('src/components/layout/Logo.tsx')
+  for (const name of ['logo-8bitgo-1x.webp', 'logo-8bitgo-2x.webp', 'logo-8bitgo.png', 'logo-mark.png']) {
+    assert.ok(logo.includes(`@/assets/ui/${name}?no-inline`), `${name} 必须显式禁止内联`)
+  }
+  assert.match(logo, /srcSet=\{compact \? undefined : `\$\{logo1x\} 1x, \$\{logo2x\} 2x`\}/, 'Logo 仍需保留高分辨率候选')
+})
+
 console.log(failed ? `\n${failed} 项失败` : '\n全部通过 ✅')
 process.exit(failed ? 1 : 0)

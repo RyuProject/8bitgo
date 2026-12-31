@@ -1,10 +1,10 @@
 import { Link } from 'react-router-dom'
 import { cx } from '@/lib/format'
 import { useT } from '@/services/i18n'
-import logo1x from '@/assets/ui/logo-8bitgo-1x.webp'
-import logo2x from '@/assets/ui/logo-8bitgo-2x.webp'
-import logoFallback from '@/assets/ui/logo-8bitgo.png'
-import logoMark from '@/assets/ui/logo-mark.png'
+import logo1x from '@/assets/ui/logo-8bitgo-1x.webp?no-inline'
+import logo2x from '@/assets/ui/logo-8bitgo-2x.webp?no-inline'
+import logoFallback from '@/assets/ui/logo-8bitgo.png?no-inline'
+import logoMark from '@/assets/ui/logo-mark.png?no-inline'
 
 export const SITE_NAME = import.meta.env.VITE_SITE_NAME ?? '8BitGo'
 
@@ -19,7 +19,8 @@ export const CONTACT_EMAIL = import.meta.env.VITE_CONTACT_EMAIL ?? 'yeahcore@yea
 /**
  * 站点 Logo。
  * 源文件仍保留在 public/ui 供旧页面使用；当前页面引用 src/assets 的副本，Vite 会生成内容哈希 URL，
- * 因而可以安全使用一年缓存。WebP 不可用时仍回退到透明底 PNG。
+ * 因而可以安全使用一年缓存。显式禁止内联，避免 SSR 把图片重复写入 HTML 和 srcset。
+ * WebP 不可用时仍回退到透明底 PNG。
  * img 上写死 width/height 是为了避免图片加载前后的布局抖动。
  */
 export function Logo({ className, compact, tall }: { className?: string; compact?: boolean; tall?: boolean }) {
