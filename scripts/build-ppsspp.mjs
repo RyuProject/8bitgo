@@ -31,12 +31,22 @@ const CHD_RANGE_PATCH = join(root, 'vendor', 'ppsspp', 'patches', '0007-chd-rang
 const COLD_START_PATCH = join(root, 'vendor', 'ppsspp', 'patches', '0008-web-cold-start.patch')
 const WORKER_CANVAS_PATCH = join(root, 'vendor', 'ppsspp', 'patches', '0009-worker-offscreen-canvas.patch')
 const WASM_FFMPEG_PATCH = join(root, 'vendor', 'ppsspp', 'patches', '0010-wasm-ffmpeg.patch')
+const NONBLOCKING_READS_PATCH = join(root, 'vendor', 'ppsspp', 'patches', '0011-nonblocking-disc-reads.patch')
+const CHD_LOCATION_PATCH = join(root, 'vendor', 'ppsspp', 'patches', '0012-libchdr-hunk-location.patch')
 const RANGE_READ_AHEAD_SOURCE = join(root, 'vendor', 'ppsspp', 'range-read-ahead.js')
 const RANGE_PREFETCH_WORKER_SOURCE = join(root, 'vendor', 'ppsspp', 'range-prefetch-worker.js')
-const OUTPUT = join(root, 'public', 'ppsspp', `v${VERSION}`, RUNTIME_GENERATION)
 const FFMPEG_COMMIT = '1e3b4965632f60b1d85360261d1b9dd45444bc71'
+/** 已发布核心里写死的资源目录（只是虚拟盘里的路径，和构建机无关） */
+const ASSET_DATADIR = '/private/tmp/emsdk/upstream/emscripten/cache/sysroot/share'
 const FFMPEG_LIBRARIES = ['avcodec', 'avformat', 'avutil', 'swresample', 'swscale']
 const args = process.argv.slice(2)
+// 已发布的运行时目录不可变；编译产物先放到单独目录，再由 refresh 脚本合并站内补丁、生成新一代。
+const outputAt = args.indexOf('--output')
+const OUTPUT = resolve(outputAt >= 0 ? args[outputAt + 1] || '' : join(root, '.ppsspp-build'))
+if (OUTPUT.startsWith(join(root, 'public'))) {
+  console.error('✖ 不能直接写进 public/：已发布目录不可变，请用 --output 指到别处，再跑 refresh 脚本')
+  process.exit(1)
+}
 const installExisting = args.includes('--install-existing')
 const sourceAt = args.indexOf('--source')
 const source = resolve(sourceAt >= 0 ? args[sourceAt + 1] || '' : process.env.PPSSPP_SOURCE_DIR || '')
@@ -170,7 +180,21 @@ if (
   fail('Worker OffscreenCanvas 补丁没有完整应用')
 }
 
+if (!readFileSync(rangeLoaderSource, 'utf8').includes('SMALL_BLOCK_BYTES')) {
+  run('git', ['apply', '--check', NONBLOCKING_READS_PATCH])
+  run('git', ['apply', NONBLOCKING_READS_PATCH])
+}
+for (const [name, marker] of [
+  ['Core/FileLoaders/WasmRangeFileLoader.cpp', 'void WasmRangeFileLoader::Prefetch('],
+  ['Core/FileSystems/MetaFileSystem.cpp', 'void MetaFileSystem::PrefetchRead('],
+]) {
+  if (!readFileSync(join(source, name), 'utf8').includes(marker)) fail(`不阻塞读盘补丁没有完整应用：${name}`)
+}
+
 const makefileSource = join(source, 'Makefile')
+if (!readFileSync(makefileSource, 'utf8').includes('WASM_COMMON_CMAKE_ARGS_EXTRA')) {
+  writeFileSync(makefileSource, readFileSync(makefileSource, 'utf8').replaceAll('$(WASM_COMMON_CMAKE_ARGS) ', '$(WASM_COMMON_CMAKE_ARGS) $(WASM_COMMON_CMAKE_ARGS_EXTRA) '))
+}
 if (!readFileSync(makefileSource, 'utf8').includes('WASM_USE_FFMPEG ?= OFF')) {
   run('git', ['apply', '--check', WASM_FFMPEG_PATCH])
   run('git', ['apply', WASM_FFMPEG_PATCH])
@@ -184,6 +208,12 @@ if (
 
 if (!args.includes('--skip-submodules')) {
   run('git', ['submodule', 'update', '--init', '--recursive', '--depth', '1'])
+}
+
+const chdSource = join(source, 'ext', 'libchdr')
+if (!readFileSync(join(chdSource, 'src', 'libchdr_chd.c'), 'utf8').includes('chd_get_hunk_location')) {
+  run('patch', ['--dry-run', '-p1', '-i', CHD_LOCATION_PATCH], chdSource)
+  run('patch', ['-p1', '-i', CHD_LOCATION_PATCH], chdSource)
 }
 
 const emcmake = spawnSync('emcmake', ['cmake', '--version'], { encoding: 'utf8' })
@@ -301,9 +331,15 @@ if (!installExisting) {
   }
 
   const jobs = process.env.PPSSPP_JOBS || `-j${Math.max(1, Number(process.env.NUMBER_OF_PROCESSORS) || 4)}`
+  // 资源目录和 __FILE__ 会编进核心：固定下来，换机器、换目录编译也和线上一致，胶水才能三方合并，
+  // 也不会把开发机的路径发到网上。
+  const prefixMap = `-ffile-prefix-map=${source}=/ppsspp -ffile-prefix-map=${realpathSync(source)}=/ppsspp -ffile-prefix-map=${emscriptenRoot}=/emscripten`
+  process.env.CFLAGS = `${process.env.CFLAGS || ''} ${prefixMap}`.trim()
+  process.env.CXXFLAGS = `${process.env.CXXFLAGS || ''} ${prefixMap}`.trim()
   run('make', [
     'wasm-release',
     'CMAKE=cmake',
+    `WASM_COMMON_CMAKE_ARGS_EXTRA=-DCMAKE_INSTALL_DATADIR=${ASSET_DATADIR}`,
     `WASM_JOBS=${jobs}`,
     'WASM_USE_FFMPEG=ON',
     `WASM_FFMPEG_DIR=${ffmpegInstallDir}`,
@@ -340,6 +376,9 @@ if (runtimeScript.includes(asyncPackageNeedle)) {
 } else if (!runtimeScript.includes(asyncPackageReplacement)) {
   fail('PPSSPPSDL.js 的预加载器结构与锁定的 Emscripten 5.0.7 不符，无法安全接入异步重试')
 }
+// refresh 脚本做三方合并要用没注入过站内代码的胶水。
+mkdirSync(OUTPUT, { recursive: true })
+writeFileSync(join(OUTPUT, 'PPSSPPSDL.unpatched.js'), runtimeScript)
 try {
   runtimeScript = installPspRangeReadAhead(
     runtimeScript,

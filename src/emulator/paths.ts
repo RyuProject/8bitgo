@@ -475,10 +475,11 @@ export const PPSSPP_PATH: string = asDir(import.meta.env.VITE_PPSSPP_PATH)
   2027-01-02 v40：核心脚本加超时、换线重试和 SHA-256 校验（vendor/ppsspp/core-script-loader.js）。
   2027-01-02 v41：读盘代理加热点清单（src/data/pspHotBlocks.ts）和本地盘块缓存。
   2027-01-02 v42：资源包拆开，开机只下 2.4MB；字体 / VFPU 表后台取，核心打开时没到就等（vendor/ppsspp/late-assets.js）。
+  2027-01-02 v43：重编核心。按 256KB 要数据、急用的先给；下载在文件系统锁外完成，打开 / 关闭文件不再等网络。
 */
-export const PPSSPP_RUNTIME_GENERATION = 'v42'
+export const PPSSPP_RUNTIME_GENERATION = 'v43'
 /** PPSSPP 核心胶水、Wasm、data 与桥同代原子发布，防止弱网重试时混用不同读盘实现。 */
-export const PPSSPP_CORE_ASSET_GENERATION = 'v42'
+export const PPSSPP_CORE_ASSET_GENERATION = 'v43'
 export const PPSSPP_RUNTIME_PATH: string = PPSSPP_PATH
   ? asDir(`${PPSSPP_PATH}${PPSSPP_RUNTIME_GENERATION}`)
   : ''

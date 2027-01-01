@@ -10,8 +10,8 @@ const root = resolve(fileURLToPath(new URL('..', import.meta.url)))
 const VERSION = '0dbfaca'
 /** 开机包 + 三个后台包；拆法见 refresh-ppsspp-split-assets-v42.mjs */
 const DATA_PACKS = ['PPSSPPSDL.data', 'PPSSPPSDL.vfpu.data', 'PPSSPPSDL.fonts.data', 'PPSSPPSDL.extra.data']
-const RUNTIME_GENERATION = 'v42'
-const CORE_ASSET_GENERATION = 'v42'
+const RUNTIME_GENERATION = 'v43'
+const CORE_ASSET_GENERATION = 'v43'
 const useDist = process.argv.includes('--dist')
 const sourceOnly = process.argv.includes('--source-only')
 const publicDir = join(root, 'public', 'ppsspp', `v${VERSION}`, RUNTIME_GENERATION)
@@ -88,8 +88,8 @@ const expectedHostIntegrity = `sha256-${createHash('sha256').update(host).digest
 if (!hostScriptIntegrity || hostScriptIntegrity !== expectedHostIntegrity) {
   fail('v34 index.html 的 host.js SRI 缺失或与实际脚本不匹配')
 }
-if (!/PPSSPP_RUNTIME_GENERATION = 'v42'/.test(paths) || !/PPSSPP_CORE_ASSET_GENERATION = 'v42'/.test(paths) || !/PPSSPP_FRAME_REVISION = '6'/.test(paths) || !/ppssppFrameUrl/.test(adapter)) {
-  fail('PPSSPP iframe 没有使用 v42 流式运行时')
+if (!/PPSSPP_RUNTIME_GENERATION = 'v43'/.test(paths) || !/PPSSPP_CORE_ASSET_GENERATION = 'v43'/.test(paths) || !/PPSSPP_FRAME_REVISION = '6'/.test(paths) || !/ppssppFrameUrl/.test(adapter)) {
+  fail('PPSSPP iframe 没有使用 v43 流式运行时')
 }
 if (!host.includes('__8bitgoPspRangeUrls') || !adapter.includes('alternateRomUrls')) {
   fail('PPSSPP 远程光盘没有在 Range 探测和核心读取阶段配置备用线路')
@@ -230,6 +230,11 @@ const wasmFfmpegPatch = need(join(root, 'vendor', 'ppsspp', 'patches', '0010-was
 for (const marker of ['WASM_USE_FFMPEG ?= OFF', '-DUSE_FFMPEG=$(WASM_USE_FFMPEG)', '-DFFMPEG_DIR=$(WASM_FFMPEG_DIR)']) {
   if (!wasmFfmpegPatch.includes(marker)) fail(`Web FFmpeg 补丁缺少 ${marker}`)
 }
+const nonblockingPatch = need(join(root, 'vendor', 'ppsspp', 'patches', '0011-nonblocking-disc-reads.patch')).toString('utf8')
+for (const marker of ['SMALL_BLOCK_BYTES = 256 * 1024', 'void MetaFileSystem::PrefetchRead(', 'PrefetchRead(handle, size);', '__8bitgoPspSmallReads', '__ppssppDirectRead']) {
+  if (!nonblockingPatch.includes(marker)) fail(`不阻塞读盘补丁缺少 ${marker}`)
+}
+if (!need(join(root, 'vendor', 'ppsspp', 'patches', '0012-libchdr-hunk-location.patch')).toString('utf8').includes('chd_get_hunk_location')) fail('libchdr 缺少压缩块定位接口')
 for (const marker of [
   "runtime === 'ppsspp'",
   'ppssppFrameUrl()',
@@ -331,7 +336,7 @@ if (manifest.rangeStreaming !== true || manifest.blockBytes !== 2097152) {
 const loaderRevision = Number(manifest.rangeLoaderRevision || 1)
 if (loaderRevision === 1 && manifest.memoryCacheBytes !== 201326592) fail('旧版核心的缓存参数清单不正确')
 if (loaderRevision >= 2 && manifest.memoryCacheBytes !== 100663296) fail('Range v2+ 核心的缓存参数清单不正确')
-if (![1, 2, 3, 4].includes(loaderRevision)) fail(`不认识的 Range loader 代次：${manifest.rangeLoaderRevision}`)
+if (![1, 2, 3, 4, 5].includes(loaderRevision)) fail(`不认识的 Range loader 代次：${manifest.rangeLoaderRevision}`)
 if (loaderRevision >= 2 && (manifest.rangeTelemetry !== true || manifest.objectValidator !== 'etag-or-last-modified')) {
   fail('Range v2+ 清单缺少进度/错误遥测或对象一致性校验声明')
 }
@@ -465,7 +470,7 @@ if (installed) {
     'postMessage({ type: \'ready\' })',
     'Atomics.notify(client.state, 0)',
     'response.status !== 206',
-    'offset !== task.bytes.byteLength',
+    'offset !== limit',
     'job.sendValidators !== false',
     'jobsByKey',
     'MAX_COMPLETED_BYTES',

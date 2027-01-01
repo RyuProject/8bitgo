@@ -205,3 +205,19 @@ export function installSimdTrampolines(glue, wasmBytes) {
     'assignWasmExports(wasmExports);__8bitgoFillSimdTrampolineTable();wasmModule=module;', 'receiveInstance')
   return { glue: out, entries, moduleBytes }
 }
+
+/**
+ * 从已发布胶水里拆掉跳板。跳板里写死了导入的压缩名，重编核心后名字会变；合并胶水前先拆，
+ * 合并后用新的 Wasm 重新安装。
+ */
+export function removeSimdTrampolines(glue) {
+  const start = glue.indexOf(`var ${SIMD_TRAMPOLINE_MARKER}=null;`)
+  const tail = 'state.source=wasmTable}'
+  const end = glue.indexOf(tail, start)
+  if (start < 0 || end < 0) throw new Error('胶水里没有 v128 跳板')
+  let out = glue.slice(0, start) + glue.slice(end + tail.length)
+  out = replaceOnce(out, '__8bitgoInstallSimdTrampolines(wasmImports);', '', '跳板安装调用')
+  out = replaceOnce(out, '__8bitgoFillSimdTrampolineTable();', '', '跳板填表调用')
+  if (out.includes('SimdTrampoline')) throw new Error('v128 跳板没有拆干净')
+  return out
+}

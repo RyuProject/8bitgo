@@ -114,6 +114,7 @@ worker/.wrangler
 # node_modules 已被上面的通用规则忽略，这里补一个 build。
 diabloweb/build
 .diablo-runtime-r2/
+.ppsspp-build/
 # 根上的 README.md 规则会连上游那份一起忽略；那份写着 devilution 源码仓库的出处，要留。
 !diabloweb/README.md
 

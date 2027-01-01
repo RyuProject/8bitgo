@@ -1,0 +1,550 @@
+diff --git a/Core/FileLoaders/WasmRangeFileLoader.cpp b/Core/FileLoaders/WasmRangeFileLoader.cpp
+index e32e2b3..a85a0b2 100644
+--- a/Core/FileLoaders/WasmRangeFileLoader.cpp
++++ b/Core/FileLoaders/WasmRangeFileLoader.cpp
+@@ -12,10 +12,12 @@
+ #include <limits>
+ 
+ #include <emscripten.h>
++#include <pthread.h>
+ #include <emscripten/fetch.h>
+ #include <emscripten/threading.h>
+ 
+ #include "Common/Log.h"
++#include "Core/System.h"
+ 
+ namespace {
+ 
+@@ -70,8 +72,11 @@ bool ParseContentRange(emscripten_fetch_t *fetch, s64 *first, s64 *last, s64 *to
+ 	return false;
+ }
+ 
++
+ }  // namespace
+ 
++thread_local bool WasmRangeFileLoader::tlsReadMayWait = false;
++
+ WasmRangeFileLoader::WasmRangeFileLoader(const Path &filename) : filename_(filename) {
+ 	// Range 读取目前是模拟线程里的同步请求，不能只按 hunk 大小追求更小的伴读。
+ 	// 线上 693.6 MiB CHD 实测 512 KiB 把串行 CDN 往返放大，核心到游戏从约 86 秒
+@@ -132,9 +137,15 @@ bool WasmRangeFileLoader::FetchRange(s64 offset, size_t length, std::vector<u8>
+ 		"Range", rangeValue.c_str(),
+ 		"Accept", "application/octet-stream",
+ 	};
+-	if (!validatorName_.empty()) {
+-		requestHeaders.push_back(validatorName_.c_str());
+-		requestHeaders.push_back(validatorValue_.c_str());
++	std::string validatorName, validatorValue;
++	{
++		std::lock_guard<std::mutex> guard(validatorMutex_);
++		validatorName = validatorName_;
++		validatorValue = validatorValue_;
++	}
++	if (!validatorName.empty()) {
++		requestHeaders.push_back(validatorName.c_str());
++		requestHeaders.push_back(validatorValue.c_str());
+ 	}
+ 	requestHeaders.push_back(nullptr);
+ 
+@@ -159,16 +170,17 @@ bool WasmRangeFileLoader::FetchRange(s64 offset, size_t length, std::vector<u8>
+ 		const bool exact = fetch->status == 206 && rangeHeader && fetch->data != nullptr && responseFirst == offset &&
+ 			responseLast == requestedLast && responseTotal > 0 && fetch->numBytes == length;
+ 		if (exact) {
+-			const std::string responseValidator = validatorName_.empty()
++			const std::string responseValidator = validatorName.empty()
+ 				? std::string()
+-				: ResponseHeader(fetch, validatorName_ == "If-Match" ? "etag" : "last-modified");
+-			if (!validatorName_.empty() && responseValidator != validatorValue_) {
++				: ResponseHeader(fetch, validatorName == "If-Match" ? "etag" : "last-modified");
++			if (!validatorName.empty() && responseValidator != validatorValue) {
+ 				SetError("Remote disc validator changed while it was being read");
+ 				emscripten_fetch_close(fetch);
+ 				ReportFatalError(LatestError());
+ 				return false;
+ 			}
+-			if (validatorName_.empty()) {
++			if (validatorName.empty()) {
++				std::lock_guard<std::mutex> guard(validatorMutex_);
+ 				validatorValue_ = ResponseHeader(fetch, "etag");
+ 				// If-Match uses strong comparison; sending a weak ETag would make every
+ 				// later request fail with 412 even when the object did not change.
+@@ -226,6 +238,8 @@ void WasmRangeFileLoader::Prepare() {
+ 			return;
+ 		}
+ 		fileSize_ = total;
++		if (EM_ASM_INT({ return globalThis.__8bitgoPspSmallReads?.(UTF8ToString($0)) ? 1 : 0; }, filename_.c_str()))
++			blockBytes_ = SMALL_BLOCK_BYTES;
+ 	});
+ }
+ 
+@@ -254,7 +268,6 @@ size_t WasmRangeFileLoader::ReadAt(s64 absolutePos, size_t bytes, void *data, Fl
+ 	if (fileSize_ <= 0 || absolutePos < 0 || absolutePos >= fileSize_ || bytes == 0 || !data)
+ 		return 0;
+ 
+-	std::lock_guard<std::mutex> guard(readMutex_);
+ 	const s64 room = fileSize_ - absolutePos;
+ 	const s64 wantedEnd = bytes > (size_t)room ? fileSize_ : absolutePos + (s64)bytes;
+ 	s64 cursor = absolutePos;
+@@ -262,40 +275,10 @@ size_t WasmRangeFileLoader::ReadAt(s64 absolutePos, size_t bytes, void *data, Fl
+ 
+ 	while (cursor < wantedEnd && !cancelled_.load()) {
+ 		const s64 blockStart = (cursor / blockBytes_) * blockBytes_;
+-		const size_t blockLength = (size_t)std::min<s64>(blockBytes_, fileSize_ - blockStart);
+-		std::vector<u8> transient;
+-		const std::vector<u8> *block = nullptr;
+-
+-		auto found = cache_.find(blockStart);
+-		if (found != cache_.end()) {
+-			found->second.usedAt = ++clock_;
+-			block = &found->second.bytes;
+-		} else {
+-			s64 observedSize = 0;
+-			if (!FetchRange(blockStart, blockLength, &transient, &observedSize))
+-				break;
+-			if (observedSize != fileSize_) {
+-				SetError("Remote disc changed size while it was being read");
+-				ReportFatalError(LatestError());
+-				break;
+-			}
+-
+-			if ((flags & Flags::HINT_UNCACHED) != 0) {
+-				block = &transient;
+-			} else {
+-				while (cachedBytes_ + transient.size() > MAX_CACHE_BYTES && !cache_.empty()) {
+-					auto oldest = std::min_element(cache_.begin(), cache_.end(), [](const auto &a, const auto &b) {
+-						return a.second.usedAt < b.second.usedAt;
+-					});
+-					cachedBytes_ -= oldest->second.bytes.size();
+-					cache_.erase(oldest);
+-				}
+-				cachedBytes_ += transient.size();
+-				auto inserted = cache_.emplace(blockStart, CacheEntry{std::move(transient), ++clock_});
+-				block = &inserted.first->second.bytes;
+-			}
+-		}
+-
++		// The block stays alive through this reference even if another thread evicts it.
++		const auto block = GetBlock(blockStart, (flags & Flags::HINT_UNCACHED) == 0);
++		if (!block)
++			break;
+ 		const size_t inside = (size_t)(cursor - blockStart);
+ 		const size_t available = block->size() > inside ? block->size() - inside : 0;
+ 		const size_t take = std::min<size_t>(available, (size_t)(wantedEnd - cursor));
+@@ -312,4 +295,78 @@ size_t WasmRangeFileLoader::ReadAt(s64 absolutePos, size_t bytes, void *data, Fl
+ 	return written;
+ }
+ 
++// The mutex is never held across a network request: cached blocks stay readable while
++// another thread downloads, and two threads wanting the same block share one download.
++std::shared_ptr<const std::vector<u8>> WasmRangeFileLoader::GetBlock(s64 blockStart, bool keep) {
++	std::unique_lock<std::mutex> lock(readMutex_);
++	while (true) {
++		auto found = cache_.find(blockStart);
++		if (found != cache_.end()) {
++			found->second.usedAt = ++clock_;
++			return found->second.bytes;
++		}
++		if (cancelled_.load())
++			return nullptr;
++		if (inflight_.insert(blockStart).second)
++			break;
++		blockReady_.wait(lock);
++	}
++	lock.unlock();
++
++	const size_t length = (size_t)std::min<s64>(blockBytes_, fileSize_ - blockStart);
++	auto bytes = std::make_shared<std::vector<u8>>();
++	s64 observedSize = 0;
++	// The game is frozen until this read is done, so the broker must not let anything cut in.
++	const bool urgent = !tlsReadMayWait && PSP_IsInited();
++	EM_ASM({ globalThis.__8bitgoPspUrgentRead = $0 !== 0; }, urgent);
++	const double began = emscripten_get_now();
++	bool ok = FetchRange(blockStart, length, bytes.get(), &observedSize);
++	if (ok && observedSize != fileSize_) {
++		SetError("Remote disc changed size while it was being read");
++		ReportFatalError(LatestError());
++		ok = false;
++	}
++	if (!tlsReadMayWait) {
++		// The emulated CPU (or the boot code) had to wait for this one.
++		MAIN_THREAD_ASYNC_EM_ASM({
++			globalThis.__ppssppDirectRead?.($0, $1, $2);
++		}, (double)blockStart, emscripten_get_now() - began, (int)pthread_self());
++	}
++
++	lock.lock();
++	inflight_.erase(blockStart);
++	if (ok && keep) {
++		while (cachedBytes_ + bytes->size() > MAX_CACHE_BYTES && !cache_.empty()) {
++			auto oldest = std::min_element(cache_.begin(), cache_.end(), [](const auto &a, const auto &b) {
++				return a.second.usedAt < b.second.usedAt;
++			});
++			cachedBytes_ -= oldest->second.bytes->size();
++			cache_.erase(oldest);
++		}
++		cachedBytes_ += bytes->size();
++		cache_.emplace(blockStart, CacheEntry{bytes, ++clock_});
++	}
++	lock.unlock();
++	blockReady_.notify_all();
++	return ok ? bytes : nullptr;
++}
++
++void WasmRangeFileLoader::Prefetch(s64 absolutePos, s64 bytes) {
++	Prepare();
++	if (fileSize_ <= 0 || absolutePos < 0 || absolutePos >= fileSize_ || bytes <= 0)
++		return;
++	const s64 end = bytes > fileSize_ - absolutePos ? fileSize_ : absolutePos + bytes;
++	const s64 first = (absolutePos / blockBytes_) * blockBytes_;
++	// More than half the cache would push out its own beginning before it is copied.
++	const s64 last = std::min<s64>(end, first + (s64)MAX_CACHE_BYTES / 2);
++	if (blockBytes_ == SMALL_BLOCK_BYTES && last - first > SMALL_BLOCK_BYTES) {
++		// Tell the broker how far this read goes, so later 2 MiB blocks start early.
++		EM_ASM({ globalThis.__8bitgoPspReadExtent?.(UTF8ToString($0), $1, $2); }, filename_.c_str(), (double)first, (double)last);
++	}
++	for (s64 at = first; at < last && !cancelled_.load(); at += blockBytes_) {
++		if (!GetBlock(at, true))
++			break;
++	}
++}
++
+ #endif  // __EMSCRIPTEN__
+diff --git a/Core/FileLoaders/WasmRangeFileLoader.h b/Core/FileLoaders/WasmRangeFileLoader.h
+index f70cf26..8bafa9b 100644
+--- a/Core/FileLoaders/WasmRangeFileLoader.h
++++ b/Core/FileLoaders/WasmRangeFileLoader.h
+@@ -7,6 +7,9 @@
+ 
+ #include <atomic>
+ #include <mutex>
++#include <unordered_set>
++#include <memory>
++#include <condition_variable>
+ #include <string>
+ #include <unordered_map>
+ #include <vector>
+@@ -37,23 +40,34 @@ class WasmRangeFileLoader : public FileLoader {
+ 
+ 	size_t ReadAt(s64 absolutePos, size_t bytes, size_t count, void *data, Flags flags = Flags::NONE) override;
+ 	size_t ReadAt(s64 absolutePos, size_t bytes, void *data, Flags flags = Flags::NONE) override;
++	// Downloads the range into the block cache without copying it anywhere. The I/O thread
++	// calls this before it takes the file system lock, so nobody waits for the network there.
++	void Prefetch(s64 absolutePos, s64 bytes) override;
+ 
+ 	void Cancel() override { cancelled_.store(true); }
+ 	std::string LatestError() const override;
+ 
++	// Set by the dedicated I/O thread: the game keeps running while that one waits.
++	// Reads on any other thread are reported to the page, as they can freeze the game.
++	static thread_local bool tlsReadMayWait;
++
+ private:
+ 	struct CacheEntry {
+-		std::vector<u8> bytes;
++		std::shared_ptr<const std::vector<u8>> bytes;
+ 		u64 usedAt = 0;
+ 	};
+ 
+ 	static constexpr s64 DEFAULT_BLOCK_BYTES = 2 * 1024 * 1024;
+ 	static constexpr s64 CHD_BLOCK_BYTES = 2 * 1024 * 1024;
++	// Only used when the page's read broker is available: it still downloads and keeps whole
++	// 2 MiB blocks, but hands over each piece as soon as its bytes have arrived.
++	static constexpr s64 SMALL_BLOCK_BYTES = 256 * 1024;
+ 	// PPSSPP's pthread build reserves a 512 MiB shared heap.  A 192 MiB cache left
+ 	// too little headroom for textures/JIT on mobile; 96 MiB still keeps 48 blocks.
+ 	static constexpr size_t MAX_CACHE_BYTES = 96 * 1024 * 1024;
+ 
+ 	void Prepare();
++	std::shared_ptr<const std::vector<u8>> GetBlock(s64 blockStart, bool keep);
+ 	bool FetchRange(s64 offset, size_t length, std::vector<u8> *output, s64 *totalSize);
+ 	void SetError(const std::string &message);
+ 	void ReportProgress(size_t bytes, s64 totalSize);
+@@ -66,10 +80,13 @@ class WasmRangeFileLoader : public FileLoader {
+ 	std::atomic<bool> cancelled_{false};
+ 	std::atomic<bool> fatalReported_{false};
+ 	std::atomic<u64> downloadedBytes_{0};
++	std::mutex validatorMutex_;
+ 	std::string validatorName_;
+ 	std::string validatorValue_;
+ 
+ 	std::mutex readMutex_;
++	std::condition_variable blockReady_;
++	std::unordered_set<s64> inflight_;
+ 	std::unordered_map<s64, CacheEntry> cache_;
+ 	size_t cachedBytes_ = 0;
+ 	u64 clock_ = 0;
+diff --git a/Core/FileSystems/BlockDevices.cpp b/Core/FileSystems/BlockDevices.cpp
+index de9970a..7178900 100644
+--- a/Core/FileSystems/BlockDevices.cpp
++++ b/Core/FileSystems/BlockDevices.cpp
+@@ -318,6 +318,10 @@ bool FileBlockDevice::ReadBlocks(u32 minBlock, int count, u8 *outPtr) {
+ 	return true;
+ }
+ 
++void FileBlockDevice::Prefetch(u32 minBlock, int count) {
++	fileLoader_->Prefetch((s64)minBlock * GetBlockSize(), (s64)count * GetBlockSize());
++}
++
+ UDFFileBlockDevice::UDFFileBlockDevice(FileLoader *fileLoader)
+ 	: BlockDevice(fileLoader) {
+ 	u32 partitionStart = 0;
+@@ -666,6 +670,16 @@ bool CISOFileBlockDevice::ReadBlock(int blockNumber, u8 *outPtr, bool uncached)
+ 	return true;
+ }
+ 
++void CISOFileBlockDevice::Prefetch(u32 minBlock, int count) {
++	if (count <= 0 || minBlock >= numBlocks)
++		return;
++	const u32 lastBlock = (u32)std::min<u64>((u64)minBlock + count, numBlocks) - 1;
++	const u64 begin = (u64)(index[minBlock >> blockShift] & 0x7FFFFFFF) << indexShift;
++	const u64 end = (u64)(index[(lastBlock >> blockShift) + 1] & 0x7FFFFFFF) << indexShift;
++	if (end > begin)
++		fileLoader_->Prefetch((s64)begin, (s64)(end - begin));
++}
++
+ bool CISOFileBlockDevice::ReadBlocks(u32 minBlock, int count, u8 *outPtr) {
+ 	if (count == 1) {
+ 		return ReadBlock(minBlock, outPtr);
+@@ -1102,6 +1116,30 @@ bool CHDFileBlockDevice::ReadBlock(int blockNumber, u8 *outPtr, bool uncached) {
+ 	return true;
+ }
+ 
++void CHDFileBlockDevice::Prefetch(u32 minBlock, int count) {
++	if (!impl_->chd || count <= 0 || minBlock >= numBlocks)
++		return;
++	const u32 lastBlock = (u32)std::min<u64>((u64)minBlock + count, numBlocks) - 1;
++	// Neighbouring hunks are normally stored back to back; join them into one request.
++	u64 begin = 0, end = 0;
++	for (u32 hunk = minBlock / blocksPerHunk; hunk <= lastBlock / blocksPerHunk; ++hunk) {
++		uint64_t offset = 0;
++		uint32_t length = 0;
++		if (!chd_get_hunk_location(impl_->chd, hunk, &offset, &length))
++			continue;
++		if (end > begin && offset >= begin && offset <= end + 65536) {
++			end = std::max<u64>(end, offset + length);
++			continue;
++		}
++		if (end > begin)
++			fileLoader_->Prefetch((s64)begin, (s64)(end - begin));
++		begin = offset;
++		end = offset + length;
++	}
++	if (end > begin)
++		fileLoader_->Prefetch((s64)begin, (s64)(end - begin));
++}
++
+ bool CHDFileBlockDevice::ReadBlocks(u32 minBlock, int count, u8 *outPtr) {
+ 	if (minBlock >= numBlocks) {
+ 		memset(outPtr, 0, GetBlockSize() * count);
+diff --git a/Core/FileSystems/BlockDevices.h b/Core/FileSystems/BlockDevices.h
+index 6bf3969..0485c08 100644
+--- a/Core/FileSystems/BlockDevices.h
++++ b/Core/FileSystems/BlockDevices.h
+@@ -46,6 +46,9 @@ class BlockDevice {
+ 		}
+ 		return true;
+ 	}
++	// Gets the underlying file data of these blocks ready. Called without the file system
++	// lock, so it may only touch state that never changes after construction.
++	virtual void Prefetch(u32 minBlock, int count) {}
+ 	int constexpr GetBlockSize() const { return 2048;}  // forced, it cannot be changed by subclasses. If a subclass uses bigger blocks internally, it must cache and virtualize.
+ 	virtual u32 GetNumBlocks() const = 0;
+ 	virtual u64 GetUncompressedSize() const {
+@@ -71,6 +74,7 @@ class CISOFileBlockDevice : public BlockDevice {
+ 	~CISOFileBlockDevice();
+ 	bool ReadBlock(int blockNumber, u8 *outPtr, bool uncached = false) override;
+ 	bool ReadBlocks(u32 minBlock, int count, u8 *outPtr) override;
++	void Prefetch(u32 minBlock, int count) override;
+ 	u32 GetNumBlocks() const override { return numBlocks; }
+ 	bool IsDisc() const override { return true; }
+ 
+@@ -93,6 +97,7 @@ class FileBlockDevice : public BlockDevice {
+ 	~FileBlockDevice();
+ 	bool ReadBlock(int blockNumber, u8 *outPtr, bool uncached = false) override;
+ 	bool ReadBlocks(u32 minBlock, int count, u8 *outPtr) override;
++	void Prefetch(u32 minBlock, int count) override;
+ 	u32 GetNumBlocks() const override {return (u32)(filesize_ / GetBlockSize());}
+ 	bool IsDisc() const override { return true; }
+ 	u64 GetUncompressedSize() const override {
+@@ -203,6 +208,7 @@ class CHDFileBlockDevice : public BlockDevice {
+ 	~CHDFileBlockDevice();
+ 	bool ReadBlock(int blockNumber, u8 *outPtr, bool uncached = false) override;
+ 	bool ReadBlocks(u32 minBlock, int count, u8 *outPtr) override;
++	void Prefetch(u32 minBlock, int count) override;
+ 	u32 GetNumBlocks() const override { return numBlocks; }
+ 	bool IsDisc() const override { return true; }
+ private:
+diff --git a/Core/FileSystems/FileSystem.h b/Core/FileSystems/FileSystem.h
+index 20cc3b0..3367a50 100644
+--- a/Core/FileSystems/FileSystem.h
++++ b/Core/FileSystems/FileSystem.h
+@@ -142,6 +142,8 @@ class IFileSystem {
+ 	virtual void     CloseFile(u32 handle) = 0;
+ 	virtual size_t   ReadFile(u32 handle, u8 *pointer, s64 size) = 0;
+ 	virtual size_t   ReadFile(u32 handle, u8 *pointer, s64 size, int &usec) = 0;
++	// Which disc blocks the next ReadFile() of this size would touch. False when not disc backed.
++	virtual bool     GetReadExtent(u32 handle, s64 size, u32 *block, int *count) { return false; }
+ 	virtual size_t   WriteFile(u32 handle, const u8 *pointer, s64 size) = 0;
+ 	virtual size_t   WriteFile(u32 handle, const u8 *pointer, s64 size, int &usec) = 0;
+ 	virtual size_t   SeekFile(u32 handle, s32 position, FileMove type) = 0;
+diff --git a/Core/FileSystems/ISOFileSystem.cpp b/Core/FileSystems/ISOFileSystem.cpp
+index e051503..f6452a9 100644
+--- a/Core/FileSystems/ISOFileSystem.cpp
++++ b/Core/FileSystems/ISOFileSystem.cpp
+@@ -482,6 +482,28 @@ size_t ISOFileSystem::ReadFile(u32 handle, u8 *pointer, s64 size)
+ 	return ReadFile(handle, pointer, size, ignored);
+ }
+ 
++bool ISOFileSystem::GetReadExtent(u32 handle, s64 size, u32 *block, int *count) {
++	const auto iter = entries.find(handle);
++	if (iter == entries.end() || size <= 0)
++		return false;
++	const OpenFileEntry &e = iter->second;
++	if (e.isBlockSectorMode) {
++		*block = e.seekPos;
++		*count = (int)size;
++		return true;
++	}
++	if (!e.isRawSector && !e.file)
++		return false;
++	const s64 fileSize = e.isRawSector ? (s64)e.openSize : e.file->size;
++	const u64 position = (e.isRawSector ? e.sectorStart * 2048ULL : (u64)e.file->startingPosition) + e.seekPos;
++	size = std::min(size, fileSize - (s64)e.seekPos);
++	if (size <= 0)
++		return false;
++	*block = (u32)(position / 2048);
++	*count = (int)((position + size - 1) / 2048 - *block + 1);
++	return true;
++}
++
+ size_t ISOFileSystem::ReadFile(u32 handle, u8 *pointer, s64 size, int &usec) {
+ 	EntryMap::iterator iter = entries.find(handle);
+ 	if (iter != entries.end()) {
+diff --git a/Core/FileSystems/ISOFileSystem.h b/Core/FileSystems/ISOFileSystem.h
+index f94746e..1832105 100644
+--- a/Core/FileSystems/ISOFileSystem.h
++++ b/Core/FileSystems/ISOFileSystem.h
+@@ -37,6 +37,7 @@ class ISOFileSystem : public IFileSystem {
+ 	void     CloseFile(u32 handle) override;
+ 	size_t   ReadFile(u32 handle, u8 *pointer, s64 size) override;
+ 	size_t   ReadFile(u32 handle, u8 *pointer, s64 size, int &usec) override;
++	bool     GetReadExtent(u32 handle, s64 size, u32 *block, int *count) override;
+ 	size_t   SeekFile(u32 handle, s32 position, FileMove type) override;
+ 	PSPFileInfo GetFileInfo(std::string filename) override;
+ 	PSPFileInfo GetFileInfoByHandle(u32 handle) override;
+@@ -132,6 +133,9 @@ class ISOBlockSystem : public IFileSystem {
+ 	size_t   ReadFile(u32 handle, u8 *pointer, s64 size, int &usec) override {
+ 		return isoFileSystem_->ReadFile(handle, pointer, size, usec);
+ 	}
++	bool     GetReadExtent(u32 handle, s64 size, u32 *block, int *count) override {
++		return isoFileSystem_->GetReadExtent(handle, size, block, count);
++	}
+ 	size_t   SeekFile(u32 handle, s32 position, FileMove type) override {
+ 		return isoFileSystem_->SeekFile(handle, position, type);
+ 	}
+diff --git a/Core/FileSystems/MetaFileSystem.cpp b/Core/FileSystems/MetaFileSystem.cpp
+index 12053c1..e03b95d 100644
+--- a/Core/FileSystems/MetaFileSystem.cpp
++++ b/Core/FileSystems/MetaFileSystem.cpp
+@@ -19,6 +19,7 @@
+ #include "Common/Serialize/SerializeFuncs.h"
+ #include "Common/Serialize/SerializeMap.h"
+ #include "Common/StringUtils.h"
++#include "Core/FileSystems/BlockDevices.h"
+ #include "Core/FileSystems/MetaFileSystem.h"
+ #include "Core/HLE/sceKernelThread.h"
+ #include "Core/Reporting.h"
+@@ -528,6 +529,8 @@ void MetaFileSystem::CloseFile(u32 handle)
+ 
+ size_t MetaFileSystem::ReadFile(u32 handle, u8 *pointer, s64 size)
+ {
++	// Any network wait happens here, before the lock: other threads keep using the file system.
++	PrefetchRead(handle, size);
+ 	std::lock_guard<std::recursive_mutex> guard(lock);
+ 	IFileSystem *sys = GetHandleOwner(handle);
+ 	if (sys)
+@@ -546,8 +549,26 @@ size_t MetaFileSystem::WriteFile(u32 handle, const u8 *pointer, s64 size)
+ 		return 0;
+ }
+ 
++void MetaFileSystem::PrefetchRead(u32 handle, s64 size)
++{
++	std::shared_ptr<BlockDevice> device;
++	u32 block = 0;
++	int count = 0;
++	{
++		std::lock_guard<std::recursive_mutex> guard(lock);
++		IFileSystem *sys = GetHandleOwner(handle);
++		if (!sys || !sys->GetReadExtent(handle, size, &block, &count))
++			return;
++		device = sys->GetBlockDevice();
++	}
++	if (device)
++		device->Prefetch(block, count);
++}
++
+ size_t MetaFileSystem::ReadFile(u32 handle, u8 *pointer, s64 size, int &usec)
+ {
++	// Any network wait happens here, before the lock: other threads keep using the file system.
++	PrefetchRead(handle, size);
+ 	std::lock_guard<std::recursive_mutex> guard(lock);
+ 	IFileSystem *sys = GetHandleOwner(handle);
+ 	if (sys)
+diff --git a/Core/FileSystems/MetaFileSystem.h b/Core/FileSystems/MetaFileSystem.h
+index c0362be..57fcb1b 100644
+--- a/Core/FileSystems/MetaFileSystem.h
++++ b/Core/FileSystems/MetaFileSystem.h
+@@ -114,6 +114,8 @@ class MetaFileSystem : public IHandleAllocator, public IFileSystem {
+ 	void     CloseFile(u32 handle) override;
+ 	size_t   ReadFile(u32 handle, u8 *pointer, s64 size) override;
+ 	size_t   ReadFile(u32 handle, u8 *pointer, s64 size, int &usec) override;
++	// Downloads what the next ReadFile() needs while other threads can still use the file system.
++	void PrefetchRead(u32 handle, s64 size);
+ 	size_t   WriteFile(u32 handle, const u8 *pointer, s64 size) override;
+ 	size_t   WriteFile(u32 handle, const u8 *pointer, s64 size, int &usec) override;
+ 	size_t   SeekFile(u32 handle, s32 position, FileMove type) override;
+diff --git a/Core/HW/AsyncIOManager.cpp b/Core/HW/AsyncIOManager.cpp
+index 51072c1..d0fc06d 100644
+--- a/Core/HW/AsyncIOManager.cpp
++++ b/Core/HW/AsyncIOManager.cpp
+@@ -22,6 +22,7 @@
+ #include "Common/Serialize/SerializeFuncs.h"
+ #include "Common/Serialize/SerializeMap.h"
+ #include "Common/Serialize/SerializeSet.h"
++#include "Core/FileLoaders/WasmRangeFileLoader.h"
+ #include "Core/MIPS/MIPS.h"
+ #include "Core/Reporting.h"
+ #include "Core/HW/AsyncIOManager.h"
+@@ -132,6 +133,9 @@ void AsyncIOManager::ProcessEvent(AsyncIOEvent ev) {
+ 
+ void AsyncIOManager::Read(u32 handle, u8 *buf, size_t bytes, u32 invalidateAddr) {
+ 	int usec = 0;
++#ifdef __EMSCRIPTEN__
++	WasmRangeFileLoader::tlsReadMayWait = threadEnabled_;
++#endif
+ 	s64 result = pspFileSystem.ReadFile(handle, buf, bytes, usec);
+ 	EventResult(handle, AsyncIOResult(result, usec, invalidateAddr));
+ }
+diff --git a/Core/Loaders.h b/Core/Loaders.h
+index 2aa3d1c..67fae77 100644
+--- a/Core/Loaders.h
++++ b/Core/Loaders.h
+@@ -74,6 +74,8 @@ class FileLoader {
+ 
+ 	virtual ~FileLoader() {}
+ 
++	// Remote loaders may download this range ahead of a ReadAt() that must not block.
++	virtual void Prefetch(s64 absolutePos, s64 bytes) {}
+ 	virtual bool IsRemote() {
+ 		return false;
+ 	}
+@@ -137,6 +139,9 @@ class ProxiedFileLoader : public FileLoader {
+ 	size_t ReadAt(s64 absolutePos, size_t bytes, void *data, Flags flags = Flags::NONE) override {
+ 		return backend_->ReadAt(absolutePos, bytes, data, flags);
+ 	}
++	void Prefetch(s64 absolutePos, s64 bytes) override {
++		backend_->Prefetch(absolutePos, bytes);
++	}
+ 	FileLoader *Steal() {
+ 		FileLoader *backend = backend_;
+ 		backend_ = nullptr;

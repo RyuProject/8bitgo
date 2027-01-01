@@ -1,0 +1,51 @@
+--- a/include/libchdr/chd.h
++++ b/include/libchdr/chd.h
+@@ -410,6 +410,10 @@
+ /* read one hunk from the CHD file */
+ CHD_EXPORT chd_error chd_read(chd_file *chd, uint32_t hunknum, void *buffer);
+ 
++/* where the file data of one v5 hunk is stored; returns 0 when it has no data of its own.
++   only reads the map, which never changes after opening, so any thread may call it */
++CHD_EXPORT int chd_get_hunk_location(chd_file *chd, uint32_t hunknum, uint64_t *offset, uint32_t *length);
++
+ 
+ 
+ /* ----- metadata management ----- */
+--- a/src/libchdr_chd.c
++++ b/src/libchdr_chd.c
+@@ -2439,6 +2439,35 @@
+     of the given type
+ -------------------------------------------------*/
+ 
++CHD_EXPORT int chd_get_hunk_location(chd_file *chd, uint32_t hunknum, uint64_t *offset, uint32_t *length)
++{
++	const uint8_t *rawmap;
++	int depth;
++
++	if (chd == NULL || chd->cookie != COOKIE_VALUE || chd->header.version < 5 || chd->header.rawmap == NULL)
++		return 0;
++
++	/* follow references to identical hunks; the limit guards against a looping map */
++	for (depth = 0; depth < 16 && hunknum < chd->header.totalhunks; depth++)
++	{
++		rawmap = &chd->header.rawmap[chd->header.mapentrybytes * hunknum];
++		if (!chd_compressed(&chd->header))
++		{
++			*offset = (uint64_t)get_bigendian_uint32_t(rawmap) * (uint64_t)chd->header.hunkbytes;
++			*length = chd->header.hunkbytes;
++			return *offset != 0;
++		}
++		*length = get_bigendian_uint24(&rawmap[1]);
++		*offset = get_bigendian_uint48(&rawmap[4]);
++		if (rawmap[0] <= COMPRESSION_NONE)
++			return *length != 0;
++		if (rawmap[0] != COMPRESSION_SELF)
++			return 0;
++		hunknum = (uint32_t)*offset;
++	}
++	return 0;
++}
++
+ CHD_EXPORT chd_error chd_get_metadata(chd_file *chd, uint32_t searchtag, uint32_t searchindex, void *output, uint32_t outputlen, uint32_t *resultlen, uint32_t *resulttag, uint8_t *resultflags)
+ {
+ 	metadata_entry metaentry;

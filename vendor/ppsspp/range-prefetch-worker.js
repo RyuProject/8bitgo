@@ -21,6 +21,13 @@ const HEDGE_HEADERS_MS = 1_200
 const HEDGE_SAMPLE_MS = 1_000
 const MAX_HEDGES = 2
 const MIN_RATE_SAMPLE_BYTES = 64 * 1024
+/** 急用的那一段离块首多远、预计要多等多久，才值得先从那里开始下（不对齐的请求用不上边缘分片缓存） */
+const PIVOT_MIN_BYTES = 512 * 1024
+const PIVOT_MIN_WAIT_MS = 250
+const MAX_PARKED_BLOCKS = 16
+/** 本地缓存里半块的键后缀；太碎的不值得存 */
+const PARTIAL = '.part'
+const PARTIAL_MIN_BYTES = 128 * 1024
 /** 游戏这么久没有正式读盘，才用空闲带宽预取附近的块 */
 const IDLE_FILL_DELAY_MS = 1_500
 const IDLE_FILL_MAX_BLOCKS = 64
@@ -39,7 +46,7 @@ let activePrefetch = 0
 let preempting = 0
 const stats = { requests: 0, cacheHits: 0, joins: 0, resumes: 0, bytes: 0, failures: 0, cancelled: 0, peakActive: 0, preemptions: 0,
   hedges: 0, hedgeWins: 0, routeSwitches: 0, idleFills: 0, idleHits: 0,
-  hotFetched: 0, hotHits: 0, hotPauses: 0, localHits: 0, localWrites: 0, localBytes: 0 }
+  early: 0, pivots: 0, parkedDropped: 0, aheads: 0, hotFetched: 0, hotHits: 0, hotPauses: 0, localHits: 0, localPartials: 0, localWrites: 0, localBytes: 0 }
 
 /*
   热点清单：同一份镜像开局读的盘块每次都一样，录下来后边下核心边按顺序取，不等游戏来要。
@@ -52,6 +59,7 @@ const hotPending = []
 const hotBlocks = new Set()
 let hotReady = false
 let hotMisses = 0
+let hotLast = -1
 let demandSeen = false
 
 /*
@@ -63,7 +71,7 @@ const LOCAL_INDEX = '8bitgo-psp-blocks-index-v1'
 const LOCAL_ORIGIN = 'https://psp-blocks.invalid/'
 const LOCAL_TIMEOUT_MS = 1_500
 const LOCAL_BLOCK_BYTES = 2 * 1024 * 1024
-const local = { ready: null, cache: null, have: new Set(), writing: new Map(), left: 0 }
+const local = { ready: null, cache: null, have: new Set(), partial: new Set(), writing: new Map(), left: 0 }
 
 const deadline = (promise, ms) => new Promise((resolve, reject) => {
   const timer = setTimeout(() => reject(new Error('本地缓存超时')), ms)
@@ -112,7 +120,10 @@ function startLocal(path, budget) {
   local.ready = deadline(openLocal(path, budget), LOCAL_TIMEOUT_MS).then(opened => {
     local.cache = opened.cache
     local.left = opened.left
-    for (const id of opened.have) local.have.add(id)
+    for (const id of opened.have) {
+      if (id.endsWith(PARTIAL)) local.partial.add(id.slice(0, -PARTIAL.length))
+      else local.have.add(id)
+    }
   }).catch(() => {}).finally(() => { local.ready = null })
 }
 
@@ -142,13 +153,71 @@ async function readLocal(task) {
       return false
     }
   }
-  task.received = task.bytes.byteLength
+  cover(task, 0, task.bytes.byteLength)
   task.fromLocal = true
   stats.localHits++
   return true
 }
 
 let localWrites = Promise.resolve()
+/** 半块也存：慢线路上很多块只来得及下急用的部分，下次打开从这里接着补。 */
+function writePartial(task) {
+  const id = localId(task.job)
+  if (!local.cache || !task.pinned || !task.observed || task.settled || local.have.has(id) || local.writing.has(id) ||
+    task.received < PARTIAL_MIN_BYTES || task.received <= (task.saved || 0) || !responseHasValidator(task.rawHeaders)) return
+  const have = task.have.map(range => [...range])
+  const bytes = new Uint8Array(task.received)
+  // 覆盖写：只多占新增的那些字节。
+  const grown = bytes.byteLength - (task.saved || 0)
+  if (local.left < grown) return
+  local.left -= grown
+  task.saved = bytes.byteLength
+  let at = 0
+  for (const [from, to] of have) { bytes.set(task.bytes.subarray(from, to), at); at += to - from }
+  const { rawHeaders } = task
+  localWrites = localWrites.then(async () => {
+    // 排队期间整块可能已经写好了。
+    if (!local.cache || local.have.has(id)) return
+    await local.cache.put(LOCAL_ORIGIN + id + PARTIAL, new Response(bytes, { headers: { 'x-sha256': await sha256(bytes),
+      'x-raw-headers': encodeURIComponent(rawHeaders), 'x-have': JSON.stringify(have), 'content-length': String(bytes.byteLength) } }))
+    local.partial.add(id)
+  }).catch(() => { local.left = 0 })
+}
+
+/** 把上次存的半块放回来；只补缺的部分。读不出或对不上就当没有。 */
+async function readPartial(task) {
+  const id = localId(task.job)
+  if (!local.cache || !local.partial.has(id) || task.received > 0) return
+  local.partial.delete(id)
+  try {
+    const response = await deadline(local.cache.match(LOCAL_ORIGIN + id + PARTIAL), LOCAL_TIMEOUT_MS)
+    if (!response) return
+    const bytes = new Uint8Array(await deadline(response.arrayBuffer(), LOCAL_TIMEOUT_MS))
+    const have = JSON.parse(response.headers.get('x-have') || '[]')
+    const rawHeaders = decodeURIComponent(response.headers.get('x-raw-headers') || '')
+    let size = 0
+    for (const [from, to] of have) {
+      if (!(from >= 0 && to > from && to <= task.bytes.byteLength)) throw new Error('区间不对')
+      size += to - from
+    }
+    if (size !== bytes.byteLength || !responseHasValidator(rawHeaders) || await sha256(bytes) !== response.headers.get('x-sha256')) throw new Error('缓存内容损坏')
+    if (task.settled || task.controller.signal.aborted || task.received > 0) return
+    let at = 0
+    for (const [from, to] of have) { task.bytes.set(bytes.subarray(at, at + to - from), from); cover(task, from, to); at += to - from }
+    const value = name => new RegExp('^' + name + ':\\s*(.*)$', 'im').exec(rawHeaders)?.[1]?.trim() || ''
+    task.rawHeaders = rawHeaders
+    task.etag = value('etag')
+    task.modified = value('last-modified')
+    task.observed = true
+    task.saved = size
+    stats.localPartials++
+    serveEarly(task)
+  } catch (error) {
+    if (error?.message === '本地缓存超时') local.cache = null
+    else void local.cache?.delete(LOCAL_ORIGIN + id + PARTIAL).catch(() => {})
+  }
+}
+
 function writeLocal(task) {
   const id = localId(task.job)
   if (!local.cache || task.fromLocal || !task.pinned || local.have.has(id) || local.writing.has(id) || !responseHasValidator(task.rawHeaders)) return
@@ -163,6 +232,7 @@ function writeLocal(task) {
     const headers = { 'x-sha256': await sha256(entry.bytes), 'x-raw-headers': encodeURIComponent(entry.rawHeaders), 'content-length': String(size) }
     await local.cache.put(LOCAL_ORIGIN + id, new Response(entry.bytes, { headers }))
     local.have.add(id)
+    if (local.partial.delete(id) || task.saved) await local.cache.delete(LOCAL_ORIGIN + id + PARTIAL)
     stats.localWrites++
     stats.localBytes += size
   }).catch(() => { local.left = 0 }).finally(() => { local.writing.delete(id) })
@@ -191,7 +261,7 @@ function sharedKey(job) {
 
 function notifyClient(task, client, succeeded) {
   if (succeeded && !accepts(client, task.rawHeaders)) succeeded = false
-  if (succeeded && client.bytes.buffer !== task.bytes.buffer) client.bytes.set(task.bytes)
+  if (succeeded && client.bytes.buffer !== task.bytes.buffer) client.bytes.set(client.to ? task.bytes.subarray(client.from, client.to) : task.bytes)
   if (succeeded && client.state.buffer.byteLength > 8) {
     const metadata = new TextEncoder().encode(task.rawHeaders || '')
     const target = new Uint8Array(client.state.buffer, 8)
@@ -268,7 +338,7 @@ function settle(task, succeeded) {
   demandQueue.delete(task)
   prefetchQueue.delete(task)
   if (jobsByKey.get(task.sharedKey) === task) jobsByKey.delete(task.sharedKey)
-  if (succeeded && (task.clients.size || task.fill || task.hot)) remember(task)
+  if (succeeded && (task.clients.size || task.fill || task.hot || task.keep)) remember(task)
   for (const client of task.clients.values()) {
     jobsById.delete(client.id)
     notifyClient(task, client, succeeded)
@@ -364,27 +434,114 @@ class RangeMismatch extends Error {
 
 const strongEtag = etag => Boolean(etag && !/^W\//i.test(etag))
 
-/** 从 offset 开始把这一块剩下的字节读进共享缓冲；同一块的几条线路写的是同一份字节。 */
+/** 已收到的字节区间（互不相交、按位置排序）。急用的位置可能在块中间，所以不能只记一个长度。 */
+function cover(task, from, to) {
+  const merged = []
+  for (const range of task.have) {
+    if (range[1] < from || range[0] > to) merged.push(range)
+    else { from = Math.min(from, range[0]); to = Math.max(to, range[1]) }
+  }
+  merged.push([from, to])
+  task.have = merged.sort((a, b) => a[0] - b[0])
+  task.received = task.have.reduce((sum, range) => sum + range[1] - range[0], 0)
+}
+const covered = (task, from, to) => task.have.some(range => range[0] <= from && range[1] >= to)
+
+/** position 所在或之后的第一段缺口；已经全到齐返回 null。 */
+function gapAt(task, position) {
+  let from = position
+  for (const range of task.have) if (range[0] <= from && range[1] > from) from = range[1]
+  if (from >= task.bytes.byteLength) return null
+  const next = task.have.find(range => range[0] > from)
+  return [from, next ? next[0] : task.bytes.byteLength]
+}
+
+/** 从 from 处重新发请求，是否比等前面 distance 字节下完更快。 */
+function worthJump(task, distance) {
+  if (!task.pinned || distance < PIVOT_MIN_BYTES) return false
+  const rate = Math.max(0, ...routesFor(task.job).map(url => statFor(url).rate))
+  return !rate || distance / rate > PIVOT_MIN_WAIT_MS
+}
+
+/** 下一段该下哪里：先补有人在等的，再接着刚才的位置往后，最后补前面。 */
+function nextGap(task) {
+  for (const client of task.clients.values()) {
+    if (!client.to || covered(task, client.from, client.to)) continue
+    const wanted = gapAt(task, client.from)
+    let start = 0
+    for (const range of task.have) if (range[1] <= wanted[0]) start = range[1]
+    return start < wanted[0] && !worthJump(task, wanted[0] - start) ? [start, wanted[1]] : wanted
+  }
+  return gapAt(task, task.cursor) || gapAt(task, 0)
+}
+
+/** 核心报过这次读盘还要用到哪里：那一段到齐之前不让路。 */
+function noteUntil(task, message) {
+  if (!Number.isSafeInteger(message.until) || !Number.isSafeInteger(message.needStart)) return
+  const to = Math.min(task.bytes.byteLength, message.until - message.start)
+  const from = message.needStart - message.start
+  if (from >= 0 && to > from) task.hold = [from, to]
+}
+
+/** 急用的一段已经到齐就立刻交付；同一块剩下的转成可暂停的后台下载。 */
+function serveEarly(task) {
+  if (!task.observed) return
+  for (const client of [...task.clients.values()]) {
+    if (!client.to || !covered(task, client.from, client.to)) continue
+    task.clients.delete(client.id)
+    jobsById.delete(client.id)
+    task.keep = true
+    stats.early++
+    lastDemandAt = Date.now()
+    notifyClient(task, client, true)
+  }
+  if (task.keep && !task.clients.size && task.demanded && task.pinned && !task.extent && (!task.hold || covered(task, ...task.hold))) {
+    task.demanded = false
+    task.hot = task.rest = task.hotSlot = true
+    updateTimeout(task, MAX_TIMEOUT_MS)
+    if (demandQueue.size || hotPending.length) pump()
+  }
+}
+
+/** 在途的下载离急用的位置还远时，放弃当前这一段、从急用处重新请求；已收的字节都留着。 */
+function redirect(task, client) {
+  if (!task.started || !client.to || covered(task, client.from, client.to)) return
+  const wanted = gapAt(task, client.from)[0]
+  if (wanted >= task.cursor && !worthJump(task, wanted - task.cursor)) return
+  if (wanted < task.cursor && !worthJump(task, task.bytes.byteLength - task.cursor)) return
+  task.turn++
+  stats.pivots++
+}
+
 async function readLeg(task, leg) {
+  while (task.received < task.bytes.byteLength) await readSegment(task, leg, nextGap(task))
+}
+
+/** 把一段缺口读进共享缓冲；同一块的几条线路写的是同一份字节。 */
+async function readSegment(task, leg, [from, limit]) {
   const job = task.job
-  const start = job.start + leg.offset
-  const headers = { Range: `bytes=${start}-${job.end}`, Accept: 'application/octet-stream' }
+  const start = job.start + from
+  const last = job.start + limit - 1
+  const turn = task.turn
+  const resuming = task.received > 0
+  task.cursor = from
+  const headers = { Range: `bytes=${start}-${last}`, Accept: 'application/octet-stream' }
   if (job.sendValidators !== false) {
     if (job.ifMatch) headers['If-Match'] = job.ifMatch
     if (job.ifUnmodifiedSince) headers['If-Unmodified-Since'] = job.ifUnmodifiedSince
   }
   // 续读必须固定第一次响应的版本，避免把两代光盘拼在一起。
-  if (leg.offset > 0 && job.sendValidators !== false) {
+  if (resuming && job.sendValidators !== false) {
     if (strongEtag(task.etag)) headers['If-Match'] = task.etag
     else if (task.modified) headers['If-Unmodified-Since'] = task.modified
   }
   stats.requests++
-  if (leg.offset > 0) stats.resumes++
+  if (resuming && !leg.headersAt) stats.resumes++
   const response = await fetch(leg.url, { headers, signal: leg.controller.signal, mode: 'cors' })
   const etag = response.headers.get('etag') || ''
   const modified = response.headers.get('last-modified') || ''
   const invalid = response.status === 412 ? 'version' : response.status !== 206 ? 'status' :
-    !validRange(response.headers.get('content-range'), start, job.end, job.total) ? 'range' :
+    !validRange(response.headers.get('content-range'), start, last, job.total) ? 'range' :
     ((job.ifMatch && etag !== job.ifMatch) || (job.ifUnmodifiedSince && modified !== job.ifUnmodifiedSince) ||
       (task.observed && ((task.etag && etag !== task.etag) ||
         (!strongEtag(task.etag) && modified !== task.modified)))) ? 'version' :
@@ -393,7 +550,10 @@ async function readLeg(task, leg) {
     await response.body?.cancel?.().catch(() => {})
     throw new RangeMismatch(invalid)
   }
-  leg.headersAt = leg.lastAt = Date.now()
+  leg.lastAt = Date.now()
+  leg.headersAt ||= leg.lastAt
+  // 等首包的这段时间线路是空的，后台下载照跑；正式读盘的正文到了才让路。
+  if (task.demanded) pauseHot(task)
   if (!task.observed) {
     task.observed = true
     task.etag = etag
@@ -402,33 +562,37 @@ async function readLeg(task, leg) {
       (etag ? `etag: ${etag}\r\n` : '') + (modified ? `last-modified: ${modified}\r\n` : '')
   }
   const reader = response.body.getReader()
-  let offset = leg.offset
+  let offset = from
   try {
     for (;;) {
       const { done, value } = await reader.read()
       if (done) break
-      if (offset + value.byteLength > task.bytes.byteLength) throw new RangeError('Range 响应超出请求范围')
+      if (offset + value.byteLength > limit) throw new RangeError('Range 响应超出请求范围')
       task.bytes.set(value, offset)
+      const known = task.received
+      cover(task, offset, offset + value.byteLength)
       offset += value.byteLength
       leg.got += value.byteLength
       leg.lastAt = Date.now()
       stats.bytes += value.byteLength
-      if (offset <= task.received) continue
-      task.received = offset
-      if (hotPending.length && !task.nudged && offset >= task.bytes.byteLength * HOT_OVERLAP) {
+      if (task.received === known) continue
+      task.cursor = offset
+      if (hotPending.length && !task.nudged && task.received >= task.bytes.byteLength * HOT_OVERLAP) {
         task.nudged = true
         pump()
       }
       // 等待线程用进度判断代理是否失联，避免 Worker 异常退出后同步等待到长时限。
       for (const client of task.clients.values()) {
-        if (client.progress) Atomics.store(client.progress, 0, offset)
+        if (client.progress) Atomics.store(client.progress, 0, task.received)
       }
+      serveEarly(task)
+      if (task.turn !== turn && offset < limit) { await reader.cancel().catch(() => {}); return }
     }
   } catch (error) {
     await reader.cancel().catch(() => {})
     throw error
   }
-  if (offset !== task.bytes.byteLength) throw new Error('Range 响应长度不足')
+  if (offset !== limit) throw new Error('Range 响应长度不足')
 }
 
 /** 取完一块：坏线路立即换，正式读盘太慢时在另一条线路上从已收字节处接着取，先完成的为准。 */
@@ -530,7 +694,9 @@ async function run(task) {
   try {
     if (!task.pinned || !(local.ready || local.cache) || !await readLocal(task)) {
       if (task.settled) return
-      await transfer(task)
+      if (task.pinned) await readPartial(task)
+      if (task.settled) return
+      if (task.received < task.bytes.byteLength) await transfer(task)
     }
     settle(task, true)
   } catch (error) {
@@ -539,7 +705,11 @@ async function run(task) {
       task.controller = new AbortController()
       task.started = false
       if (task.demanded) demandQueue.add(task)
-      else hotPending.unshift(task)
+      else {
+        if (task.rest) writePartial(task)
+        hotPending.unshift(task)
+        dropOldRest()
+      }
       return
     }
     // 半块永远不交付；由核心的原生读取和重试接管。
@@ -558,6 +728,16 @@ async function run(task) {
     if (task.demanded) lastDemandAt = Date.now()
     pump()
     scheduleIdleFill()
+  }
+}
+
+/** 没下完的半块占着整块内存；慢线路上只留最近用过的几块，最早的放弃。 */
+function dropOldRest() {
+  const parked = hotPending.filter(task => task.rest)
+  for (const task of parked.slice(MAX_PARKED_BLOCKS)) {
+    hotPending.splice(hotPending.indexOf(task), 1)
+    stats.parkedDropped++
+    settle(task, false)
   }
 }
 
@@ -585,7 +765,7 @@ function startIdleFill() {
     stats.idleFills++
     const task = { sharedKey: key, job: next, bytes: new Uint8Array(new SharedArrayBuffer(next.end - next.start + 1)),
       controller: new AbortController(), clients: new Map(), timeout: null,
-      timeoutMs: Number(job.timeoutMs) || MIN_TIMEOUT_MS, settled: false, started: false, demanded: false, fill: true, pinned: isPinned(next), received: 0 }
+      timeoutMs: Number(job.timeoutMs) || MIN_TIMEOUT_MS, settled: false, started: false, demanded: false, fill: true, pinned: isPinned(next), have: [], cursor: 0, turn: 0, received: 0 }
     jobsByKey.set(key, task)
     prefetchQueue.add(task)
     pump()
@@ -646,18 +826,22 @@ function pauseHot(except) {
 /** 记录正式读盘是否还跟着清单走；跑偏太久就放弃剩下的。 */
 function noteHotDemand(job, network) {
   demandSeen = true
-  if (!hotBlocks.size) return
+  if (!hotBlocks.size || job.start === hotLast) return
+  hotLast = job.start
   if (hotBlocks.has(job.start)) hotMisses = 0
   else if (network && ++hotMisses >= HOT_MAX_MISSES) {
-    for (const task of hotPending.splice(0)) if (task.sharedKey) settle(task, false)
+    for (const task of hotPending.splice(0)) {
+      if (task.rest) hotPending.push(task)
+      else if (task.sharedKey) settle(task, false)
+    }
   }
 }
 
 function pumpHot() {
-  while (hotReady && hotPending.length && active < MAX_ACTIVE && !demandQueue.size) {
+  while (hotPending.length && (hotReady || hotPending[0].rest) && active < MAX_ACTIVE && !demandQueue.size) {
     const next = hotPending[0]
     // 核心还没开始读盘时只取开局必读的几块，别和核心下载抢太多带宽。
-    if (!demandSeen && !next.boot) return
+    if (!demandSeen && !next.boot && !next.rest) return
     for (const task of jobsByKey.values()) {
       if (task.started && !task.settled && (task.demanded || task.hotSlot) &&
           (task.pausing || task.received < task.bytes.byteLength * HOT_OVERLAP)) return
@@ -668,11 +852,11 @@ function pumpHot() {
       hotPending.shift()
       continue
     }
-    if (!local.cache && unclaimedHotBytes() >= MAX_COMPLETED_BYTES / 2) return
+    if (!next.rest && !local.cache && unclaimedHotBytes() >= MAX_COMPLETED_BYTES / 2) return
     hotPending.shift()
     const task = resumed ? next : { sharedKey: key, job: next.job, boot: next.boot, hot: true, pinned: true,
       bytes: new Uint8Array(new SharedArrayBuffer(next.job.end - next.job.start + 1)), controller: new AbortController(),
-      clients: new Map(), timeout: null, timeoutMs: MAX_TIMEOUT_MS, settled: false, started: false, demanded: false, received: 0 }
+      clients: new Map(), timeout: null, timeoutMs: MAX_TIMEOUT_MS, settled: false, started: false, demanded: false, have: [], cursor: 0, turn: 0, received: 0 }
     if (!resumed) stats.hotFetched++
     jobsByKey.set(key, task)
     task.started = task.hotSlot = true
@@ -694,6 +878,39 @@ function configureHot(hot, total) {
     hotPending.push({ boot: index < (Number(hot.boot) || 0),
       job: { url, start, end: Math.min(total, start + size) - 1, total, sendValidators: false, priority: 'prefetch' } })
   })
+}
+
+/**
+ * 核心告诉代理接下来会读到哪里。extent 是这次读盘确定要的块，和正式读盘同级；
+ * 其余是按顺序猜的，只排在后面，远处寻道时没开始的直接丢掉。
+ */
+function aheadBlocks(message) {
+  const { url, total, blocks, extent } = message
+  const size = Number(message.size)
+  if (!Array.isArray(blocks) || !(size > 0) || !Number.isSafeInteger(total) || total <= 0) return
+  const wanted = new Set()
+  const jobs = blocks.slice(0, 32).filter(start => Number.isSafeInteger(start) && start >= 0 && start < total).map(start => {
+    const job = { url, start, end: Math.min(total, start + size) - 1, total, sendValidators: false, priority: 'prefetch', timeoutMs: message.timeoutMs }
+    const key = sharedKey(job)
+    wanted.add(key)
+    return { job, key }
+  })
+  if (!extent) for (const task of [...prefetchQueue]) if (task.ahead && !task.clients.size && !wanted.has(task.sharedKey)) settle(task, false)
+  for (const { job, key } of jobs) {
+    if (!isPinned(job) || completed.has(key)) continue
+    const running = jobsByKey.get(key)
+    if (running) {
+      if (extent && !running.demanded) { running.extent = running.keep = true; promote(running) }
+      continue
+    }
+    const task = { sharedKey: key, job, bytes: new Uint8Array(new SharedArrayBuffer(job.end - job.start + 1)),
+      controller: new AbortController(), clients: new Map(), timeout: null, timeoutMs: Number(job.timeoutMs) || MIN_TIMEOUT_MS,
+      settled: false, started: false, demanded: Boolean(extent), extent: Boolean(extent), ahead: !extent, keep: true, pinned: true, have: [], cursor: 0, turn: 0, received: 0 }
+    stats.aheads++
+    jobsByKey.set(key, task)
+    ;(extent ? demandQueue : prefetchQueue).add(task)
+  }
+  pump()
 }
 
 function pump() {
@@ -718,7 +935,7 @@ function pump() {
     const queue = demandQueue.size ? demandQueue : prefetchQueue
     const task = queue.values().next().value
     queue.delete(task)
-    if (task.settled || (!task.clients.size && !task.fill)) continue
+    if (task.settled || (!task.clients.size && !task.fill && !task.keep)) continue
     task.started = true
     task.prefetchSlot = queue === prefetchQueue
     if (task.prefetchSlot) activePrefetch++
@@ -761,14 +978,18 @@ function handle(message, port) {
     }
     return
   }
+  if (message?.type === 'ahead') { aheadBlocks(message); return }
   if (message?.type !== 'fetch') return
   const state = new Int32Array(message.state)
   const bytes = new Uint8Array(message.bytes)
   const length = message.end - message.start + 1
+  // 只急用块里的一段：整块照样下载和缓存，但这一段到齐就交付。
+  const partial = Number.isSafeInteger(message.needStart)
   if (!message.id || !message.key || !message.url ||
       !Number.isSafeInteger(message.start) || message.start < 0 || !Number.isSafeInteger(message.end) ||
       !Number.isSafeInteger(message.total) || message.end >= message.total ||
-      length <= 0 || bytes.byteLength !== length || state.length < 1) {
+      length <= 0 || bytes.byteLength !== (partial ? message.needEnd - message.needStart + 1 : length) || state.length < 1 ||
+      (partial && (!Number.isSafeInteger(message.needEnd) || message.needStart < message.start || message.needEnd > message.end || message.needEnd < message.needStart))) {
     Atomics.store(state, 0, 2)
     Atomics.notify(state, 0)
     return
@@ -777,6 +998,7 @@ function handle(message, port) {
   Atomics.store(state, 0, -1)
   Atomics.notify(state, 0)
   const client = { id: message.id, key: message.key, port, bytes, state, task: null,
+    from: partial ? message.needStart - message.start : 0, to: partial ? message.needEnd - message.start + 1 : 0,
     ifMatch: message.ifMatch, ifUnmodifiedSince: message.ifUnmodifiedSince,
     progress: message.progress instanceof SharedArrayBuffer && message.progress.byteLength >= 4
       ? new Int32Array(message.progress, 0, Math.floor(message.progress.byteLength / 4)) : null }
@@ -814,26 +1036,34 @@ function handle(message, port) {
     if (task.started) updateTimeout(task, timeoutMs)
     else task.timeoutMs = timeoutMs
     if (!task.heartbeat) heartbeat(task)
+    if (demand) noteUntil(task, message)
+    if (partial && demand) redirect(task, client)
+    if (partial && task.received) {
+      // 这一段可能早就到了，只是整块还没下完；不必打断别的下载。
+      const ready = task.clients.size
+      serveEarly(task)
+      if (task.clients.size < ready && !task.clients.has(client.id)) { noteHotDemand(message, false); return }
+    }
     if (demand) {
-      if (task.hot && !task.demanded) stats.hotHits++
+      if (task.hot && !task.rest && !task.demanded) stats.hotHits++
       noteHotDemand(message, true)
-      pauseHot(task)
+      if (task.observed) pauseHot(task)
       promote(task)
     }
     return
   }
-  task = { sharedKey: key, job: message, bytes, controller: new AbortController(),
+  task = { sharedKey: key, job: message, bytes: partial ? new Uint8Array(new SharedArrayBuffer(length)) : bytes, controller: new AbortController(),
     clients: new Map(), timeout: null, timeoutMs: Number(message.timeoutMs) || MIN_TIMEOUT_MS,
-    settled: false, started: false, demanded: demand, pinned: isPinned(message), received: 0 }
+    settled: false, started: false, demanded: demand, pinned: isPinned(message), have: [], cursor: 0, turn: 0, received: 0 }
   client.task = task
   task.clients.set(client.id, client)
   jobsById.set(client.id, client)
   jobsByKey.set(key, task)
   heartbeat(task)
   if (demand) {
+    noteUntil(task, message)
     const onDisk = task.pinned && (local.have.has(localId(message)) || local.writing.has(localId(message)))
     noteHotDemand(message, !onDisk)
-    if (!onDisk) pauseHot(task)
   }
   ;(message.priority === 'prefetch' ? prefetchQueue : demandQueue).add(task)
   // 同一轮消息中的正式请求有机会先于投机请求进入队列。

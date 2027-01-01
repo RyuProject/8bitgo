@@ -13,6 +13,8 @@
   'use strict'
 
   const BLOCK_BYTES = 2 * 1024 * 1024
+  /** 有读盘代理时核心按这个粒度要数据；代理仍按 2 MiB 下载和缓存，只是急用的一段先交付 */
+  const SMALL_BYTES = 256 * 1024
   const MAX_CACHE_BYTES = 24 * 1024 * 1024
   const MAX_DEPTH = 10
   const MAX_CONCURRENCY = 4
@@ -679,6 +681,99 @@
     }
   }
 
+  /** 只有同一份镜像（带 romv）且页面代理在时才用小块；否则核心照旧按 2 MiB 读。 */
+  const smallReads = (url) => Boolean(prefetchWorkerIsShared && prefetchWorker && versionPinned(url) &&
+    globalThis.__8bitgoPspRangeUrls?.[0] === url && Number(globalThis.__8bitgoPspRangeTotal) > 0)
+  let smallLast = -1
+  let smallRun = 0
+  let extentStart = 0
+  let extentEnd = 0
+  let smallWaitMs = 0
+  let smallRequests = 0
+
+  const postAhead = (url, blocks, extent) => {
+    if (!blocks.length) return
+    try {
+      prefetchWorker.postMessage({ type: 'ahead', url, total: Number(globalThis.__8bitgoPspRangeTotal), size: BLOCK_BYTES,
+        blocks, extent, timeoutMs: rangeTimeoutMs(BLOCK_BYTES) })
+    } catch { /* 只是提示，失败不影响正式读盘。 */ }
+  }
+
+  /** 核心开始一次较长的读取前报出范围，后面的块不用等前一块读完才开始下。 */
+  globalThis.__8bitgoPspReadExtent = (url, start, end) => {
+    if (!smallReads(url)) return
+    extentStart = start
+    extentEnd = end
+    const blocks = []
+    for (let at = Math.floor(start / BLOCK_BYTES) * BLOCK_BYTES + BLOCK_BYTES; at < end; at += BLOCK_BYTES) blocks.push(at)
+    postAhead(url, blocks, true)
+  }
+  globalThis.__8bitgoPspSmallReads = smallReads
+
+  /** 向代理要一小段。成功返回 true；代理没接住时返回 false，由原生同步读取兜底。 */
+  const smallDemand = (xhr) => {
+    const requested = rangeOf(header(xhr.__8bitgoHeaders, 'range'))
+    const url = xhr.url_
+    if (!requested || requested.start % SMALL_BYTES !== 0 || !smallReads(url) || xhr._responseType !== 'arraybuffer') return false
+    const total = Number(globalThis.__8bitgoPspRangeTotal)
+    const length = requested.end - requested.start + 1
+    if (requested.end >= total || (length !== SMALL_BYTES && requested.end + 1 !== total) || length > SMALL_BYTES) return false
+    const start = Math.floor(requested.start / BLOCK_BYTES) * BLOCK_BYTES
+    const end = Math.min(total, start + BLOCK_BYTES) - 1
+    const ifMatch = header(xhr.__8bitgoHeaders, 'if-match')
+    const ifUnmodifiedSince = header(xhr.__8bitgoHeaders, 'if-unmodified-since')
+    const id = `${sharedOwnerId}:${++sharedJobId}`
+    const startedAt = Date.now()
+    try {
+      const bytes = new SharedArrayBuffer(length)
+      const stateBuffer = new SharedArrayBuffer(1024)
+      const state = new Int32Array(stateBuffer)
+      const progress = new Int32Array(new SharedArrayBuffer(8))
+      const timeoutMs = Math.max(rangeTimeoutMs(BLOCK_BYTES), xhr._timeout || 0)
+      sharedDemandStates.set(id, state)
+      const key = cacheKey(url, start, end)
+      prefetchWorker.postMessage({ type: 'fetch', priority: 'demand', id, key, dedupeKey: key, url, start, end, total,
+        needStart: requested.start, needEnd: requested.end,
+        // 这次读盘还要用到哪里；没到之前这一块不给别的下载让路。
+        // 游戏正停着等的读取（加载模块、字体）往往一个文件接一个文件，整块都不让。
+        until: globalThis.__8bitgoPspUrgentRead ? end + 1 : requested.start >= extentStart && requested.start < extentEnd ? Math.min(end + 1, extentEnd) : requested.end + 1, timeoutMs, ifMatch, ifUnmodifiedSince, sendValidators: false,
+        bytes, state: stateBuffer, progress: progress.buffer })
+      waitForShared(state, progress, Math.min(MAX_RANGE_TIMEOUT_MS, timeoutMs) + 1_000)
+      if (Atomics.load(state, 0) !== 1) {
+        try { prefetchWorker.postMessage({ type: 'cancel', id }) } catch { /* 原生读取会接手。 */ }
+        return false
+      }
+      prefetchWorkerReady = true
+      const waited = Date.now() - startedAt
+      smallRequests++
+      smallWaitMs += waited
+      const metadata = new TextDecoder().decode(new Uint8Array(stateBuffer, 8).slice()).split('\0', 1)[0]
+      // 代理给的是整块的响应头；核心要核对的是它自己请求的那一段。
+      const validators = metadata.split('\r\n').filter((line) => line && !/^content-range:/i.test(line)).map((line) => `${line}\r\n`).join('')
+      xhr._fake = { response: new Uint8Array(bytes).slice().buffer, responseURL: url, statusText: 'Partial Content',
+        rawHeaders: `content-range: bytes ${requested.start}-${requested.end}/${total}\r\n${validators}` }
+      if (start !== smallLast) {
+        smallRun = start === smallLast + BLOCK_BYTES ? smallRun + 1 : 0
+        smallLast = start
+        sequentialDemandRun = smallRun
+        // 明显等过的才是网络样本；代理内存直接给的不算。
+        if (waited > 50) recordTransferRate(length, waited)
+        const { depth } = readAheadPolicy()
+        // 刚跳到新位置时只多备一块；连续读起来再放大窗口。
+        const steps = Math.min(depth, smallRun > 0 ? 4 : 1)
+        postAhead(url, Array.from({ length: steps }, (_, step) => start + (step + 1) * BLOCK_BYTES).filter((at) => at < total), false)
+      }
+      xhr.onreadystatechange?.({ target: xhr })
+      xhr.onload?.({ target: xhr })
+      return true
+    } catch {
+      try { prefetchWorker.postMessage({ type: 'cancel', id }) } catch { /* 原生读取会接手。 */ }
+      return false
+    } finally {
+      sharedDemandStates.delete(id)
+    }
+  }
+
   class RangeWarmXMLHttpRequest {
     constructor() {
       this._inner = new NativeXMLHttpRequest()
@@ -793,6 +888,7 @@
     }
 
     send(data) {
+      if (!this._async && this._method === 'GET' && smallDemand(this)) return
       const requested = !this._async && this._method === 'GET'
         ? beforeDemand(this.url_, this.__8bitgoHeaders)
         : null
@@ -888,6 +984,8 @@
     sharedPrefetchWaits,
     sharedPrefetchWaitMs,
     sharedDemandRequests,
+    smallRequests,
+    smallWaitMs,
     sharedDemandJoins,
     brokerCacheHits,
     assessedDemandBlocks,
