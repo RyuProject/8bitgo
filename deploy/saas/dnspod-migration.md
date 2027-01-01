@@ -106,8 +106,8 @@ Cloudflare 和 EdgeOne 都要给 **`8bitgo.com`、`www.8bitgo.com`** 签证书�
 | `image` | CNAME | 默认 | `cname.8bitgo.top` | 原来是 `AAAA 100::`（Worker 自定义域占位），换掉 |
 | `roms` | CNAME | 默认 | `cname.8bitgo.top` | 同上 |
 | `html5` | CNAME | 默认 | `cname.8bitgo.top` | 原来是 R2 自定义域 |
-| `rom` | CNAME | 默认 | 迁移当天 `cf dns records list` 里的值（11-22 是 `bestcf.030101.xyz`） | 优选 IP，不走代理；迁移后 cname-optimizer 不再生效，值会固定 |
-| `download` | CNAME | 默认 | 同上（11-22 是 `cf.0sm.com`） | |
+| `rom` | CNAME | 默认 | `cname.8bitgo.top` | ⚠️ 不能放优选域名：2026-12 因此主机名被 Cloudflare 删除。优选域名只放电信 / 联通 / 移动线路，由 cname-optimizer 维护 |
+| `download` | CNAME | 默认 | `cname.8bitgo.top` | 同上 |
 
 ### SaaS 主机名的所有权与证书验证（缺一条，那个主机名就激活不了）
 

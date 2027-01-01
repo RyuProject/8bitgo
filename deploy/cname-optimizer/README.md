@@ -5,6 +5,25 @@
 把请求交给 `8bitgo-roms`。优选域名是别人维护的，随时可能失效、解析到非 Cloudflare IP，或者对我们的 Host 回 403。
 这个定时任务负责：发现当前目标坏了，就自动换成另一个健康的优选域名。
 
+## 默认线路固定，只换三网线路（2027-01-02）
+
+NS 迁出 Cloudflare 后，`rom` / `download` 是 SaaS 区域 8bitgo.top 上的 custom hostname。Cloudflare 从境外查 DNS 核对归属，
+**默认线路必须 CNAME 到 `cname.8bitgo.top`**，否则主机名会变成 `moved`，满 7 天 `deleted`，之后任何 Cloudflare IP 都回
+`409 error code: 1001`，换优选目标没有用。2026-12 就是这样坏的：12-19 `moved`，12-24 旧区域被删后开始 409，12-26 `deleted`；
+三条运营商线路和默认线路当时都指向第三方优选域名。
+
+- **默认线路**：只体检和告警，任何理由都不换；被改离 `cname.8bitgo.top` 时告警，不自动改回。`CNAME_OPT_DEFAULT_TARGET` 可改目标，设空关掉。
+- **电信 / 联通 / 移动线路**：照旧连续 3 轮不健康自动换优选域名，每次换线发飞书。
+- **主机名故障**：同一域名至少 4 个 IP 全部回同一个 HTTP 错误码，就报主机名故障，不扫候选、不换线。
+- **主机名状态**（可选）：配了 `CNAME_OPT_SAAS_TOKEN` 就每轮查 custom hostname 状态，`moved` 立即告警，留出 7 天处理时间。
+  令牌只要 8bitgo.top 区域的「SSL and Certificates → Read」。没配只能在坏了之后从探针发现。
+
+恢复步骤：先停定时器，把默认线路改回 `cname.8bitgo.top`，再到 8bitgo.top → SSL/TLS → Custom Hostnames 对该主机名点 Refresh
+（API 是带原样 `ssl` 的 PATCH），变成 `active` 后用 `--status` 复查。
+
+⚠️ 三网线路指向第三方 Cloudflare 域名时主机名能否长期保持 `active` 还在观察（2027-01-02 起）。`8bitgo.com` 也是分线路并保持 `active`，
+但它的大陆线路是 EdgeOne。若再变 `moved`，把三网线路也改到 `cname.8bitgo.top` 并停掉本任务。
+
 ## 怎么判
 
 1. 基线：先直连 `assets.8bitgo.com` 取 64KB 探针 `roms/_route-probe/v1.bin`，拿到 ETag。基线都失败说明是我们自己或源站网络的问题，本轮不动 DNS。
@@ -31,7 +50,7 @@
 
 ## 按运营商分线、分散、按实测提速（2026-12-13）
 
-- **分线**：DNS 服务商支持线路时（DNSPod / 腾讯云），每个托管域名管 4 条 CNAME：默认（境外与其它运营商兜底）+ 电信 / 联通 / 移动。
+- **分线**：DNS 服务商支持线路时（DNSPod / 腾讯云），每个托管域名管 4 条 CNAME：默认（境外与其它运营商兜底，固定指向 SaaS 目标）+ 电信 / 联通 / 移动。
   运营商线路的记录不存在就自动新建，起步指向默认线路的同一个目标（对玩家没有变化）；之后各线路只看对应运营商的体检，
   某个运营商的 IP 全挂只换那条线路。出现本脚本不管的线路（境内、境外 …）或同线路多条记录时整轮 fail closed。`CNAME_OPT_ISP_LINES=0` 关掉。
   大陆玩家回报由源站按访客 IP 的 ASN（离线库 `@ip-location-db/iptoasn-asn-mmdb`，PDDL）归成电信 / 联通 / 移动（`server/src/route-isp.js`）：
@@ -58,7 +77,12 @@
 | 线路坏了但没有可换的候选 | 连续到阈值、清单里没有健康替换 |
 | 新建分线记录 / 改 DNS 失败 | 写入 API 报错或写后核对不一致 |
 | 基线探针取不到 / 进程报错退出 | 我们自己或源站的问题 |
-| 已换线 | 每次换线都通知（不去重） |
+| 主机名故障 | 全部 IP 回同一个 HTTP 错误码，换目标没用 |
+| 主机名状态不是 active / 查不到 | 需配 `CNAME_OPT_SAAS_TOKEN` |
+| 默认线路被改离固定目标 / 默认线路不可用 | 不自动处理，要人看 |
+| 已换线 | 每次换线都通知（不去重），发送失败重试 2 次 |
+
+只有复查通过才发「已恢复」；扫描冷却、查询失败的那几轮保持原告警，不算恢复。
 
 `--dry-run` / `--status` 不发告警。
 

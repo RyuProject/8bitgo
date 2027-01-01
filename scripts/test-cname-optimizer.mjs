@@ -9,6 +9,7 @@ import {
   DEFAULT_LINE, buildSlots, withSlotVerdict, fasterCandidate, shouldDiversify, assignRecordsToSlots,
   chooseCandidateListText, planAlerts, tc3Authorization,
   buildEcsQuery, parseDnsAnswer, slotReportStats,
+  isPinnedSlot, hostnameFailure, readSaasHostnames, saasIssues, unresolvedAlert, main, sendWithRetry,
 } from '../deploy/cname-optimizer/cname-optimizer.mjs'
 
 assert.equal(inCloudflare('104.18.35.15'), true)
@@ -495,6 +496,127 @@ assert.equal(reportSince({}, 'a', t0, grace), t0 + grace)
   assert.equal(judgeUserReports(cm.stats, { minVisitors: 5 }).verdict, 'bad', '移动线路由移动玩家判坏')
   assert.equal(judgeUserReports(slotReportStats(host, by('rom.8bitgo.com#ct'), 5).stats, { minVisitors: 5 }).verdict, 'good', '电信线路不受影响')
   assert.deepEqual(slotReportStats({ visitors: 3 }, by('rom.8bitgo.com#ct'), 5), { stats: { visitors: 3 }, scope: 'all' }, '旧服务端没有 byIsp 时退回全量')
+}
+
+// 2026-12-24 事故：默认线路指向第三方 → custom hostname 被摘除 → 全部 IP 回 409，体检却一直去找候选、还误发「已恢复」
+{
+  const cfg = loadConfig({ DNSPOD_TOKEN: '1,' + 'b'.repeat(32), CNAME_OPT_SAAS_TOKEN: 't' })
+  const slots = buildSlots(cfg, true)
+  assert.deepEqual(slots.filter((s) => isPinnedSlot(cfg, s)).map((s) => s.key), ['download.8bitgo.com', 'rom.8bitgo.com'], '只固定默认线路')
+  assert.equal(cfg.defaultTarget, 'cname.8bitgo.top')
+  assert.equal(loadConfig({ CF_ZONE_ID: 'z', CF_DNS_API_TOKEN: 't' }).defaultTarget, '', '权威 DNS 在 Cloudflare 时不固定')
+  assert.equal(loadConfig({ DNSPOD_TOKEN: '1,' + 'b'.repeat(32), CNAME_OPT_DEFAULT_TARGET: '' }).defaultTarget, '')
+  assert.throws(() => loadConfig({ DNSPOD_TOKEN: '1,' + 'b'.repeat(32), CNAME_OPT_DEFAULT_TARGET: 'bad' }), /DEFAULT_TARGET/)
+
+  const cand = (...whys) => ({ isps: { ct: { probes: whys.map(([ip, why]) => ({ ip, ok: !why, why })) } } })
+  const e409 = ['1', '2', '3', '4'].map((ip) => [ip, 'HTTP 409'])
+  assert.deepEqual(hostnameFailure([cand(...e409.slice(0, 2)), cand(...e409.slice(2))]), { status: 409, ips: 4 })
+  assert.equal(hostnameFailure([cand(...e409.slice(0, 2)), cand(...e409.slice(0, 2))]), null, '同一个 IP 不重复计数')
+  assert.equal(hostnameFailure([cand(...e409, ['5', undefined])]), null, '有一个 IP 能用就不是主机名故障')
+  assert.equal(hostnameFailure([cand(...e409, ['5', '超时'])]), null, '夹着网络故障不下结论')
+  assert.equal(hostnameFailure([cand(...e409, ['5', 'HTTP 403'])]), null, '错误码不一致是个别 IP 的问题')
+  assert.equal(hostnameFailure([]), null)
+
+  const urls = []
+  const statuses = await readSaasHostnames(cfg, async (url, init) => {
+    urls.push(url)
+    assert.equal(init.headers.authorization, 'Bearer t')
+    if (url.endsWith('rom.8bitgo.com')) return new Response('{"success":false,"errors":[{"code":10000}]}', { status: 403 })
+    return Response.json({ success: true, result: [{ hostname: 'download.8bitgo.com', status: 'moved', verification_errors: ['no cname'] }] })
+  })
+  assert.equal(urls.length, 2)
+  assert.equal(statuses['download.8bitgo.com'].status, 'moved')
+  assert.match(statuses['rom.8bitgo.com'].error, /403/)
+  assert.deepEqual(saasIssues(statuses).map((i) => i.key).sort(), ['saas-check:rom.8bitgo.com', 'saas:download.8bitgo.com'], 'moved 与查询失败都要报')
+  assert.deepEqual(saasIssues({ a: { status: 'active', errors: [] }, b: { status: 'active_redeploying', errors: [] } }), [])
+  assert.equal(await readSaasHostnames({ ...cfg, saasToken: '' }, () => assert.fail('没令牌不该请求')), null)
+
+  const t0 = Date.parse('2027-01-01T16:51:00Z')
+  const stuck = [{ key: 'stuck:rom.8bitgo.com#ct', title: '坏了', text: 'x' }]
+  const first = planAlerts(stuck, {}, t0)
+  const still = { unresolved: (k) => unresolvedAlert(k, { combined: { 'rom.8bitgo.com#ct': { healthy: false } }, slots }) }
+  const cooling = planAlerts([], first.state, t0 + 300e3, still)
+  assert.deepEqual([cooling.send, cooling.state], [[], first.state], '扫描冷却期没复查，不能报已恢复')
+  assert.equal(planAlerts(stuck, cooling.state, t0 + 1800e3, still).send.length, 0, '也不能因此重复告警')
+  const healthy = { 'rom.8bitgo.com#ct': { healthy: true } }
+  assert.deepEqual(planAlerts([], cooling.state, t0 + 3600e3, { unresolved: (k) => unresolvedAlert(k, { combined: healthy, slots }) }).send.map((m) => m.kind), ['recovered'])
+  assert.equal(unresolvedAlert('hostname:rom.8bitgo.com', { combined: healthy, slots }), false)
+  assert.equal(unresolvedAlert('hostname:download.8bitgo.com', { combined: healthy, slots }), true)
+  assert.equal(unresolvedAlert('saas:rom.8bitgo.com', { combined: {}, slots, statuses: { 'rom.8bitgo.com': { error: 'x' } } }), true, '查不到状态不算恢复')
+  assert.equal(unresolvedAlert('doh', { combined: {}, slots }), false)
+}
+
+// 整条流程：运营商线路的优选域名坏了 → 连续 3 轮后自动换 → 写 DNS → 发飞书；默认线路永远不写
+{
+  const cfg = loadConfig({ DNSPOD_TOKEN: '1,' + 'b'.repeat(32) })
+  const world = (statusOf) => {
+    const dns = new Map()
+    let id = 0
+    for (const host of cfg.hosts) for (const line of ['默认', '电信', '联通', '移动']) {
+      dns.set(String(++id), { id: String(id), type: 'CNAME', name: host, line, proxied: false, ttl: 600,
+        content: line === '默认' ? 'cname.8bitgo.top' : host.startsWith('rom') ? 'old-rom.example' : 'old-dl.example' })
+    }
+    const w = { dns, writes: [], alerts: [], state: {}, searches: 0 }
+    const provider = {
+      name: 'fake', supportsLines: true, canWrite: () => true,
+      list: async (_c, host) => [...dns.values()].filter((x) => x.name === host).map((x) => ({ ...x })),
+      get: async (_c, _s, rid) => ({ ...dns.get(rid) }),
+      update: async (_c, slot, rid, target) => { w.writes.push([slot.key, target]); dns.get(rid).content = target; return { ...dns.get(rid) } },
+      create: async () => assert.fail('不该新建记录'),
+    }
+    const examine = async (name, host) => {
+      const why = statusOf(name, host)
+      const isps = Object.fromEntries(Object.keys(cfg.ecsSubnets).map((isp) => [isp, {
+        resolutionStatus: 'ok', nonCloudflare: [], probes: [1, 2].map((n) => ({ ip: `${name}/${isp}/${n}`, ok: !why, why, ms: 10 })),
+      }]))
+      return { name, host, isps, verdict: judgeCandidate({ name, isps }, Object.keys(cfg.ecsSubnets)) }
+    }
+    w.round = () => main([], {
+      cfg, provider, baseline: async () => '"etag"', createRunContext: () => ({ examine, probeCount: () => 0 }),
+      createReportReader: () => async () => null, readSaasHostnames: async () => null,
+      loadCandidateNames: async () => { w.searches++; return ['old-rom.example', 'old-dl.example', 'cname.8bitgo.top', 'good-a.example', 'good-b.example'] },
+      loadState: async () => structuredClone(w.state), saveState: async (_f, st) => { w.state = structuredClone(st) },
+      deliverAlerts: async (plan) => { w.alerts.push(...plan.send); return true },
+    })
+    return w
+  }
+  const realLog = console.log
+  console.log = () => {}
+  try {
+    for (const why of ['超时', 'HTTP 403']) {
+      const w = world((name) => (name.startsWith('old-') ? why : undefined))
+      await w.round(); await w.round()
+      assert.deepEqual(w.writes, [], '不到 3 轮不换')
+      await w.round()
+      assert.equal(w.writes.length, 6, `${why}：两个域名的三网线路都要换`)
+      assert.ok(w.writes.every(([key, target]) => key.includes('#') && /^good-[ab]\.example$/.test(target)), '不写默认线路，也不换到固定目标')
+      assert.equal(w.alerts.filter((a) => a.kind === 'event' && /已换线/.test(a.title)).length, 6, '每次换线都发飞书')
+    }
+
+    const down = world((name) => (name === 'cname.8bitgo.top' ? '超时' : undefined))
+    for (let i = 0; i < 4; i++) await down.round()
+    assert.ok(!down.writes.some(([key]) => !key.includes('#')), '默认线路坏了也不换')
+    assert.deepEqual(down.alerts.filter((a) => a.key.startsWith('default:')).map((a) => a.kind), ['alert', 'alert'])
+
+    const gone = world((_name, host) => (host === 'rom.8bitgo.com' ? 'HTTP 409' : undefined))
+    for (let i = 0; i < 4; i++) await gone.round()
+    assert.ok(!gone.writes.some(([key]) => key.startsWith('rom')), '主机名故障换目标没用，不写 DNS')
+    assert.deepEqual(gone.alerts.filter((a) => /rom/.test(a.key)).map((a) => [a.key, a.kind]), [['hostname:rom.8bitgo.com', 'alert']], '只报一条主机名故障，不刷屏也不误报恢复')
+
+    const none = world((name) => (name === 'cname.8bitgo.top' ? undefined : '超时'))
+    for (let i = 0; i < 6; i++) await none.round()
+    assert.deepEqual(none.writes, [])
+    assert.equal(none.alerts.filter((a) => a.key.startsWith('stuck:')).length, 6)
+    assert.ok(!none.alerts.some((a) => a.kind === 'recovered'), '扫描冷却期不误报已恢复')
+  } finally { console.log = realLog }
+}
+
+{
+  let n = 0
+  assert.equal(await sendWithRetry(async () => { if (++n < 3) throw new Error('reset'); return 'sent' }, {}, { delayMs: 0 }), 'sent')
+  n = 0
+  await assert.rejects(sendWithRetry(async () => { n++; throw new Error('down') }, {}, { delayMs: 0 }), /down/)
+  assert.equal(n, 3, '重试有上限')
 }
 
 console.log('cname-optimizer：全部通过')

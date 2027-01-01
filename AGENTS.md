@@ -3129,6 +3129,9 @@ Worker 路由 `rom.8bitgo.com/*`），目前站内代码还没有引用它。两
 连每个 IP 以我们的 Host 取 64KB 探针并核对 ETag；连续 3 次不健康才从 BestCF 列表 + 内置保底里换一个健康的，
 健康时不因源站测速而换（源站在香港，代表不了大陆）。别手改这两条记录的目标后忘了它会被换掉；
 要固定某个目标就停掉 timer。回归：`npm run test:cname-optimizer`。
+⚠️ **2027-01-02 起只换电信 / 联通 / 移动线路，默认线路固定 CNAME 到 `cname.8bitgo.top`，别改。** 两个域名是 SaaS 区域 8bitgo.top 的
+custom hostname，默认线路不指回去就会 `moved`、7 天后 `deleted`，全部 IP 回 `409 error code: 1001`（2026-12-24 05:42 UTC 起坏了 8 天多）。
+三网线路坏了照旧自动换并发飞书。恢复步骤与告警见 `deploy/cname-optimizer/README.md`。
 **2026-11-22 起体检也看大陆玩家的真实回报**：浏览器线路记分板对这两个域名的成败，以及大陆镜像 `cn-assets.8bitgo.com` 的对照数据，经 `romRouteReport.ts` 每分钟（或离页）
 sendBeacon 到 `POST /api/route-health`；`cn-assets` 不参与 DNS 决策。上报按域名聚合成败次数和达到阈值的正文总字节 / 总耗时，不含 ROM 地址、游戏名或账号。`server/src/route-report.js` 只收大陆访客、按 IP 的 HMAC 一人一票、只在内存留 30 分钟；
 优选任务从本机读 `GET /api/internal/route-health`（带任何反代头一律 404）。≥5 个访客且 ≥60% 只失败就判不健康（源站看不到的
@@ -3975,9 +3978,9 @@ AudioWorklet、Range Worker、SRI 与完整性清单一起发布。同步更新 
   第一块会绕过读盘代理在主线路上同步重下。两者现在随 pthread 的 load 消息下发（`installPspRangeRoutes`）。
 - **2 字节探测选不出快线路**，选中后以前整局不换。代理现在按实测选线、熔断、对冲续取；跨线路拼块只限同路径、同 `romv`、ETag 一致。
 - 剩余停顿来自核心持有文件系统锁时的同步读，要改 C++ 重编。回归：`npm run test:ppsspp`。
-- **同日发现的线上故障**：`rom` / `download.8bitgo.com` 从 2026-12-27 00:19 UTC 起全部回 `409 error code: 1001`。Cloudflare for SaaS 上这两个
+- **同日发现的线上故障**：`rom` / `download.8bitgo.com` 从 2026-12-24 05:42 UTC 起（12-27 00:19 只是生产 journal 的最早一条，更早的在 syslog）全部回 `409 error code: 1001`。Cloudflare for SaaS 上这两个
   custom hostname 状态是 deleted，报「custom hostname does not CNAME to this zone」：NS 迁走后它们 CNAME 到第三方优选域名，不指向 SaaS 区域就会被摘除。
-  换哪个优选 IP 都没用，`cname-optimizer` 的体检失败不代表 IP 坏。
+  换哪个优选 IP 都没用，`cname-optimizer` 的体检失败不代表 IP 坏。2027-01-02 已恢复，见 §2.28.4「优选 CNAME 自动换线」。
 
 ### 2.32.1 PSP 必须留在普通详情页内启动，不能再复用 PS2 的独立播放器外壳
 
@@ -4531,7 +4534,7 @@ Markdown 交给人做永久修复，修好后点「已固化」。错误诊断�
 
 ### 2.36.2 download.8bitgo.com 与 rom.8bitgo.com：授权下载和站内明文资源的优选线路（2026-11-16）
 
-DNS 是**不走代理**的 CNAME，指向 BestCF 名单里的 `youxuan.cf.090227.xyz`（CMLiussss 维护，按三网分别解析）。
+DNS 是**不走代理**的 CNAME：电信 / 联通 / 移动线路指向 BestCF 名单里的优选域名（自动换线），默认线路固定 `cname.8bitgo.top`（§2.28.4，不能改成优选域名）。
 流量打到 Cloudflare IP 后按 Host 匹配 ROM Worker 的 `download.8bitgo.com/*` 与 `rom.8bitgo.com/*` 路由（证书与线路由生产配置维护）。
 站内播放器用 `VITE_ROM_DOWNLOAD_URL=https://rom.8bitgo.com` 优先读取明文 ROM / BIOS / 系统镜像；旧 `.8bg` 与
 开放平台短期凭据下载仍走 `download.8bitgo.com`。两条线路失败时继续回退到主资源域或 EdgeOne 镜像。
@@ -4548,7 +4551,7 @@ DNS 是**不走代理**的 CNAME，指向 BestCF 名单里的 `youxuan.cf.090227
   的 `ip.downloadProxyClientIp` 应是你自己的 IP，为 null 就是密钥没配或对不上。
 - **`download.8bitgo.com` 不直接吐明文**：开放平台明文只经短期凭据接口授权；站内播放器的明文对象走独立的 `rom.8bitgo.com`。
 - 明文转码受 `ROM_TRANSCODE_CONCURRENCY`（默认 2）全局并发限制，超额回 503 `server_busy`。
-- 回滚：删掉 `download` 这条 CNAME，域名回落到开代理的 `*.8bitgo.com` 通配记录，Worker 路由照常生效，只是不再走优选 IP。
+- 回滚：停掉换线定时器，把三网线路的 CNAME 也改成 `cname.8bitgo.top`，只是不再走优选 IP。别删记录：NS 迁到 DNSPod 后没有通配记录兜底。
 - 回归：`npm run test:worker`（`plain-proxy.test.mjs`）、`cd server && npm run test:download-proxy`。
 
 ### 2.37 SSR 页面在 Cloudflare 缓存一天，靠「改内容就清」保证新鲜

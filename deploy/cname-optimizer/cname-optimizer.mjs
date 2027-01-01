@@ -13,6 +13,9 @@
 //   当前目标健康就一直不动；连续 FAIL_THRESHOLD 次不健康才换，避免抖动。
 // - 本站自己的基线（assets.8bitgo.com 直取探针）先测；基线都失败说明是我们或源站网络的问题，本轮不动 DNS。
 // - 换线时尽量让各个托管域名指向不同的优选域名，一个坏了不会两个一起坏。
+// - 默认线路固定指向 SaaS 区域（cname.8bitgo.top），只体检、不换线：NS 迁出 Cloudflare 后这两个域名是 8bitgo.top 上的
+//   custom hostname，Cloudflare 从境外查 DNS 核对，默认线路不指回 SaaS 区域就会 moved → 7 天后 deleted，全部 IP 回
+//   409 / error code: 1001（2026-12-24 事故）。优选域名只放在电信 / 联通 / 移动线路上。
 // - 浏览器端本来就有 download → assets 的回退，DNS 换线只是让失效时间变短，不是唯一保障。
 //
 // 用法：node cname-optimizer.mjs [--dry-run] [--status] [--survey]
@@ -90,6 +93,10 @@ export const DEFAULTS = {
   // 按运营商分线（只对支持线路的 DNS 服务商生效）：各运营商线路各自体检、各自换线，默认线路兜底境外和其它运营商。
   ispLineNames: { ct: '电信', cu: '联通', cm: '移动' },
   ispLines: true,
+  // 默认线路的固定目标（Cloudflare for SaaS 的 CNAME 目标）；权威 DNS 还在 Cloudflare 时不适用。
+  defaultTarget: 'cname.8bitgo.top',
+  // custom hostname 所在的 SaaS 区域 8bitgo.top；配了只读令牌才查状态。
+  saasZoneId: '513afef951fc4989dfcff6f741d96fc9',
   // 当前目标健康但大陆实测吞吐被另一个有足够样本的候选甩开这么多倍，连续这么多轮才换；换过后冷却一段时间。
   qualitySwitchRatio: 1.5,
   qualitySwitchRounds: 3,
@@ -379,6 +386,71 @@ export function buildSlots(cfg, supportsLines) {
   return slots
 }
 
+/** 默认线路固定指向 SaaS 区域：只体检和告警，任何理由（故障 / 更慢 / 分散）都不换。 */
+export function isPinnedSlot(cfg, slot) {
+  return Boolean(cfg.defaultTarget) && slot.line === DEFAULT_LINE
+}
+
+/**
+ * 这个域名本身坏了，不是优选目标坏了：至少 4 个不同 IP 全部连得上、却回同一个 HTTP 错误码（基线 assets 走同一个
+ * Worker 且已通过）。典型是 custom hostname 被摘除后的 409 / 1001。换目标没用，所以不扫候选、直接报主机名故障。
+ * 有一个 IP 成功，或夹着超时 / 重置，都不下这个结论。
+ */
+export function hostnameFailure(candidates) {
+  const byIp = new Map()
+  for (const c of candidates) for (const r of Object.values(c?.isps || {})) for (const p of r.probes || []) byIp.set(p.ip, p)
+  const probes = [...byIp.values()]
+  if (probes.length < 4 || probes.some((p) => p.ok)) return null
+  const codes = new Set(probes.map((p) => /^HTTP (\d{3})$/.exec(p.why || '')?.[1]))
+  return codes.size === 1 && !codes.has(undefined) ? { status: Number([...codes][0]), ips: probes.length } : null
+}
+
+/**
+ * 查 custom hostname 状态。moved 之后还有 7 天才删除，只靠探针发现不了这段预警期。
+ * 返回 null = 没配令牌；每个域名 { status, errors }，查询失败是 { error }。
+ */
+export async function readSaasHostnames(cfg, fetchImpl = fetch) {
+  if (!cfg.defaultTarget || !cfg.saasToken) return null
+  const out = {}
+  await Promise.all(cfg.hosts.map(async (host) => {
+    try {
+      const res = await fetchImpl(`https://api.cloudflare.com/client/v4/zones/${cfg.saasZoneId}/custom_hostnames?hostname=${encodeURIComponent(host)}`, {
+        headers: { authorization: `Bearer ${cfg.saasToken}` }, signal: AbortSignal.timeout(15000),
+      })
+      const j = await res.json().catch(() => ({}))
+      if (!res.ok || !j.success) throw new Error(`HTTP ${res.status} ${JSON.stringify(j.errors || [])}`.slice(0, 300))
+      const found = (j.result || []).find((h) => h.hostname === host)
+      out[host] = { status: found?.status || 'missing', errors: found?.verification_errors || [] }
+    } catch (e) { out[host] = { error: e.message } }
+  }))
+  return out
+}
+
+const SAAS_FIX = '处理：确认默认线路 CNAME 指向 SaaS 目标，再在 8bitgo.top 的自定义主机名里刷新（见 deploy/cname-optimizer/README.md）。'
+
+/** 主机名状态 → 告警。查询失败也要报，否则令牌过期后又回到没人知道的状态。 */
+export function saasIssues(statuses) {
+  return Object.entries(statuses || {}).flatMap(([host, s]) => {
+    if (s.error) return [{ key: `saas-check:${host}`, title: `${host} 的主机名状态查不到`, text: s.error }]
+    if (s.status.startsWith('active')) return []
+    return [{ key: `saas:${host}`, title: `${host} 的 Cloudflare 主机名状态是 ${s.status}`, text: `moved 满 7 天会被删除，之后所有 IP 都回 409 / 1001。\n${[...s.errors, SAAS_FIX].join('\n')}` }]
+  })
+}
+
+/**
+ * 这一轮没报、但也没有证据说明已经好了的告警：不能发「已恢复」。
+ * 2026-12 末全量扫描冷却的那几轮不报「没有候选」，于是每 2 小时误发一次「已恢复」。
+ */
+export function unresolvedAlert(key, { combined, slots, statuses }) {
+  const i = key.indexOf(':')
+  const kind = key.slice(0, i)
+  const name = key.slice(i + 1)
+  if (kind === 'stuck' || kind === 'default') return combined[name]?.healthy !== true
+  if (kind === 'hostname') return !slots.some((s) => s.host === name && combined[s.key]?.healthy === true)
+  if (kind === 'saas') return !(statuses?.[name]?.status || '').startsWith('active')
+  return false
+}
+
 /**
  * 槽位该看哪份玩家回报：服务端按访客 IP 的 ASN 把回报拆成电信 / 联通 / 移动（route-report.js 的 byIsp）。
  * 运营商槽位优先用自己运营商的数据，够 minVisitors 个访客才用；不够就退回全部大陆回报（以前的口径），
@@ -450,6 +522,8 @@ export function loadConfig(env = process.env) {
     tcSecretKey: String(env.TENCENTCLOUD_SECRET_KEY || '').trim(),
     ispLines: !/^(0|false|no|off)$/i.test(String(env.CNAME_OPT_ISP_LINES ?? '1').trim()),
     qualitySwitchRatio: number('CNAME_OPT_QUALITY_RATIO', env.CNAME_OPT_QUALITY_RATIO, DEFAULTS.qualitySwitchRatio),
+    saasZoneId: String(env.CNAME_OPT_SAAS_ZONE_ID || DEFAULTS.saasZoneId).trim().toLowerCase(),
+    saasToken: String(env.CNAME_OPT_SAAS_TOKEN || '').trim(),
     dnspodDomain: String(env.CNAME_OPT_DNSPOD_DOMAIN || '8bitgo.com').trim().toLowerCase().replace(/\.$/, ''),
   }
   // 权威 DNS 2026-12-12 从 Cloudflare 迁到 DNSPod：配了 DNSPOD_TOKEN 默认写 DNSPod，否则沿用 Cloudflare。
@@ -476,6 +550,11 @@ export function loadConfig(env = process.env) {
   }
   if (!['cloudflare', 'dnspod', 'tencentcloud'].includes(cfg.dnsProvider)) throw new Error('CNAME_OPT_DNS_PROVIDER 只能是 cloudflare、dnspod 或 tencentcloud')
   if (!(cfg.qualitySwitchRatio >= 1.1 && cfg.qualitySwitchRatio <= 100)) throw new Error('CNAME_OPT_QUALITY_RATIO 必须在 1.1–100 之间')
+  // 固定默认线路只在分线 DNS（NS 已迁出 Cloudflare）时需要；显式设空可关掉
+  const pinned = String(env.CNAME_OPT_DEFAULT_TARGET ?? DEFAULTS.defaultTarget).trim().toLowerCase().replace(/\.$/, '')
+  cfg.defaultTarget = cfg.dnsProvider === 'cloudflare' ? '' : pinned
+  if (cfg.defaultTarget && !isValidHostname(cfg.defaultTarget)) throw new Error('CNAME_OPT_DEFAULT_TARGET 不是有效域名')
+  if (!/^[0-9a-f]{32}$/.test(cfg.saasZoneId)) throw new Error('CNAME_OPT_SAAS_ZONE_ID 格式不对')
   if (cfg.dnsProvider !== 'cloudflare') {
     if (cfg.dnspodToken && !/^\d+,[0-9a-f]{32}$/i.test(cfg.dnspodToken)) throw new Error('DNSPOD_TOKEN 格式应为「ID,Token」')
     if (!isValidHostname(cfg.dnspodDomain)) throw new Error('CNAME_OPT_DNSPOD_DOMAIN 不是有效域名')
@@ -1027,7 +1106,7 @@ async function loadCandidateNames(cfg, records, state, nowMs) {
  * 每轮把发现的问题交给 planAlerts：同一个 key 冷却期内不重复发，问题消失时补一条「已恢复」。
  * 2026-12-07～13 运营商 DNS 探测坏了 6 天（3146 次「探测不完整」），自动换线全程失效却没人知道 —— 这里就是为它补的。
  */
-export function planAlerts(issues, previous, nowMs, { cooldownMs = 2 * 60 * 60 * 1000 } = {}) {
+export function planAlerts(issues, previous, nowMs, { cooldownMs = 2 * 60 * 60 * 1000, unresolved = () => false } = {}) {
   const send = []
   const next = {}
   const seen = new Set()
@@ -1043,7 +1122,9 @@ export function planAlerts(issues, previous, nowMs, { cooldownMs = 2 * 60 * 60 *
     if (!issue.event) next[issue.key] = { title: issue.title, since: prev?.since || new Date(nowMs).toISOString(), sentAt: due ? new Date(nowMs).toISOString() : prev?.sentAt }
   }
   for (const [key, prev] of Object.entries(previous || {})) {
-    if (!seen.has(key) && prev?.sentAt) send.push({ key, kind: 'recovered', title: `已恢复：${prev.title}`, text: `自 ${prev.since} 起的问题已不再出现。` })
+    if (seen.has(key)) continue
+    if (unresolved(key)) { next[key] = prev; continue }
+    if (prev?.sentAt) send.push({ key, kind: 'recovered', title: `已恢复：${prev.title}`, text: `自 ${prev.since} 起的问题已不再出现。` })
   }
   return { send, state: next }
 }
@@ -1065,6 +1146,16 @@ async function larkSender() {
   return config.webhook ? (msg) => sendLark(msg, { config }) : null
 }
 
+/** 换线通知是一次性事件，发丢了不会补：网络抖动时多试两次。 */
+export async function sendWithRetry(send, msg, { attempts = 3, delayMs = 2000 } = {}) {
+  for (let i = 1; ; i++) {
+    try { return await send(msg) } catch (e) {
+      if (i >= attempts) throw e
+      await new Promise((r) => setTimeout(r, delayMs))
+    }
+  }
+}
+
 async function deliverAlerts(plan) {
   if (!plan.send.length) return true
   let send = null
@@ -1072,44 +1163,57 @@ async function deliverAlerts(plan) {
   if (!send) { log(`[告警] 没配飞书机器人，${plan.send.length} 条告警只记日志`); for (const m of plan.send) log(`[告警] ${m.title}`); return false }
   let ok = true
   for (const m of plan.send) {
-    try { await send({ title: `优选线路：${m.title}`, text: m.text }); log(`[告警] 已发送：${m.title}`) } catch (e) { ok = false; log(`[告警] 发送失败：${e.message}`) }
+    try { await sendWithRetry(send, { title: `优选线路：${m.title}`, text: m.text }); log(`[告警] 已发送：${m.title}`) } catch (e) { ok = false; log(`[告警] 发送失败：${e.message}`) }
   }
   return ok
 }
 
 // ---------- 主流程 ----------
 
-async function main(argv = process.argv.slice(2)) {
+// deps 只给回归测试用：换掉网络、DNS 写入和飞书，跑的仍是同一条「体检 → 换线 → 通知」流程。
+export async function main(argv = process.argv.slice(2), deps = {}) {
+  const io = { baseline, createRunContext, createReportReader, loadCandidateNames, readSaasHostnames, loadState, saveState, deliverAlerts, ...deps }
   const statusOnly = argv.includes('--status')
   // 全量 survey 的用途是观察候选排名；即使当前故障计数已到阈值，也不能顺手改生产 DNS。
   const dryRun = argv.includes('--dry-run') || statusOnly || argv.includes('--survey')
   const survey = argv.includes('--survey') || statusOnly
-  const cfg = loadConfig()
-  const provider = dnsProviderFor(cfg)
+  const cfg = deps.cfg || loadConfig()
+  const provider = deps.provider || dnsProviderFor(cfg)
   const canWrite = provider.canWrite(cfg)
   if (!statusOnly && !canWrite) throw new Error(provider.missing)
   const slots = buildSlots(cfg, provider.supportsLines)
   const issues = []
   const nowMs = Date.now()
   const now = new Date(nowMs).toISOString()
-  const state = await loadState(cfg.stateFile)
+  const state = await io.loadState(cfg.stateFile)
   state.hosts ||= {}
 
   let expectEtag
   try {
-    expectEtag = await baseline(cfg)
+    expectEtag = await io.baseline(cfg)
   } catch (e) {
     // 基线失败是我们自己 / 源站网络的问题：不动 DNS，但持续失败要有人知道
     if (!dryRun) {
       const plan = planAlerts([{ key: 'baseline', title: '基线探针取不到', text: `${e.message}\n本轮不动 DNS。` }], { baseline: state.alerts?.baseline }, nowMs)
-      await deliverAlerts(plan)
+      await io.deliverAlerts(plan)
       state.alerts = { ...(state.alerts || {}), ...plan.state }
-      await saveState(cfg.stateFile, state)
+      await io.saveState(cfg.stateFile, state)
     }
     throw e
   }
   const records = canWrite ? await readRecords(cfg, provider, slots) : await readCurrentViaDns(cfg, slots)
   log(`[DNS] 写入目标：${provider.name}${canWrite ? '' : '（只读，未配置写入凭据）'}；托管 ${slots.map((s) => s.label).join('、')}`)
+
+  // 默认线路被改离 SaaS 目标：不自动改回（可能是人在处理），但要在主机名被摘除前报出来
+  for (const slot of slots.filter((s) => isPinnedSlot(cfg, s) && records[s.key].target !== cfg.defaultTarget)) {
+    log(`[警告] ${slot.label} 默认线路指向 ${records[slot.key].target}，应为 ${cfg.defaultTarget}`)
+    issues.push({ key: `pin:${slot.key}`, title: `${slot.label} 默认线路没有指向 ${cfg.defaultTarget}`, text: `当前是 ${records[slot.key].target}。Cloudflare 会因此摘除这个主机名，之后所有线路都回 409 / 1001。` })
+  }
+  const saasStatuses = await io.readSaasHostnames(cfg)
+  if (saasStatuses) {
+    for (const [host, s] of Object.entries(saasStatuses)) log(`[主机名] ${host}：${s.error ? `查询失败 ${s.error}` : s.status}`)
+    issues.push(...saasIssues(saasStatuses))
+  } else if (cfg.defaultTarget) log('[主机名] 没配 CNAME_OPT_SAAS_TOKEN，跳过主机名状态检查（被删除后仍能从探针发现，但没有 7 天预警）')
 
   // 0. 运营商线路缺记录就新建（起步指向默认线路的同一个目标，对玩家没有变化），之后各自独立换线。
   for (const slot of slots) {
@@ -1128,9 +1232,9 @@ async function main(argv = process.argv.slice(2)) {
   }
   const active = slots.filter((s) => !records[s.key].missing || dryRun || !canWrite)
 
-  const run = createRunContext(cfg, expectEtag)
+  const run = io.createRunContext(cfg, expectEtag)
   const examineSlot = async (name, slot) => withSlotVerdict(await run.examine(name, slot.host), slot)
-  const readReports = createReportReader(cfg)
+  const readReports = io.createReportReader(cfg)
 
   // 1. 当前目标体检（同一个「目标 + 域名」只测一次，运营商槽位复用结果）+ 玩家回报（按域名收，套到该域名的全部槽位）
   const current = {}
@@ -1153,6 +1257,15 @@ async function main(argv = process.argv.slice(2)) {
     issues.push({ key: 'doh', title: '三网 DoH 解析全部失败', text: `所有 DoH 解析器都失败，体检无法判断，自动换线暂停。\n解析器：${cfg.dohUrls.join('、')}\n最近错误：${dohStats.lastError || '无'}` })
   } else if (dohStats.fallbackUsed) {
     issues.push({ key: 'doh-fallback', title: '主 DoH 解析器不可用，正在用备用解析器', text: `${cfg.dohUrls[0]} 失败 ${dohStats.primaryFailures} 次，已改用后面的解析器。少了一层保险，请留意。\n最近错误：${dohStats.lastError || '无'}`, cooldownMs: 7 * 24 * 60 * 60 * 1000 })
+  }
+
+  const brokenHosts = new Map()
+  for (const host of cfg.hosts) {
+    const broken = hostnameFailure(active.filter((s) => s.host === host).map((s) => current[s.key]))
+    if (!broken) continue
+    brokenHosts.set(host, broken)
+    log(`[主机名] ${host}：${broken.ips} 个 IP 全部回 HTTP ${broken.status}，是主机名故障，本轮不找候选、不换线`)
+    issues.push({ key: `hostname:${host}`, title: `${host} 主机名故障（全部 IP 回 HTTP ${broken.status}）`, text: `同一个 Worker 上的基线 ${cfg.baselineHost} 正常，换优选目标没有用。\n${SAAS_FIX}` })
   }
 
   const routeQuality = Object.fromEntries(Object.entries(state.routeQuality || {}).filter(([name, quality]) => {
@@ -1210,6 +1323,13 @@ async function main(argv = process.argv.slice(2)) {
   for (const slot of active) {
     const hs = state.hosts[slot.key] || {}
     const target = records[slot.key].target
+    if (brokenHosts.has(slot.host)) continue
+    if (isPinnedSlot(cfg, slot)) {
+      if (failures[slot.key] >= cfg.failThreshold && !combined[slot.key].indeterminate) {
+        issues.push({ key: `default:${slot.key}`, title: `${slot.label} 默认线路不可用`, text: `固定目标 ${target}：${combined[slot.key].reason}\n连续 ${failures[slot.key]} 轮不健康。默认线路不自动换线，需要人工处理。` })
+      }
+      continue
+    }
     if (failures[slot.key] >= cfg.failThreshold && !combined[slot.key].indeterminate) { reason[slot.key] = { kind: 'failure' }; continue }
     if (!combined[slot.key].healthy) continue
     const faster = fasterCandidate(target, qualityFor(slot), { exclude: [...Object.keys(userBad), ...sameLineElsewhere(slot)], ratio: cfg.qualitySwitchRatio })
@@ -1223,7 +1343,8 @@ async function main(argv = process.argv.slice(2)) {
   const searchBlocked = !survey && Date.parse(state.noCandidateUntil || '') > nowMs
   const judgedBySlot = {}
   const shouldWarm = !dryRun && !survey
-  const allNames = survey || shouldWarm || due.length ? await loadCandidateNames(cfg, records, state, nowMs) : []
+  // 固定目标不算优选候选：源站测它总是最快，混进来会把大陆线路换到非优选 IP 上
+  const allNames = (survey || shouldWarm || due.length ? await io.loadCandidateNames(cfg, records, state, nowMs) : []).filter((name) => name !== cfg.defaultTarget)
   let warmedHealthy = false
   if (!survey) state.candidateWarm ||= {}
 
@@ -1231,6 +1352,7 @@ async function main(argv = process.argv.slice(2)) {
   if (shouldWarm && allNames.length) {
     state.candidateWarmCursor ||= {}
     for (const host of cfg.hosts) {
+      if (brokenHosts.has(host)) continue
       const def = slots.find((s) => s.host === host && s.line === DEFAULT_LINE)
       const warm = freshWarmCandidates(state.candidateWarm[host], nowMs, cfg.candidateWarmTtlMs, cfg.candidateWarmPoolSize)
       const excluded = [...new Set(active.filter((s) => s.host === host).map((s) => records[s.key].target)), ...Object.keys(userBad)]
@@ -1314,7 +1436,7 @@ async function main(argv = process.argv.slice(2)) {
     hs.lastVerdict = combined[slot.key].reason
     const why = reason[slot.key]
     if (!why) {
-      if (!combined[slot.key].healthy) log(`[判定] ${slot.label} 第 ${hs.failures}/${cfg.failThreshold} 次不健康，暂不换线`)
+      if (!combined[slot.key].healthy && !isPinnedSlot(cfg, slot) && !brokenHosts.has(slot.host)) log(`[判定] ${slot.label} 第 ${hs.failures}/${cfg.failThreshold} 次不健康，暂不换线`)
       continue
     }
     if (why.kind === 'failure' && !canSwitchWithCandidate(searchBlocked, judgedBySlot[slot.key] || [])) continue
@@ -1375,10 +1497,12 @@ async function main(argv = process.argv.slice(2)) {
   if (dryRun) return
   if (noCandidate) state.noCandidateUntil = new Date(nowMs + cfg.noCandidateBackoffMs).toISOString()
   else if (canClearNoCandidateBackoff(searchBlocked, warmedHealthy)) delete state.noCandidateUntil
-  const plan = planAlerts(issues, state.alerts, nowMs)
-  await deliverAlerts(plan)
+  const plan = planAlerts(issues, state.alerts, nowMs, {
+    unresolved: (key) => unresolvedAlert(key, { combined, slots: active, statuses: saasStatuses }),
+  })
+  await io.deliverAlerts(plan)
   state.alerts = plan.state
-  await saveState(cfg.stateFile, state)
+  await io.saveState(cfg.stateFile, state)
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
