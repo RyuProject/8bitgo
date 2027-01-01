@@ -11,7 +11,7 @@
  *   3. CSS 里写死的 `url(/fonts/...)` 会按样式表所在的 cn 域解析到 EdgeOne 上那批**没有 CORS 头**
  *      的旧缓存，字体就被拦了。所以 `/_cn/**.css` 在这里读出文件，把 `/fonts/` 改成 `/_cn/fonts/`。
  *
- * 只放行 assets / fonts / api / emulatorjs / ruffle / jsdos / j2me 七个前缀、PSP 的 wasm / data 和 Play! 的 wasm，别的一律 404：这不是通用的反代入口。
+ * 只放行 assets / fonts / api / emulatorjs / ruffle / jsdos / j2me 七个前缀、PSP 的核心文件和 Play! 的 wasm，别的一律 404：这不是通用的反代入口。
  * j2me 是给 /j2me/edge-sw.js 用的：CheerpJ 只认同源，SW 拦下它的 Range 请求转到这里（见 scripts/j2me-web/edge-sw.js）。
  * 后三个给大陆访客取模拟器引擎与核心（src/emulator/paths.ts 的 runtimeBase：EmulatorJS、Flash、DOS）。
  * 另外单独放行 socket.io 的浏览器客户端两份文件（见下面 SOCKET_IO_CLIENT）。
@@ -52,10 +52,11 @@ function defaultSocketIoClientDir() {
 }
 
 /*
-  ppsspp 只放两份大文件（wasm / data）：入口、胶水 JS、Worker 必须和跨源隔离页同源，放出来也用不上，
-  还会让 EdgeOne 缓存一批 CORP 不对的副本。
+  ppsspp 放两份大文件（wasm / data），以及 v40 起作换线备用的核心脚本和读盘代理：
+  这两份平时仍走同源，同源挂住时桥用 fetch 从这里取、核对 SHA-256 后转 blob 执行（pthread Worker 因此仍同源）。
+  入口页、host.js、Service Worker 必须同源，放出来也用不上，继续 404。
 */
-const PPSSPP_EDGE = /^\/ppsspp\/v[0-9a-f]+\/v\d+\/PPSSPPSDL\.(?:wasm|data)(?:\?|$)/
+const PPSSPP_EDGE = /^\/ppsspp\/v[0-9a-f]+\/v\d+\/(?:PPSSPPSDL\.(?:wasm|data|js)|range-prefetch-worker\.js)(?:\?|$)/
 // Play.js 含 pthread Worker，必须同源；只把可跨源 fetch 的版本化 WASM 放到 EdgeOne。
 const PLAY_WASM_EDGE = /^\/play\/[^/]+\/Play\.wasm(?:\?|$)/
 const ALLOWED = /^\/(assets|fonts|api|emulatorjs|ruffle|jsdos|j2me)\//

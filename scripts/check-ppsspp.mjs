@@ -8,8 +8,8 @@ import { fileURLToPath } from 'node:url'
 
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)))
 const VERSION = '0dbfaca'
-const RUNTIME_GENERATION = 'v39'
-const CORE_ASSET_GENERATION = 'v39'
+const RUNTIME_GENERATION = 'v40'
+const CORE_ASSET_GENERATION = 'v40'
 const useDist = process.argv.includes('--dist')
 const sourceOnly = process.argv.includes('--source-only')
 const publicDir = join(root, 'public', 'ppsspp', `v${VERSION}`, RUNTIME_GENERATION)
@@ -86,8 +86,8 @@ const expectedHostIntegrity = `sha256-${createHash('sha256').update(host).digest
 if (!hostScriptIntegrity || hostScriptIntegrity !== expectedHostIntegrity) {
   fail('v34 index.html 的 host.js SRI 缺失或与实际脚本不匹配')
 }
-if (!/PPSSPP_RUNTIME_GENERATION = 'v39'/.test(paths) || !/PPSSPP_CORE_ASSET_GENERATION = 'v39'/.test(paths) || !/PPSSPP_FRAME_REVISION = '6'/.test(paths) || !/ppssppFrameUrl/.test(adapter)) {
-  fail('PPSSPP iframe 没有使用 v39 流式运行时')
+if (!/PPSSPP_RUNTIME_GENERATION = 'v40'/.test(paths) || !/PPSSPP_CORE_ASSET_GENERATION = 'v40'/.test(paths) || !/PPSSPP_FRAME_REVISION = '6'/.test(paths) || !/ppssppFrameUrl/.test(adapter)) {
+  fail('PPSSPP iframe 没有使用 v40 流式运行时')
 }
 if (!host.includes('__8bitgoPspRangeUrls') || !adapter.includes('alternateRomUrls')) {
   fail('PPSSPP 远程光盘没有在 Range 探测和核心读取阶段配置备用线路')
@@ -300,6 +300,12 @@ if (manifest.ioTimingProfile !== 'remote-host-local-fast-v1' ||
     !host.includes('IOTimingMethod = ${streaming ? 1 : 0}') || !host.includes('performanceConfig(profile, !isLocal)')) {
   fail('PSP 远程流式必须用 HOST 读盘时序；FAST 会在每次等网络时冻住整个模拟线程')
 }
+if (manifest.coreScriptLoadProfile !== 'stall-timeout-route-hedge-v1' ||
+    !host.includes(`'PPSSPPSDL.js': '${manifest.artifacts['PPSSPPSDL.js']?.sha256}', 'range-prefetch-worker.js': '${manifest.artifacts['range-prefetch-worker.js']?.sha256}'`) ||
+    !host.includes('runtimeUrl = await coreScriptUrl(RUNTIME_SCRIPT)') || !host.includes('script.src = runtimeUrl') ||
+    !host.includes('new Worker(await workerUrlReady)')) {
+  fail('核心脚本必须带超时与换线重试加载，且 SHA-256 与清单一致；裸 <script> 挂住时玩家要等 300 秒')
+}
 if (!host.includes("cmd: 'configure'")) fail('host.js 没有把备用线路交给读盘代理')
 if (manifest.rangeAlternateRouteProfile !== 'broker-hedge-and-sync-failover-v2') {
   fail('runtime.json 没有声明 PSP 远程盘 Range 备用线路方案')
@@ -440,7 +446,7 @@ if (installed) {
     'worker.__8bitgoRangeBrokerPort=rangeChannel.port2',
     'loadMessage.rangeBrokerPort=rangeBrokerPort',
     'status === -1',
-    'new Worker(workerUrl)',
+    'new Worker(workerUrl())',
     "type: 'promote'",
     // v16：romv 钉代次的 Range 不发条件头，浏览器 HTTP 缓存才接得住重复读取
     'const versionPinned = ',

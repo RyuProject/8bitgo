@@ -99,8 +99,12 @@ ok('/_cn 前缀剥掉后交给原路由，固定带 CORS / CORP 头（含 Emulat
 r = await run('/_cn/admin/x'); assert.equal(r.status, 404)
 r = await run('/_cn/../server/.env'); assert.equal(r.status, 404)
 r = await run('/_cn/assets/..%2f..%2fetc%2fpasswd.css'); assert.equal(r.status, 404)
-r = await run('/_cn/ppsspp/x.js'); assert.equal(r.status, 404, 'PSP 只放 wasm / data')
-r = await run('/_cn/ppsspp/v0dbfaca/v19/PPSSPPSDL.js'); assert.equal(r.status, 404, 'PSP 胶水是 pthread Worker 入口，必须同源')
+r = await run('/_cn/ppsspp/x.js'); assert.equal(r.status, 404, 'PSP 只放名单里的核心文件')
+for (const name of ['PPSSPPSDL.js', 'range-prefetch-worker.js']) {
+  r = await run(`/_cn/ppsspp/v0dbfaca/v40/${name}`); assert.equal(r.next, true, `${name} 是同源挂住时的备用线路`)
+  assert.equal(r.req.url, `/ppsspp/v0dbfaca/v40/${name}`)
+}
+r = await run('/_cn/ppsspp/v0dbfaca/v40/local-disc-sw.js'); assert.equal(r.status, 404, 'Service Worker 必须同源')
 r = await run('/_cn/ppsspp/v0dbfaca/v19/host.js'); assert.equal(r.status, 404)
 for (const name of ['PPSSPPSDL.wasm', 'PPSSPPSDL.data']) {
   r = await run(`/_cn/ppsspp/v0dbfaca/v19/${name}`)

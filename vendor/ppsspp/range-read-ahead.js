@@ -92,7 +92,8 @@
       typeof Atomics.wait !== 'function'
     ) return
     try {
-      const workerUrl = new URL('range-prefetch-worker.js', location.href)
+      // 核心脚本可能从 blob: 执行（同源挂住时换线取的），那时不能拿 location.href 当基准；有端口就根本用不上它。
+      const workerUrl = () => new URL('range-prefetch-worker.js', location.href)
       const prefetchAllowed = readAheadPolicy().concurrency > 0
       if (globalThis.__8bitgoRangeBrokerPort && typeof globalThis.__8bitgoRangeBrokerPort.postMessage === 'function') {
         // 页内专用 Broker 通过 Emscripten pthread 的启动消息分发 MessagePort；直接共享 SAB，避免跨代理复制分片。
@@ -100,7 +101,7 @@
         prefetchWorkerIsShared = true
       } else if (typeof globalThis.SharedWorker === 'function') {
         try {
-          const worker = new SharedWorker(workerUrl, { name: '8bitgo-ppsspp-range-v1' })
+          const worker = new SharedWorker(workerUrl(), { name: '8bitgo-ppsspp-range-v1' })
           prefetchWorker = worker.port
           prefetchWorkerIsShared = true
         } catch {
@@ -109,10 +110,10 @@
             prefetchWorkerFailed = true
             return
           }
-          prefetchWorker = new Worker(workerUrl)
+          prefetchWorker = new Worker(workerUrl())
         }
       } else if (prefetchAllowed) {
-        prefetchWorker = new Worker(workerUrl)
+        prefetchWorker = new Worker(workerUrl())
       } else {
         return
       }

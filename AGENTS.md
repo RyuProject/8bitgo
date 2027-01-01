@@ -3981,6 +3981,9 @@ AudioWorklet、Range Worker、SRI 与完整性清单一起发布。同步更新 
 - **2 字节探测选不出快线路**，选中后以前整局不换。代理现在按实测选线、熔断、对冲续取；跨线路拼块只限同路径、同 `romv`、ETag 一致。
 - **v39**：线上实测前两条线路（rom / download，同走 Cloudflare）都只有几十 KB/s 时，v38 不会再试 cn-assets；输掉的慢线路没收满 64KB 也不记分，
   每块都还从它开始。现在在途的全部偏慢就再加一条（最多三条），输掉的按实际等待记成慢线路。
+- **v40**：线上 8bitgo.com 的 `PPSSPPSDL.js`（95KB）挂过 200 多秒，裸 `<script>` 没有时限，要等父页面 300 秒。核心脚本和读盘代理改由
+  `vendor/ppsspp/core-script-loader.js` 先 fetch：4 秒没取完就同时走 `cn.<裸域>/_cn`，20 秒没有新字节才中止重试，SHA-256 对上才执行；
+  加速入口赢了转 blob 执行（pthread Worker 必须同源）。`host.js` 自己挂住仍靠父页面 120 秒超时。
 - 剩余停顿来自核心持有文件系统锁时的同步读，要改 C++ 重编。回归：`npm run test:ppsspp`。
 - **同日发现的线上故障**：`rom` / `download.8bitgo.com` 从 2026-12-24 05:42 UTC 起（12-27 00:19 只是生产 journal 的最早一条，更早的在 syslog）全部回 `409 error code: 1001`。Cloudflare for SaaS 上这两个
   custom hostname 状态是 deleted，报「custom hostname does not CNAME to this zone」：NS 迁走后它们 CNAME 到第三方优选域名，不指向 SaaS 区域就会被摘除。
