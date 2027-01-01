@@ -137,4 +137,43 @@ assert.equal(loadArcadeP2Preference(), null)
 globalThis.localStorage = { getItem() { throw Error('disabled') }, setItem() { throw Error('disabled') } }
 assert.equal(loadArcadeP2Preference(), null)
 assert.equal(saveArcadeP2Preference(ARCADE_P2_PRESETS.letters), false)
+
+// Firefox 的 ; = - 键码和 Chrome 不同：事件与旧存档都要换成同一套，再喂给引擎真实的键盘分发。
+const { installKeyCodeNormalizer, normalizeKeyCode, normalizeStoredKeyCodes } = await import('../src/emulator/firefoxKeyCodes.ts')
+assert.deepEqual([59, 61, 173, 186, 80].map(c => normalizeKeyCode(c)), [186, 187, 189, 186, 80])
+assert.equal(normalizeKeyCode(173, 'AudioVolumeMute'), 173, 'Chrome 的静音键不是减号')
+{
+  const handlers = {}
+  installKeyCodeNormalizer({ addEventListener: (type, fn, capture) => { assert.equal(capture, true); handlers[type] = fn } })
+  // keyCode 在真实事件里是原型上的只读访问器，照样模拟
+  class FirefoxKey {
+    constructor(type, keyCode, code) { this.type = type; this.raw = keyCode; this.code = code; this.repeat = false }
+    get keyCode() { return this.raw }
+    get which() { return this.raw }
+    preventDefault() {}
+  }
+  const controls = structuredClone(seats)
+  for (const seat of Object.values(controls)) for (const c of Object.values(seat)) c.value = lookup(c.value)
+  for (const id of ARCADE_P2_IDS) controls[1][id].value = ARCADE_P2_PRESETS.letters[id]
+  controls[2] = { 8: { value: 61 } } // Firefox 玩家以前在引擎面板里绑过的 =
+  controls[3] ??= {}
+  assert.equal(normalizeStoredKeyCodes(controls), 1)
+  assert.equal(normalizeStoredKeyCodes(controls), 0, '重复执行不再改动')
+  const sent = []
+  const engine = {
+    controls, started: true, analogAxes: [16, 17, 18, 19, 20, 21, 22, 23],
+    controlPopup: { parentElement: { parentElement: { getAttribute: () => '' } } },
+    settingsMenu: { style: { display: 'none' } }, isPopupOpen: () => false,
+    getSettingValue: () => 'disabled', isAutofireEnabled: () => false,
+    gameManager: { simulateInput: (...args) => sent.push(args) },
+  }
+  for (const [keyCode, code] of [[59, 'Semicolon'], [61, 'Equal']]) for (const type of ['keydown', 'keyup']) {
+    const e = new FirefoxKey(type, keyCode, code)
+    handlers[type](e)
+    engineMethod.call(engine, e)
+  }
+  assert.deepEqual(sent, [[1, 5, 1], [1, 5, 0], [2, 8, 1], [2, 8, 0]], '2P 下键与旧自定义键都能用')
+}
+assert.match(adapterSource, /installKeyCodeNormalizer\(win\)/)
+assert.match(adapterSource, /normalizeStoredKeyCodes\(emu\.controls\)/)
 console.log('街机 2P 预设、冲突、键码与存储回归通过')

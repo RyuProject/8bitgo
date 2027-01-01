@@ -832,6 +832,8 @@ FBNeo 没有 Model 2，只能走 mame-current（全量 MAME 0.289 核心里 90 �
 `keyLookup` 类方法直接当回调传，丢了 `this`，遇到字符串键名就抛 `reading 'keyMap'`。它在 `finishStart` 里抛错，排在后面的
 麻将面板、`focusEngine()`、电池存档定时器、联机启动全部跳过 —— 所有街机游戏都受影响，只是别的游戏有引擎自带按键，看不太出来。
 取引擎查表函数一律走 `engineKeyLookup(emu)`；键位初始化另包了 try/catch，不能再拖垮后面的步骤。回归：`npm run test:arcade-p2-keyboard`（用引擎里真实的方法）。
+Firefox 的 `;` `=` `-` 键码是 59 / 61 / 173（别家 186 / 187 / 189），引擎只比 keyCode：`firefoxKeyCodes.ts` 在 iframe 捕获阶段统一，
+并在开局时换掉已存的旧码；新的改键入口也要过 `normalizeKeyCode`。
 同时改了面板：排在画面下面、不做浮层（手牌画在画面底部，浮层正好盖住），宽屏压成两行；「收起」只管这一局，不再落盘。
 通用的「十字键 + A / B」开局提示对麻将机是错的，所以不显示；开局按键说明卡片做过，运营决定不要，别再加回来。
 

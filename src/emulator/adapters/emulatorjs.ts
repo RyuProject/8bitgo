@@ -211,6 +211,7 @@ import { diagLog, watchFramePerformance } from '@/services/startupDiagnostics'
 import { browserBitness, probeBrowserBitness } from '../browserBitness'
 import { createBatterySync, type BatteryFs, type BatterySync } from '../batterySync'
 import { copyEjsManagerState, createArcadeLoadPlayback, createArcadeStateLoader, hasEjsManagerState, matchesArcadeStateSize, MAX_ARCADE_SAVE_FILE_BYTES, snapshotEjsManagerState } from '../ejsState'
+import { installKeyCodeNormalizer, normalizeStoredKeyCodes } from '../firefoxKeyCodes'
 import { guardEngineAutoUnload, isPlannedEngineExitAbort } from '../ejsUnloadGuard'
 import { batterySaveGameName, copyEngineSettingsToSystem, describeBootState, guardIdbfsPersist, migrateEngineSettingsKey, migrateLegacyBatterySaves, type IdbfsLike, type IdbfsPersistFilter, type SaveFsLike } from '../ejsSaveFs'
 import { hotfixFlags } from '@/services/hotfixFlags'
@@ -3548,6 +3549,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
   const hookControlPersistence = (emu: EjsEmulator) => {
     if (keymapSaveHooked) return
     keymapSaveHooked = true
+    normalizeStoredKeyCodes(emu.controls)
     const original = emu.saveSettings
     let previousP2 = readArcadeP2Keys(emu.controls, engineKeyLookup(emu))
     if (original) {
@@ -7113,6 +7115,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
           getGamepads() 被权限策略挡住时会抛 SecurityError，而 EmulatorJS 的 GamepadHandler 在构造里同步调它：
           一抛错引擎还没下核心就死了，只剩看门狗两分钟后报「卡住」（gamepadAccess.ts）。读不到就当没手柄。
         */
+        installKeyCodeNormalizer(win)
         if (guardFrameGamepads(win) === true) {
           diagLog('adapter', 'warn', '手柄接口被权限策略挡住（页面可能被别的应用 / 网站嵌在 iframe 里），本局不读手柄')
         }

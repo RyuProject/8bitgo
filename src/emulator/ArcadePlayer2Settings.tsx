@@ -3,6 +3,7 @@ import { cx } from '@/lib/format'
 import { fmt, useT } from '@/services/i18n'
 import { useLang } from '@/services/lang'
 import { actionForCombo } from '@/services/hotkeys'
+import { normalizeKeyCode } from './firefoxKeyCodes'
 import type { Lang } from '@/config/languages'
 import {
   ARCADE_P2_IDS, ARCADE_P2_PRESETS, arcadeKeyLabel, isArcadeP2Key,
@@ -79,15 +80,16 @@ export function ArcadeP2Keyboard({ controls }: { controls: ArcadeP2KeyboardHandl
         setNotice(COPY[langRef.current][7])
         return
       }
+      const keyCode = normalizeKeyCode(e.keyCode, e.code)
       // NumLock 关闭时数字小键盘可能报方向键，不能把它误绑成主方向键。
       if (e.repeat || e.isComposing || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey ||
-          (e.code.startsWith('Numpad') && e.keyCode < 96) || !isArcadeP2Key(e.keyCode)) {
+          (e.code.startsWith('Numpad') && keyCode < 96) || !isArcadeP2Key(keyCode)) {
         setNotice(COPY[langRef.current][5])
         return
       }
       const current = controlsRef.current.read()
       if (!current) { setNotice(COPY[langRef.current][8]); return }
-      if (applyRef.current({ ...current, [id]: e.keyCode }, true)) bind(null)
+      if (applyRef.current({ ...current, [id]: keyCode }, true)) bind(null)
     }
     const up = (e: KeyboardEvent) => {
       if (!swallowed.current.delete(e.code)) return
