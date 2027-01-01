@@ -252,5 +252,20 @@ const whole = (start) => Array.from({ length: 8 }, (_, i) => start + i)
   assert.deepEqual(bytes(hit), whole(88))
   assert.equal(calls.filter(start => start === 88).length, 1, '空闲预取的块要能直接交付')
 }
+{
+  // 两条线路都不给响应头时必须试到第三条；下一块直接走它，不再从慢线路开始。
+  const calls = []
+  const broker = multi((url, init) => {
+    calls.push(new URL(url).host)
+    return url.includes('c.test') ? Promise.resolve(reply(startOf(init)))
+      : new Promise((_, reject) => init.signal.addEventListener('abort', () => reject(new Error('aborted'))))
+  }, { urls: ['a', 'b', 'c'].map(name => `https://${name}.test/disc.iso?romv=1`) })
+  const first = broker.request(0)
+  for (let i = 0; i < 5 && status(first) < 1; i++) await sleep(1000)
+  assert.equal(status(first), 1, '前两条线路都卡住时必须试第三条')
+  const second = broker.request(8)
+  await wait(() => status(second) > 0)
+  assert.deepEqual(calls, ['a.test', 'b.test', 'c.test', 'c.test'], '输掉的慢线路要记住，后面的块不再先等它')
+}
 console.log('✓ PSP 多线路：坏线路熔断、慢块对冲续取、版本隔离、外链不混用和空闲预取通过')
 console.log('✓ PSP 读盘续传、版本变化、完成块复用和正式读取优先级通过')

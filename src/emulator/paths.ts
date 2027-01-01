@@ -471,10 +471,11 @@ export const PPSSPP_PATH: string = asDir(import.meta.env.VITE_PPSSPP_PATH)
   2026-12-07 v34：Safari 在 WebGL context 丢失/恢复时可能让 getParameter(VIEWPORT) 返回 null；尺寸探测跳过空值，避免游戏运行中被 resize 回调崩溃。
   2026-12-18 v35：即时槽跟踪原生写入，记忆棒保留其它标签页的更新。
   2027-01-02 v38：远程流式改用 HOST 读盘时序，等网络时游戏照常运行；读盘代理按实测吞吐在多条线路间切换和对冲。
+  2027-01-02 v39：前两条线路都慢时继续试第三条，并记住输掉的慢线路。
 */
-export const PPSSPP_RUNTIME_GENERATION = 'v38'
+export const PPSSPP_RUNTIME_GENERATION = 'v39'
 /** PPSSPP 核心胶水、Wasm、data 与桥同代原子发布，防止弱网重试时混用不同读盘实现。 */
-export const PPSSPP_CORE_ASSET_GENERATION = 'v38'
+export const PPSSPP_CORE_ASSET_GENERATION = 'v39'
 export const PPSSPP_RUNTIME_PATH: string = PPSSPP_PATH
   ? asDir(`${PPSSPP_PATH}${PPSSPP_RUNTIME_GENERATION}`)
   : ''

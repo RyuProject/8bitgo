@@ -3979,10 +3979,13 @@ AudioWorklet、Range Worker、SRI 与完整性清单一起发布。同步更新 
 - **页面 `window` 上的变量 pthread 看不到**：`__8bitgoPspRangeUrls` 以前只设在页面，核心里的断流换线从未生效；新线程也不知道镜像总大小，
   第一块会绕过读盘代理在主线路上同步重下。两者现在随 pthread 的 load 消息下发（`installPspRangeRoutes`）。
 - **2 字节探测选不出快线路**，选中后以前整局不换。代理现在按实测选线、熔断、对冲续取；跨线路拼块只限同路径、同 `romv`、ETag 一致。
+- **v39**：线上实测前两条线路（rom / download，同走 Cloudflare）都只有几十 KB/s 时，v38 不会再试 cn-assets；输掉的慢线路没收满 64KB 也不记分，
+  每块都还从它开始。现在在途的全部偏慢就再加一条（最多三条），输掉的按实际等待记成慢线路。
 - 剩余停顿来自核心持有文件系统锁时的同步读，要改 C++ 重编。回归：`npm run test:ppsspp`。
 - **同日发现的线上故障**：`rom` / `download.8bitgo.com` 从 2026-12-24 05:42 UTC 起（12-27 00:19 只是生产 journal 的最早一条，更早的在 syslog）全部回 `409 error code: 1001`。Cloudflare for SaaS 上这两个
   custom hostname 状态是 deleted，报「custom hostname does not CNAME to this zone」：NS 迁走后它们 CNAME 到第三方优选域名，不指向 SaaS 区域就会被摘除。
   换哪个优选 IP 都没用，`cname-optimizer` 的体检失败不代表 IP 坏。2027-01-02 已恢复，见 §2.28.4「优选 CNAME 自动换线」。
+  恢复当天走默认线路时从大陆实测只有几～几十 KB/s，PSP 读盘靠 cn-assets。
 
 ### 2.32.1 PSP 必须留在普通详情页内启动，不能再复用 PS2 的独立播放器外壳
 

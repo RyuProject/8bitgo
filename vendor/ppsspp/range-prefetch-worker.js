@@ -176,14 +176,24 @@ function chooseRoute(urls, excluded, bytes, explore) {
   for (const url of pool.slice(1)) {
     const current = estimateMs(statFor(best), bytes)
     const other = estimateMs(statFor(url), bytes)
-    // 已知线路明显更快才换；已选线路偏慢时，让投机请求去试没测过的线路，正式读盘不冒这个险。
-    if (current && other ? other * 1.3 < current : !other ? explore && current > 2_500 : false) best = url
+    // 已知线路明显更快才换；测过且够快的优先于没测过的；已选线路偏慢时只让投机请求去试没测过的线路。
+    const better = current && other ? other * 1.3 < current
+      : other ? other < 2_500
+        : explore && current > 2_500
+    if (better) best = url
   }
   return best
 }
 
-function recordLeg(leg) {
+function recordLeg(leg, lost = false) {
   const stat = statFor(leg.url)
+  const waited = Date.now() - leg.startedAt
+  // 输给对冲的慢线路常常连 64KB 都没收到；不记下来，它就一直是「没测过」，每一块都还从它开始。
+  if (lost && waited >= HEDGE_SAMPLE_MS && leg.got < MIN_RATE_SAMPLE_BYTES) {
+    stat.ttfb = (leg.headersAt || Date.now()) - leg.startedAt
+    stat.rate = Math.max(1, leg.got / waited)
+    return
+  }
   if (!leg.headersAt) return
   const ttfb = leg.headersAt - leg.startedAt
   stat.ttfb = stat.ttfb ? stat.ttfb * 0.6 + ttfb * 0.4 : ttfb
@@ -290,7 +300,7 @@ function transfer(task) {
       clearTimeout(monitor)
       clearTimeout(retryTimer)
       for (const leg of legs) {
-        recordLeg(leg)
+        recordLeg(leg, !error)
         leg.controller.abort()
       }
       legs.clear()
@@ -307,7 +317,12 @@ function transfer(task) {
         statFor(url).fails = 0
         legs.delete(leg)
         recordLeg(leg)
-        if (hedged) stats.hedgeWins++
+        if (hedged) {
+          stats.hedgeWins++
+          // 赢家样本太小时也要留一个估计，否则它仍算「没测过」，下一块又回到慢线路。
+          const stat = statFor(url)
+          if (!stat.rate) stat.rate = leg.got / Math.max(1, Date.now() - leg.startedAt)
+        }
         finish()
       }, (error) => {
         if (finished) return
@@ -336,22 +351,21 @@ function transfer(task) {
     const watch = () => {
       if (finished) return
       monitor = setTimeout(watch, 300)
-      if (!task.demanded || legs.size !== 1 || hedges >= MAX_HEDGES) return
-      const [leg] = legs
+      if (!task.demanded || !legs.size || hedges >= MAX_HEDGES) return
       const remaining = length - task.received
-      const alternate = chooseRoute(urls, new Set([...failed, leg.url]), remaining, false)
+      const alternate = chooseRoute(urls, new Set([...failed, ...[...legs].map(leg => leg.url)]), remaining, false)
       if (!alternate || statFor(alternate).openUntil > Date.now()) return
       const expected = estimateMs(statFor(alternate), remaining)
       const now = Date.now()
-      let slow
-      if (!leg.headersAt) slow = now - leg.startedAt > Math.max(HEDGE_HEADERS_MS, statFor(leg.url).ttfb * 2)
-      else {
+      // 在途的每一条都慢才再加一条：前两条可能走的是同一段拥塞线路，第三条才是好的。
+      const isSlow = (leg) => {
+        if (!leg.headersAt) return now - leg.startedAt > HEDGE_HEADERS_MS
         const elapsed = now - leg.headersAt
         // 平均速率反应不过来的突然停流，按多久没有新字节单独判断。
-        slow = now - leg.lastAt > HEDGE_HEADERS_MS || elapsed > HEDGE_SAMPLE_MS &&
-          remaining * elapsed / Math.max(1, leg.got) > Math.max(1_500, (expected || 2_000) * 2)
+        return now - leg.lastAt > HEDGE_HEADERS_MS || elapsed > HEDGE_SAMPLE_MS &&
+          (length - leg.offset - leg.got) * elapsed / Math.max(1, leg.got) > Math.max(1_500, (expected || 2_000) * 2)
       }
-      if (!slow) return
+      if (![...legs].every(isSlow)) return
       hedges++
       stats.hedges++
       start(alternate, true)

@@ -8,8 +8,8 @@ import { fileURLToPath } from 'node:url'
 
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)))
 const VERSION = '0dbfaca'
-const RUNTIME_GENERATION = 'v38'
-const CORE_ASSET_GENERATION = 'v38'
+const RUNTIME_GENERATION = 'v39'
+const CORE_ASSET_GENERATION = 'v39'
 const useDist = process.argv.includes('--dist')
 const sourceOnly = process.argv.includes('--source-only')
 const publicDir = join(root, 'public', 'ppsspp', `v${VERSION}`, RUNTIME_GENERATION)
@@ -86,8 +86,8 @@ const expectedHostIntegrity = `sha256-${createHash('sha256').update(host).digest
 if (!hostScriptIntegrity || hostScriptIntegrity !== expectedHostIntegrity) {
   fail('v34 index.html 的 host.js SRI 缺失或与实际脚本不匹配')
 }
-if (!/PPSSPP_RUNTIME_GENERATION = 'v38'/.test(paths) || !/PPSSPP_CORE_ASSET_GENERATION = 'v38'/.test(paths) || !/PPSSPP_FRAME_REVISION = '6'/.test(paths) || !/ppssppFrameUrl/.test(adapter)) {
-  fail('PPSSPP iframe 没有使用 v38 流式运行时')
+if (!/PPSSPP_RUNTIME_GENERATION = 'v39'/.test(paths) || !/PPSSPP_CORE_ASSET_GENERATION = 'v39'/.test(paths) || !/PPSSPP_FRAME_REVISION = '6'/.test(paths) || !/ppssppFrameUrl/.test(adapter)) {
+  fail('PPSSPP iframe 没有使用 v39 流式运行时')
 }
 if (!host.includes('__8bitgoPspRangeUrls') || !adapter.includes('alternateRomUrls')) {
   fail('PPSSPP 远程光盘没有在 Range 探测和核心读取阶段配置备用线路')
@@ -252,7 +252,7 @@ if (manifest.runtimeGeneration !== RUNTIME_GENERATION || manifest.coreAssetGener
 if (manifest.runtimeIntegrityProfile !== 'sha256-2miblocks-v1' || !manifest.integrityBlocks) {
   fail('runtime.json 没有声明 PPSSPP 核心 SHA-256 分块清单')
 }
-if (manifest.rangeReadAheadProfile !== 'shared-bounded-multi-route-hedged-v3' ||
+if (manifest.rangeReadAheadProfile !== 'shared-bounded-multi-route-hedged-v4' ||
     manifest.rangeBrokerCacheBytes !== 32 * 1024 * 1024 || manifest.rangeBrokerMaxActive !== 4 ||
     manifest.rangeTransferTimeoutProfile !== 'conservative-mobile-range-timeout-v4' ||
     manifest.mobileRangeReadAheadConcurrency !== 2 ||
@@ -330,7 +330,7 @@ if (loaderRevision === 4 && (manifest.chdBlockBytes !== 2097152 || manifest.prel
   fail('Range v4 清单没有声明实测 2 MiB CHD 分片或精简的 Web data 包')
 }
 if (
-  manifest.rangeReadAheadProfile !== 'shared-bounded-multi-route-hedged-v3' ||
+  manifest.rangeReadAheadProfile !== 'shared-bounded-multi-route-hedged-v4' ||
   manifest.browserHttpCache !== 'romv-pinned-no-conditional-v1' ||
   manifest.rangeReadAheadBlocks !== 10 ||
   manifest.rangeReadAheadConcurrency !== 4 ||
