@@ -20,6 +20,7 @@ import { alternateRomUrls, rememberRomHostForUrl } from '@/services/romHosts'
 import { rankRomRoutes, recordRomRouteFailure, recordRomRouteTransfer } from '@/services/romRouteHealth'
 import { fmt, getT } from '@/services/i18n'
 import { diagLog, registerDiagnosticSnapshot, watchFramePerformance } from '@/services/startupDiagnostics'
+import { pspHotBlocksFor, type PspHotBlocks } from '@/data/pspHotBlocks'
 import { createVisibilityTimeout, type VisibilityTimeout } from '../visibilityTimeout'
 
 const BRIDGE_SOURCE = '8bitgo-ppsspp-bridge'
@@ -53,6 +54,8 @@ interface RemoteDiscDescriptor {
   name: string
   size: number
   alternateUrls?: string[]
+  /** 录制好的开局读盘顺序；没录过或镜像换过代次就没有 */
+  hot?: PspHotBlocks
 }
 
 interface PPSSPPFrameWindow extends Window {
@@ -307,6 +310,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
       name: discNameOf(options.game, options.gameName),
       size: probe.size,
       alternateUrls: remoteDiscAlternates,
+      hot: pspHotBlocksFor(remoteDiscUrl || options.game),
     }
   }
 

@@ -518,7 +518,7 @@ if (ssrAvailable()) {
    */
   app.get('/ppsspp/v0dbfaca', (_req, res) => {
     res.set('Cache-Control', CACHE.none)
-    res.redirect(302, '/ppsspp/v0dbfaca/v40/index.html?embed=1&frame=6')
+    res.redirect(302, '/ppsspp/v0dbfaca/v41/index.html?embed=1&frame=6')
   })
 
   /**

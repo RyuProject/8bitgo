@@ -3984,6 +3984,11 @@ AudioWorklet、Range Worker、SRI 与完整性清单一起发布。同步更新 
 - **v40**：线上 8bitgo.com 的 `PPSSPPSDL.js`（95KB）挂过 200 多秒，裸 `<script>` 没有时限，要等父页面 300 秒。核心脚本和读盘代理改由
   `vendor/ppsspp/core-script-loader.js` 先 fetch：4 秒没取完就同时走 `cn.<裸域>/_cn`，20 秒没有新字节才中止重试，SHA-256 对上才执行；
   加速入口赢了转 blob 执行（pthread Worker 必须同源）。`host.js` 自己挂住仍靠父页面 120 秒超时。
+- **v41 热点清单 + 本地盘块缓存**（只改读盘代理和桥，核心不变）：同一镜像开局读的 2 MiB 盘块每次都一样，录在 `src/data/pspHotBlocks.ts`（键是 romv，
+  换 ROM 自动失效）。**上架 / 替换 PSP 镜像后要录一次**：`node scripts/record-psp-hot-blocks.mjs --key roms/psp/<镜像>`（要本机 Chrome），没录的照旧能玩。
+  热点永远让着正式读盘：暂停保留已收字节、之后续传；连续 6 次不在清单里就放弃。省流量 / 2G 不提前取，手机流量只取开局几块；
+  别按网速收紧，慢网正是最需要它的。录制时必须关掉核心自己的预读，否则会漏块。
+  读过的块存 Cache API `8bitgo-psp-blocks-v1:<路径?romv>`，逐块 SHA-256，预算 256 MB～1 GB 且不超过剩余配额一半，先淘汰最久没玩的镜像；出错或超时退回网络。
 - 剩余停顿来自核心持有文件系统锁时的同步读，要改 C++ 重编。回归：`npm run test:ppsspp`。
 - **同日发现的线上故障**：`rom` / `download.8bitgo.com` 从 2026-12-24 05:42 UTC 起（12-27 00:19 只是生产 journal 的最早一条，更早的在 syslog）全部回 `409 error code: 1001`。Cloudflare for SaaS 上这两个
   custom hostname 状态是 deleted，报「custom hostname does not CNAME to this zone」：NS 迁走后它们 CNAME 到第三方优选域名，不指向 SaaS 区域就会被摘除。

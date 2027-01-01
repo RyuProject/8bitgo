@@ -473,10 +473,11 @@ export const PPSSPP_PATH: string = asDir(import.meta.env.VITE_PPSSPP_PATH)
   2027-01-02 v38：远程流式改用 HOST 读盘时序，等网络时游戏照常运行；读盘代理按实测吞吐在多条线路间切换和对冲。
   2027-01-02 v39：前两条线路都慢时继续试第三条，并记住输掉的慢线路。
   2027-01-02 v40：核心脚本加超时、换线重试和 SHA-256 校验（vendor/ppsspp/core-script-loader.js）。
+  2027-01-02 v41：读盘代理加热点清单（src/data/pspHotBlocks.ts）和本地盘块缓存。
 */
-export const PPSSPP_RUNTIME_GENERATION = 'v40'
+export const PPSSPP_RUNTIME_GENERATION = 'v41'
 /** PPSSPP 核心胶水、Wasm、data 与桥同代原子发布，防止弱网重试时混用不同读盘实现。 */
-export const PPSSPP_CORE_ASSET_GENERATION = 'v40'
+export const PPSSPP_CORE_ASSET_GENERATION = 'v41'
 export const PPSSPP_RUNTIME_PATH: string = PPSSPP_PATH
   ? asDir(`${PPSSPP_PATH}${PPSSPP_RUNTIME_GENERATION}`)
   : ''
