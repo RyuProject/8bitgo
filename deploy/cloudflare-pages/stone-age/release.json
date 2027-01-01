@@ -1,0 +1,44 @@
+{
+  "comment": "线上 2026-12-13 那次部署的指纹。fallback 是 Pages 的固定部署地址：外壳不再带素材，它是最后一条线路，不能在 Pages 里删掉。",
+  "hosts": [
+    "stoneage.8bitgo.com",
+    "8bitgo-stone-age.pages.dev"
+  ],
+  "mirrors": [
+    "https://cn-assets.8bitgo.com/web/stoneage/",
+    "https://assets.8bitgo.com/web/stoneage/"
+  ],
+  "fallback": "https://77681246.8bitgo-stone-age.pages.dev/",
+  "assets": {
+    "index.wasm": {
+      "bytes": 37686550,
+      "sha256": "2b558bdb3c3af1f822ce6c43e09e1fa844d82fa440fe40d2d25d6c36ddf95137",
+      "type": "application/wasm",
+      "gzipFallback": true
+    },
+    "index.pck": {
+      "bytes": 23315672,
+      "sha256": "0256d72d677febed698d546d6ce6e0979ff1937f12d6ce7d5f7445a53fe5248f",
+      "type": "application/octet-stream"
+    },
+    "packs/packs.json": {
+      "bytes": 783043,
+      "sha256": "058221f7844ef1c4bc724797a37892de2083d4ca0c0b3f6dcaadb74acf65fb39",
+      "type": "application/json"
+    }
+  },
+  "shell": {
+    "8bitgo-oauth-callback.html": "4128d214829adfe4d6f7b55648f29b12446052f92d7afe919febcd95b9be893c",
+    "8bitgo-oauth-callback.js": "d7cee3aefe928a806824c8305a7cbc33e99325bc13d682a037d7aeb080c8e415",
+    "audio_session.js": "bc3a89ae2feb20133a42da0606d20f0e84aceb75d8d6313698e0de1ad5da4bd9",
+    "index.apple-touch-icon.png": "9b374ecbc8558f480421e646f38aaa8a69d5b1d65ff7b48d0735da214c46773a",
+    "index.audio.position.worklet.js": "be33985bc7160d6bf9646f259cd86b259cd67b02ccb297ee5c44f8ac84327bc8",
+    "index.audio.worklet.js": "5b476a9c9ce642c0ee4256436d1bc31d9c38f868aca0f9a8e2a57c18d2dec2a3",
+    "index.html": "f35b2d379469548d13809437228c5cd746a7635302aa846c8231f534717b923b",
+    "index.icon.png": "08808dd5397e9a502cb3624944151f87a9705b5b66b5c365c5ca4c6ab51525f5",
+    "index.js": "e3f56ee40e6f84371053db06692cfac15e2c8659547b11c6b2dfa1996dabd981",
+    "index.png": "3cb4495c0b98dfbe4b663cbf2b6836473572339beb66d902367893162a70be0e",
+    "pack_store.js": "ac70591ba1b5cf4373af196f5b412aa50f3acf1b03dd90d42428e5e99564c122",
+    "server_address.js": "9d595d3401eab5c8c3eef61e3d2e385cce21b7bb7b5cd835c635089fb372c4e7"
+  }
+}
