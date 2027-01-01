@@ -4,11 +4,11 @@ import { readFileSync } from 'node:fs'
 
 const source = readFileSync(new URL('../vendor/ppsspp/core-script-loader.js', import.meta.url), 'utf8')
 const load = new Function(`${source}\nreturn loadCoreScript`)()
-const host = readFileSync(new URL('../public/ppsspp/v0dbfaca/v41/host.js', import.meta.url), 'utf8')
+const host = readFileSync(new URL('../public/ppsspp/v0dbfaca/v42/host.js', import.meta.url), 'utf8')
 assert.ok(host.includes(source.trimEnd().replace(/^(?=.)/gm, '  ')), '发布的 host.js 必须带当前这份下载器')
 
 // 核心从 blob: 启动时 new URL(相对地址, location.href) 会抛错；必须等确认没有页面端口才算，否则整局绕开读盘代理。
-const readAhead = readFileSync(new URL('../public/ppsspp/v0dbfaca/v41/PPSSPPSDL.js', import.meta.url), 'utf8')
+const readAhead = readFileSync(new URL('../public/ppsspp/v0dbfaca/v42/PPSSPPSDL.js', import.meta.url), 'utf8')
 assert.match(readAhead, /const workerUrl = \(\) => new URL\('range-prefetch-worker\.js', location\.href\)/)
 
 const good = new TextEncoder().encode('core')

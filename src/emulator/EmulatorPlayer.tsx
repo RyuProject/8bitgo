@@ -14,6 +14,7 @@ import { resolveRuntime, runtimesFor, extOf } from './registry'
 import { canAutoFallbackRuntime } from './runtimeFallback'
 import { isDeterministicStartupFailure } from './startupRetryPolicy'
 import { canCreateWebgl, canCreateWebgl2 } from './webglSupport'
+import { whenIdle } from '@/lib/idle'
 import { canUseFbneoJs } from './fbneoJs'
 import { emulatorJsCoreRequiresWasmSimd, modernRuntimeSyntaxSupported, runtimeNeedsModernBrowser, runtimeRunsWithoutWasm, webAssemblyAvailable, webAssemblySimdAvailable } from './browserSupport'
 import { awayflForcedByUrl, useAwayflChoice } from './awayflPolicy'
@@ -5374,6 +5375,30 @@ export function EmulatorPlayer({
       inputRef.current?.click()
     }
   }
+
+  /*
+    PSP 首次开局最长的一段是下核心（约 7.2MB）。详情页加载完、空闲后就先取进 HTTP 缓存，玩家看简介的时间正好用上。
+    其它平台不这么做：PSP 游戏少，打开这页的人意图明确。点了开始不中止（正式请求会接上同一份下载），只有离开页面才停。
+  */
+  const idlePspCore = !online && Boolean(romUrl) && pageRuntime?.id === 'ppsspp'
+  useEffect(() => {
+    if (!idlePspCore) return
+    const controller = new AbortController()
+    let cancelIdle = () => {}
+    const schedule = () => {
+      cancelIdle = whenIdle(() => {
+        if (controller.signal.aborted || !canCreateWebgl()) return
+        void import('./prewarm').then(({ prewarmPspCoreOnIdle }) => prewarmPspCoreOnIdle(controller.signal)).catch(() => {})
+      }, { timeout: 3000, fallbackMs: 1500 })
+    }
+    if (document.readyState === 'complete') schedule()
+    else window.addEventListener('load', schedule, { once: true })
+    return () => {
+      window.removeEventListener('load', schedule)
+      cancelIdle()
+      controller.abort()
+    }
+  }, [idlePspCore])
 
   /**
    * “检查在线版本”期间按钮是 disabled，CSS 会把它的 pointer-events 关掉，原来绑在按钮上的

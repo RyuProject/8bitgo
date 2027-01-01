@@ -69,7 +69,8 @@ if (quiet === core) throw new Error('核心预读层结构变了，找不到关�
 const host = readFileSync(join(runtime, 'host.js'), 'utf8').replace(sha256(original), sha256(traced)).replace(sha256(core), sha256(quiet))
   .replace(/script\.integrity = '[^']*'/, "script.integrity = ''")
 const page = `<!doctype html><body style="margin:0"><iframe id=f allow="cross-origin-isolated; autoplay" style="border:0;width:960px;height:544px" src="/runtime/index.html?embed=1"></iframe><script>
-window.R={boot:0,error:null};const f=document.getElementById('f');
+window.R={boot:0,error:null,fonts:0};const f=document.getElementById('f');
+setInterval(()=>{const F=f.contentWindow?.FS;if(!F?.open||F.__traced)return;const open=F.open;F.__traced=1;F.open=function(p,...a){if(typeof p==='string'&&p.includes('/flash0/font/'))R.fonts=1;return open.call(this,p,...a)}},5);
 addEventListener('message',({data:m})=>{if(m?.source!=='8bitgo-ppsspp-bridge')return;
  if(m.type==='host-ready')f.contentWindow.postMessage({source:'8bitgo-ppsspp-bridge',version:1,type:'mount-remote',requestId:1,stateId:'record',remote:{url:location.origin+'/disc?romv=${encodeURIComponent(romv)}',name:${JSON.stringify(args.key.split('/').pop())},size:${total}}},location.origin);
  if(m.type==='response'){if(m.ok){R.boot=1;fetch('/trace/boot')}else R.error=m.error}
@@ -145,7 +146,7 @@ try {
   const list = trace.slice(0, MAX_BLOCKS)
   const shot = args.shot && await send('Page.captureScreenshot', { format: 'jpeg', quality: 50 })
   if (shot) writeFileSync(args.shot, Buffer.from(shot.data, 'base64'))
-  const line = `  '${romv}': [${Math.max(1, boot)}, [${list.join(', ')}]], // ${args.key.split('/').pop()}\n`
+  const line = `  '${romv}': [${Math.max(1, boot)}, [${list.join(', ')}]${await evaluate('R.fonts') ? ", 'fonts'" : ''}], // ${args.key.split('/').pop()}\n`
   const file = join(root, 'src/data/pspHotBlocks.ts')
   const text = readFileSync(file, 'utf8')
   const kept = text.split('\n').filter(item => !item.includes(`'${romv}'`) && !item.endsWith(`// ${args.key.split('/').pop()}`)).join('\n')

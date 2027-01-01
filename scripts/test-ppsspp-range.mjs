@@ -270,7 +270,7 @@ assert.ok(
 assert.match(ssr, /const inlineIsolatedPlayer = data\?\.route === 'game' && isInlineIsolatedPlatform\(data\.game\?\.platform\)/, '行内隔离平台详情页必须由服务端加隔离头')
 assert.match(readFileSync(new URL('../shared/inline-isolated-platforms.js', import.meta.url), 'utf8'), /'psp'/, 'PSP 必须列入服务端行内隔离平台')
 assert.match(ssr, /isolatedDocument[\s\S]*?'Cross-Origin-Opener-Policy': 'same-origin'[\s\S]*?'Cross-Origin-Embedder-Policy': 'require-corp'/, 'PSP 详情页缺少 COOP/COEP')
-assert.match(serverIndex, /app\.get\('\/ppsspp\/v0dbfaca'[\s\S]*?CACHE\.none[\s\S]*?v41\/index\.html\?embed=1&frame=6/, '旧 PSP bundle 的无 index 入口必须跳到当前实体运行时，不能继续 404 或命中旧缓存')
+assert.match(serverIndex, /app\.get\('\/ppsspp\/v0dbfaca'[\s\S]*?CACHE\.none[\s\S]*?v42\/index\.html\?embed=1&frame=6/, '旧 PSP bundle 的无 index 入口必须跳到当前实体运行时，不能继续 404 或命中旧缓存')
 const staticHeaders = new Map()
 staticCacheHeaders({ setHeader: (name, value) => staticHeaders.set(name, value) }, '/dist/client/ppsspp/v0dbfaca/v34/index.html')
 assert.equal(staticHeaders.get('Cache-Control'), CACHE.engine, 'PPSSPP 入口 HTML 不能按 immutable 缓存，避免错误响应长期卡在 iframe')
@@ -411,7 +411,17 @@ assert.match(prewarm, /runtime === 'ppsspp'/, 'PSP 运行时没有接入统一�
 assert.match(prewarm, /ppssppFrameUrl\(\)/, 'PSP 入口预热没有复用真实 iframe 的缓存换代地址')
 assert.match(prewarm, /ppssppAsset\('PPSSPPSDL\.wasm'\)/, 'PSP 悬停没有预热 Wasm 核心')
 assert.match(prewarm, /ppssppAsset\('PPSSPPSDL\.data'\)/, 'PSP 悬停没有预热 data 包')
-assert.match(prewarm, /hasHoverIntent\(\) && allowsLargePlayerPreload\(\)/, 'PSP 大核心预热必须限制在真实桌面悬停和非省流网络')
+assert.match(prewarm, /hasHoverIntent\(\) && pspCorePreloadAllowed\(\)/, 'PSP 悬停预热必须限制在真实桌面悬停和非省流网络')
+{
+  const { allowsPspCorePreload } = await import('../src/emulator/preloadPolicy.ts')
+  assert.equal(allowsPspCorePreload({ effectiveType: '3g', rtt: 600, downlink: 1 }, false), true, '桌面慢网最需要提前取核心')
+  assert.equal(allowsPspCorePreload(undefined, false), true)
+  assert.equal(allowsPspCorePreload({ saveData: true }, false), false)
+  assert.equal(allowsPspCorePreload({ effectiveType: '2g' }, false), false)
+  assert.equal(allowsPspCorePreload({ type: 'wifi' }, true), true)
+  assert.equal(allowsPspCorePreload({ type: 'cellular' }, true), false, '手机流量不提前取')
+  assert.equal(allowsPspCorePreload(undefined, true), false, '手机分不清是不是流量时不取')
+}
 
 const sdlAudioPatch = readFileSync(new URL('../vendor/ppsspp/patches/0002-sdl2-pthread-audio.patch', import.meta.url), 'utf8')
 assert.match(sdlAudioPatch, /this->spec\.freq = MAIN_THREAD_EM_ASM_INT/, 'SDL 采样率读取必须代理回主线程')

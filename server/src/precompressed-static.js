@@ -31,7 +31,7 @@ import { fileSha256 } from './file-hash.js'
 export const PRECOMPRESSED_STATIC_PATTERNS = Object.freeze([
   // Vite 哈希产物：有内容哈希，且 Cloudflare 对常见浏览器请求目前会选 gzip；源站预压缩可稳定下发 Brotli。
   /^\/assets\/[^/]+-[A-Za-z0-9_-]{8,}\.(?:css|js)$/,
-  /^\/ppsspp\/v[0-9a-f]+\/v\d+\/PPSSPPSDL\.data$/,
+  /^\/ppsspp\/v[0-9a-f]+\/v\d+\/PPSSPPSDL\.(?:(?:vfpu|fonts|extra)\.)?data$/,
   /^\/ruffle\/v[^/]+\/[^/]+\.wasm$/,
   /^\/jsdos\/v[^/]+\/emulators\/(?:wdosbox|wdosbox-x|wdosbox-x-jspi|wlibzip)\.wasm$/,
   /^\/dolphin\/v[^/]+\/cores\/dolphin\/[^/]+\.wasm$/,
@@ -43,7 +43,7 @@ export const PRECOMPRESSED_STATIC_PATTERNS = Object.freeze([
 ])
 
 /** 提交在运行时目录里、没有旁注的历史 .br（由各自的检查脚本保证一致） */
-const LEGACY_WITHOUT_SIDECAR = /^\/ppsspp\/v[0-9a-f]+\/v\d+\/PPSSPPSDL\.data$/
+const LEGACY_WITHOUT_SIDECAR = /^\/ppsspp\/v[0-9a-f]+\/v\d+\/PPSSPPSDL\.(?:(?:vfpu|fonts|extra)\.)?data$/
 
 const CONTENT_TYPES = {
   '.css': 'text/css; charset=utf-8',

@@ -126,3 +126,23 @@ export function installPspRangeRoutes(runtimeScript) {
     .replace(routeMessageNeedle, routeMessageReplacement)
     .replace(routeHandlerNeedle, routeHandlerReplacement)
 }
+
+const lateOpenNeedle = 'function ___syscall_openat(dirfd,path,flags,varargs){if(ENVIRONMENT_IS_PTHREAD)return proxyToMainThread('
+const lateOpenReplacement = 'function pspAwaitLateAsset(path){var late=globalThis.__8bitgoPspLateAssets;if(!late)return true;path=path.replace(/\\/{2,}/g,"/");' +
+  'if(!path.startsWith(late.root))return true;var pack=late.files[path.slice(late.root.length)];if(pack===undefined)return true;' +
+  'var state=new Int32Array(late.state);if(Atomics.load(state,pack*2)!==0)return true;Atomics.store(state,pack*2+1,1);' +
+  'for(var end=Date.now()+12e4;Atomics.load(state,pack*2)===0;){if(Date.now()>end)return false;Atomics.wait(state,pack*2,0,1e3)}return true}' +
+  'function ___syscall_openat(dirfd,path,flags,varargs){if(ENVIRONMENT_IS_PTHREAD&&!pspAwaitLateAsset(SYSCALLS.getStr(path>>>0)))return-44;if(ENVIRONMENT_IS_PTHREAD)return proxyToMainThread('
+const lateMessageNeedle = 'loadMessage.rangeTotal=globalThis.__8bitgoPspRangeTotal;'
+const lateHandlerNeedle = 'globalThis.__8bitgoPspRangeTotal=msgData.rangeTotal;'
+
+/** 资源包拆开后，核心线程打开还没下到的文件时停在共享状态上等；超过 2 分钟按文件不存在（ENOENT = -44）返回。 */
+export function installPspLateAssetWait(runtimeScript) {
+  for (const needle of [lateOpenNeedle, lateMessageNeedle, lateHandlerNeedle]) {
+    if (runtimeScript.split(needle).length !== 2) throw new Error('无法唯一定位 PPSSPP 打开文件或 pthread 消息位置')
+  }
+  return runtimeScript
+    .replace(lateOpenNeedle, () => lateOpenReplacement)
+    .replace(lateMessageNeedle, () => `${lateMessageNeedle}loadMessage.lateAssets=globalThis.__8bitgoPspLateAssets;`)
+    .replace(lateHandlerNeedle, () => `${lateHandlerNeedle}globalThis.__8bitgoPspLateAssets=msgData.lateAssets;`)
+}

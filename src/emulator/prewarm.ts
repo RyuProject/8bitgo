@@ -26,7 +26,7 @@ import {
 } from './paths'
 import { CHEERPJ_ORIGIN, j2meWarmTargets } from './j2meUrl'
 import { preconnectOrigin, warmHttpCache } from './httpWarm'
-import { allowsSpeculativePlayerPreload, type NetworkHint } from './preloadPolicy'
+import { allowsPspCorePreload, allowsSpeculativePlayerPreload, type NetworkHint } from './preloadPolicy'
 import { warmEmulatorJsStart, type EjsCoreWarmEvent } from './ejsStartWarm'
 import { supportsRuffleWasmExtensions } from './rufflePerformance'
 import { jspiEnabled } from './jspiFlag'
@@ -375,6 +375,31 @@ export function prewarmEjsCoreAfterExplicitStart(
   })
 }
 
+function pspCorePreloadAllowed(): boolean {
+  const connection = (navigator as Navigator & { connection?: NetworkHint }).connection
+  const phone = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
+  return allowsPspCorePreload(connection, phone)
+}
+
+/** 字体 / VFPU 表等后台包不在这里取：多数游戏用不上，开机后由桥自己安排。 */
+function warmPspCore(signal?: AbortSignal) {
+  warmHttpCache(ppssppAsset('PPSSPPSDL.js'), signal)
+  warmHttpCache(ppssppAsset('PPSSPPSDL.wasm'), signal)
+  warmHttpCache(ppssppAsset('PPSSPPSDL.data'), signal)
+  warmHttpCache(`${PPSSPP_CORE_ASSET_PATH}audio-worklet.js`, signal)
+  // 读盘代理在独立 Worker 上；先取这几 KB，避免核心就绪后再串行等一次脚本往返。
+  warmHttpCache(`${PPSSPP_RUNTIME_PATH}range-prefetch-worker.js`, signal)
+}
+
+/** PSP 详情页加载完、空闲下来后先取核心；首次开局最长的一段就是它。离开页面时中止。 */
+export function prewarmPspCoreOnIdle(signal: AbortSignal) {
+  if (!pspCorePreloadAllowed()) return
+  warmHttpCache(ppssppFrameUrl(), signal)
+  warmHttpCache(`${PPSSPP_RUNTIME_PATH}host.js`, signal)
+  warmPspCore(signal)
+}
+
 export function prewarmRuntime(
   runtime: RuntimeId | undefined,
   core?: string | null,
@@ -407,20 +432,12 @@ export function prewarmRuntime(
     return
   }
   if (runtime === 'ppsspp') {
-    // 入口与桥很小，键盘 focus（包括触屏点击同一刻）也可以安全预热。38MB 的 JS/WASM/data
+    // 入口与桥很小，键盘 focus（包括触屏点击同一刻）也可以安全预热。JS/WASM/开机资源包（约 7.2MB）
     // 只在桌面真实悬停且不是省流/2G 时拉：这段提前量能把 PSP 冷启动下载移出点击关键路径，
     // 又不会让只是滚过手机详情页的访客付出大核心流量。
     warmHttpCache(ppssppFrameUrl(), options.signal)
     warmHttpCache(`${PPSSPP_RUNTIME_PATH}host.js`, options.signal)
-    if (aggressive && hasHoverIntent() && allowsLargePlayerPreload()) {
-      warmHttpCache(ppssppAsset('PPSSPPSDL.js'), options.signal)
-      warmHttpCache(ppssppAsset('PPSSPPSDL.wasm'), options.signal)
-      warmHttpCache(ppssppAsset('PPSSPPSDL.data'), options.signal)
-      warmHttpCache(`${PPSSPP_CORE_ASSET_PATH}audio-worklet.js`, options.signal)
-      // 真正读盘在 pthread 建出的独立 Worker 上；悬停时先取这几 KB，可避免首块完成后
-      // 再串行等一次脚本网络往返，触屏点击则不额外抢核心带宽。
-      warmHttpCache(`${PPSSPP_RUNTIME_PATH}range-prefetch-worker.js`, options.signal)
-    }
+    if (aggressive && hasHoverIntent() && pspCorePreloadAllowed()) warmPspCore(options.signal)
     return
   }
   if (runtime === 'eka2l1') {

@@ -106,7 +106,7 @@ for (const name of ['PPSSPPSDL.js', 'range-prefetch-worker.js']) {
 }
 r = await run('/_cn/ppsspp/v0dbfaca/v40/local-disc-sw.js'); assert.equal(r.status, 404, 'Service Worker 必须同源')
 r = await run('/_cn/ppsspp/v0dbfaca/v19/host.js'); assert.equal(r.status, 404)
-for (const name of ['PPSSPPSDL.wasm', 'PPSSPPSDL.data']) {
+for (const name of ['PPSSPPSDL.wasm', 'PPSSPPSDL.data', 'PPSSPPSDL.vfpu.data', 'PPSSPPSDL.fonts.data', 'PPSSPPSDL.extra.data']) {
   r = await run(`/_cn/ppsspp/v0dbfaca/v19/${name}`)
   assert.equal(r.next, true); assert.equal(r.req.url, `/ppsspp/v0dbfaca/v19/${name}`); assert.equal(r.req.cnEdge, true)
 }
@@ -217,7 +217,7 @@ assert.match(jsdos, /pathPrefix: emulatorsPrefix,/)
 assert.match(jsdos, /emulatorsGlobal\.pathPrefix = emulatorsPrefix/, '已加载的 emulators.js 要跟着换线路')
 const prewarm = readFileSync(new URL('../../src/emulator/prewarm.ts', import.meta.url), 'utf8')
 assert.doesNotMatch(prewarm, /\$\{(RUFFLE|JSDOS)_PATH\}/, '预热与正式加载必须同一个 URL')
-assert.match(prewarm, /warmHttpCache\(ppssppAsset\('PPSSPPSDL\.wasm'\), options\.signal\)/, 'PSP 预热与桥取同一个 wasm 地址并接受悬停取消信号')
+assert.match(prewarm, /warmHttpCache\(ppssppAsset\('PPSSPPSDL\.wasm'\), signal\)/, 'PSP 预热与桥取同一个 wasm 地址并接受悬停取消信号')
 assert.match(paths, /\$\{ppssppUsingEdge\(\) \? '&edge=cn' : ''\}/, '大陆访客在 PSP iframe 地址上带 edge=cn')
 ok('SSR / API / 构建配置 / 模拟器引擎接线')
 

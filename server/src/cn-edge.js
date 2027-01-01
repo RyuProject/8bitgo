@@ -56,7 +56,7 @@ function defaultSocketIoClientDir() {
   这两份平时仍走同源，同源挂住时桥用 fetch 从这里取、核对 SHA-256 后转 blob 执行（pthread Worker 因此仍同源）。
   入口页、host.js、Service Worker 必须同源，放出来也用不上，继续 404。
 */
-const PPSSPP_EDGE = /^\/ppsspp\/v[0-9a-f]+\/v\d+\/(?:PPSSPPSDL\.(?:wasm|data|js)|range-prefetch-worker\.js)(?:\?|$)/
+const PPSSPP_EDGE = /^\/ppsspp\/v[0-9a-f]+\/v\d+\/(?:PPSSPPSDL\.(?:wasm|js|(?:(?:vfpu|fonts|extra)\.)?data)|range-prefetch-worker\.js)(?:\?|$)/
 // Play.js 含 pthread Worker，必须同源；只把可跨源 fetch 的版本化 WASM 放到 EdgeOne。
 const PLAY_WASM_EDGE = /^\/play\/[^/]+\/Play\.wasm(?:\?|$)/
 const ALLOWED = /^\/(assets|fonts|api|emulatorjs|ruffle|jsdos|j2me)\//

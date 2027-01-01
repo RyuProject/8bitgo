@@ -8,8 +8,10 @@ import { fileURLToPath } from 'node:url'
 
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)))
 const VERSION = '0dbfaca'
-const RUNTIME_GENERATION = 'v41'
-const CORE_ASSET_GENERATION = 'v41'
+/** 开机包 + 三个后台包；拆法见 refresh-ppsspp-split-assets-v42.mjs */
+const DATA_PACKS = ['PPSSPPSDL.data', 'PPSSPPSDL.vfpu.data', 'PPSSPPSDL.fonts.data', 'PPSSPPSDL.extra.data']
+const RUNTIME_GENERATION = 'v42'
+const CORE_ASSET_GENERATION = 'v42'
 const useDist = process.argv.includes('--dist')
 const sourceOnly = process.argv.includes('--source-only')
 const publicDir = join(root, 'public', 'ppsspp', `v${VERSION}`, RUNTIME_GENERATION)
@@ -71,7 +73,7 @@ if (!runtimeInit || /respond\s*\(/.test(runtimeInit)) {
 }
 // v17：大陆访客的 wasm / data 走 EdgeOne；只能挪这两份，且必须能当场回同源
 for (const marker of [
-  "const CORE_EDGE_FILES = ['PPSSPPSDL.wasm', 'PPSSPPSDL.data']",
+  "const CORE_EDGE_FILES = ['PPSSPPSDL.wasm', 'PPSSPPSDL.data', 'PPSSPPSDL.vfpu.data', 'PPSSPPSDL.fonts.data', 'PPSSPPSDL.extra.data']",
   "get('edge') !== 'cn'",
   'return coreUrl(path)',
   "if (attempt > 1) return nativeFetch(fallback, { ...init, cache: 'reload' })",
@@ -86,8 +88,8 @@ const expectedHostIntegrity = `sha256-${createHash('sha256').update(host).digest
 if (!hostScriptIntegrity || hostScriptIntegrity !== expectedHostIntegrity) {
   fail('v34 index.html 的 host.js SRI 缺失或与实际脚本不匹配')
 }
-if (!/PPSSPP_RUNTIME_GENERATION = 'v41'/.test(paths) || !/PPSSPP_CORE_ASSET_GENERATION = 'v41'/.test(paths) || !/PPSSPP_FRAME_REVISION = '6'/.test(paths) || !/ppssppFrameUrl/.test(adapter)) {
-  fail('PPSSPP iframe 没有使用 v41 流式运行时')
+if (!/PPSSPP_RUNTIME_GENERATION = 'v42'/.test(paths) || !/PPSSPP_CORE_ASSET_GENERATION = 'v42'/.test(paths) || !/PPSSPP_FRAME_REVISION = '6'/.test(paths) || !/ppssppFrameUrl/.test(adapter)) {
+  fail('PPSSPP iframe 没有使用 v42 流式运行时')
 }
 if (!host.includes('__8bitgoPspRangeUrls') || !adapter.includes('alternateRomUrls')) {
   fail('PPSSPP 远程光盘没有在 Range 探测和核心读取阶段配置备用线路')
@@ -236,7 +238,7 @@ for (const marker of [
   "ppssppAsset('PPSSPPSDL.data')",
   '${PPSSPP_CORE_ASSET_PATH}audio-worklet.js',
   '${PPSSPP_RUNTIME_PATH}range-prefetch-worker.js',
-  'hasHoverIntent() && allowsLargePlayerPreload()',
+  'hasHoverIntent() && pspCorePreloadAllowed()',
 ]) {
   if (!prewarm.includes(marker)) fail(`PSP 悬停预热缺少 ${marker}`)
 }
@@ -272,7 +274,7 @@ if (!host.includes(`script.integrity = '${coreScriptSRI}'`) ||
     !need(join(runtimeDir, 'index.html')).toString('utf8').includes(`integrity="${hostSRI}"`)) {
     fail('PPSSPP 核心 JS / v34 host.js 缺少与清单一致的 SRI')
 }
-for (const name of ['PPSSPPSDL.wasm', 'PPSSPPSDL.data']) {
+for (const name of ['PPSSPPSDL.wasm', ...DATA_PACKS]) {
   const bytes = need(join(runtimeCoreDir, name))
   const expected = manifest.integrityBlocks[name]
   const blockBytes = Number(manifest.blockBytes)
@@ -287,7 +289,7 @@ for (const name of ['PPSSPPSDL.wasm', 'PPSSPPSDL.data']) {
 }
 for (const marker of [
   "verifyCoreResponse(response.clone(), 'PPSSPPSDL.wasm')",
-  "verifyCoreBytes(output, 'PPSSPPSDL.data')",
+  'verifyCoreBytes(output, name)',
   'wasmIntegrityByResponse.set(response, verification)',
   'wasmIntegrityByResponse.get(response)',
   "await verifyCoreBytes(source, 'PPSSPPSDL.wasm')",
@@ -394,7 +396,7 @@ if (
   fail('runtime.json 没有声明锁定的 PSP H.264/音频解码能力')
 }
 
-const binaries = ['PPSSPPSDL.js', 'PPSSPPSDL.wasm', 'PPSSPPSDL.data']
+const binaries = ['PPSSPPSDL.js', 'PPSSPPSDL.wasm', ...DATA_PACKS]
 const installed = binaries.every((name) => existsSync(join(runtimeCoreDir, name)))
 const productionEnv = existsSync(join(root, '.env.production'))
   ? readFileSync(join(root, '.env.production'), 'utf8')
@@ -498,6 +500,10 @@ if (installed) {
   if (!runtimeScript.includes('IDBFS') || !/FS\.filesystems=\{[^}]*IDBFS[^}]*\}/.test(runtimeScript)) {
     fail('PPSSPPSDL.js 没有链接 IDBFS；host.js 会在存档挂载阶段中止启动')
   }
+  if (manifest.assetSplitProfile !== 'boot-first-blocking-open-v1' || !runtimeScript.includes('!pspAwaitLateAsset(SYSCALLS.getStr(path>>>0)))return-44') ||
+      !runtimeScript.includes('loadMessage.lateAssets=') || !host.includes('lateAssets.install(FS)')) {
+    fail('资源包已拆开，核心线程打开后台文件时必须等待；缺任何一处都会让游戏读到空字体')
+  }
   if (loaderRevision >= 4 && runtimeScript.includes('/assets/debugger/')) {
     fail('Range v4 的 PPSSPPSDL.data 仍打包了不会使用的远程调试器资源')
   }
@@ -535,16 +541,16 @@ if (installed) {
     源站对接受 br 的浏览器直接吐 PPSSPPSDL.data.br（server/src/precompressed-static.js）。
     它解开必须就是清单里的那份 data —— 过期的 .br 会让核心拿到错的资源包，解包直接失败。
   */
-  const brPath = join(runtimeCoreDir, 'PPSSPPSDL.data.br')
-  if (!existsSync(brPath)) fail('缺少 PPSSPPSDL.data.br；运行 npm run ppsspp:precompress（data 明文 19MB，Cloudflare 不压 octet-stream）')
-  let decoded
-  try {
-    decoded = brotliDecompressSync(readFileSync(brPath))
-  } catch {
-    fail('PPSSPPSDL.data.br 不是合法的 Brotli 流')
-  }
-  if (createHash('sha256').update(decoded).digest('hex') !== manifest.artifacts['PPSSPPSDL.data'].sha256) {
-    fail('PPSSPPSDL.data.br 解开后与 runtime.json 的 data 哈希不符；重跑 npm run ppsspp:precompress')
+  for (const name of DATA_PACKS) {
+    const brPath = join(runtimeCoreDir, `${name}.br`)
+    if (!existsSync(brPath)) fail(`缺少 ${name}.br；Cloudflare 不压 octet-stream，缺了就是明文传输`)
+    let decoded
+    try {
+      decoded = brotliDecompressSync(readFileSync(brPath))
+    } catch {
+      fail(`${name}.br 不是合法的 Brotli 流`)
+    }
+    if (createHash('sha256').update(decoded).digest('hex') !== manifest.artifacts[name].sha256) fail(`${name}.br 解开后与 runtime.json 的哈希不符`)
   }
 }
 
