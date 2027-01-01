@@ -26,6 +26,7 @@ import type { ArcadeButtonCount, PlatformId } from '@/types'
 import { arcadeButtonIdsFor, EJS_ARCADE_DEFAULT_CONTROLS, EJS_DEFAULT_CONTROLS, EJS_P2_KEYS } from '@/lib/keymapData'
 import { getHotkeys } from '@/services/hotkeys'
 import {
+  engineKeyLookup,
   ARCADE_P2_IDS, ARCADE_PAIRED_KEYS, arcadeCodeForCombo, arcadeControlCode, checkArcadeP2Keys, checkArcadePairedKeys, loadArcadeP2Preference,
   hasArcadeP2GameOverride, loadArcadeP2ManagedKeys, readArcadeP2Keys, readArcadeSeatKeys, sameArcadeP2Keys,
   saveArcadeP2Preference, setArcadeP2GameOverride, setArcadeP2ManagedKeys,
@@ -3442,7 +3443,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
 
   const shortcutCodes = () => new Set(Object.values(getHotkeys()).map(arcadeCodeForCombo).filter(Boolean))
   const checkP2Keys = (emu: EjsEmulator, keys: ArcadeP2Keys): ArcadeKeyResult =>
-    checkArcadeP2Keys(keys, emu.controls, emu.keyLookup,
+    checkArcadeP2Keys(keys, emu.controls, engineKeyLookup(emu),
       shortcutCodes())
 
   /** 只改键盘值，保留每颗按钮的手柄、连发等设置。换键前释放旧输入，避免按住时留下方向。 */
@@ -3450,7 +3451,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     const controls = emu.controls?.[seat]
     if (!controls) return
     for (const id of ARCADE_P2_IDS) {
-      if (arcadeControlCode(controls[id]?.value, emu.keyLookup) !== keys[id]) {
+      if (arcadeControlCode(controls[id]?.value, engineKeyLookup(emu)) !== keys[id]) {
         try {
           emu.stopAutofire?.(seat, id)
           emu.gameManager?.simulateInput?.(seat, id, 0)
@@ -3477,7 +3478,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
       console.warn('[emulatorjs] 2P 键位未能写入引擎设置：', error)
     }
     const paired = keepPaired && loadArcadeP2Preference()?.paired === true &&
-      sameArcadeP2Keys(readArcadeSeatKeys(emu.controls, emu.keyLookup, 0), ARCADE_PAIRED_KEYS.p1)
+      sameArcadeP2Keys(readArcadeSeatKeys(emu.controls, engineKeyLookup(emu), 0), ARCADE_PAIRED_KEYS.p1)
     const preferenceSaved = saveArcadeP2Preference(keys, paired)
     return { ok: true, saved: engineSaved && preferenceSaved }
   }
@@ -3485,7 +3486,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
   const applyPairedKeys = (): ArcadeKeyResult => {
     const emu = emuOf()
     if (!emu || destroyed || mahjongPanel || netplay) return { ok: false, reason: 'unavailable' }
-    const result = checkArcadePairedKeys(emu.controls, emu.keyLookup, shortcutCodes())
+    const result = checkArcadePairedKeys(emu.controls, engineKeyLookup(emu), shortcutCodes())
     if (!result.ok) return result
     writeSeatKeys(emu, 0, ARCADE_PAIRED_KEYS.p1)
     writeSeatKeys(emu, 1, ARCADE_PAIRED_KEYS.p2)
@@ -3505,16 +3506,16 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     if (options.platform !== 'arcade' || mahjongPanel || netplay) return false
     if (hasArcadeP2GameOverride(emu.getLocalStorageKey?.())) return false
     const preference = loadArcadeP2Preference()
-    const current = readArcadeP2Keys(emu.controls, emu.keyLookup)
-    const stock = readArcadeP2Keys(emu.defaultControllers, emu.keyLookup)
+    const current = readArcadeP2Keys(emu.controls, engineKeyLookup(emu))
+    const stock = readArcadeP2Keys(emu.defaultControllers, engineKeyLookup(emu))
     const managed = loadArcadeP2ManagedKeys(emu.getLocalStorageKey?.())
     if (!preference || !stock || (!sameArcadeP2Keys(current, stock) && (!managed || !sameArcadeP2Keys(current, managed)))) return false
     let changed = !sameArcadeP2Keys(current, preference.keys)
     if (preference.paired) {
-      const p1 = readArcadeSeatKeys(emu.controls, emu.keyLookup, 0)
-      const stockP1 = readArcadeSeatKeys(emu.defaultControllers, emu.keyLookup, 0)
+      const p1 = readArcadeSeatKeys(emu.controls, engineKeyLookup(emu), 0)
+      const stockP1 = readArcadeSeatKeys(emu.defaultControllers, engineKeyLookup(emu), 0)
       if (!stockP1 || (!sameArcadeP2Keys(p1, stockP1) && !sameArcadeP2Keys(p1, ARCADE_PAIRED_KEYS.p1))) return false
-      if (!checkArcadePairedKeys(emu.controls, emu.keyLookup, shortcutCodes(), preference.keys).ok) return false
+      if (!checkArcadePairedKeys(emu.controls, engineKeyLookup(emu), shortcutCodes(), preference.keys).ok) return false
       if (!sameArcadeP2Keys(p1, ARCADE_PAIRED_KEYS.p1)) {
         writeSeatKeys(emu, 0, ARCADE_PAIRED_KEYS.p1)
         changed = true
@@ -3548,14 +3549,14 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     if (keymapSaveHooked) return
     keymapSaveHooked = true
     const original = emu.saveSettings
-    let previousP2 = readArcadeP2Keys(emu.controls, emu.keyLookup)
+    let previousP2 = readArcadeP2Keys(emu.controls, engineKeyLookup(emu))
     if (original) {
       emu.saveSettings = function () {
         try { return original.call(this) }
         finally {
           if (options.platform === 'arcade') {
-            const current = readArcadeP2Keys(emu.controls, emu.keyLookup)
-            const stock = readArcadeP2Keys(emu.defaultControllers, emu.keyLookup)
+            const current = readArcadeP2Keys(emu.controls, engineKeyLookup(emu))
+            const stock = readArcadeP2Keys(emu.defaultControllers, engineKeyLookup(emu))
             const game = emu.getLocalStorageKey?.()
             const managed = loadArcadeP2ManagedKeys(game)
             if (managed && !sameArcadeP2Keys(current, managed)) setArcadeP2ManagedKeys(game, null)
@@ -3578,7 +3579,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
       存档里的控制设置，补的只是缺的；玩家配过的座位不动。补完下面的迁移 / 保存会一并落盘。
     */
     const seats = repairEjsSeats(emu, options.platform, core)
-    previousP2 = readArcadeP2Keys(emu.controls, emu.keyLookup)
+    previousP2 = readArcadeP2Keys(emu.controls, engineKeyLookup(emu))
     const seatsChanged = seats.restored.length + seats.seatPads.length + seats.p2Keys > 0
     if (seatsChanged) {
       console.info(`[emulatorjs] 补齐输入：连发 ${seats.restored.join(',') || '—'}，手柄座位 ${seats.seatPads.join(',') || '—'}，2P 键盘 ${seats.p2Keys} 颗`)
@@ -5615,7 +5616,15 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     if (isMahjongPanelDipRomset(mameBootRomset) && emuForDip) mahjongPanel = mameSetUsesMahjongPanel(emuForDip)
     applyTouchInput(win)
     const emuForKeys = emuOf()
-    if (emuForKeys) hookControlPersistence(emuForKeys)
+    /*
+      键位的补齐 / 迁移 / 保存只是锦上添花，出错不能拖垮后面：麻将面板、键盘焦点、电池存档
+      定时器、联机都排在它后面。2026-12-31 这里抛过一次错，麻将机在手机上一颗按键都没有。
+    */
+    try {
+      if (emuForKeys) hookControlPersistence(emuForKeys)
+    } catch (error) {
+      console.error('[emulatorjs] 键位初始化失败，沿用引擎当前键位：', error)
+    }
     if (mahjongPanel) installMahjongInput(win)
     /*
       《狂热节拍》这类开机自检要跑一分多钟（S RAM / HDD 迟迟不出 OK，见 mameBootSkip.ts）：
@@ -7482,7 +7491,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     get arcadeP2Keyboard() {
       if (options.platform !== 'arcade' || mahjongPanel || netplay) return undefined
       return {
-        read: () => readArcadeP2Keys(emuOf()?.controls, emuOf()?.keyLookup),
+        read: () => readArcadeP2Keys(emuOf()?.controls, engineKeyLookup(emuOf())),
         subscribe: (listener: () => void) => {
           p2KeyboardListeners.add(listener)
           return () => { p2KeyboardListeners.delete(listener) }

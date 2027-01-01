@@ -828,6 +828,13 @@ FBNeo 没有 Model 2，只能走 mame-current（全量 MAME 0.289 核心里 90 �
 而引擎 keyChange 和 RetroArch 都只听 parent —— 所有 EmulatorJS 游戏点完「开始游戏」键盘都没反应、得先点一下画面。
 现在 `focusEngine()` 先给 iframe 再给 parent，开局和 `handle.focus()` 都走它。回归：`npm run test:mahjong-panel`。
 
+⚠️ **街机开局收尾中断，麻将机在手机上一颗按键都没有（2027-01-02，《龙虎争霸 2》玩家反馈）**：2026-12-31 上线的街机 2P 键盘布局把引擎的
+`keyLookup` 类方法直接当回调传，丢了 `this`，遇到字符串键名就抛 `reading 'keyMap'`。它在 `finishStart` 里抛错，排在后面的
+麻将面板、`focusEngine()`、电池存档定时器、联机启动全部跳过 —— 所有街机游戏都受影响，只是别的游戏有引擎自带按键，看不太出来。
+取引擎查表函数一律走 `engineKeyLookup(emu)`；键位初始化另包了 try/catch，不能再拖垮后面的步骤。回归：`npm run test:arcade-p2-keyboard`（用引擎里真实的方法）。
+同时改了面板：排在画面下面、不做浮层（手牌画在画面底部，浮层正好盖住），宽屏压成两行；「收起」只管这一局，不再落盘。
+通用的「十字键 + A / B」开局提示对麻将机是错的，所以不显示；开局按键说明卡片做过，运营决定不要，别再加回来。
+
 ### 2.8.4 NDS：默认 melonDS DS 1.4.0，WASM 崩溃时旧核心兜底
 
 本站 NDS 默认核心是自构建 `melondsds-wasm.data`（上游 melonDS DS v1.4.0），

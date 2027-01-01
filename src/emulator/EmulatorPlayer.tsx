@@ -5074,10 +5074,11 @@ export function EmulatorPlayer({
    * **确认真的画出来了**的那套（enginePad，见 adapters/emulatorjs.ts 的
    * showVirtualGamepad）。两个都没有的引擎（Flash / html5）在手机上是真没有按键 ——
    * 那种情况下说一句「手柄在下面」只会让玩家白找一圈，宁可不说。
+   * 麻将机也不算：它没有十字键和 A / B，这条提示说的键位对它是错的。
    */
   const hasOnscreenPad =
     status === 'running' && touchDevice &&
-    (caps.has('touchpad') || caps.has('mahjongPad') || caps.has('enginePad') || caps.has('enginePointer'))
+    (caps.has('touchpad') || caps.has('enginePad') || caps.has('enginePointer'))
   /**
    * 这台机器本身就是戳屏幕玩的（NDS 下屏）。
    * 提示要说的话完全不一样 —— 不是「按键在哪儿」，而是「画面就能点」。
@@ -5618,11 +5619,6 @@ export function EmulatorPlayer({
           {showPad && !padInline && (
             <Suspense fallback={null}>
               <LazyTouchPad handle={handle} onInput={dismissPadHint} highlight={padHint} />
-            </Suspense>
-          )}
-          {showMahjongPad && !padInline && (
-            <Suspense fallback={null}>
-              <LazyMahjongPad handle={handle} onInput={dismissPadHint} highlight={padHint} />
             </Suspense>
           )}
 
@@ -6345,9 +6341,10 @@ export function EmulatorPlayer({
             <LazyTouchPad handle={handle} layout="inline" onInput={dismissPadHint} highlight={padHint} />
           </Suspense>
         )}
-        {showMahjongPad && padInline && (
+        {/* 麻将面板在所有布局里都排在画面下面：手牌画在画面底部，浮层会盖住它们 */}
+        {showMahjongPad && (
           <Suspense fallback={null}>
-            <LazyMahjongPad handle={handle} layout="inline" onInput={dismissPadHint} highlight={padHint} />
+            <LazyMahjongPad handle={handle} wide={!narrow} />
           </Suspense>
         )}
 

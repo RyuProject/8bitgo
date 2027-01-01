@@ -57,6 +57,15 @@ export interface ArcadeControl { value?: string | number; [key: string]: unknown
 export type ArcadeSeats = Record<number, Record<number, ArcadeControl | undefined> | undefined>
 export type ArcadeKeyLookup = (key: string | number) => string | number
 
+/**
+ * 引擎的 keyLookup 是类方法，里面读 this.keyMap。把 `emu.keyLookup` 直接当回调传出去会丢掉 this，
+ * 一遇到字符串键名（defaultControllers 里全是）就抛 TypeError。2026-12-31 起所有街机开局都因此
+ * 中断了 finishStart，后面的麻将面板、键盘焦点、电池存档定时器全没装上。取引擎的查表函数一律走这里。
+ */
+export function engineKeyLookup(emu: { keyLookup?: ArcadeKeyLookup } | undefined): ArcadeKeyLookup | undefined {
+  return emu?.keyLookup ? (key) => emu.keyLookup!(key) : undefined
+}
+
 export function arcadeControlCode(value: string | number | undefined, lookup?: ArcadeKeyLookup): number {
   if (value === undefined || value === '') return 0
   const code = Number(typeof value === 'number' ? value : lookup?.(value))

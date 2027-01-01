@@ -7,6 +7,9 @@
  *
  * 排布照实机面板：手牌 A–N（手机竖屏分两行，每颗仍有 44px 以上的命中区），
  * 下面一行吃碰杠听胡，再下面一行投币 / 开始 / 押注 / 得分 / 比倍 / 大 / 小。
+ * 横屏和平板够宽，压成两行，把高度留给画面。
+ *
+ * 面板一律排在画面**下面**，不做浮层：手牌就画在画面底部，浮层正好把它们盖住。
  */
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type MouseEvent, type PointerEvent } from 'react'
 import type { RuntimeHandle } from './types'
@@ -23,31 +26,22 @@ const PAD_STYLE: CSSProperties = {
   touchAction: 'none',
 }
 
-const HIDDEN_KEY = '8bitgo.mahjongpad.hidden'
-
 interface Props {
   handle: RuntimeHandle | null
-  /** 同 TouchPad：竖屏手机画在画面下面（inline），其余浮在画面底部（overlay） */
-  layout?: 'overlay' | 'inline'
-  /** 第一次真的按下某个键时调一次（撤开局提示） */
-  onInput?: () => void
-  highlight?: boolean
+  /** 横屏手机 / 平板：压成两行。竖屏手机不传，四行 */
+  wide?: boolean
 }
 
-export function MahjongPad({ handle, layout = 'overlay', onInput, highlight }: Props) {
+export function MahjongPad({ handle, wide = false }: Props) {
   const t = useT()
-  const inline = layout === 'inline'
-  const [hidden, setHidden] = useState(() => {
-    try {
-      return localStorage.getItem(HIDDEN_KEY) === '1'
-    } catch {
-      return false
-    }
-  })
+  /*
+    收起只管这一局，不落盘。麻将机没有别的触屏操作方式，以前记进 localStorage 的结果是
+    误点一次「收起」，以后每一局都看不到按键。
+  */
+  const [hidden, setHidden] = useState(false)
   /** 每根手指按着哪颗键：多指同时按（吃 + 牌）时各松各的 */
   const pointers = useRef(new Map<number, MahjongKey>())
   const press = handle?.mahjongPress
-  const inputFired = useRef(false)
 
   const release = useCallback((pointerId: number) => {
     const key = pointers.current.get(pointerId)
@@ -68,17 +62,6 @@ export function MahjongPad({ handle, layout = 'overlay', onInput, highlight }: P
 
   if (!press) return null
 
-  const toggle = () => {
-    const next = !hidden
-    setHidden(next)
-    try {
-      localStorage.setItem(HIDDEN_KEY, next ? '1' : '0')
-    } catch {
-      /* 隐私模式写不进去就只管这一局 */
-    }
-    onInput?.()
-  }
-
   const btnProps = (key: MahjongKey) => ({
     onPointerDown: (e: PointerEvent<HTMLButtonElement>) => {
       e.preventDefault()
@@ -90,10 +73,6 @@ export function MahjongPad({ handle, layout = 'overlay', onInput, highlight }: P
       const already = [...pointers.current.values()].includes(key)
       pointers.current.set(e.pointerId, key)
       if (!already) press(key, true)
-      if (!inputFired.current) {
-        inputFired.current = true
-        onInput?.()
-      }
     },
     onPointerUp: (e: PointerEvent<HTMLButtonElement>) => release(e.pointerId),
     onPointerCancel: (e: PointerEvent<HTMLButtonElement>) => release(e.pointerId),
@@ -132,64 +111,71 @@ export function MahjongPad({ handle, layout = 'overlay', onInput, highlight }: P
     </div>
   )
 
+  const actions = MAHJONG_ACTION_KEYS.map((k) => (
+    <button
+      key={k}
+      type="button"
+      className={cx(key, wide ? 'text-sm' : 'text-base', k === 'ron' && 'border-red-300/50 bg-red-500/25')}
+      style={PAD_STYLE}
+      {...btnProps(k)}
+    >
+      {actionLabel[k]}
+    </button>
+  ))
+  const flow = MAHJONG_FLOW_KEYS.map((k) => (
+    <button
+      key={k}
+      type="button"
+      className={cx(key, 'text-[11px] leading-tight', (k === 'coin' || k === 'start') && 'border-brand/50')}
+      style={PAD_STYLE}
+      {...btnProps(k)}
+    >
+      {flowLabel[k]}
+    </button>
+  ))
+
+  const tool = 'pointer-events-auto flex items-center justify-center rounded-lg border border-white/20 bg-white/10 text-white/80'
+  const hide = (
+    <button type="button" onClick={() => setHidden(true)} aria-label={t.player.padMap.hide} className={cx(tool, wide ? 'min-h-11 text-sm' : 'min-h-9 px-3 text-[11px]')} style={PAD_STYLE}>
+      {wide ? '▾' : <>▾ {t.player.padMap.hide}</>}
+    </button>
+  )
+
   return (
     <div
       role="group"
       aria-label={t.keymap.mjTiles}
-      className={cx(
-        'pointer-events-none z-20 w-full',
-        inline ? 'relative border-t border-white/10 bg-black px-2 pb-2 pt-1.5' : 'absolute inset-x-0 bottom-0 bg-black/70 px-2 pb-2 pt-1.5 backdrop-blur-sm',
-        highlight && 'animate-pad-pulse',
-      )}
+      data-testid="mahjong-pad"
+      className="relative z-20 w-full shrink-0 border-t border-white/10 bg-black px-2 pt-1.5"
       style={{ ...PAD_STYLE, paddingBottom: 'max(0.5rem, env(safe-area-inset-bottom))' }}
     >
-      <div className="flex justify-end">
+      {hidden ? (
         <button
           type="button"
-          onClick={toggle}
-          className="pointer-events-auto min-h-8 rounded-full border border-white/20 bg-white/10 px-3 text-[11px] text-white/80"
+          onClick={() => setHidden(false)}
+          className="min-h-11 w-full rounded-lg border border-brand/60 bg-brand/25 text-sm font-semibold text-white"
           style={PAD_STYLE}
-          aria-expanded={!hidden}
         >
-          🀄 {hidden ? t.player.padMap.show : t.player.padMap.hide}
+          🀄 {t.player.padMap.show}
         </button>
-      </div>
-      {!hidden && (
-        <div className="mt-1.5 flex flex-col gap-1">
-          {inline ? (
-            <>
-              {tiles(MAHJONG_TILE_KEYS.slice(0, 7))}
-              {tiles(MAHJONG_TILE_KEYS.slice(7))}
-            </>
-          ) : (
-            tiles(MAHJONG_TILE_KEYS)
-          )}
-          <div className="grid grid-cols-5 gap-1">
-            {MAHJONG_ACTION_KEYS.map((k) => (
-              <button
-                key={k}
-                type="button"
-                className={cx(key, 'text-base', k === 'ron' && 'border-red-300/50 bg-red-500/25')}
-                style={PAD_STYLE}
-                {...btnProps(k)}
-              >
-                {actionLabel[k]}
-              </button>
-            ))}
+      ) : wide ? (
+        <div className="flex flex-col gap-1">
+          {tiles(MAHJONG_TILE_KEYS)}
+          <div className="grid gap-1" style={{ gridTemplateColumns: 'repeat(13, minmax(0, 1fr))' }}>
+            {actions}
+            {flow}
+            {hide}
           </div>
-          <div className="grid grid-cols-7 gap-1">
-            {MAHJONG_FLOW_KEYS.map((k) => (
-              <button
-                key={k}
-                type="button"
-                className={cx(key, 'text-[11px] leading-tight', (k === 'coin' || k === 'start') && 'border-brand/50')}
-                style={PAD_STYLE}
-                {...btnProps(k)}
-              >
-                {flowLabel[k]}
-              </button>
-            ))}
+        </div>
+      ) : (
+        <div className="flex flex-col gap-1">
+          <div className="flex justify-end">
+            {hide}
           </div>
+          {tiles(MAHJONG_TILE_KEYS.slice(0, 7))}
+          {tiles(MAHJONG_TILE_KEYS.slice(7))}
+          <div className="grid grid-cols-5 gap-1">{actions}</div>
+          <div className="grid grid-cols-7 gap-1">{flow}</div>
         </div>
       )}
     </div>

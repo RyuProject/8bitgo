@@ -4,7 +4,7 @@ import { runInNewContext } from 'node:vm'
 import { EJS_ARCADE_DEFAULT_CONTROLS } from '../src/lib/keymapData.ts'
 import {
   ARCADE_P2_IDS, ARCADE_P2_PRESETS, ARCADE_PAIRED_KEYS, arcadeCodeForCombo, arcadeControlCode, arcadeKeyLabel,
-  checkArcadeP2Keys, checkArcadePairedKeys, isArcadeP2Key, loadArcadeP2Preference, readArcadeP2Keys,
+  checkArcadeP2Keys, checkArcadePairedKeys, engineKeyLookup, isArcadeP2Key, loadArcadeP2Preference, readArcadeP2Keys,
   sameArcadeP2Keys, saveArcadeP2Preference, validArcadeP2Keys, hasArcadeP2GameOverride, setArcadeP2GameOverride,
   loadArcadeP2ManagedKeys, setArcadeP2ManagedKeys,
 } from '../src/emulator/arcadeP2Keyboard.ts'
@@ -26,6 +26,17 @@ for (const [seat, controls] of Object.entries(EJS_ARCADE_DEFAULT_CONTROLS)) {
 }
 const stockP2 = readArcadeP2Keys(seats, lookup)
 assert.ok(sameArcadeP2Keys(stockP2, ARCADE_P2_PRESETS.numpad))
+// 2026-12-31 线上事故：把引擎的 keyLookup 方法直接当回调传，丢了 this，所有街机开局收尾都中断。
+// 用引擎里真实的方法验证，别用上面那个不依赖 this 的替身。
+const lookupStart = source.indexOf('keyLookup(t){')
+const lookupEnd = source.indexOf('}getAutofireInterval(', lookupStart)
+assert.ok(lookupStart > 0 && lookupEnd > lookupStart)
+const realEngine = { keyMap, ...runInNewContext('({' + source.slice(lookupStart, lookupEnd) + '}})') }
+assert.throws(() => readArcadeP2Keys(seats, realEngine.keyLookup))
+assert.ok(sameArcadeP2Keys(readArcadeP2Keys(seats, engineKeyLookup(realEngine)), ARCADE_P2_PRESETS.numpad))
+assert.equal(engineKeyLookup(undefined), undefined)
+const adapterSource = readFileSync(new URL('../src/emulator/adapters/emulatorjs.ts', import.meta.url), 'utf8')
+assert.doesNotMatch(adapterSource, /\??\.keyLookup\b/, '适配器取查表函数一律走 engineKeyLookup')
 for (const preset of Object.values(ARCADE_P2_PRESETS)) {
   assert.ok(validArcadeP2Keys(preset))
   for (const id of ARCADE_P2_IDS) {
