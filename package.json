@@ -172,6 +172,7 @@
     "test:chat-send": "node --experimental-strip-types --import ./scripts/helpers/ts-register.mjs scripts/test-chat-send.mjs",
     "test:avatar": "node scripts/test-avatar.mjs",
     "test:live-scale": "node --experimental-strip-types --import ./scripts/helpers/ts-register.mjs scripts/test-live-scale.mjs",
+    "test:live-network": "node --experimental-strip-types --import ./scripts/helpers/ts-register.mjs scripts/test-live-network.mjs",
     "test:live-chat": "node scripts/test-live-chat.mjs",
     "test:live-io": "node --experimental-strip-types --import ./scripts/helpers/ts-register.mjs --import ./scripts/helpers/load-test-locale.mjs scripts/test-live-io.mjs",
     "test:live-stream-client": "node --experimental-strip-types --import ./scripts/helpers/ts-register.mjs scripts/test-live-stream-client.mjs",

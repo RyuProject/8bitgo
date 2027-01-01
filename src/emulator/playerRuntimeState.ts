@@ -26,6 +26,7 @@ type LiveControlsLike = {
   phase: string
   on: boolean
   viewers: number
+  network?: string
   label: string
   hint: string
   toggle: () => void
@@ -41,7 +42,7 @@ type LiveControlsLike = {
 export function sameLiveControls<T extends LiveControlsLike>(a: T | null, b: T | null): boolean {
   if (a === b) return true
   if (!a || !b) return false
-  if (a.phase !== b.phase || a.on !== b.on || a.viewers !== b.viewers || a.label !== b.label ||
+  if (a.phase !== b.phase || a.on !== b.on || a.viewers !== b.viewers || a.network !== b.network || a.label !== b.label ||
     a.hint !== b.hint || a.toggle !== b.toggle || a.quality !== b.quality) return false
   const ca = (a.coop ?? null) as Record<string, unknown> | null
   const cb = (b.coop ?? null) as Record<string, unknown> | null

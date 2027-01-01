@@ -6,12 +6,19 @@ import { useT } from '@/services/i18n'
 import { UserRoleDot } from '@/components/UserRole'
 import { CHAT_MAX_LENGTH, chatTextLength, sanitizeChatText } from '../../shared/live-chat.js'
 import type { ChatSendResult } from './chatSend'
+import type { LiveNetworkLevel } from './liveNetwork'
 import type { LiveQualityPreference } from './liveAdaptiveQuality'
 import { appendChat } from './liveChatStore'
 // 详情页弹幕栏（设计稿）里的两枚图标：输入框左侧的「历史」、联机按钮
 import clockIcon from '@/assets/game-detail/clock.svg?no-inline'
 import netplayIcon from '@/assets/game-detail/netplay.svg?no-inline'
 import liveBroadcastIcon from '@/assets/game-detail/live-broadcast.svg?no-inline'
+import liveRetryIcon from '@/assets/game-detail/live-retry.svg?no-inline'
+import netplayCloseIcon from '@/assets/game-detail/live-netplay-close.svg?no-inline'
+import netplayOpenIcon from '@/assets/game-detail/live-netplay-open.svg?no-inline'
+import signalFairIcon from '@/assets/game-detail/live-signal-fair.svg?no-inline'
+import signalGoodIcon from '@/assets/game-detail/live-signal-good.svg?no-inline'
+import signalPoorIcon from '@/assets/game-detail/live-signal-poor.svg?no-inline'
 
 /**
  * 直播弹幕。三块东西：
@@ -284,7 +291,7 @@ export interface ChatBarQualityControl {
 
 /**
  * 直播开关额外带的两格状态，只有详情页那一版（variant="page"）用来决定样子：
- * 设计稿上「正在直播」是红底红框 + 绿色信号格，开局前 / 不公开 / 没播成是中性的白底按钮。
+ * 设计稿上在播是浅红底 + 信号格，没播成是实心红「重试直播」，开局前 / 不公开是中性的白底按钮。
  * 默认那一版不看它们，照旧只认 on。
  */
 export interface ChatBarLiveToggle extends ChatBarToggle {
@@ -292,6 +299,8 @@ export interface ChatBarLiveToggle extends ChatBarToggle {
   /** LiveControls 的阶段（starting / live / reconnecting / off / manual / hidden）；开局前没有 */
   phase?: string
   viewers?: number
+  /** 推流网络，决定信号格 */
+  network?: LiveNetworkLevel
   /** 开局前的「开局后要不要公开」那一颗（详情页） */
   standby?: boolean
 }
@@ -510,8 +519,9 @@ export function LiveChatBar({
                 ))}
               </select>
             )}
-            {live && <PageLiveButton t={live} liveNowLabel={tt.liveNow} />}
-            {match && (
+            {live && <PageLiveButton t={live} match={match} />}
+            {/* 在播时联机开关拼在直播按钮右边，不再单独画一颗 */}
+            {match && !(live && isOnAir(live)) && (
               <PageToggleButton
                 t={match}
                 icon={<img src={netplayIcon} alt="" width={13} height={12} draggable={false} className="block h-3 w-[13px] shrink-0" />}
@@ -609,36 +619,111 @@ export function LiveChatBar({
 
 /** 底栏的直播 / 联机操作共用 Figma 的 36px 白底细描边按钮。 */
 const PAGE_BAR_BUTTON =
-  'inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-[#dfdfdf] bg-white px-3 text-sm font-normal text-[#171717] shadow-[0_1px_3px_0_#0000000d] transition-colors duration-150 hover:bg-[#f7f7f7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand focus-visible:ring-offset-1 disabled:pointer-events-none disabled:opacity-50'
+  'inline-flex h-9 shrink-0 items-center justify-center rounded-lg border border-[#dfdfdf] bg-white px-3 text-sm font-normal text-[#171717] shadow-[0_1px_3px_0_#0000000d] transition-colors duration-150 hover:bg-[#f7f7f7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand focus-visible:ring-offset-1 disabled:pointer-events-none disabled:opacity-50'
+
+/*
+  Figma「直播按钮」各状态。描边画成内阴影而不是 border：设计稿的渐变铺满 36px、
+  高光也从外沿量起，用 border 的话渐变和圆角处的高光都会差一圈。
+*/
+// 线上字体的基线比设计稿高半像素，直播按钮的文字各下移 0.5px
+const LIVE_BASE =
+  'inline-flex h-9 shrink-0 items-center justify-center text-sm font-normal transition-[filter] duration-150 focus-visible:z-[1] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand disabled:pointer-events-none disabled:opacity-50'
+const LIVE_SOFT = 'text-[#f44527] shadow-[inset_0_0_0_1px_#f44527,0_1px_3px_0_#0000000d] hover:brightness-[0.97]'
+const LIVE_ON_AIR = 'gap-[5px] bg-[linear-gradient(#fff,#ffdbd4)] pl-3 pr-[13px]'
+
+const SIGNAL_ICON: Record<LiveNetworkLevel, string> = { good: signalGoodIcon, fair: signalFairIcon, poor: signalPoorIcon }
 
 /**
  * 详情页的直播按钮。
  *
- *   详情页各状态共用 Figma 的白底细描边样式；文字和无障碍提示负责说明当前状态。
+ *   在播    浅红底 + 信号格 + 「直播中....」；这一局能联机时右边拼一格联机开关（浅色 = 点了开房，实心红 = 点了关房）
+ *   没推出去 实心红「重试直播」
+ *   其余    白底细描边（开局前 / 连接中 / 不公开 / 要手动分享）
  *
- * 文案一律用上游给的 label（它说的是此刻的真实状态）；只有「真的在播」时才换成「正在直播」，
- * 免得开局前或断流时按钮上写着「正在直播」—— 那是在对玩家说谎。
+ * 文案一律说此刻的真实状态：没在播时绝不写「直播中」。观看人数设计稿上没有位置，放进悬停说明和读屏文字。
  */
-function PageLiveButton({ t, liveNowLabel }: { t: ChatBarLiveToggle; liveNowLabel: string }) {
-  const broadcasting = t.on && (t.phase === 'live' || t.phase === 'reconnecting')
-  const text = broadcasting ? liveNowLabel : t.label
+function PageLiveButton({ t, match }: { t: ChatBarLiveToggle; match?: ChatBarToggle | null }) {
+  const tt = useT().player.tools
+  if (isOnAir(t)) {
+    // t.label 在播时是「3 人」，重连时是「重连中」
+    const spoken = `${tt.liveNow.replace(/\.+$/, '')} · ${t.label}`
+    const main = (
+      <button
+        type="button"
+        onClick={t.toggle}
+        disabled={t.busy}
+        title={`${t.label} · ${t.hint}`}
+        aria-label={spoken}
+        aria-pressed={t.on}
+        data-network={t.network ?? 'good'}
+        className={cx(LIVE_BASE, LIVE_SOFT, LIVE_ON_AIR, match ? 'rounded-l-lg' : 'rounded-lg')}
+      >
+        <img src={SIGNAL_ICON[t.network ?? 'good']} alt="" aria-hidden width={17} height={16} draggable={false} />
+        <span className="hidden translate-y-[0.5px] sm:inline">{tt.liveNow}</span>
+      </button>
+    )
+    if (!match) return main
+    return (
+      <span className="inline-flex shrink-0">
+        {main}
+        <button
+          type="button"
+          onClick={match.toggle}
+          disabled={match.busy}
+          title={match.hint}
+          aria-label={match.label}
+          aria-pressed={match.on}
+          className={cx(
+            LIVE_BASE,
+            '-ml-px w-10 rounded-r-lg',
+            match.on
+              ? 'bg-[linear-gradient(#f24324,#e52403)] shadow-[inset_0_0_0_1px_#f44527,inset_0_2px_0_0_#fe9797,0_1px_3px_0_#0000000d] hover:brightness-105'
+              : cx(LIVE_SOFT, 'bg-[linear-gradient(#fff,#ffd4d4)]'),
+          )}
+        >
+          <img src={match.on ? netplayCloseIcon : netplayOpenIcon} alt="" aria-hidden width={16} height={16} draggable={false} />
+        </button>
+      </span>
+    )
+  }
+  if (t.phase === 'off') {
+    return (
+      <button
+        type="button"
+        onClick={t.toggle}
+        disabled={t.busy}
+        title={t.hint}
+        aria-label={tt.liveRetry}
+        className={cx(
+          LIVE_BASE,
+          'gap-[4.5px] rounded-lg bg-[linear-gradient(#f44527,#e42100)] pl-3 pr-[13.5px] text-white shadow-[inset_0_0_0_1px_#dd2000,inset_0_2px_0_0_#fe9797] hover:brightness-105',
+        )}
+      >
+        <img src={liveRetryIcon} alt="" aria-hidden width={17} height={16} draggable={false} />
+        <span className="hidden sm:inline">{tt.liveRetry}</span>
+      </button>
+    )
+  }
+  // 开局后「不公开」和「要手动分享」点下去都是开播，按钮写动作；开局前的「不公开」是选好的结果，照写
+  const text = t.phase === 'hidden' || t.phase === 'manual' ? tt.autoLivePending : t.label
   return (
     <button
       type="button"
       onClick={t.toggle}
       disabled={t.busy}
       title={t.hint}
-      aria-label={broadcasting ? `${liveNowLabel} · ${t.label}` : t.label}
+      aria-label={text}
       aria-pressed={t.on}
-      className={PAGE_BAR_BUTTON}
+      className={cx(PAGE_BAR_BUTTON, 'gap-[5.25px]')}
     >
-      <img src={liveBroadcastIcon} alt="" aria-hidden width={15.25} height={14.836} draggable={false} />
-      <span className="hidden sm:inline">{text}</span>
-      {broadcasting && typeof t.viewers === 'number' && t.viewers > 0 && (
-        <span className="hidden tabular-nums opacity-80 sm:inline">{t.viewers}</span>
-      )}
+      <img src={liveBroadcastIcon} alt="" aria-hidden width={16} height={16} draggable={false} />
+      <span className="hidden translate-y-[0.5px] sm:inline">{text}</span>
     </button>
   )
+}
+
+function isOnAir(t: ChatBarLiveToggle): boolean {
+  return t.on && (t.phase === 'live' || t.phase === 'reconnecting')
 }
 
 /** 详情页的联机 / 上场按钮：中性白底，开着时换成和直播同一种红色强调 */
@@ -651,7 +736,7 @@ function PageToggleButton({ t, icon }: { t: ChatBarToggle; icon: ReactNode }) {
       title={t.hint}
       aria-label={t.label}
       aria-pressed={t.on}
-      className={PAGE_BAR_BUTTON}
+      className={cx(PAGE_BAR_BUTTON, 'gap-1.5')}
     >
       <span aria-hidden className="grid place-items-center">{icon}</span>
       {/* 正在切换时无论宽窄都显示文字 —— 是个在变的状态，光一个符号说不清（同默认那一版） */}

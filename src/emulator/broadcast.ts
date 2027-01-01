@@ -221,6 +221,21 @@ export interface QualityInfo {
   /** 所有观众里最低的实际编码分辨率；浏览器未提供时为 0 */
   width: number
   height: number
+  /** 编码器正被带宽限制（reason 会被 cpu 盖住，信号格要单独看这一项） */
+  bandwidthLimited?: boolean
+  /** 往返延迟 / 丢包比例；点对点时取最好的那位观众：主播上行有问题时所有人都差 */
+  rttMs?: number
+  loss?: number
+}
+
+/** remote-inbound-rtp 是对端回报的收流情况：延迟（秒）和丢包比例 */
+function readRemoteInbound(stat: RTCStats): { rttMs?: number; loss?: number } | null {
+  if (!isVideoRtpStat(stat, 'remote-inbound-rtp')) return null
+  const s = stat as RTCStats & { roundTripTime?: number; fractionLost?: number }
+  return {
+    rttMs: typeof s.roundTripTime === 'number' ? Math.round(s.roundTripTime * 1000) : undefined,
+    loss: typeof s.fractionLost === 'number' ? s.fractionLost : undefined,
+  }
 }
 
 /**
@@ -1119,13 +1134,17 @@ export async function startBroadcast(options: BroadcastOptions): Promise<Broadca
         const report = await srsPc.getStats()
         let reason: QualityInfo['reason'] = 'none'
         let cpuLimited = false
+        let bandwidthLimited = false
+        let remote: { rttMs?: number; loss?: number } = {}
         let fps = 0
         let kbps = 0
         let width = 0
         let height = 0
         report.forEach((stat) => {
           const s = stat as RTCStats & { qualityLimitationReason?: string; framesPerSecond?: number; bytesSent?: number; frameWidth?: number; frameHeight?: number }
+          remote = readRemoteInbound(s) ?? remote
           if (!isVideoRtpStat(s, 'outbound-rtp')) return
+          if (s.qualityLimitationReason === 'bandwidth') bandwidthLimited = true
           if (s.qualityLimitationReason === 'cpu') { reason = 'cpu'; cpuLimited = true }
           else if (reason === 'none' && s.qualityLimitationReason === 'bandwidth') reason = 'bandwidth'
           if (typeof s.framesPerSecond === 'number') fps = Math.round(s.framesPerSecond)
@@ -1156,7 +1175,7 @@ export async function startBroadcast(options: BroadcastOptions): Promise<Broadca
             retuneFps()
           }
         }
-        options.onQuality?.({ reason, fps, kbps, cappedFps, viewers, tier: 'high', width, height })
+        options.onQuality?.({ reason, fps, kbps, cappedFps, viewers, tier: 'high', width, height, bandwidthLimited, ...remote })
       } catch {
         /* SRS 链路统计失败不影响发布；下一轮继续采样 */
       } finally {
@@ -1180,6 +1199,8 @@ export async function startBroadcast(options: BroadcastOptions): Promise<Broadca
       let encodedHeight = 0
       let lowestEncodedArea = Number.POSITIVE_INFINITY
       let lowestTier: LiveQualityTier = 'high'
+      let bestRttMs: number | undefined
+      let bestLoss: number | undefined
 
       const reports = await Promise.all(Array.from(peers.values(), async (peer) => {
         try {
@@ -1205,6 +1226,9 @@ export async function startBroadcast(options: BroadcastOptions): Promise<Broadca
             frameWidth?: number
             frameHeight?: number
           }
+          const remote = readRemoteInbound(s)
+          if (remote?.rttMs !== undefined) bestRttMs = Math.min(bestRttMs ?? remote.rttMs, remote.rttMs)
+          if (remote?.loss !== undefined) bestLoss = Math.min(bestLoss ?? remote.loss, remote.loss)
           if (!isVideoRtpStat(s, 'outbound-rtp')) return
           sawVideo = true
           peerSawVideo = true
@@ -1300,6 +1324,10 @@ export async function startBroadcast(options: BroadcastOptions): Promise<Broadca
         tier: lowestTier,
         width: encodedWidth,
         height: encodedHeight,
+        // 一位观众自己网差不算主播网差：所有人都被带宽限住才算
+        bandwidthLimited: reasons.length > 0 && reasons.every((r) => r === 'bandwidth'),
+        rttMs: bestRttMs,
+        loss: bestLoss,
       })
     } finally {
       statsInFlight = false

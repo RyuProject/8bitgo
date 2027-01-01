@@ -116,7 +116,7 @@ assert.ok(controlsEffect, '找不到把开关交给播放器的 effect')
 for (const dep of controlsEffect[1].split(',').map((d) => d.trim())) {
   // 每个依赖都必须是原始值或已稳定的引用（useCallback / useMemo / props）
   assert.ok(
-    ['onControls', 'available', 'phase', 'viewers', 'btnLabel', 'btnHint', 'stableToggle', 'qualityControl', 'coopCtl'].includes(dep),
+    ['onControls', 'available', 'phase', 'viewers', 'networkLevel', 'btnLabel', 'btnHint', 'stableToggle', 'qualityControl', 'coopCtl'].includes(dep),
     `交开关 effect 多了一个未审查的依赖：${dep}（必须是原始值或稳定引用）`,
   )
 }

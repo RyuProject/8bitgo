@@ -7,7 +7,7 @@ export interface LiveRtcStat extends Record<string, unknown> {
 }
 
 /** Chrome 仍主要给 kind；Firefox 等实现可能只给 mediaType。 */
-export function isVideoRtpStat(value: unknown, direction: 'inbound-rtp' | 'outbound-rtp'): value is LiveRtcStat {
+export function isVideoRtpStat(value: unknown, direction: 'inbound-rtp' | 'outbound-rtp' | 'remote-inbound-rtp'): value is LiveRtcStat {
   if (!value || typeof value !== 'object') return false
   const stat = value as LiveRtcStat
   return stat.type === direction && (stat.kind === 'video' || stat.mediaType === 'video')

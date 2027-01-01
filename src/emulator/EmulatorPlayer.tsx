@@ -6935,7 +6935,7 @@ export function EmulatorPlayer({
           开局后自动交还给 LiveControls / matchCtl，同一个位置、同一种样子。
         */
         live={liveCtl
-          ? { on: liveCtl.on, label: liveCtl.label, hint: liveCtl.hint, toggle: liveCtl.toggle, quality: liveCtl.quality, phase: liveCtl.phase, viewers: liveCtl.viewers }
+          ? { on: liveCtl.on, label: liveCtl.label, hint: liveCtl.hint, toggle: liveCtl.toggle, quality: liveCtl.quality, phase: liveCtl.phase, viewers: liveCtl.viewers, network: liveCtl.network }
           : standbyLive}
         match={matchCtl ?? standbyMatch}
         /* 主播那一颗从 LiveControls 上来，观众那一颗是本地算的；一个人只可能占一边 */

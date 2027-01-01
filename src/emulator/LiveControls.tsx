@@ -20,6 +20,7 @@ import type { ChatBarQualityControl, ChatBarToggle } from './LiveChat'
 import { canBroadcast, startBroadcast, type Broadcast, type BroadcastOptions, type QualityInfo } from './broadcast'
 import type { LiveQualityPreference } from './liveAdaptiveQuality'
 import { SEAT_TTL_MS } from './coopSeat'
+import { observeLiveNetwork, type LiveNetworkLevel, type LiveNetworkState } from './liveNetwork'
 import { AUTO_LIVE_RETRY_DELAYS_MS, autoLiveRetryable } from './autoLiveRetry'
 import { canAutoStartLive, liveEnabled, liveLink, refreshLiveRooms, type LiveChatMessage } from '@/services/live'
 import { playerName } from '@/services/netplay'
@@ -127,6 +128,8 @@ export interface LiveControlsHandle {
   /** 正在播（含重连中） */
   on: boolean
   viewers: number
+  /** 推流网络，按钮上的信号格 */
+  network: LiveNetworkLevel
   /** 按钮文字 */
   label: string
   /** 按钮说明（title） */
@@ -286,6 +289,7 @@ export function LiveControls({ handle, gameName, gameSlug, platform, active = tr
    */
   const [quality, setQuality] = useState<'none' | 'cpu' | 'bandwidth' | 'other'>('none')
   const [qualityInfo, setQualityInfo] = useState<QualityInfo | null>(null)
+  const [network, setNetwork] = useState<LiveNetworkState>({ level: 'good' })
   const [qualityPreference, setQualityPreference] = useState<LiveQualityPreference>('auto')
   const qualityPreferenceRef = useRef(qualityPreference)
   qualityPreferenceRef.current = qualityPreference
@@ -300,6 +304,7 @@ export function LiveControls({ handle, gameName, gameSlug, platform, active = tr
     if (n === 0) {
       setQuality('none')
       setQualityInfo(null)
+      setNetwork({ level: 'good' })
     }
   }, [])
   useEffect(() => {
@@ -322,6 +327,10 @@ export function LiveControls({ handle, gameName, gameSlug, platform, active = tr
   const [manualLink, setManualLink] = useState('')
   /** 自动开播抓不到画面（跨源 HTML5 之类）：这局只能靠玩家点一下分享标签页 */
   const [needsManual, setNeedsManual] = useState(false)
+  /** 分享标签页真的推流失败过（玩家自己取消选择器不算），按钮显示「重试直播」 */
+  const [manualFailed, setManualFailed] = useState(false)
+  /** 「重试直播」点一下加一，让自动开播那个 effect 从头再来 */
+  const [retryNonce, setRetryNonce] = useState(0)
   /** 正在弹选择器 / 握手，别让人连点 */
   const [manualBusy, setManualBusy] = useState(false)
   const liveRef = useRef<Broadcast | null>(null)
@@ -444,6 +453,7 @@ export function LiveControls({ handle, gameName, gameSlug, platform, active = tr
     onQuality: (q) => {
       setQuality(q.reason)
       setQualityInfo(q)
+      setNetwork((current) => observeLiveNetwork(current, q))
     },
     onRoom: setRoomId,
   })
@@ -602,9 +612,10 @@ export function LiveControls({ handle, gameName, gameSlug, platform, active = tr
       capacityAbort.abort()
       window.clearTimeout(timer)
       setNeedsManual(false)
+      setManualFailed(false)
       stop()
     }
-  }, [on, handle, gameSlug, gameName, platform, stop, setViewers])
+  }, [on, handle, gameSlug, gameName, platform, stop, setViewers, retryNonce])
 
   // 画质选择只修改现有 sender 参数，不重连房间；开播握手期间的选择也会在连接落地后补应用。
   useEffect(() => {
@@ -616,6 +627,7 @@ export function LiveControls({ handle, gameName, gameSlug, platform, active = tr
     if (!gameSlug || manualBusy || liveRef.current) return
     const attempt = ++manualAttemptRef.current
     setManualBusy(true)
+    setManualFailed(false)
     let stream: MediaStream | null = null
     try {
       stream = await shareTab(captureRef?.current ?? null)
@@ -663,6 +675,8 @@ export function LiveControls({ handle, gameName, gameSlug, platform, active = tr
       // 多半是玩家在选择器里点了取消（NotAllowedError）—— 那就当没这回事
       if (stream) for (const tr of stream.getTracks()) tr.stop()
       if (tabStreamRef.current === stream) tabStreamRef.current = null
+      // 拿到了画面才算推流失败；没拿到是玩家取消了选择器
+      if (stream && attempt === manualAttemptRef.current) setManualFailed(true)
       console.warn('[live] 分享标签页没成', e)
     } finally {
       // 旧流程迟到时不能把更新一轮的 busy 提前撤掉。
@@ -683,6 +697,11 @@ export function LiveControls({ handle, gameName, gameSlug, platform, active = tr
     if (needsManual && !hidden) {
       if (liveRef.current) stop()
       else void startManual()
+      return
+    }
+    // 没推出去时按钮写的是「重试直播」，点下去就得真的重试
+    if (phase === 'off') {
+      setRetryNonce((n) => n + 1)
       return
     }
     const next = !hidden
@@ -717,7 +736,7 @@ export function LiveControls({ handle, gameName, gameSlug, platform, active = tr
         : 'live'
       : connecting || manualBusy
         ? 'starting'
-        : needsManual
+        : needsManual && !manualFailed
           ? 'manual'
           : 'off'
 
@@ -733,7 +752,7 @@ export function LiveControls({ handle, gameName, gameSlug, platform, active = tr
     live: fmt(tt.liveViewerCount, { n: String(viewers) }),
     reconnecting: t.runtime.liveReconnecting,
     starting: tt.liveStarting,
-    off: tt.liveOff,
+    off: tt.liveRetry,
     manual: tt.liveManual,
     hidden: tt.liveHidden,
   }
@@ -781,6 +800,8 @@ export function LiveControls({ handle, gameName, gameSlug, platform, active = tr
 
   const btnLabel = label[phase]
   const btnHint = hint[phase] + qualityNote + qualityStats
+  // 信令断着就按最差算，这时拿不到新的采样
+  const networkLevel: LiveNetworkLevel = phase === 'reconnecting' ? 'poor' : network.level
 
   const qualityControl = useMemo<ChatBarQualityControl>(() => ({
     value: qualityPreference,
@@ -867,12 +888,12 @@ export function LiveControls({ handle, gameName, gameSlug, platform, active = tr
     if (!onControls) return
     onControls(
       available
-        ? { phase, on: phase === 'live' || phase === 'reconnecting', viewers, label: btnLabel, hint: btnHint, toggle: stableToggle, quality: qualityControl, coop: coopCtl }
+        ? { phase, on: phase === 'live' || phase === 'reconnecting', viewers, network: networkLevel, label: btnLabel, hint: btnHint, toggle: stableToggle, quality: qualityControl, coop: coopCtl }
         : null,
     )
     // 卸载时收回：播放器换局、或者这一局不该开播了，按钮不能还留在弹幕框上
     return () => onControls(null)
-  }, [onControls, available, phase, viewers, btnLabel, btnHint, stableToggle, qualityControl, coopCtl])
+  }, [onControls, available, phase, viewers, networkLevel, btnLabel, btnHint, stableToggle, qualityControl, coopCtl])
 
   if (!available) return null
   // 开关已经交给弹幕框了，这边就不画第二份（推流该干的活在上面的 effect 里照跑）
