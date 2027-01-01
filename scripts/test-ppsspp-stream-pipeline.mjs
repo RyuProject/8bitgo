@@ -164,4 +164,93 @@ function reply(start, { etag = '"v1"', modified = '', failAfter = -1, short = fa
   assert.equal(status(job), 2)
   assert.deepEqual(calls, [0], '没有可用版本的短响应不能续读')
 }
+// 以下是多线路：同一份钉了 romv 的镜像，坏线路换掉、慢线路对冲、外链不混用。
+function multi(fetch, { urls = ['https://a.test/disc.iso?romv=1', 'https://b.test/disc.iso?romv=1'], idleFill = false } = {}) {
+  const context = { Map, Set, Number, String, Uint8Array, Int32Array, SharedArrayBuffer, Atomics, URL,
+    TextEncoder, AbortController, setTimeout, clearTimeout, fetch, postMessage() {} }
+  context.self = context
+  vm.runInNewContext(source, context)
+  context.onmessage({ data: { cmd: 'configure', urls, idleFill } })
+  const port = { messages: [], postMessage(message) { this.messages.push(message) } }
+  context.onmessage({ data: { cmd: 'connect', port } })
+  let id = 0
+  return {
+    request(start, extra = {}) {
+      const job = { type: 'fetch', id: 'multi:' + ++id, key: 'disc:' + start, url: urls[0], start, end: start + 7, total: 1000,
+        ifMatch: '"v1"', sendValidators: false, priority: 'demand',
+        bytes: new SharedArrayBuffer(8), state: new SharedArrayBuffer(1024), ...extra }
+      port.onmessage({ data: job })
+      return job
+    },
+    stats() { port.onmessage({ data: { type: 'stats' } }); return port.messages.at(-1).stats },
+  }
+}
+const startOf = init => Number(/bytes=(\d+)-/.exec(init.headers.Range)[1])
+const whole = (start) => Array.from({ length: 8 }, (_, i) => start + i)
+{
+  const calls = []
+  const broker = multi(async (url, init) => {
+    calls.push(new URL(url).host)
+    return url.includes('a.test') ? { status: 409, headers: { get: () => null }, body: null } : reply(startOf(init))
+  })
+  const first = broker.request(0)
+  await wait(() => status(first) > 0)
+  assert.equal(status(first), 1, '主线路回 409 时必须换备用线路，不能交回核心卡住')
+  assert.deepEqual(bytes(first), whole(0))
+  const second = broker.request(8)
+  await wait(() => status(second) > 0)
+  assert.deepEqual(calls, ['a.test', 'b.test', 'b.test'], '坏线路熔断后，后面的块不再先撞它')
+}
+{
+  const calls = []
+  const broker = multi((url, init) => {
+    calls.push(new URL(url).host + ':' + startOf(init))
+    if (url.includes('b.test')) return Promise.resolve(reply(startOf(init)))
+    // 主线路给出前 4 字节后卡死，直到被中止
+    let n = 0
+    const response = reply(startOf(init))
+    response.body.getReader = () => ({ read: () => n++ ? new Promise((_, reject) =>
+      init.signal.addEventListener('abort', () => reject(new Error('aborted')))) : Promise.resolve({ done: false, value: Uint8Array.from([0, 1, 2, 3]) }),
+      async cancel() {} })
+    return Promise.resolve(response)
+  })
+  const job = broker.request(0)
+  await wait(() => status(job) > 0)
+  assert.equal(status(job), 1, '正文卡住的正式读盘必须由另一条线路救回')
+  assert.deepEqual(calls, ['a.test:0', 'b.test:4'], '对冲只取还没收到的字节')
+  assert.deepEqual(bytes(job), whole(0))
+  assert.equal(broker.stats().hedgeWins, 1)
+}
+{
+  const broker = multi(async (url, init) => url.includes('a.test')
+    ? reply(startOf(init), { failAfter: 1 }) : reply(startOf(init), { etag: '"v2"' }))
+  const job = broker.request(0)
+  await wait(() => status(job) > 0)
+  assert.equal(status(job), 2, '备用线路的镜像版本不同时不得拼接')
+}
+{
+  for (const urls of [['https://a.test/disc.iso', 'https://b.test/disc.iso'], ['https://a.test/disc.iso?romv=1', 'https://b.test/other.iso?romv=1']]) {
+    const calls = []
+    const broker = multi(async (url) => { calls.push(new URL(url).host); return { status: 500, headers: { get: () => null }, body: null } }, { urls })
+    const job = broker.request(0)
+    await wait(() => status(job) > 0)
+    assert.equal(status(job), 2)
+    assert.deepEqual(calls, ['a.test'], '没有 romv 或路径不同的地址不算同一份镜像，不能换过去')
+  }
+}
+{
+  const calls = []
+  const broker = multi(async (_, init) => { calls.push(startOf(init)); return reply(startOf(init)) }, { idleFill: true })
+  const job = broker.request(80)
+  await wait(() => status(job) > 0)
+  await sleep(300)
+  assert.deepEqual(calls, [80], '刚读完盘时不能立刻占用带宽')
+  await wait(() => calls.length > 1)
+  assert.equal(calls[1], 88, '空闲后先取紧邻的下一块')
+  const hit = broker.request(88)
+  await wait(() => status(hit) > 0)
+  assert.deepEqual(bytes(hit), whole(88))
+  assert.equal(calls.filter(start => start === 88).length, 1, '空闲预取的块要能直接交付')
+}
+console.log('✓ PSP 多线路：坏线路熔断、慢块对冲续取、版本隔离、外链不混用和空闲预取通过')
 console.log('✓ PSP 读盘续传、版本变化、完成块复用和正式读取优先级通过')

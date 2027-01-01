@@ -11,13 +11,34 @@ const MIN_TIMEOUT_MS = 20_000
 const MAX_TIMEOUT_MS = 180_000
 const MAX_ACTIVE = 4
 const MAX_PREFETCH_ACTIVE = 3
-const MAX_COMPLETED_BYTES = 32 * 1024 * 1024
+const DEFAULT_COMPLETED_BYTES = 32 * 1024 * 1024
+const MAX_CONFIGURED_COMPLETED_BYTES = 96 * 1024 * 1024
+let MAX_COMPLETED_BYTES = DEFAULT_COMPLETED_BYTES
 const MAX_COMPLETED_BLOCKS = 64
+/** 正式读盘等了这么久还没有响应头或新字节，就在另一条线路上同时取 */
+const HEDGE_HEADERS_MS = 1_200
+/** 收了这么久的正文才判断快慢，避免拿首包抖动当吞吐 */
+const HEDGE_SAMPLE_MS = 1_000
+const MAX_HEDGES = 2
+const MIN_RATE_SAMPLE_BYTES = 64 * 1024
+/** 游戏这么久没有正式读盘，才用空闲带宽预取附近的块 */
+const IDLE_FILL_DELAY_MS = 1_500
+const IDLE_FILL_MAX_BLOCKS = 64
+/** 同一份镜像的全部线路，由页面按记分板顺序给出；romv 钉死了代次，可以跨线路拼同一块 */
+let routes = []
+const routeStats = new Map()
+let idleFill = false
+let idleTimer = null
+let idleFilled = 0
+/** 最近一次正式读盘开始或完成的时刻；慢线路上一块要几秒，只看开始会误判成空闲 */
+let lastDemandAt = 0
+const recentDemands = []
 let completedBytes = 0
 let active = 0
 let activePrefetch = 0
 let preempting = 0
-const stats = { requests: 0, cacheHits: 0, joins: 0, resumes: 0, bytes: 0, failures: 0, cancelled: 0, peakActive: 0, preemptions: 0 }
+const stats = { requests: 0, cacheHits: 0, joins: 0, resumes: 0, bytes: 0, failures: 0, cancelled: 0, peakActive: 0, preemptions: 0,
+  hedges: 0, hedgeWins: 0, routeSwitches: 0, idleFills: 0, idleHits: 0 }
 
 function validRange(value, start, end, total) {
   const match = /^bytes\s+(\d+)-(\d+)\/(\d+)$/i.exec(String(value || '').trim())
@@ -79,7 +100,7 @@ function remember(task) {
   if (!job.ifMatch && !job.ifUnmodifiedSince && !pinned) return
   if (task.bytes.byteLength > MAX_COMPLETED_BYTES) return
   removeCompleted(task.sharedKey)
-  completed.set(task.sharedKey, { bytes: task.bytes, rawHeaders: task.rawHeaders, demanded: task.demanded })
+  completed.set(task.sharedKey, { bytes: task.bytes, rawHeaders: task.rawHeaders, demanded: task.demanded, fill: task.fill && !task.demanded })
   completedBytes += task.bytes.byteLength
   if (task.demanded) protectDemand(task.sharedKey)
   while (completedBytes > MAX_COMPLETED_BYTES || completed.size > MAX_COMPLETED_BLOCKS) {
@@ -103,7 +124,7 @@ function settle(task, succeeded) {
   demandQueue.delete(task)
   prefetchQueue.delete(task)
   if (jobsByKey.get(task.sharedKey) === task) jobsByKey.delete(task.sharedKey)
-  if (succeeded && task.clients.size) remember(task)
+  if (succeeded && (task.clients.size || task.fill)) remember(task)
   for (const client of task.clients.values()) {
     jobsById.delete(client.id)
     notifyClient(task, client, succeeded)
@@ -127,96 +148,290 @@ function updateTimeout(task, timeoutMs) {
   task.timeout = setTimeout(() => task.controller.abort(), next)
 }
 
-async function run(task) {
+const pinnedUrl = url => /[?&]romv=[^&#]+/.test(url)
+const objectPath = url => { try { const u = new URL(url); return u.pathname + u.search } catch { return '' } }
+
+/** 只有路径与 romv 完全相同的地址才算同一份镜像；外链或没有 romv 的盘仍只走原地址。 */
+function routesFor(job) {
+  if (!pinnedUrl(job.url) || !routes.includes(job.url)) return [job.url]
+  const path = objectPath(job.url)
+  return routes.filter(url => pinnedUrl(url) && objectPath(url) === path)
+}
+
+function statFor(url) {
+  let stat = routeStats.get(url)
+  if (!stat) routeStats.set(url, stat = { rate: 0, ttfb: 0, fails: 0, openUntil: 0, bytes: 0, ms: 0 })
+  return stat
+}
+
+/** 取完 bytes 预计要多久（毫秒）；没有样本返回 0 */
+const estimateMs = (stat, bytes) => stat.rate ? stat.ttfb + bytes / stat.rate : 0
+
+function chooseRoute(urls, excluded, bytes, explore) {
+  const now = Date.now()
+  const left = urls.filter(url => !excluded.has(url))
+  const usable = left.filter(url => statFor(url).openUntil <= now)
+  const pool = usable.length ? usable : left
+  let best = pool[0]
+  for (const url of pool.slice(1)) {
+    const current = estimateMs(statFor(best), bytes)
+    const other = estimateMs(statFor(url), bytes)
+    // 已知线路明显更快才换；已选线路偏慢时，让投机请求去试没测过的线路，正式读盘不冒这个险。
+    if (current && other ? other * 1.3 < current : !other ? explore && current > 2_500 : false) best = url
+  }
+  return best
+}
+
+function recordLeg(leg) {
+  const stat = statFor(leg.url)
+  if (!leg.headersAt) return
+  const ttfb = leg.headersAt - leg.startedAt
+  stat.ttfb = stat.ttfb ? stat.ttfb * 0.6 + ttfb * 0.4 : ttfb
+  const elapsed = Math.max(1, Date.now() - leg.headersAt)
+  // 几毫秒就到齐的是浏览器磁盘缓存，不代表线路速度。
+  if (leg.got < MIN_RATE_SAMPLE_BYTES || elapsed < 20) return
+  const rate = leg.got / elapsed
+  // 大幅降速立即跟随，别让旧的高速记录继续误导后面的块。
+  stat.rate = stat.rate && rate > stat.rate / 4 ? stat.rate * 0.6 + rate * 0.4 : rate
+  stat.bytes += leg.got
+  stat.ms += elapsed
+}
+
+function recordRouteFailure(url) {
+  const stat = statFor(url)
+  stat.fails++
+  stat.openUntil = Date.now() + Math.min(300_000, 15_000 * 2 ** Math.min(5, stat.fails - 1))
+}
+
+class RangeMismatch extends Error {
+  constructor(kind) { super('Range 响应不匹配 ' + kind); this.kind = kind }
+}
+
+const strongEtag = etag => Boolean(etag && !/^W\//i.test(etag))
+
+/** 从 offset 开始把这一块剩下的字节读进共享缓冲；同一块的几条线路写的是同一份字节。 */
+async function readLeg(task, leg) {
   const job = task.job
-  let offset = 0
-  let observedEtag = ''
-  let observedModified = ''
+  const start = job.start + leg.offset
+  const headers = { Range: `bytes=${start}-${job.end}`, Accept: 'application/octet-stream' }
+  if (job.sendValidators !== false) {
+    if (job.ifMatch) headers['If-Match'] = job.ifMatch
+    if (job.ifUnmodifiedSince) headers['If-Unmodified-Since'] = job.ifUnmodifiedSince
+  }
+  // 续读必须固定第一次响应的版本，避免把两代光盘拼在一起。
+  if (leg.offset > 0 && job.sendValidators !== false) {
+    if (strongEtag(task.etag)) headers['If-Match'] = task.etag
+    else if (task.modified) headers['If-Unmodified-Since'] = task.modified
+  }
+  stats.requests++
+  if (leg.offset > 0) stats.resumes++
+  const response = await fetch(leg.url, { headers, signal: leg.controller.signal, mode: 'cors' })
+  const etag = response.headers.get('etag') || ''
+  const modified = response.headers.get('last-modified') || ''
+  const invalid = response.status === 412 ? 'version' : response.status !== 206 ? 'status' :
+    !validRange(response.headers.get('content-range'), start, job.end, job.total) ? 'range' :
+    ((job.ifMatch && etag !== job.ifMatch) || (job.ifUnmodifiedSince && modified !== job.ifUnmodifiedSince) ||
+      (task.observed && ((task.etag && etag !== task.etag) ||
+        (!strongEtag(task.etag) && modified !== task.modified)))) ? 'version' :
+      !response.body ? 'body' : ''
+  if (invalid) {
+    await response.body?.cancel?.().catch(() => {})
+    throw new RangeMismatch(invalid)
+  }
+  leg.headersAt = leg.lastAt = Date.now()
+  if (!task.observed) {
+    task.observed = true
+    task.etag = etag
+    task.modified = modified
+    task.rawHeaders = `content-range: bytes ${job.start}-${job.end}/${job.total}\r\n` +
+      (etag ? `etag: ${etag}\r\n` : '') + (modified ? `last-modified: ${modified}\r\n` : '')
+  }
+  const reader = response.body.getReader()
+  let offset = leg.offset
   try {
-    for (let attempt = 0; ; attempt++) {
-      const start = job.start + offset
-      const headers = { Range: `bytes=${start}-${job.end}`, Accept: 'application/octet-stream' }
-      if (job.sendValidators !== false) {
-        if (job.ifMatch) headers['If-Match'] = job.ifMatch
-        if (job.ifUnmodifiedSince) headers['If-Unmodified-Since'] = job.ifUnmodifiedSince
-      }
-      // 续读必须固定第一次响应的版本，避免把两代光盘拼在一起。
-      if (offset > 0 && job.sendValidators !== false) {
-        if (observedEtag && !/^W\//i.test(observedEtag)) headers['If-Match'] = observedEtag
-        else if (observedModified) headers['If-Unmodified-Since'] = observedModified
-      }
-      let response
-      try {
-        stats.requests++
-        if (offset > 0) stats.resumes++
-        response = await fetch(job.url, { headers, signal: task.controller.signal, mode: 'cors' })
-      } catch (error) {
-        // 已收到的正文仍保留；续读连接建立失败时只重试剩余范围。
-        if (!offset || attempt >= 2 || task.controller.signal.aborted) throw error
-        await new Promise(resolve => setTimeout(resolve, 150 * (attempt + 1)))
-        continue
-      }
-      const range = response.headers.get('content-range')
-      const etag = response.headers.get('etag') || ''
-      const lastModified = response.headers.get('last-modified') || ''
-      const invalid = response.status !== 206 ? 'status' :
-        !validRange(range, start, job.end, job.total) ? 'range' :
-        ((job.ifMatch && etag !== job.ifMatch) || (job.ifUnmodifiedSince && lastModified !== job.ifUnmodifiedSince) ||
-          (offset > 0 && ((observedEtag && etag !== observedEtag) ||
-            ((!observedEtag || /^W\//i.test(observedEtag)) && lastModified !== observedModified)))) ? 'version' :
-          !response.body ? 'body' : ''
-      if (invalid) {
-        await response.body?.cancel?.().catch(() => {})
-        throw new Error('Range 响应不匹配 ' + invalid)
-      }
-      if (!offset) {
-        observedEtag = etag
-        observedModified = lastModified
-        task.rawHeaders = `content-range: bytes ${job.start}-${job.end}/${job.total}\r\n` +
-          (etag ? `etag: ${etag}\r\n` : '') + (lastModified ? `last-modified: ${lastModified}\r\n` : '')
-      }
-      const reader = response.body.getReader()
-      try {
-        for (;;) {
-          const { done, value } = await reader.read()
-          if (done) break
-          if (offset + value.byteLength > task.bytes.byteLength) {
-            await reader.cancel().catch(() => {})
-            throw new RangeError('Range 响应超出请求范围')
-          }
-          task.bytes.set(value, offset)
-          offset += value.byteLength
-          task.received = offset
-          stats.bytes += value.byteLength
-          // 等待线程用进度判断代理是否失联，避免 Worker 异常退出后同步等待到长时限。
-          for (const client of task.clients.values()) {
-            if (client.progress) Atomics.store(client.progress, 0, offset)
-          }
-        }
-        if (offset !== task.bytes.byteLength) throw new Error('Range 响应长度不足')
-        break
-      } catch (error) {
-        const canResume = offset > 0 && offset < task.bytes.byteLength &&
-          ((observedEtag && !/^W\//i.test(observedEtag)) || observedModified)
-        if (error instanceof RangeError || !canResume || attempt >= 2 || task.controller.signal.aborted) throw error
-        await reader.cancel().catch(() => {})
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      if (offset + value.byteLength > task.bytes.byteLength) throw new RangeError('Range 响应超出请求范围')
+      task.bytes.set(value, offset)
+      offset += value.byteLength
+      leg.got += value.byteLength
+      leg.lastAt = Date.now()
+      stats.bytes += value.byteLength
+      if (offset <= task.received) continue
+      task.received = offset
+      // 等待线程用进度判断代理是否失联，避免 Worker 异常退出后同步等待到长时限。
+      for (const client of task.clients.values()) {
+        if (client.progress) Atomics.store(client.progress, 0, offset)
       }
     }
+  } catch (error) {
+    await reader.cancel().catch(() => {})
+    throw error
+  }
+  if (offset !== task.bytes.byteLength) throw new Error('Range 响应长度不足')
+}
+
+/** 取完一块：坏线路立即换，正式读盘太慢时在另一条线路上从已收字节处接着取，先完成的为准。 */
+function transfer(task) {
+  const urls = routesFor(task.job)
+  const multi = urls.length > 1
+  const length = task.bytes.byteLength
+  return new Promise((resolve, reject) => {
+    const legs = new Set()
+    const failed = new Set()
+    let attempts = 0
+    let hedges = 0
+    let finished = false
+    let monitor = null
+    const finish = (error) => {
+      if (finished) return
+      finished = true
+      clearTimeout(monitor)
+      clearTimeout(retryTimer)
+      for (const leg of legs) {
+        recordLeg(leg)
+        leg.controller.abort()
+      }
+      legs.clear()
+      if (error) reject(error)
+      else resolve()
+    }
+    let retryTimer = null
+    const start = (url, hedged = false) => {
+      const leg = { url, offset: task.received, got: 0, startedAt: Date.now(), headersAt: 0, controller: new AbortController() }
+      legs.add(leg)
+      attempts++
+      readLeg(task, leg).then(() => {
+        if (finished) return
+        statFor(url).fails = 0
+        legs.delete(leg)
+        recordLeg(leg)
+        if (hedged) stats.hedgeWins++
+        finish()
+      }, (error) => {
+        if (finished) return
+        legs.delete(leg)
+        recordLeg(leg)
+        // 404 / 412 是对象的问题，不算线路坏；换线路也不会变好的只有版本变化。
+        if (error?.kind === 'version' || error instanceof RangeError) return finish(error)
+        failed.add(url)
+        if (multi) recordRouteFailure(url)
+        if (legs.size) return
+        const resumable = task.received > 0 && task.received < length && (strongEtag(task.etag) || task.modified)
+        if (task.received > 0 && !resumable) return finish(error)
+        const next = multi ? chooseRoute(urls, failed, length - task.received, false) : undefined
+        if (next) {
+          stats.routeSwitches++
+          return start(next)
+        }
+        if (!resumable || error?.kind || attempts >= Math.max(3, urls.length + 2)) return finish(error)
+        // 已收到的正文仍保留；连接建立失败时稍等再续，正文中断则立即续。
+        failed.clear()
+        const again = multi ? chooseRoute(urls, failed, length - task.received, false) : task.job.url
+        if (leg.headersAt) start(again)
+        else retryTimer = setTimeout(() => { if (!finished) start(again) }, 150 * (attempts - 1))
+      })
+    }
+    const watch = () => {
+      if (finished) return
+      monitor = setTimeout(watch, 300)
+      if (!task.demanded || legs.size !== 1 || hedges >= MAX_HEDGES) return
+      const [leg] = legs
+      const remaining = length - task.received
+      const alternate = chooseRoute(urls, new Set([...failed, leg.url]), remaining, false)
+      if (!alternate || statFor(alternate).openUntil > Date.now()) return
+      const expected = estimateMs(statFor(alternate), remaining)
+      const now = Date.now()
+      let slow
+      if (!leg.headersAt) slow = now - leg.startedAt > Math.max(HEDGE_HEADERS_MS, statFor(leg.url).ttfb * 2)
+      else {
+        const elapsed = now - leg.headersAt
+        // 平均速率反应不过来的突然停流，按多久没有新字节单独判断。
+        slow = now - leg.lastAt > HEDGE_HEADERS_MS || elapsed > HEDGE_SAMPLE_MS &&
+          remaining * elapsed / Math.max(1, leg.got) > Math.max(1_500, (expected || 2_000) * 2)
+      }
+      if (!slow) return
+      hedges++
+      stats.hedges++
+      start(alternate, true)
+    }
+    task.controller.signal.addEventListener('abort', () => finish(new Error('已取消')), { once: true })
+    if (task.controller.signal.aborted) return finish(new Error('已取消'))
+    start(chooseRoute(urls, failed, length, !task.demanded))
+    if (multi) monitor = setTimeout(watch, 300)
+  })
+}
+
+async function run(task) {
+  try {
+    await transfer(task)
     settle(task, true)
   } catch (error) {
     // 半块永远不交付；由核心的原生读取和重试接管。
     if (task.controller.signal.aborted) stats.cancelled++
     else {
       stats.failures++
-      stats.lastFailure = /^Range 响应不匹配 (status|range|version|body)$/.test(error?.message || '')
-        ? error.message : '网络或响应正文中断'
+      stats.lastFailure = error?.kind ? error.message : '网络或响应正文中断'
     }
     settle(task, false)
   } finally {
     active--
     if (task.prefetchSlot) activePrefetch--
     if (task.preempted) preempting--
+    if (task.demanded) lastDemandAt = Date.now()
     pump()
+    scheduleIdleFill()
+  }
+}
+
+function scheduleIdleFill() {
+  if (!idleFill || !recentDemands.length || idleFilled >= IDLE_FILL_MAX_BLOCKS) return
+  clearTimeout(idleTimer)
+  const wait = Math.max(1, lastDemandAt + IDLE_FILL_DELAY_MS - Date.now())
+  idleTimer = setTimeout(startIdleFill, wait)
+}
+
+/** 游戏停在对白 / 菜单时，用空闲带宽取最近读过的位置附近的块；一次一块，正式读盘一来就让路。 */
+function startIdleFill() {
+  // 还有请求在跑时不用管，run() 收尾会重新安排；定时器可能比 Date.now() 早到一两毫秒，直接返回就再也不会预取了。
+  if (active || demandQueue.size || prefetchQueue.size) return
+  if (Date.now() - lastDemandAt < IDLE_FILL_DELAY_MS) return scheduleIdleFill()
+  for (const step of [1, 2, -1, 3, 4]) for (const { job } of recentDemands) {
+    const size = job.end - job.start + 1
+    const start = job.start + step * size
+    if (start < 0 || start >= job.total) continue
+    const next = { ...job, start, end: Math.min(job.total, start + size) - 1, priority: 'prefetch' }
+    const key = sharedKey(next)
+    if (completed.has(key) || jobsByKey.has(key) || idleSeen.has(key)) continue
+    idleSeen.add(key)
+    idleFilled++
+    stats.idleFills++
+    const task = { sharedKey: key, job: next, bytes: new Uint8Array(new SharedArrayBuffer(next.end - next.start + 1)),
+      controller: new AbortController(), clients: new Map(), timeout: null,
+      timeoutMs: Number(job.timeoutMs) || MIN_TIMEOUT_MS, settled: false, started: false, demanded: false, fill: true, received: 0 }
+    jobsByKey.set(key, task)
+    prefetchQueue.add(task)
+    pump()
+    return
+  }
+}
+const idleSeen = new Set()
+
+function noteDemand(job) {
+  const index = recentDemands.findIndex(item => item.job.start === job.start && item.job.url === job.url)
+  if (index >= 0) recentDemands.splice(index, 1)
+  lastDemandAt = Date.now()
+  recentDemands.unshift({ job: { url: job.url, start: job.start, end: job.end, total: job.total,
+    ifMatch: job.ifMatch, ifUnmodifiedSince: job.ifUnmodifiedSince, sendValidators: job.sendValidators, timeoutMs: job.timeoutMs } })
+  if (recentDemands.length > 8) recentDemands.pop()
+  // 空闲预取和正式读盘抢带宽就失去意义；除非正式要的就是这一块。
+  const wanted = sharedKey(job)
+  for (const task of jobsByKey.values()) {
+    if (!task.fill || task.demanded || task.sharedKey === wanted || task.clients.size) continue
+    idleSeen.delete(task.sharedKey)
+    settle(task, false)
+    task.controller.abort()
   }
 }
 
@@ -251,7 +466,7 @@ function pump() {
     const queue = demandQueue.size ? demandQueue : prefetchQueue
     const task = queue.values().next().value
     queue.delete(task)
-    if (task.settled || !task.clients.size) continue
+    if (task.settled || (!task.clients.size && !task.fill)) continue
     task.started = true
     task.prefetchSlot = queue === prefetchQueue
     if (task.prefetchSlot) activePrefetch++
@@ -264,7 +479,9 @@ function pump() {
 
 function handle(message, port) {
   if (message?.type === 'stats') {
-    port.postMessage({ type: 'stats', stats: { ...stats, active, cachedBytes: completedBytes, cachedBlocks: completed.size } })
+    port.postMessage({ type: 'stats', stats: { ...stats, active, cachedBytes: completedBytes, cachedBlocks: completed.size,
+      routes: [...routeStats].map(([url, stat]) => ({ url, rate: Math.round(stat.rate * 10) / 10, ttfb: Math.round(stat.ttfb),
+        fails: stat.fails, bytes: stat.bytes, ms: stat.ms })) } })
     return
   }
   if (message?.type === 'ping') {
@@ -310,12 +527,19 @@ function handle(message, port) {
     progress: message.progress instanceof SharedArrayBuffer && message.progress.byteLength >= 4
       ? new Int32Array(message.progress, 0, Math.floor(message.progress.byteLength / 4)) : null }
   const key = sharedKey(message)
+  if (message.priority !== 'prefetch') {
+    noteDemand(message)
+    scheduleIdleFill()
+  }
   const hit = completed.get(key)
   if (hit) {
     // 最近使用的块移到末尾，供后续 pthread 直接复制。
     completed.delete(key)
     completed.set(key, hit)
-    if (message.priority !== 'prefetch') protectDemand(key)
+    if (message.priority !== 'prefetch') {
+      if (hit.fill) { hit.fill = false; stats.idleHits++ }
+      protectDemand(key)
+    }
     stats.cacheHits++
     if (state.length > 1) Atomics.store(state, 1, -1)
     notifyClient(hit, client, true)
@@ -336,7 +560,7 @@ function handle(message, port) {
   }
   task = { sharedKey: key, job: message, bytes, controller: new AbortController(),
     clients: new Map(), timeout: null, timeoutMs: Number(message.timeoutMs) || MIN_TIMEOUT_MS,
-    settled: false, started: false, demanded: message.priority !== 'prefetch' }
+    settled: false, started: false, demanded: message.priority !== 'prefetch', received: 0 }
   client.task = task
   task.clients.set(client.id, client)
   jobsById.set(client.id, client)
@@ -358,6 +582,12 @@ if ('onconnect' in self) {
 } else {
   self.onmessage = ({ data }) => {
     if (data?.cmd === 'connect' && data.port) { connect(data.port); return }
+    if (data?.cmd === 'configure') {
+      routes = Array.isArray(data.urls) ? [...new Set(data.urls.filter(url => typeof url === 'string' && /^https?:\/\//i.test(url)))] : []
+      MAX_COMPLETED_BYTES = Math.min(MAX_CONFIGURED_COMPLETED_BYTES, Math.max(DEFAULT_COMPLETED_BYTES, Number(data.cacheBytes) || 0))
+      idleFill = data.idleFill === true
+      return
+    }
     handle(data, self)
   }
   postMessage({ type: 'ready' })

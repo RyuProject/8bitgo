@@ -17,7 +17,7 @@ import { selectPspRangeRoute } from '../pspRangeProbe'
 import { isRomContentFailure, isRomNetworkFailure, markRomContentFailure, markRomNetworkFailure } from '../loadProgress'
 import { downloadPspDisc, PspDiscStorageError } from '../pspFullDownload'
 import { alternateRomUrls, rememberRomHostForUrl } from '@/services/romHosts'
-import { rankRomRoutes } from '@/services/romRouteHealth'
+import { rankRomRoutes, recordRomRouteFailure, recordRomRouteTransfer } from '@/services/romRouteHealth'
 import { fmt, getT } from '@/services/i18n'
 import { diagLog, registerDiagnosticSnapshot, watchFramePerformance } from '@/services/startupDiagnostics'
 import { createVisibilityTimeout, type VisibilityTimeout } from '../visibilityTimeout'
@@ -188,11 +188,40 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     failSession(fmt(ready ? rt.ppssppRuntimeFailed : rt.ppssppLoadFailed, { msg: message }), message, scope)
   }
 
+  /**
+   * 探测失败要记进线路记分板：优选域名失效时 Cloudflare 秒回 409，以前不算故障，每局都先撞一遍。
+   * 404 / 410 是对象不在，会话取消或输给更快的线路也不算线路的错。
+   */
+  async function probeScoredRange(url: string, signal: AbortSignal, timeoutMs: number): Promise<ProbeResult> {
+    const result = await probeRange(url, signal, timeoutMs)
+    if (!signal.aborted && !result.rangeSupported && !result.missingResource) {
+      recordRomRouteFailure(url, result.networkFailure ? 'network' : 'server')
+    }
+    return result
+  }
+
+  /** 读盘代理按线路累计的正文字节与耗时；只把上次采样之后的增量写进记分板，供下一局选线 */
+  const scoredRoutes = new Map<string, { bytes: number; ms: number }>()
+  function recordStreamRoutes(sample: unknown) {
+    const routes = (sample as { broker?: { routes?: unknown } } | null)?.broker?.routes
+    if (!Array.isArray(routes)) return
+    for (const route of routes as { url?: unknown; bytes?: unknown; ms?: unknown }[]) {
+      const url = typeof route?.url === 'string' ? route.url : ''
+      const bytes = Number(route?.bytes)
+      const ms = Number(route?.ms)
+      if (!url || !Number.isFinite(bytes) || !Number.isFinite(ms)) continue
+      const last = scoredRoutes.get(url) ?? { bytes: 0, ms: 0 }
+      if (bytes <= last.bytes || ms <= last.ms) continue
+      recordRomRouteTransfer(url, bytes - last.bytes, ms - last.ms)
+      scoredRoutes.set(url, { bytes, ms })
+    }
+  }
+
   function startRemoteProbe(game: string): Promise<{ url: string; result: ProbeResult }> {
     if (!remoteProbe) {
       // 按线路记分板排序（services/romRouteHealth.ts）：熔断中 / 明显更慢的线路排到后面，不再每局先撞它
       const candidates = rankRomRoutes([game, ...alternateRomUrls(game)])
-      remoteProbe = selectPspRangeRoute(candidates, probeController.signal, probeRange).then(({ url, result }) => {
+      remoteProbe = selectPspRangeRoute(candidates, probeController.signal, probeScoredRange).then(({ url, result }) => {
         if (result.rangeSupported && result.size) {
           remoteDiscUrl = url
           remoteDiscAlternates = candidates.filter((candidate) => candidate !== url)
@@ -471,6 +500,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     }
     if (message.type === 'performance') {
       lastPerformance = (message as BridgeMessage & { sample?: unknown }).sample ?? null
+      recordStreamRoutes(lastPerformance)
       return
     }
     if (message.type === 'save-warning') {

@@ -14,7 +14,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpat
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
-import { guardPspViewportQuery, installPspRangeBrokerPorts, installPspRangeReadAhead } from './helpers/ppsspp-runtime-patch.mjs'
+import { guardPspViewportQuery, installPspRangeBrokerPorts, installPspRangeReadAhead, installPspRangeRoutes } from './helpers/ppsspp-runtime-patch.mjs'
 
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)))
 const VERSION = '0dbfaca'
@@ -345,7 +345,7 @@ try {
     runtimeScript,
     readFileSync(RANGE_READ_AHEAD_SOURCE, 'utf8'),
   )
-  runtimeScript = installPspRangeBrokerPorts(runtimeScript)
+  runtimeScript = installPspRangeRoutes(installPspRangeBrokerPorts(runtimeScript))
   runtimeScript = guardPspViewportQuery(runtimeScript)
   writeFileSync(runtimeScriptPath, runtimeScript)
 } catch (error) {

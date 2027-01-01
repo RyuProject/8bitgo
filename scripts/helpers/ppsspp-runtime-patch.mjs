@@ -109,3 +109,20 @@ export function guardPspViewportQuery(runtimeScript) {
   }
   return runtimeScript.replace(viewportNeedle, viewportReplacement)
 }
+
+const routeMessageNeedle = 'if(rangeBrokerPort)loadMessage.rangeBrokerPort=rangeBrokerPort;'
+const routeMessageReplacement = `${routeMessageNeedle}loadMessage.rangeUrls=globalThis.__8bitgoPspRangeUrls;loadMessage.rangeTotal=globalThis.__8bitgoPspRangeTotal;`
+const routeHandlerNeedle = 'globalThis.__8bitgoRangeBrokerPort=msgData.rangeBrokerPort||null;'
+const routeHandlerReplacement = `${routeHandlerNeedle}globalThis.__8bitgoPspRangeUrls=msgData.rangeUrls;globalThis.__8bitgoPspRangeTotal=msgData.rangeTotal;`
+
+/** 备用线路只设在页面 window 上时，pthread 里的同步读盘看不到它，断流换线从未生效；随启动消息一起下发。
+ * 镜像总大小同理：新线程不知道它就不能走读盘代理，第一块会在主线路上同步重下一遍，坏线路上就是几十秒黑屏。 */
+export function installPspRangeRoutes(runtimeScript) {
+  for (const needle of [routeMessageNeedle, routeHandlerNeedle]) {
+    if (runtimeScript.split(needle).length !== 2) throw new Error('无法唯一定位 PPSSPP pthread 线路下发位置')
+  }
+  if (runtimeScript.includes('loadMessage.rangeUrls=')) return runtimeScript
+  return runtimeScript
+    .replace(routeMessageNeedle, routeMessageReplacement)
+    .replace(routeHandlerNeedle, routeHandlerReplacement)
+}

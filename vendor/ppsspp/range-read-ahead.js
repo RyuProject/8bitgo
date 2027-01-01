@@ -617,7 +617,9 @@
     // 只要共享通道已创建就先投递正式请求，由 SAB 的接手状态确认 Broker 是否在途可用。
     if (!prefetchWorkerIsShared || !prefetchWorker || xhr._responseType !== 'arraybuffer') return false
     const length = requested.end - requested.start + 1
-    const total = Number(xhr._knownTotal) || discTotals.get(xhr.url_)
+    const total = Number(xhr._knownTotal) || discTotals.get(xhr.url_) ||
+      // 新线程自己还没读过盘；页面挂盘时已经确认过总大小，直接用，不必绕开代理重下一块。
+      (globalThis.__8bitgoPspRangeUrls?.[0] === xhr.url_ ? Number(globalThis.__8bitgoPspRangeTotal) : 0)
     if (!Number.isSafeInteger(total) || total <= requested.end) return false
     const key = cacheKey(xhr.url_, requested.start, requested.end)
     const bytes = new SharedArrayBuffer(length)
@@ -738,6 +740,9 @@
         : []
       const routes = [...new Set([this.url_, ...configuredRoutes])]
       let routeIndex = Math.max(0, routes.indexOf(this._activeRouteUrl || this.url_))
+      // 优选域名失效时 Cloudflare 回 409（error 1001）而不是断网；有备用线路就换，对象本身的结论照常交回核心。
+      const routeRejected = (status) => status === 0 ||
+        (routes.length > 1 && status !== 206 && ![404, 410, 412, 416].includes(status))
       for (let attempt = 0; ; attempt++) {
         const budget = lastTimedOut ? SYNC_TIMEOUT_BUDGET_MS : SYNC_RETRY_BUDGET_MS
         const final = attempt >= SYNC_RETRY_DELAYS_MS.length || Date.now() - startedAt > budget
@@ -745,7 +750,7 @@
         let failed = false
         let timedOut = false
         inner.onload = (event) => {
-          if (!final && inner.status === 0) { failed = true; return }
+          if (!final && routeRejected(inner.status)) { failed = true; return }
           if (attempt > 0) syncRecovered++
           afterDemand(this, requested, sentAt)
           this.onload?.(event)
@@ -755,7 +760,7 @@
         inner.onprogress = (event) => this.onprogress?.(event)
         inner.onreadystatechange = (event) => {
           // 要重试的那次失败不让 Emscripten 看到 readyState 4 + status 0
-          if (!final && inner.readyState === 4 && inner.status === 0) return
+          if (!final && inner.readyState === 4 && routeRejected(inner.status)) return
           this.onreadystatechange?.(event)
         }
         const sentAt = Date.now()
@@ -767,7 +772,7 @@
           // 同步 XHR 超时多数浏览器是抛 TimeoutError，不一定触发 ontimeout
           timedOut = error?.name === 'TimeoutError' || (this._timeout > 0 && Date.now() - sentAt >= this._timeout - 50)
         }
-        if (final || (!failed && inner.status !== 0)) return
+        if (final || (!failed && !routeRejected(inner.status))) return
         syncRetries++
         lastTimedOut = timedOut
         if (timedOut) {

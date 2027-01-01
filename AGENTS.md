@@ -3965,6 +3965,20 @@ AudioWorklet、Range Worker、SRI 与完整性清单一起发布。同步更新 
 
 回归：`npm run test:ppsspp`，含无 Network Information API、0.1 Mbps 连续读盘、探测不污染吞吐、180 秒退避上限与版本化核心完整性检查；`scripts/test-ppsspp-save-state.mjs` 还隔离验证状态包导入/导出、跨游戏拒绝、核心读档失败回滚和 IDBFS 同步。真机云存档覆盖仍要在可丢弃账号/隔离浏览器中做，不能拿管理员生产存档冒险。
 
+### 2.32.0.5 PPSSPP v38：远程流式必须用 HOST 读盘时序；线路要交给读盘代理（2027-01-02《青空下的约定》）
+
+- **一卡一卡的主因是 `IOTimingMethod = 0`（FAST）**：读盘没按模拟时间返回时，`AsyncIOManager::WaitResult` 阻塞整个模拟线程，
+  画面、声音、按键一起冻住。同一镜像限速 10Mbps / 首包 300ms，开局后 45 秒 FAST 只送出约 300 帧，HOST（1）持续约 60 VPS。
+  只有远程流式用 HOST，本地盘 / 整包下载保持 FAST。已在《青空下的约定》《啪嗒砰》《DJMAX》《GT 赛车》《寂静岭：起源》开到标题、菜单或剧情；
+  PPSSPP 上游标注 HOST 对个别游戏有兼容风险，出现只在流式下复现的问题先对照整包下载。
+- **页面 `window` 上的变量 pthread 看不到**：`__8bitgoPspRangeUrls` 以前只设在页面，核心里的断流换线从未生效；新线程也不知道镜像总大小，
+  第一块会绕过读盘代理在主线路上同步重下。两者现在随 pthread 的 load 消息下发（`installPspRangeRoutes`）。
+- **2 字节探测选不出快线路**，选中后以前整局不换。代理现在按实测选线、熔断、对冲续取；跨线路拼块只限同路径、同 `romv`、ETag 一致。
+- 剩余停顿来自核心持有文件系统锁时的同步读，要改 C++ 重编。回归：`npm run test:ppsspp`。
+- **同日发现的线上故障**：`rom` / `download.8bitgo.com` 从 2026-12-27 00:19 UTC 起全部回 `409 error code: 1001`。Cloudflare for SaaS 上这两个
+  custom hostname 状态是 deleted，报「custom hostname does not CNAME to this zone」：NS 迁走后它们 CNAME 到第三方优选域名，不指向 SaaS 区域就会被摘除。
+  换哪个优选 IP 都没用，`cname-optimizer` 的体检失败不代表 IP 坏。
+
 ### 2.32.1 PSP 必须留在普通详情页内启动，不能再复用 PS2 的独立播放器外壳
 
 PPSSPP 的 pthread 仍然需要 `Cross-Origin-Opener-Policy: same-origin` 与
