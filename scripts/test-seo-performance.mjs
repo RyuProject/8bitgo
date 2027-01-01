@@ -196,6 +196,26 @@ check('移动端关闭的侧栏不请求稍后玩和最近游戏', () => {
   assert.match(boxes, /useGamesBySlugs\(recentSlugs\)/)
 })
 
+check('侧栏房间数在游戏页也显示，只在开局加载期间不新发请求', () => {
+  const src = read('src/components/layout/Sidebar.tsx')
+  assert.doesNotMatch(src, /isGameplayRoute|countsEnabled/, '不能按网址隐藏计数：还没开局的详情页也会没有房间数')
+  assert.match(src, /enabled: visible && \(loaded\.current \|\| !starting\)/, '开局加载期间不新加载，已加载的数字不能消失')
+  assert.match(read('src/emulator/EmulatorPlayer.tsx'), /status === 'loading' \? markGameStarting\(\) : undefined/, '播放器必须上报开局加载状态')
+})
+
+const starting = await import('../src/services/gameStarting.ts')
+check('开局状态可重入，结束回调重复调用无害', () => {
+  const seen = []
+  const stop = starting.subscribeGameStarting(() => seen.push(starting.gameStarting()))
+  const a = starting.markGameStarting()
+  const b = starting.markGameStarting()
+  a(); a()
+  assert.equal(starting.gameStarting(), true)
+  b()
+  stop()
+  assert.deepEqual(seen, [true, false])
+})
+
 check('首页所有尺寸的轮换游戏名固定两行，避免长标题周期性推移正文', () => {
   const src = read('src/components/home/HomeBanner.tsx')
   assert.match(src, /min-h-\[2\.5em\]/, '标题槽必须预留两行高度')

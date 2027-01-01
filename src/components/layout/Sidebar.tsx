@@ -16,7 +16,7 @@ import { useIdleImport } from '@/components/ui/useIdleImport'
 import { importWithRetry, lazyChunkFile } from '@/services/moduleLinkRecovery'
 import { api, apiEnabled } from '@/services/api'
 import { UserRoleRing } from '@/components/UserRole'
-import { stripLang } from '@/config/languages'
+import { useGameStarting } from '@/services/gameStarting'
 
 export const SIDEBAR_WIDTH = 240
 
@@ -233,38 +233,44 @@ function RoomCountLoadFailure() {
   )
 }
 
-function RoomCount() {
+/**
+ * 计数模块：侧栏可见就加载，但开局加载期间不新发请求，把带宽留给 ROM / 核心。
+ * 已经加载好的照常显示 —— 点了开始数字就消失，看着像坏了。
+ */
+function useCountsModule(onError?: (error: unknown) => void) {
   const { desktop, mobileOpen } = useShell()
-  const route = stripLang(useLocation().pathname)
-  const countsEnabled = !isGameplayRoute(route) && (desktop || mobileOpen)
+  const visible = desktop || mobileOpen
+  const starting = useGameStarting()
+  const loaded = useRef(false)
+  const mod = useIdleImport(loadCounts, {
+    delayMs: 3000,
+    enabled: visible && (loaded.current || !starting),
+    onError,
+  })
+  if (mod) loaded.current = true
+  return { mod, visible }
+}
+
+function RoomCount() {
   const [hydrated, setHydrated] = useState(false)
   const [loadFailed, setLoadFailed] = useState(false)
   useEffect(() => setHydrated(true), [])
-  useEffect(() => {
-    if (countsEnabled) setLoadFailed(false)
-  }, [countsEnabled])
   const onLoadError = useCallback(() => setLoadFailed(true), [])
-  // 这只是导航徽标；房间列表和两条轮询接口等首屏后再加载，移动端抽屉关闭或正在玩游戏时不加载。
-  const mod = useIdleImport(loadCounts, { delayMs: 3000, enabled: countsEnabled, onError: onLoadError })
+  const { mod, visible } = useCountsModule(onLoadError)
+  useEffect(() => {
+    if (visible) setLoadFailed(false)
+  }, [visible])
   // 服务端和客户端首帧仍输出相同结构；水合后，延后加载期间用转圈提示代替空白。
   return mod
     ? <mod.RoomCount />
-    : countsEnabled && hydrated
+    : visible && hydrated
       ? loadFailed ? <RoomCountLoadFailure /> : <RoomCountLoading />
       : null
 }
 
 function GamesCount() {
-  const { desktop, mobileOpen } = useShell()
-  const route = stripLang(useLocation().pathname)
-  const countsEnabled = !isGameplayRoute(route) && (desktop || mobileOpen)
-  const mod = useIdleImport(loadCounts, { delayMs: 3000, enabled: countsEnabled })
+  const { mod } = useCountsModule()
   return mod ? <mod.GamesCount /> : null
-}
-
-/** 游戏页与本地 ROM 页优先给 ROM / 核心带宽，侧栏数字不在开局期间补请求。 */
-function isGameplayRoute(route: string): boolean {
-  return route.startsWith('/games/') || route.startsWith('/play/') || route === '/play-local'
 }
 
 /** 只在侧栏内容可见时加载最近游戏区块；手机菜单关闭或进入沉浸游戏时不下载这段 UI。 */

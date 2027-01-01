@@ -121,6 +121,7 @@ import { diagLog, registerDiagnosticSnapshot } from '@/services/startupDiagnosti
 import { createStartupProgressTrace } from './startupProgressTrace'
 import { sameLiveControls, sameRuntimeCaps, sameRuntimeGeometry, sameRuntimeScreenLayout } from './playerRuntimeState'
 import { openAuthModal } from '@/services/authModal'
+import { markGameStarting } from '@/services/gameStarting'
 import { onMatchRequest } from '@/services/matchRequest'
 import { onIpxHostRequest } from '@/services/ipxRequest'
 import {
@@ -1279,6 +1280,9 @@ export function EmulatorPlayer({
   }, [status, netplayActive, hosting, role, onMatchPlayerChange])
 
   useEffect(() => () => onMatchPlayerChange?.(false), [onMatchPlayerChange])
+
+  // 开局加载期间让侧栏计数这类装饰性请求先等着；出画面、失败或卸载就放行。
+  useEffect(() => (status === 'loading' ? markGameStarting() : undefined), [status])
 
   /**
    * 联机玩家只接弹幕，不加入直播观众席：既不占观看人数，也不让房主多推一条视频。
