@@ -5119,7 +5119,7 @@ E32 头校验才运行它，否则运行 `<代号>`，不运行的那份不写 `
 
 ### 2.42 石器时代：登录只认 pages.dev，大文件走 R2 镜像（2027-01-02）
 
-后端经 `api.8bitgo.com`（Cloudflare 隧道）提供，登录回调固定在 `8bitgo-stone-age.pages.dev`，所以从 `stoneage.8bitgo.com` 直接打开会报回调不匹配；
+后端经 `api.8bitgo.com`（Cloudflare 隧道）提供，登录回调固定在 `8bitgo-stone-age.pages.dev`，所以 `stoneage.8bitgo.com` 一打开就由页面脚本跳到 pages.dev（`host_redirect.js`），不要去掉；
 站内入口由 `shared/builtin-web-games.js` 固定到 pages.dev。引擎、主包和素材包从 R2 `web/stoneage/` 取，最后退回 Pages 旧部署 `77681246`，**不要删那次部署**。
 客户端源码不在本仓库，重新发布整包会盖掉提速，要按 `deploy/cloudflare-pages/stone-age/README.md` 重跑。回归：`npm run test:stone-age-mirror`。
 

@@ -100,6 +100,13 @@ const cases = {
     await t.win.fetch(packName, { method: 'POST' })
     assert.ok(t.calls.every((c) => !c[1].startsWith('/web/stoneage/')))
   },
+  '自定义域名换到能登录的 pages.dev，pages.dev 自己不跳': async () => {
+    const redirect = new Function('window', readFileSync(new URL('host_redirect.js', base), 'utf8'))
+    const visit = (href) => { let to = null; const url = new URL(href); redirect({ location: { hostname: url.hostname, pathname: url.pathname, search: url.search, hash: url.hash, replace: (next) => { to = next } } }); return to }
+    assert.equal(visit('https://stoneage.8bitgo.com/?server=wss%3A%2F%2Fapi.8bitgo.com&a=1#x'), 'https://8bitgo-stone-age.pages.dev/?server=wss%3A%2F%2Fapi.8bitgo.com&a=1#x')
+    assert.equal(new URL(visit('https://stoneage.8bitgo.com//evil.example/')).host, '8bitgo-stone-age.pages.dev')
+    for (const href of ['https://8bitgo-stone-age.pages.dev/', 'http://192.168.1.2/', 'https://stoneage.8bitgo.com.evil.example/']) assert.equal(visit(href), null)
+  },
   '取消后不再继续请求': async () => {
     const t = setup({ [CN]: good(pack, { delay: 30 }), [MAIN]: good(pack) }); const stop = new AbortController()
     const r = await t.win.fetch(packName, { signal: stop.signal }); const reader = r.body.getReader(); await reader.read(); stop.abort()

@@ -49,6 +49,10 @@ let html = files['index.html'].toString('utf8')
 // 必须排在 pack_store.js 和 gzip 包装之前；带内容哈希，避免旧缓存。
 html = replaceOnce(html, '<script src="server_address.js"></script>',
   `<script src="asset_mirror.js?v=${sha(mirror).slice(0, 12)}"></script><script src="server_address.js"></script>`, '线路脚本')
+// 放在 <head> 最前面，赶在下载引擎之前换域名。
+const redirect = readFileSync(join(here, 'host_redirect.js'), 'utf8').trim()
+new Function(redirect)
+html = replaceOnce(html, '<head>', `<head>\n<script>${redirect}</script>`, '域名跳转')
 // 按流规范，clone 出来的分支要等另一支也结束才算取消完成；await 它可能让页面卡在下载引擎这一步。
 html = replaceOnce(html, 'await probe.cancel();', 'probe.cancel().catch(() => {});', 'gzip 探测')
 files['index.html'] = Buffer.from(html)
