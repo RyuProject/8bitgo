@@ -167,8 +167,17 @@ const TAIL_HEDGE_MIN_REMAINING_MS = 2_000
  * 以 23KB/s 爬了 362 秒，同时 cn-assets 一片只要 3～18 秒。救援不看并发：首字节后至少看这么久……
  */
 const RESCUE_MIN_ELAPSED_MS = 8_000
-/** ……预计还要这么久以上、且比换线重下慢一倍以上的片，才在另一条线路上重下（每片一次，同时最多救一片） */
+/** ……预计还要这么久以上、且比换线重下慢一倍以上的片，才在另一条线路上重下（同时最多救一片） */
 const RESCUE_MIN_REMAINING_MS = 20_000
+/**
+ * 换过去的线路也慢时，按上面两个门槛的这个比例提前再换（2027-01-02 诊断 #6000《拳皇 97 风云再起 Plus》）：
+ * 第三片从慢线路换到 assets，assets 也慢；以前每片只许换一次，空闲又快的 cn-assets 一直没被用上，98 秒没开局。
+ * 每条线路每片只试一次，再换之前先停掉上一条救援，同一片始终最多两路。
+ */
+const RESWITCH_RATIO = 0.5
+/** 救援选线路：以前测过的、从没测过的线路，相对「本局刚测过」的折扣。救援时间紧，不拿没测过的线路碰运气 */
+const HEDGE_STALE_RATE_WEIGHT = 0.75
+const HEDGE_UNKNOWN_RATE_WEIGHT = 0.4
 const RESCUE_POLL_MS = 1_000
 /** 不知道备用线路多快时，只救慢于这个速度的片（1 Mbps，字节 / 毫秒） */
 const RESCUE_UNKNOWN_ALT_MAX_RATE = 125
@@ -1808,7 +1817,10 @@ async function blobWithProgressGuarded(url: string, opts: GuardedFetchOptions, g
   }
   /** 本局最快的一片的吞吐（字节 / 毫秒），不设样本下限；记分板还一片都没记下时，尾部对冲拿它估算 */
   let fastestLocalRate = 0
+  /** 本局真正下完过一段的线路：救援选线路时比记分板里的旧记录更可信 */
+  const measuredRoutes = new Set<string>()
   const noteTransfer = (route: string, bytes: number, elapsedMs: number) => {
+    if (romRouteSampleMbps(bytes, elapsedMs) !== null) measuredRoutes.add(romRouteOrigin(route))
     if (bytes > 0) fastestLocalRate = Math.max(fastestLocalRate, bytes / Math.max(1, elapsedMs))
     if (trackHealth) recordRomRouteTransfer(route, bytes, elapsedMs)
   }
@@ -1860,6 +1872,27 @@ async function blobWithProgressGuarded(url: string, opts: GuardedFetchOptions, g
         chosenScore = score
       }
     })
+    return chosen
+  }
+  /**
+   * 给一片慢片挑重下的线路：只在没试过的里选，没有就返回空串。和 pickRoute 不同，没测过的线路不按「和最快的一样快」算。
+   */
+  const pickHedgeRoute = (tried: ReadonlySet<string>): string => {
+    const usable = rankRomRoutes(routePool).filter((route) => !tried.has(route))
+    const healthy = usable.filter((route) => !isRomRouteOpen(route))
+    const top = bestKnownRate() || 1
+    let chosen = ''
+    let chosenScore = -1
+    for (const route of healthy.length ? healthy : usable) {
+      const weight = romRouteRate(route) === undefined
+        ? HEDGE_UNKNOWN_RATE_WEIGHT
+        : measuredRoutes.has(romRouteOrigin(route)) ? 1 : HEDGE_STALE_RATE_WEIGHT
+      const score = (romRouteEffectiveRate(route, top) * weight) / (1 + (routeLoad.get(route) ?? 0))
+      if (score > chosenScore) {
+        chosen = route
+        chosenScore = score
+      }
+    }
     return chosen
   }
   const headersHedgeDelay = () => {
@@ -2576,7 +2609,7 @@ async function blobWithProgressGuarded(url: string, opts: GuardedFetchOptions, g
     尾部对冲：整份文件什么时候下完由最慢的那一片决定（2026-11-18 实测 21.9MB ROM：三片分三条线路并发
     7.3～7.6 秒，同一线路并发 5～10 秒，波动全在最后一片）。没有新片可取时空出来的那一路去帮最慢的一片：
     在另一条线路上重下同一个 Range，先下完的落盘、另一路立刻停。只用空出来的那几路，总并发不超过
-    concurrency；每片最多对冲一次；省流量 / 2G、只有一路、或没有第二条同版本线路时不做。
+    concurrency；每片每条线路最多试一次（见 hedgePart）；省流量 / 2G、只有一路、或没有第二条同版本线路时不做。
   */
   const hedgeEnabled = canHedgeRoutes && concurrency > 1
   const tailMinRemainingMs = opts.routeHedgeMs ?? TAIL_HEDGE_MIN_REMAINING_MS
@@ -2603,8 +2636,8 @@ async function blobWithProgressGuarded(url: string, opts: GuardedFetchOptions, g
           : elapsed > tailMinRemainingMs ? Infinity : 0
       }
       if (remainingMs <= worst) continue
-      const route = pickRoute(running.route)
-      if (route === running.route) continue
+      const route = pickHedgeRoute(new Set([running.route]))
+      if (!route) continue
       const rate = romRouteRate(route) ?? best
       const freshMs = headerMs + (rate > 0 ? expect / rate : Infinity)
       if (remainingMs !== Infinity && remainingMs < freshMs * 1.3) continue
@@ -2615,7 +2648,7 @@ async function blobWithProgressGuarded(url: string, opts: GuardedFetchOptions, g
   }
 
   /** 在另一条线路上重下同一片。失败不算整局失败：主请求还在，交给它的重试 */
-  const runHedge = async (index: number, route: string) => {
+  const runHedge = async (index: number, route: string, lane: { startedAt: number; headersAt: number }) => {
     const start = index * chunkBytes
     const end = Math.min(start + chunkBytes, total) - 1
     const expect = end - start + 1
@@ -2635,6 +2668,7 @@ async function blobWithProgressGuarded(url: string, opts: GuardedFetchOptions, g
       served = answer.route
       reservedRoute = moveRouteLoad(reservedRoute, answer.route)
       headersAt = answer.headersAt
+      lane.headersAt = headersAt
       if (answer.res.status !== 206) {
         if (answer.res.status === 200) adoptWholeResponse(answer.res, answer.res.url || served, answer.cacheStatus, controller)
         else void answer.res.body?.cancel().catch(() => {})
@@ -2662,6 +2696,63 @@ async function blobWithProgressGuarded(url: string, opts: GuardedFetchOptions, g
   const rescueElapsedMs = opts.rescueHedgeMs ?? RESCUE_MIN_ELAPSED_MS
   const rescueRemainingMs = opts.rescueHedgeMs !== undefined ? opts.rescueHedgeMs * 2.5 : RESCUE_MIN_REMAINING_MS
   const rescuePollMs = opts.rescueHedgeMs !== undefined ? Math.max(5, opts.rescueHedgeMs / 4) : RESCUE_POLL_MS
+  /** 救援这一路自己也慢了，而且还有没试过、明显更快的线路：返回该换去的线路，否则空串 */
+  const pickReswitch = (index: number, lane: { startedAt: number; headersAt: number }, tried: ReadonlySet<string>): string => {
+    const now = monotonicNow()
+    const elapsed = now - (lane.headersAt || lane.startedAt)
+    if (elapsed < rescueElapsedMs * RESWITCH_RATIO) return ''
+    const expect = Math.min(chunkBytes, total - index * chunkBytes)
+    const remainingOf = (loaded: number, ms: number) => loaded > 0 ? ((expect - loaded) * ms) / loaded : Infinity
+    const loaded = hedgeLoaded.get(index) ?? 0
+    const main = runningParts.get(index)
+    // 主请求自己缓过来、快下完了也不必再换
+    const remainingMs = Math.min(
+      remainingOf(loaded, elapsed),
+      main?.headersAt ? remainingOf(mainLoaded.get(index) ?? 0, Math.max(1, now - main.headersAt)) : Infinity,
+    )
+    if (remainingMs <= rescueRemainingMs * RESWITCH_RATIO) return ''
+    const route = pickHedgeRoute(tried)
+    if (!route || isRomRouteOpen(route)) return ''
+    const altRate = romRouteRate(route) ?? 0
+    if (altRate > 0) {
+      const freshMs = (medianHeaderMs() || 1000) + expect / altRate
+      return remainingMs === Infinity || remainingMs >= freshMs * 2 ? route : ''
+    }
+    return loaded / elapsed < RESCUE_UNKNOWN_ALT_MAX_RATE ? route : ''
+  }
+
+  /**
+   * 救一片直到它下完，或没有值得再试的线路：这一路失败了、或自己也慢了，就停掉它换下一条没试过的。
+   * 整个过程在 hedges 里只占一项，主请求失败时等的是最终结果。
+   */
+  const hedgePart = async (index: number, firstRoute: string) => {
+    const tried = new Set<string>()
+    const over = () => Boolean(parts[index] || wholeResponse) || fatalError !== undefined || guard.signal.aborted
+    for (let route = firstRoute; route && !over();) {
+      const mainRoute = runningParts.get(index)?.route
+      if (mainRoute) tried.add(mainRoute)
+      tried.add(route)
+      const lane = { startedAt: monotonicNow(), headersAt: 0 }
+      const settled = new AbortController()
+      const task = runHedge(index, route, lane).finally(() => settled.abort())
+      let next = ''
+      while (!settled.signal.aborted && !next) {
+        await abortableDelay(rescuePollMs, settled.signal).catch(() => {})
+        if (!settled.signal.aborted && !over()) next = pickReswitch(index, lane, tried)
+      }
+      if (next) {
+        noteLoser(route, hedgeLoaded.get(index) ?? 0, lane.headersAt)
+        diagLog('download', 'warn', `分片 ${index} 换到 ${romRouteOrigin(route)} 仍然偏慢，再换 ${romRouteOrigin(next)}`)
+        hedgeControllers.get(index)?.abort()
+      }
+      await task
+      if (!next && !over()) {
+        next = pickHedgeRoute(tried)
+        if (next && isRomRouteOpen(next)) next = ''
+      }
+      route = next
+    }
+  }
   /** 挑「明显卡住」的那一片：首字节后够久、预计还要很久、换线重下明显更快。正常慢网不救，免得白下两份。 */
   const pickRescue = (): { index: number; route: string } | null => {
     const now = monotonicNow()
@@ -2677,8 +2768,8 @@ async function blobWithProgressGuarded(url: string, opts: GuardedFetchOptions, g
       const rate = loaded / Math.max(1, elapsed)
       const remainingMs = loaded > 0 ? (expect - loaded) / rate : Infinity
       if (remainingMs <= worst) continue
-      const route = pickRoute(running.route)
-      if (!route || route === running.route) continue
+      const route = pickHedgeRoute(new Set([running.route]))
+      if (!route) continue
       const altRate = romRouteRate(route) ?? 0
       if (altRate > 0) {
         if (remainingMs !== Infinity && remainingMs < (headerMs + expect / altRate) * 2) continue
@@ -2705,7 +2796,7 @@ async function blobWithProgressGuarded(url: string, opts: GuardedFetchOptions, g
       const target = pickRescue()
       if (!target) continue
       diagLog('download', 'warn', `分片 ${target.index} 明显卡住，救援`)
-      const task = runHedge(target.index, target.route)
+      const task = hedgePart(target.index, target.route)
       hedges.set(target.index, task)
       await task
     }
@@ -2740,7 +2831,7 @@ async function blobWithProgressGuarded(url: string, opts: GuardedFetchOptions, g
         }
         continue
       }
-      const task = runHedge(straggler.index, straggler.route)
+      const task = hedgePart(straggler.index, straggler.route)
       hedges.set(straggler.index, task)
       await task
     }

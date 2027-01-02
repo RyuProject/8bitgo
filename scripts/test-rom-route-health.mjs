@@ -678,6 +678,82 @@ await check('慢片救援：只开一路时，某一片在原线路上几乎不�
   assert.ok(elapsed < 2500, `救援后不必等满 8 秒（实际 ${elapsed}ms）`)
 })
 
+/**
+ * 三条线路，只有第二片出问题：第几个来取它的线路，就按 lanes[第几个] 的行为答复（与具体选中哪个域名无关）。
+ * { ms } = 正文每段（共 4 段）间隔；{ status } = 直接回错误；{ hang } = 一直不回响应头。
+ */
+const stuckSecondPart = async (lanes, opts = {}) => {
+  const range = `bytes=${CHUNK}-${2 * CHUNK - 1}`
+  const order = []
+  let active = 0
+  let maxActive = 0
+  const fetchImpl = async (url, init) => {
+    if (init.headers.Range !== range) return rangeResponse(SIZE, init.headers.Range, { signal: init.signal })
+    const lane = lanes[order.length] ?? { ms: 0 }
+    order.push(hostOf(url))
+    active++
+    maxActive = Math.max(maxActive, active)
+    init.signal.addEventListener('abort', () => { active-- }, { once: true })
+    if (lane.status) { active--; return { ok: false, status: lane.status, headers: headers({}), body: null } }
+    if (lane.hang) return hang(init.signal)
+    return rangeResponse(SIZE, range, { pieceDelay: lane.ms, signal: init.signal })
+  }
+  const started = Date.now()
+  const blob = await fetchBlobWithProgress('https://a.test/x.zip?romv=1', {
+    fetchImpl, chunkBytes: CHUNK, routeHealth: true, routeHedgeMs: 5000, rescueHedgeMs: 40, maxConcurrency: 1,
+    alternateUrls: ['https://b.test/x.zip?romv=1', 'https://c.test/x.zip?romv=1'],
+    networkHints: { effectiveType: '3g', downlinkMbps: 1.45, rttMs: 950 }, ...opts,
+  })
+  expectExact(await readAll(blob), SIZE)
+  return { order, maxActive, elapsed: Date.now() - started }
+}
+
+await check('慢片救援换到的线路也慢：再换到第三条，同一片最多两路在下（2027-01-02《拳皇 97 风云再起》第三片）', async () => {
+  const { order, maxActive, elapsed } = await stuckSecondPart([{ ms: 1500 }, { ms: 1000 }, { ms: 0 }])
+  assert.equal(new Set(order).size, 3, `三条线路各试一次：${order.join(', ')}`)
+  assert.equal(order.length, 3)
+  assert.ok(maxActive <= 2, `换线要先停掉上一条救援，实际同时 ${maxActive} 路`)
+  assert.ok(elapsed < 2000, `不必等满 4 秒（实际 ${elapsed}ms）`)
+})
+
+await check('救援线路直接报错或一直不回响应头，也接着换下一条', async () => {
+  for (const second of [{ status: 503 }, { hang: true }]) {
+    health.resetRomRouteHealth()
+    const { order, elapsed } = await stuckSecondPart([{ ms: 1500 }, second, { ms: 0 }])
+    assert.equal(new Set(order).size, 3, `${JSON.stringify(second)}：${order.join(', ')}`)
+    assert.ok(elapsed < 2000, `${JSON.stringify(second)}：实际 ${elapsed}ms`)
+  }
+})
+
+await check('三条线路都慢：每条只试一次，不来回重下', async () => {
+  const { order } = await stuckSecondPart([{ ms: 400 }, { ms: 400 }, { ms: 400 }, { ms: 400 }])
+  assert.equal(order.length, new Set(order).size, `不应重复试同一条线路：${order.join(', ')}`)
+  assert.ok(order.length <= 3)
+})
+
+await check('救援正常推进时不再换线', async () => {
+  const { order } = await stuckSecondPart([{ ms: 1500 }, { ms: 40 }, { ms: 0 }], { rescueHedgeMs: 200 })
+  assert.equal(order.length, 2, order.join(', '))
+})
+
+await check('尾部对冲换到的线路也慢：同样再换一条', async () => {
+  const { order, elapsed } = await stuckSecondPart([{ ms: 1500 }, { ms: 1000 }, { ms: 0 }], {
+    maxConcurrency: 2, routeHedgeMs: 200, networkHints: { downlinkMbps: 100 },
+  })
+  assert.equal(new Set(order).size, 3, order.join(', '))
+  assert.ok(elapsed < 2500, `实际 ${elapsed}ms`)
+})
+
+await check('救援优先去测过确实快的线路，不拿没测过的碰运气', async () => {
+  health.recordRomRouteTransfer('https://c.test/', 50_000_000, 1000)
+  const { order } = await stuckSecondPart([{ ms: 1500 }, { ms: 0 }], {
+    // c 有记录、b 没有；第二片若本来就落在 c 上，b 是唯一没试过的快线，不在此测
+    alternateUrls: ['https://b.test/x.zip?romv=1', 'https://c.test/x.zip?romv=1'],
+  })
+  assert.notEqual(order[0], 'c.test', '测试前提：出问题的不是 c')
+  assert.equal(order[1], 'c.test', order.join(', '))
+})
+
 await check('慢片救援不误伤：备用线路记分板更慢时，稳定下载的片不重下', async () => {
   health.recordRomRouteTransfer('https://b.test/', 1_000, 1000)
   const requests = []
@@ -749,7 +825,7 @@ await check('首段吞吐从响应头算起，握手和首字节不压低并发'
 
 await check('尾部对冲的响应头换线会迁移并释放实际线路占用', async () => {
   const src = readFileSync(new URL('../src/emulator/loadProgress.ts', import.meta.url), 'utf8')
-  const start = src.indexOf('  const runHedge = async (index: number, route: string) => {')
+  const start = src.indexOf('  const runHedge = async (index: number, route: string, lane')
   const end = src.indexOf('\n  let cursor = 0', start)
   assert.ok(start >= 0 && end > start, '应找到尾部对冲调度器')
   const runHedge = src.slice(start, end)
