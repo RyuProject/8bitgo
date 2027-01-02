@@ -157,5 +157,9 @@ export function isLowMemoryAbort(
 /** 一般内存不足提示和低内存核心耗尽提示都可以尝试一次干净页面，给浏览器回收旧 WASM 地址空间。 */
 export function isMemoryPressureMessage(message: string): boolean {
   const rt = getT().runtime
-  return message === rt.ejsOutOfMemory || isLowmemOomMessage(message)
+  /*
+    32 位浏览器也给这一次机会：2027-01-01 #5926 / #5927 那台 Chrome 109 连低内存核心都失败，可当时还能新建 80 MiB，
+    比它起步要的 72 MiB 还多；同期两台 64 位机器都是换了干净页面才进的游戏。第二次还不行再请玩家换浏览器。
+  */
+  return message === rt.ejsOutOfMemory || message === rt.ejsOutOfMemory32bit || isLowmemOomMessage(message)
 }

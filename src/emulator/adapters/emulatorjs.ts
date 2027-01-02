@@ -114,6 +114,7 @@ import { MAME_AUDIO_LATENCY_MS, RETROARCH_CFG_PATH, raiseAudioLatency } from '..
 import { ndsAudioLatencyMs } from '../ndsAudio'
 import { disposeNdsWfcRuntime, installNdsWfcRuntime, isWorldAtWarNdsRomHeader, loadNdsWfcSettings, ndsWfcMacAddress, prepareNdsWfcSession, saveNdsWfcSettings } from '../ndsWfc'
 import { FBNEO_LOWMEM_CORE } from '../fbneoLowmem'
+import { installWasmInstantiateRetry, LAST_CORE_RETRY_DELAYS_MS, REPLACEABLE_CORE_RETRY_DELAYS_MS } from '../wasmInstantiateRetry'
 import { PSX_LOWMEM_CORE } from '../psxLowmem'
 import { createSystemRamReader } from '../libretroMemory'
 import { canAllocateWasmMemory, preflightPagesFor, WASM_PAGE_BYTES } from '../ejsCoreMemory'
@@ -7136,6 +7137,17 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
             : undefined)
         }
 
+        // 分配不出内存时先留着编译结果等一等再分配（wasmInstantiateRetry.ts）；之后才轮到换核心 / 换干净页面
+        installWasmInstantiateRetry(win, {
+          live: () => !destroyed && !loadFailed && !started,
+          delays: () => core === 'fbneo' || core === 'pcsx_rearmed' ? REPLACEABLE_CORE_RETRY_DELAYS_MS : LAST_CORE_RETRY_DELAYS_MS,
+          onRetry: (attempt, recovered) => {
+            options.onStartupActivity?.()
+            logEngine(recovered
+              ? `[memory] 第 ${attempt} 次重新分配成功；核心 ${core}`
+              : `[memory] 核心已编译好，但此刻分配不出内存，稍后第 ${attempt} 次重试；核心 ${core}`)
+          },
+        })
         // 网络探针也要赶在 loader.js 之前包好，否则核心那一趟就漏过去了
         installNetTap(win, {
           gameUrl,

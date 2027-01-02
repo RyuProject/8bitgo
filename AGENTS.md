@@ -418,6 +418,11 @@ runtime_failed，保留现场供后台「运行中故障」筛选，默认启动
   ROM 副本随之释放。回归：`npm run test:fbneo-lowmem && npm run test:startup-diagnostics`。内存不足不再把大陆加速入口判坏、
   不再换 ROM（scope `runtime`）。低内存版是另一批 FBNeo 源码，即时存档单独一档（`:fbneo-lowmem`）；
   换它的构建要同步 `FBNEO_LOWMEM_BUILD`。回归：`npm run test:fbneo-lowmem`。
+- **核心编译好却分不到内存：留着编译结果等一等再分配**（2027-01-02，诊断包 #5915 / #5917 / #5926 / #5927）。低内存核心也报
+  `Cannot allocate Wasm memory`，可几秒后实测又能新建 80～256 MiB：推断是编译那一刻的峰值挤掉了余量，受影响机器上还没复测。
+  胶水的 `WebAssembly.instantiate(字节)` 失败就把编好的模块扔掉；`src/emulator/wasmInstantiateRetry.ts` 改成编译一次、分配重试
+  （有低内存核心可换的只等 0.5 秒，没得换的最多 6.4 秒）。32 位浏览器以前直接报「换浏览器」、跳过干净页面重开，现在同样先重开一次：
+  同期两台 64 位机器都是这样进的游戏。复现：`SMOKE_WASM_OOM=<次数>` 跑 `scripts/smoke-start.mjs`。回归：`npm run test:fbneo-lowmem`。
 - **PS1 默认 PCSX 起步写死 512 MiB：内存不足先换 `pcsx_rearmed-lowmem`，并在下载 ROM 前预检**（2026-11-16，诊断包 #780 / #783，
   大陆 Chrome 132 / Windows 64 位、8GB、8 核，3G 1.35Mbps《生化危机 3：最终逃脱》）。358MB 的 `.chd.8bg` 先下了 15 分钟，
   pcsx_rearmed 才在 instantiate 时报 `Cannot allocate Wasm memory for new instance`；原地重试一轮、玩家手动再开一局，4 次同一个错。

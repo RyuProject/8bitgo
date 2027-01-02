@@ -7,6 +7,7 @@
  *   node scripts/smoke-start.mjs --base http://127.0.0.1:8788      测本机 / 刚重启的生产进程
  *   SMOKE_GAMES=super-mario-bros,cadillacs-and-dinosaurs node scripts/smoke-start.mjs
  *   SMOKE_DISABLE_WASM=1 SMOKE_GAMES=pokemon-sapphire node scripts/smoke-start.mjs --base https://8bitgo.com
+ *   SMOKE_WASM_OOM=2 SMOKE_GAMES=cadillacs-and-dinosaurs node scripts/smoke-start.mjs --base http://127.0.0.1:5173
  *
  * 为什么要有它：/api/health 200 只说明进程活着。2026-09 以来好几次事故都是「站点一切正常、
  * 游戏打不开」—— 引擎补丁没进 dist（§2.5）、核心回落坏地址（§2.4）、Rocket Loader 改写脚本（§2.37.1）。
@@ -43,6 +44,8 @@ const TIMEOUT_MS = Number(argOf('--timeout', process.env.SMOKE_TIMEOUT_MS || 150
 const TIMEOUT_OVERRIDE_MS = args.includes('--timeout') || process.env.SMOKE_TIMEOUT_MS ? TIMEOUT_MS : null
 const DISABLE_WEBGL = process.env.SMOKE_DISABLE_WEBGL === '1'
 const DISABLE_WASM = process.env.SMOKE_DISABLE_WASM === '1'
+/** 让大核心的前 N 次实例化报内存不足（验证 wasmInstantiateRetry 与换核心），只在本地排查时用 */
+const WASM_OOM = Math.max(0, Number(process.env.SMOKE_WASM_OOM) || 0)
 const NETWORK_PROFILE_NAME = argOf('--network', process.env.SMOKE_NETWORK_PROFILE || '').trim()
 /**
  * 复现现场中的手机弱网：Chromium 用字节 / 秒限速，吞吐与玩家诊断包里的 1.35 Mbps / 250 ms 对齐。
@@ -59,6 +62,17 @@ export function smokeNetworkProfile(name) {
   return SMOKE_NETWORK_PROFILES[name] ?? null
 }
 /** 只在新文档脚本运行前覆盖能力探针，真实走站点的纯 JS 退路选择。 */
+/** 引擎 iframe 里的 7z 解包等小模块不受影响：只拦已编译好的大核心（带 EJS 胶水的内存导出）。次数按页面累计。 */
+export const wasmOomScript = (times) => `(() => {
+  const native = WebAssembly.instantiate.bind(WebAssembly), top = window.top
+  WebAssembly.instantiate = async (source, imports) => {
+    if (source instanceof WebAssembly.Module && WebAssembly.Module.exports(source).length > 50 && (top.__smokeOom = (top.__smokeOom || 0) + 1) <= ${times}) {
+      console.warn('[smoke] 模拟内存不足 ' + top.__smokeOom)
+      throw new RangeError('WebAssembly.instantiate(): Out of memory: Cannot allocate Wasm memory for new instance')
+    }
+    return native(source, imports)
+  }
+})()`
 export const DISABLE_WASM_SCRIPT = 'Object.defineProperty(globalThis, "WebAssembly", { configurable: true, value: undefined })'
 /** 仅移动弱网手动冒烟收集长任务耗时；不采集调用栈、脚本内容或页面数据。 */
 export const LONG_TASK_PROBE_SCRIPT = String.raw`(() => {
@@ -699,6 +713,9 @@ async function smokeOne(cdp, slug) {
     }, sessionId)
     await sendWithin(cdp, 'Page.enable', {}, sessionId)
     if (NETWORK_PROFILE_NAME) await sendWithin(cdp, 'Page.setLifecycleEventsEnabled', { enabled: true }, sessionId)
+    if (WASM_OOM) {
+      await sendWithin(cdp, 'Page.addScriptToEvaluateOnNewDocument', { source: wasmOomScript(WASM_OOM) }, sessionId)
+    }
     if (DISABLE_WASM) {
       await sendWithin(cdp, 'Page.addScriptToEvaluateOnNewDocument', { source: DISABLE_WASM_SCRIPT }, sessionId)
     }

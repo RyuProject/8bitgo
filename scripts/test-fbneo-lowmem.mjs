@@ -109,3 +109,41 @@ assert.match(player, /isMemoryPressureMessage\(failureReason\)[\s\S]{0,200}clean
 assert.match(read('src/pages/GameDetailPage.tsx'), /searchParams\.get\('autoplay'\) === '1'/, '详情页仍认 ?autoplay=1')
 
 console.log('test:fbneo-lowmem 通过')
+
+// —— 32 位浏览器也先换一次干净页面 ——
+{
+  const { isMemoryPressureMessage } = await import('../src/emulator/memoryRecovery.ts')
+  const { getT } = await import('../src/services/i18n.ts')
+  await (await import('../src/locales/index.ts')).loadLocale('zh-Hans')
+  assert.equal(isMemoryPressureMessage(getT().runtime.ejsOutOfMemory32bit), true)
+  assert.equal(isMemoryPressureMessage(getT().runtime.ejsWebglUnavailable), false)
+}
+// —— 分配失败后留着编译结果重试 ——
+{
+  const { installWasmInstantiateRetry, LAST_CORE_RETRY_DELAYS_MS, REPLACEABLE_CORE_RETRY_DELAYS_MS } = await import('../src/emulator/wasmInstantiateRetry.ts')
+  const bytes = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0])
+  const setup = (failures, message = 'WebAssembly.instantiate(): Out of memory: Cannot allocate Wasm memory for new instance', live = () => true) => {
+    const seen = { compiled: 0, tried: 0, log: [] }
+    const WebAssemblyStub = {
+      compile: async (b) => { seen.compiled++; return WebAssembly.compile(b) },
+      instantiate: async (m, i) => { seen.tried++; if (seen.tried <= failures) throw new RangeError(message); return WebAssembly.instantiate(m, i) },
+    }
+    installWasmInstantiateRetry({ WebAssembly: WebAssemblyStub }, { live, delays: () => [1, 1], onRetry: (...a) => seen.log.push(a) })
+    return { seen, run: (s = bytes) => WebAssemblyStub.instantiate(s, {}) }
+  }
+  let t = setup(0), r = await t.run()
+  assert.ok(r.instance instanceof WebAssembly.Instance && r.module instanceof WebAssembly.Module, '返回形状和原生一致')
+  assert.deepEqual(t.seen, { compiled: 1, tried: 1, log: [] })
+  t = setup(2); r = await t.run()
+  assert.ok(r.instance); assert.deepEqual([t.seen.compiled, t.seen.tried], [1, 3], '只编译一次')
+  assert.deepEqual(t.seen.log, [[1, false], [2, false], [2, true]])
+  t = setup(9); await assert.rejects(t.run(), /Cannot allocate Wasm memory/, '次数用完抛原错误，后面的换核心照旧'); assert.equal(t.seen.tried, 3)
+  t = setup(9, 'Import #0 module="env" error'); await assert.rejects(t.run(), /Import #0/); assert.equal(t.seen.tried, 1, '不是内存问题不重试')
+  t = setup(9, undefined, () => false); await assert.rejects(t.run()); assert.equal(t.seen.tried, 1, '离开页面后不再重试')
+  t = setup(0); assert.ok(await t.run(await WebAssembly.compile(bytes)) instanceof WebAssembly.Instance, '传 Module 时原样交给浏览器')
+  installWasmInstantiateRetry({}, { live: () => true, delays: () => [], onRetry() {} })
+  assert.ok(REPLACEABLE_CORE_RETRY_DELAYS_MS.reduce((a, b) => a + b) < 1000); assert.ok(LAST_CORE_RETRY_DELAYS_MS.reduce((a, b) => a + b) < 10_000)
+  const src = readFileSync(new URL('../src/emulator/adapters/emulatorjs.ts', import.meta.url), 'utf8')
+  assert.ok(src.indexOf('installWasmInstantiateRetry(win, {') < src.indexOf('installNetTap(win, {') && src.includes('installWasmInstantiateRetry(win, {'), '必须在 loader.js 之前装好')
+}
+console.log('fbneo lowmem: 分配重试与 32 位干净重开 ok')
