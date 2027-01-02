@@ -27,6 +27,9 @@ const chrome = process.env.CHROME_PATH || '/Applications/Google Chrome.app/Conte
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex')
 
+// 与线上一样按 ROM 语言设系统语言，否则只支持英文的游戏会在录制途中卡住
+const language = { ja: 0, en: 1, fr: 2, es: 3, de: 4, it: 5, 'zh-Hant': 10, 'zh-Hans': 11 }[args.key.split('.').at(-2)] ?? -1
+
 const probe = await fetch(`${origin}/${args.key}`, { headers: { Range: 'bytes=0-0' } })
 await probe.arrayBuffer()
 if (probe.status !== 206) throw new Error(`镜像探测 HTTP ${probe.status}`)
@@ -72,7 +75,7 @@ const page = `<!doctype html><body style="margin:0"><iframe id=f allow="cross-or
 window.R={boot:0,error:null,fonts:0};const f=document.getElementById('f');
 setInterval(()=>{const F=f.contentWindow?.FS;if(!F?.open||F.__traced)return;const open=F.open;F.__traced=1;F.open=function(p,...a){if(typeof p==='string'&&p.includes('/flash0/font/'))R.fonts=1;return open.call(this,p,...a)}},5);
 addEventListener('message',({data:m})=>{if(m?.source!=='8bitgo-ppsspp-bridge')return;
- if(m.type==='host-ready')f.contentWindow.postMessage({source:'8bitgo-ppsspp-bridge',version:1,type:'mount-remote',requestId:1,stateId:'record',remote:{url:location.origin+'/disc?romv=${encodeURIComponent(romv)}',name:${JSON.stringify(args.key.split('/').pop())},size:${total}}},location.origin);
+ if(m.type==='host-ready')f.contentWindow.postMessage({source:'8bitgo-ppsspp-bridge',version:1,type:'mount-remote',requestId:1,stateId:'record',language:${JSON.stringify(language)},remote:{url:location.origin+'/disc?romv=${encodeURIComponent(romv)}',name:${JSON.stringify(args.key.split('/').pop())},size:${total}}},location.origin);
  if(m.type==='response'){if(m.ok){R.boot=1;fetch('/trace/boot')}else R.error=m.error}
  if(m.type==='runtime-error')R.error=m.error})</script>`
 const trace = []

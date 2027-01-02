@@ -5,7 +5,7 @@ import { Worker } from 'node:worker_threads'
 
 const source = readFileSync(new URL('../vendor/ppsspp/late-assets.js', import.meta.url), 'utf8')
 const createLateAssets = new Function(`${source}\nreturn createLateAssets`)()
-const dir = new URL('../public/ppsspp/v0dbfaca/v44/', import.meta.url)
+const dir = new URL('../public/ppsspp/v0dbfaca/v45/', import.meta.url)
 const host = readFileSync(new URL('host.js', dir), 'utf8')
 const script = readFileSync(new URL('PPSSPPSDL.js', dir), 'utf8')
 assert.ok(host.includes(source.trimEnd().replace(/^(?=.)/gm, '  ')), '发布的 host.js 必须带当前这份后台资源代码')
@@ -56,7 +56,7 @@ const openInThread = (shared, path) => new Promise((resolve, reject) => {
   const parse = (url, name) => { const text = readFileSync(new URL(url + 'PPSSPPSDL.js', import.meta.url), 'utf8'); const data = readFileSync(new URL(url + name, import.meta.url))
     return new Map([.../files:(\[\{filename:[^\]]+\]),remote/.exec(text)[1].matchAll(/filename:"([^"]+)",start:([\de]+),end:([\de]+)/g)].map(m => [m[1], data.subarray(+m[2], +m[3])])) }
   const whole = parse('../public/ppsspp/v0dbfaca/v41/', 'PPSSPPSDL.data')
-  const split = parse('../public/ppsspp/v0dbfaca/v44/', 'PPSSPPSDL.data')
+  const split = parse('../public/ppsspp/v0dbfaca/v45/', 'PPSSPPSDL.data')
   const late = JSON.parse(/const LATE_ASSETS = (.*)\n/.exec(host)[1])
   for (const pack of late.packs) { const data = readFileSync(new URL(pack.name, dir)); for (const [path, from, to] of pack.files) split.set(late.root + path, data.subarray(from, to)) }
   assert.equal(split.size, whole.size)

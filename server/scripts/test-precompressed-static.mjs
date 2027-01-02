@@ -283,8 +283,8 @@ await check('构建脚本与中间件的名单一一对应', async () => {
 await check('白名单只认实体运行时目录里的 PPSSPPSDL.data', () => {
   const ok = (p) => PRECOMPRESSED_STATIC_PATTERNS.some((r) => r.test(p))
   assert.ok(ok('/ppsspp/v0dbfaca/v15/PPSSPPSDL.data'))
-  for (const name of ['vfpu', 'fonts', 'extra']) assert.ok(ok(`/ppsspp/v0dbfaca/v44/PPSSPPSDL.${name}.data`))
-  assert.ok(!ok('/ppsspp/v0dbfaca/v44/PPSSPPSDL.other.data'))
+  for (const name of ['vfpu', 'fonts', 'extra']) assert.ok(ok(`/ppsspp/v0dbfaca/v45/PPSSPPSDL.${name}.data`))
+  assert.ok(!ok('/ppsspp/v0dbfaca/v45/PPSSPPSDL.other.data'))
   assert.ok(!ok('/ppsspp/v0dbfaca/v15/PPSSPPSDL.data.br'))
   assert.ok(!ok('/ppsspp/v0dbfaca/../../etc/PPSSPPSDL.data'))
   assert.ok(!ok('/ppsspp/v0dbfaca/v15/x/PPSSPPSDL.data'))

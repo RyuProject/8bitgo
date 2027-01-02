@@ -103,6 +103,8 @@ export interface MountOptions {
   ruffleCompatibility?: boolean
   /** PSP 在线镜像的读取方式；整包先落 OPFS 再挂成本地盘，默认按需流式读取。 */
   pspLoadMode?: 'stream' | 'download'
+  /** 实际在跑的 ROM 是哪个语言槽；本地文件没有。PSP 据此定系统语言。 */
+  romLang?: string
   /** 显示名（存档 / 截图命名用） */
   gameName: string
   /**

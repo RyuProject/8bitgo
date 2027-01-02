@@ -2667,6 +2667,7 @@ export function EmulatorPlayer({
       platform: session.platform,
       game: session.game,
       pspLoadMode: session.pspLoadMode,
+      romLang: typeof session.game === 'string' ? romLangRef.current : undefined,
       gameName: gameNameRef.current,
       // 按游戏覆盖核心 / 平台级 BIOS：都用 ref 读当前值，
       // 放进 effect 依赖会让「BIOS 异步到货」把正在跑的游戏重启一遍

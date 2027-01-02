@@ -20,6 +20,7 @@ import { alternateRomUrls, rememberRomHostForUrl } from '@/services/romHosts'
 import { rankRomRoutes, recordRomRouteFailure, recordRomRouteTransfer } from '@/services/romRouteHealth'
 import { fmt, getT } from '@/services/i18n'
 import { diagLog, registerDiagnosticSnapshot, watchFramePerformance } from '@/services/startupDiagnostics'
+import { pspSystemLanguage } from '../pspLanguage'
 import { pspHotBlocksFor, type PspHotBlocks } from '@/data/pspHotBlocks'
 import { createVisibilityTimeout, type VisibilityTimeout } from '../visibilityTimeout'
 
@@ -422,6 +423,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
       // 存档包必须带站内游戏身份，不能只信 PPSSPP 盘内文件名：同一游戏的地区版/汉化版
       // 可能共享标题，读错状态的结果通常不是明确报错，而是几分钟后随机崩溃。
       const stateId = options.gameSlug || `local:${discNameOf(options.game, options.gameName)}`
+      const language = pspSystemLanguage(options.romLang, navigator.language)
       /*
         单个 300 秒绝对计时会杀掉仍在下载的弱网会话。只要核心百分比或 ROM Range 字节仍前进，
         就续一段 300 秒空闲窗口；完全没有进展时仍会超时。外层 120 秒看门狗仍通过心跳知道会话活着。
@@ -430,9 +432,9 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
         if (!destroyed && !fatalReported && !ready && document.visibilityState !== 'hidden') options.onStartupActivity?.()
       }, MOUNT_HEARTBEAT_MS)
       try {
-        if (game instanceof File) await request('mount-local', { file: game, stateId }, MOUNT_TIMEOUT_MS)
+        if (game instanceof File) await request('mount-local', { file: game, stateId, language }, MOUNT_TIMEOUT_MS)
         else {
-          const mounted = request('mount-remote', { remote: game, stateId }, MOUNT_TIMEOUT_MS)
+          const mounted = request('mount-remote', { remote: game, stateId, language }, MOUNT_TIMEOUT_MS)
           if (streamDiscSize) watchCoreDownload()
           await mounted
         }

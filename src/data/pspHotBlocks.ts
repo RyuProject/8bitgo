@@ -31,6 +31,7 @@ const HOT: Record<string, [boot: number, blocks: number[], fonts?: 'fonts']> = {
   'e4408ea0859ca4a39f919c677a74b9cf-38': [2, [0, 149, 9, 37, 38, 105, 10, 55, 25, 26, 107]], // boku-no-natsuyasumi-portable-mushi-mushi-hakase-to-teppen-yama-no-himitsu.zh-Hans.chd
   '395d77fc8150a15c0b31932e557d7e2a-48': [4, [0, 15, 1, 2, 16]], // patapon-2-don-chaka.zh-Hans.cso
   'ea0864debcd0cc78be16a0608d20963f-38': [4, [0, 151, 14, 1, 15, 16]], // patapon-2-don-chaka.en.chd
+  'd2dd8ed4350e6df0a8c25769e8872554-168': [5, [0, 666, 667, 668, 14, 370, 630, 631, 632, 633, 634, 512, 517, 515, 352]], // dj-max-portable-hot-tunes.en.chd
   // END RECORDED
 }
 

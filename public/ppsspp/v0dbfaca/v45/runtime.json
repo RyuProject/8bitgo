@@ -1,0 +1,191 @@
+{
+  "runtime": "PPSSPP WebAssembly",
+  "runtimeGeneration": "v45",
+  "upstream": "https://github.com/root-hunter/ppsspp-wasm",
+  "commit": "0dbfaca62a8a924abc2c5dd5dd0733b668e5e68a",
+  "emscripten": "5.0.7",
+  "rangeStreaming": true,
+  "rangeLoaderRevision": 6,
+  "blockBytes": 2097152,
+  "chdBlockBytes": 2097152,
+  "memoryCacheBytes": 100663296,
+  "rangeTelemetry": true,
+  "objectValidator": "etag-or-last-modified",
+  "workerModel": "self-script",
+  "offscreenCanvas": true,
+  "offscreenFramebuffer": "fallback",
+  "webglContext": "worker-offscreen-canvas-with-proxy-fallback",
+  "proxiedWebglPreloop": "fallback-skip-worker-token",
+  "pthreadAudioContext": "shared-ring-buffer-worklet-fade-v2",
+  "performanceProfile": "adaptive-performance-first-device-v1",
+  "maxCanvasPixels": 293760,
+  "pthreadPoolMax": 8,
+  "lto": true,
+  "performanceTelemetry": true,
+  "inputLatencyProfile": "inflight-2-vsync-off-buffered-native",
+  "graphicsCompatibilityProfile": "buffered-native-v1",
+  "startupReadinessProfile": "core-boot-log-v1",
+  "localDiscProfile": "service-worker-range-v1",
+  "preloadAssetsProfile": "runtime-no-debugger",
+  "rangeReadAheadProfile": "shared-bounded-multi-route-hedged-v4",
+  "rangeReadAheadBlocks": 10,
+  "rangeReadAheadCacheBytes": 25165824,
+  "webFeaturesBridge": "savestate-controls-v1",
+  "mediaEngine": "ffmpeg-h264-audio-minimal",
+  "ffmpegCommit": "1e3b4965632f60b1d85360261d1b9dd45444bc71",
+  "mediaDecoders": [
+    "h264",
+    "aac",
+    "atrac3",
+    "atrac3p",
+    "mp3",
+    "mp3float"
+  ],
+  "artifactsInstalled": true,
+  "artifacts": {
+    "PPSSPPSDL.data": {
+      "bytes": 4026598,
+      "sha256": "ac8a27840700a21e0149a143d452e74900d6b53db533eb4b6e553ffc6a32e851"
+    },
+    "PPSSPPSDL.data.br": {
+      "bytes": 2445059,
+      "sha256": "1f6ce322c21e1d10a96914186274c9fd87a9fbc25213eec84a3f1cd34d9a0ea9"
+    },
+    "PPSSPPSDL.extra.data": {
+      "bytes": 3941927,
+      "sha256": "84fad22c63271c5cade390dd6ef5061ccd06220045d4d85aabd32ed7371ec332"
+    },
+    "PPSSPPSDL.extra.data.br": {
+      "bytes": 832824,
+      "sha256": "45f4ffba34bb1df57fab6863066df53ada1f1e3fb0cf172201bb1bee7d5bb158"
+    },
+    "PPSSPPSDL.fonts.data": {
+      "bytes": 6516912,
+      "sha256": "899ea7ab8900b1b79f5f8789e4eecfbeb0ffbd570af1b92f69b47994e8dffd9e"
+    },
+    "PPSSPPSDL.fonts.data.br": {
+      "bytes": 4491547,
+      "sha256": "95c930c21105b41f49fa38d58070db18145d86bdb8a121b8dcce754bf81bafa0"
+    },
+    "PPSSPPSDL.js": {
+      "bytes": 417917,
+      "sha256": "c7f07107cc0936c2441ac39e9b02d85e8addb29eebbd048cf1ee8c74dc0f750d"
+    },
+    "PPSSPPSDL.vfpu.data": {
+      "bytes": 4949424,
+      "sha256": "da03339cd97bdd7d4dd55130878baea9f3988c04856a0ee9f2c3dcee6490b1d5"
+    },
+    "PPSSPPSDL.vfpu.data.br": {
+      "bytes": 1456731,
+      "sha256": "6a69477bc8da627ad3688a168c8caed9d6d6f5c0b8de7d96b10fe43b8f3c306f"
+    },
+    "PPSSPPSDL.wasm": {
+      "bytes": 18185215,
+      "sha256": "8ca94a9974b93553c8196fa3e38da922943e33e148ad890b857728181ecee7aa"
+    },
+    "SOURCE.txt": {
+      "bytes": 5329,
+      "sha256": "763292c30c5000aac78e385acabeac69b2b8184cab76db95bfa01c1cd083f37a"
+    },
+    "audio-worklet.js": {
+      "bytes": 3565,
+      "sha256": "0d9c77a1b45b552e78200c1d90d1902c177da9da1625ee38e5ad200700d9662a"
+    },
+    "host.js": {
+      "bytes": 79683,
+      "sha256": "ba5d08cfbe7c15bc9f057dcb5af62998cb4055bc719163cef7438411abdf8d00"
+    },
+    "index.html": {
+      "bytes": 1106,
+      "sha256": "4d16f30454f07bf6877039611d172b5251493f796dfe90562e81ae2306da0b52"
+    },
+    "local-disc-sw.js": {
+      "bytes": 3664,
+      "sha256": "4d2b4ebeb17e55237d959ebd4e7c9609fda7ed06c977ce93d470331432569fd1"
+    },
+    "range-prefetch-worker.js": {
+      "bytes": 50009,
+      "sha256": "4338996f86d55d219933b2a7e5aa772d5dc647c07b218183964038add36aa638"
+    }
+  },
+  "rangeReadAheadConcurrency": 4,
+  "browserHttpCache": "romv-pinned-no-conditional-v1",
+  "cnEdgeCore": "wasm-data-edgeone-fallback-v1",
+  "rangeSyncRetryProfile": "status0-backoff-4x-45s-timeout-escalate-v2",
+  "workerErrorDiagnostics": "stack-v1",
+  "canvasLimitProfile": "qq/mobile/weak/low=480x272;default=640x360;highEndDesktop=720x408",
+  "runtimeErrorSaveFlush": "idbfs-flush-before-report-1500ms-v1",
+  "rangeAlternateRouteProfile": "broker-hedge-and-sync-failover-v2",
+  "v128InvokeProfile": "wasm-call-indirect-trampoline-v1",
+  "rangeTransferTimeoutProfile": "conservative-mobile-range-timeout-v4",
+  "coreAssetGeneration": "v45",
+  "runtimeIntegrityProfile": "sha256-2miblocks-v1",
+  "integrityBlocks": {
+    "PPSSPPSDL.wasm": {
+      "bytes": 18185215,
+      "blockBytes": 2097152,
+      "blocks": [
+        "22e2c70c868fe6645ebe186eca102237c1baf5ca63b0d929d6073046ffc21bcc",
+        "756f2d20c490899b3260c20d7ddac778b00d960543ea2e4f2338a39f561a1ad8",
+        "b0da284c2c67e73873f29bc6d18151e9e71f8ea5e9976e47ab3fdbc10821e07a",
+        "e25382fcb4b3b3cf642e34f3214f7d5d0767f52b1ec0541e62c443815a706d71",
+        "dc9e71a2ab634fe7a148042570ea6cd90421474cde0c66d5bb7a14361a7583cd",
+        "e750070d4aee2608ec9642f350de79e50ff516eb43e2521f499747997ce7a156",
+        "5e6af5c8da12a0eda0dbd6c5cade8668abb6250e1fc7b2c24777fa4f316b5ad5",
+        "4365fcffc5cbd49520bb226efdc901d993d310c96b36bc9ed0f58f0363673a34",
+        "8852759bd18910649af4dbef0ace4107ba91b6e215b78cbca550d38981e66aee"
+      ]
+    },
+    "PPSSPPSDL.data": {
+      "bytes": 4026598,
+      "blockBytes": 2097152,
+      "blocks": [
+        "4a6b8b56af6f5559289477d413f3ba9b2cf8922fbb249750ff0c7db66da2c1c6",
+        "bae5c06a037ca73650241ebeeaee8cdbb0516648aff96561706c7b47e78f6285"
+      ]
+    },
+    "PPSSPPSDL.vfpu.data": {
+      "bytes": 4949424,
+      "blockBytes": 2097152,
+      "blocks": [
+        "946a1ba20213d193cbafae338452a01d8510df6cd7dd6a093c84560a33b65ccd",
+        "01f8acd1a3ba526da666e9cb2d5b3d724b1efacb287750a01c5c64261cb4c3c8",
+        "08f42b4ae6bb1245dc3799ff8b8aab63167a8ed1b6b295b16faacb9b0630fd5f"
+      ]
+    },
+    "PPSSPPSDL.fonts.data": {
+      "bytes": 6516912,
+      "blockBytes": 2097152,
+      "blocks": [
+        "1985a5b0dbeb9dbb373552e2911954c9b0123f5970ac427b5716b335373d4b0e",
+        "143d46dc1a997f7d9b5c6b6f9e9b28ef7ed45609e0ee2b764b2b0c88f9113269",
+        "4a8aa825ef14a0135c9188b1a5f2d3624e23a3ca86d5eceab161a6b1c1d18fb8",
+        "200d985505e8991a0fa0fa0575c8f149290dd8bb4fdb5e7b920c6916a6de785a"
+      ]
+    },
+    "PPSSPPSDL.extra.data": {
+      "bytes": 3941927,
+      "blockBytes": 2097152,
+      "blocks": [
+        "305dcee4b6794ad60b1bb7752abfd6d74dad392c069c7537288c0ecd0500c6f0",
+        "4865e90251db8606961ffa283b0681b5a4d3ff4fb4c10e6e060819fded0d9004"
+      ]
+    }
+  },
+  "mobileRangeReadAheadConcurrency": 2,
+  "mobileSlowRangeReadAheadConcurrency": 1,
+  "touchControlsProfile": "mobile-always-visible-portrait-layout-v1",
+  "webglViewportNullGuard": "null-safe-view-query-v1",
+  "savePersistenceProfile": "tracked-slots-and-idbfs-v1",
+  "rangeBrokerCacheBytes": 33554432,
+  "rangeBrokerMaxActive": 4,
+  "rangeBrokerHighEndCacheBytes": 100663296,
+  "rangeIdleFillBlocks": 64,
+  "ioTimingProfile": "remote-host-local-fast-v1",
+  "coreScriptLoadProfile": "stall-timeout-route-hedge-v1",
+  "rangeHotBlockProfile": "recorded-pausable-v1",
+  "rangeLocalCacheProfile": "cache-api-sha256-v1",
+  "assetSplitProfile": "boot-first-blocking-open-v1",
+  "discReadProfile": "small-pieces-prefetch-outside-lock-v2",
+  "systemLanguageProfile": "rom-language-v1"
+}

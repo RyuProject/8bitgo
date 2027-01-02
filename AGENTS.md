@@ -4082,6 +4082,9 @@ AudioWorklet、Range Worker、SRI 与完整性清单一起发布。同步更新 
     下载交给 I/O 线程；文件已在手、不是 `jal` 直接调到导入桩、中断里或禁止调度时照旧同步读。没有新的存档字段，即时存档与 v43 互通。
     `performance` 采样里的 `directReads` 是仍让整机等网络的读取，AIR 从 9 次 2.8 秒降到 0。
   - 胶水合并的基线固定用 v42（最后一版 v12 核心的胶水），不能用 v43：它嵌着 v43 核心的地址。
+- **v45 PSP 系统语言跟随 ROM 语言**（只改桥，`src/emulator/pspLanguage.ts`）。PPSSPP 默认按浏览器语言设系统语言；《DJ Max Hot Tunes》没有中文，中文浏览器跳过片头后
+  会无限重试打开 `system/common//message_profile.vce`（双斜杠 = 语言目录为空），模拟器 60 VPS 但 0 FPS，一直黑屏，也没有报错。例外：英文 ROM 遇到法 / 德 / 西 / 意浏览器仍跟随浏览器，
+  欧版光盘多是多语言。再遇到「VPS 正常、FPS 为 0」，先换英文浏览器对照，再给核心加 `-d` 看它在反复打开什么文件。录热点清单也会按 ROM 语言设置。
 - 剩余停顿来自核心持有文件系统锁时的同步读，要改 C++ 重编。回归：`npm run test:ppsspp`。
 - **同日发现的线上故障**：`rom` / `download.8bitgo.com` 从 2026-12-24 05:42 UTC 起（12-27 00:19 只是生产 journal 的最早一条，更早的在 syslog）全部回 `409 error code: 1001`。Cloudflare for SaaS 上这两个
   custom hostname 状态是 deleted，报「custom hostname does not CNAME to this zone」：NS 迁走后它们 CNAME 到第三方优选域名，不指向 SaaS 区域就会被摘除。

@@ -10,8 +10,8 @@ const root = resolve(fileURLToPath(new URL('..', import.meta.url)))
 const VERSION = '0dbfaca'
 /** 开机包 + 三个后台包；拆法见 refresh-ppsspp-split-assets-v42.mjs */
 const DATA_PACKS = ['PPSSPPSDL.data', 'PPSSPPSDL.vfpu.data', 'PPSSPPSDL.fonts.data', 'PPSSPPSDL.extra.data']
-const RUNTIME_GENERATION = 'v44'
-const CORE_ASSET_GENERATION = 'v44'
+const RUNTIME_GENERATION = 'v45'
+const CORE_ASSET_GENERATION = 'v45'
 const useDist = process.argv.includes('--dist')
 const sourceOnly = process.argv.includes('--source-only')
 const publicDir = join(root, 'public', 'ppsspp', `v${VERSION}`, RUNTIME_GENERATION)
@@ -88,8 +88,8 @@ const expectedHostIntegrity = `sha256-${createHash('sha256').update(host).digest
 if (!hostScriptIntegrity || hostScriptIntegrity !== expectedHostIntegrity) {
   fail('v34 index.html 的 host.js SRI 缺失或与实际脚本不匹配')
 }
-if (!/PPSSPP_RUNTIME_GENERATION = 'v44'/.test(paths) || !/PPSSPP_CORE_ASSET_GENERATION = 'v44'/.test(paths) || !/PPSSPP_FRAME_REVISION = '6'/.test(paths) || !/ppssppFrameUrl/.test(adapter)) {
-  fail('PPSSPP iframe 没有使用 v44 流式运行时')
+if (!/PPSSPP_RUNTIME_GENERATION = 'v45'/.test(paths) || !/PPSSPP_CORE_ASSET_GENERATION = 'v45'/.test(paths) || !/PPSSPP_FRAME_REVISION = '6'/.test(paths) || !/ppssppFrameUrl/.test(adapter)) {
+  fail('PPSSPP iframe 没有使用 v45 流式运行时')
 }
 if (!host.includes('__8bitgoPspRangeUrls') || !adapter.includes('alternateRomUrls')) {
   fail('PPSSPP 远程光盘没有在 Range 探测和核心读取阶段配置备用线路')
@@ -158,7 +158,7 @@ if (!/createVisibilityTimeout\(entry\.activityTimeoutMs \|\| MOUNT_TIMEOUT_MS/.t
     !/createVisibilityTimeout\(RANGE_PROBE_TIMEOUT_MS/.test(adapter)) {
   fail('PSP 桥、入口和 Range 探测时限必须暂停隐藏标签页时间')
 }
-if (!/FS\.writeFile\(PERFORMANCE_CONFIG_PATH,[\s\S]*?performanceConfig\(profile, !isLocal\)/.test(host)) {
+if (!/FS\.writeFile\(PERFORMANCE_CONFIG_PATH,[\s\S]*?performanceConfig\(profile, !isLocal, language\)/.test(host)) {
   fail('host.js 没有在 PPSSPP 启动前写入通用兼容配置')
 }
 for (const marker of ["registerProcessor('ppsspp-audio'", 'Atomics.load', 'Atomics.store', 'missingFrames', 'this.recovering']) {
@@ -304,7 +304,7 @@ for (const marker of [
   if (!host.includes(marker)) fail(`host.js 缺少核心完整性保护 ${marker}`)
 }
 if (manifest.ioTimingProfile !== 'remote-host-local-fast-v1' ||
-    !host.includes('IOTimingMethod = ${streaming ? 1 : 0}') || !host.includes('performanceConfig(profile, !isLocal)')) {
+    !host.includes('IOTimingMethod = ${streaming ? 1 : 0}') || !host.includes('performanceConfig(profile, !isLocal, language)')) {
   fail('PSP 远程流式必须用 HOST 读盘时序；FAST 会在每次等网络时冻住整个模拟线程')
 }
 if (manifest.coreScriptLoadProfile !== 'stall-timeout-route-hedge-v1' ||
