@@ -128,3 +128,25 @@ assert.ok(ejsRuntime.includes('getDiskCount()>1') && ejsRuntime.includes('"m3u"=
 assert.ok(pcsxWasm.includes(Buffer.from('.m3u')) && pcsxWasm.includes(Buffer.from('SET_DISK_CONTROL_EXT_INTERFACE')), '发布的 PCSX wasm 支持 M3U 与 libretro 扩展盘片控制接口')
 
 console.log('✅ PS1 多盘清单校验、逐盘强版本 Range、内存预算和后台入口回归通过')
+
+// 开局建换盘菜单 / 恢复上次选的盘都会走 handleSpecialOptions("disk")。主程序刚启动就弹光驱，
+// 《生化危机 2》会停住只剩黑屏（2027-01-02）。这里执行引擎产物里的真实方法，不只查字符串。
+{
+  const engine = readFileSync(new URL('../public/emulatorjs/emulator.min.js', import.meta.url), 'utf8')
+  const start = engine.indexOf('handleSpecialOptions(t,e){')
+  const end = engine.indexOf('menuOptionChanged(t,e){', start)
+  assert.ok(start > 0 && end > start, '引擎产物里应有 handleSpecialOptions')
+  const method = new Function(`return ({${engine.slice(start, end)}}).handleSpecialOptions`)()
+  const switched = []
+  let current = 0
+  const emu = { started: false, gameManager: { getCurrentDisk: () => current, setCurrentDisk: (i) => { switched.push(i); current = Number(i) } } }
+  method.call(emu, 'disk', '0')
+  method.call(emu, 'disk', '1')
+  assert.deepEqual(switched, [], '开局完成前不能弹光驱')
+  emu.started = true
+  method.call(emu, 'disk', '0')
+  assert.deepEqual(switched, [], '目标就是当前盘时不能弹光驱')
+  method.call(emu, 'disk', '1')
+  method.call(emu, 'disk', '0')
+  assert.deepEqual(switched, ['1', '0'], '玩家运行中换盘仍然生效')
+}

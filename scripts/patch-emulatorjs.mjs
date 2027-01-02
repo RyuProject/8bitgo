@@ -589,6 +589,18 @@ const CACHE_PUT_CLEAR_TO_LEGACY = CACHE_PUT_CLEAR_TO.replace(
   'catch(t=>console.warn("[EJS Cache] put failed",t))',
 )
 
+/**
+ * 第十五节：多盘游戏开局时不再多弹一次光驱（2027-01-02，《生化危机 2》黑屏）。
+ *
+ * 引擎在 callMain 之后建「换盘」菜单，把当前盘当成一次选择走 menuOptionChanged("disk","0")，
+ * loadSettings 恢复上次选的盘也走同一条路，结果都是 setCurrentDisk()：弹出 → 换盘 → 合上。
+ * 主程序刚启动就遇到开盖，《生化危机 2》从此不再读盘，核心照常跑帧、没有任何报错，只剩黑屏。
+ * 开局完成（started）之前不换盘，目标就是当前盘也不换；玩家运行中换盘不受影响。
+ */
+const DISK_OPTION_FROM = 'else if("disk"===t)this.gameManager.setCurrentDisk(e);'
+const DISK_OPTION_TO =
+  'else if("disk"===t)this.started&&Number(e)!==this.gameManager.getCurrentDisk()&&this.gameManager.setCurrentDisk(e);'
+
 /** 第十三节：exit 里不再卸载 /data/saves（卸载后排队的 autoPersist 会把整个 IndexedDB 存档库清空） */
 const EXIT_UNMOUNT_FROM =
   'this.toggleMainLoop(0),this.FS.unmount("/data/saves"),setTimeout(()=>{try{this.Module.abort()}catch(t){console.warn(t)}},1e3)'
@@ -937,6 +949,14 @@ const GROUPS = [
     hint: [
       '在 gameManager 构造里找 this.EJS.on("exit",…)：saveSaveFiles / restart / toggleMainLoop(0) 之后那句 FS.unmount("/data/saves")；',
       '删掉它。卸载后 autoPersist 排队的 syncfs 会把 IndexedDB 里所有电池存档当成「已删除」清空（见头注释第十三节）。',
+    ],
+  },
+  {
+    name: '多盘开局不重复弹光驱',
+    patches: [[DISK_OPTION_FROM, DISK_OPTION_TO]],
+    hint: [
+      '在 handleSpecialOptions 里找 "disk" 分支的 setCurrentDisk；',
+      '开局完成前、以及目标就是当前盘时都不能调用，否则刚启动的主程序遇到开盖会停住（见头注释第十五节）。',
     ],
   },
   {
