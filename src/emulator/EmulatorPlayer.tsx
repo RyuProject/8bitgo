@@ -49,6 +49,7 @@ import { createPortal } from 'react-dom'
 import { connectLive, liveEnabled, useLiveRooms, type LiveChatMessage, type LiveSocket, type LiveViewerEntry } from '@/services/live'
 import { LiveChatBar, LiveChatLane, useLiveChat } from './LiveChat'
 import { LiveWatchPanel } from './LiveWatchPanel'
+import type { Presence } from '@/services/presence'
 import { MatchChatPanel } from './MatchChatPanel'
 import { sendChatWithAck } from './chatSend'
 import { SEAT_TTL_MS } from './coopSeat'
@@ -2021,6 +2022,8 @@ export function EmulatorPlayer({
   const [liveRoster, setLiveRoster] = useState<LiveViewerEntry[]>([])
   /** 主播叫什么。`notice` 里那句是给提示条用的拼接串，面板要的是干净的名字 */
   const [liveHostName, setLiveHostName] = useState<string | null>(null)
+  /** 主播的设备 / 地区 / 网络，观看面板的 1P 座位用 */
+  const [liveHostPresence, setLiveHostPresence] = useState<Presence | undefined>()
   /**
    * 主播切到后台了 —— 画面是**冻结**不是断开。
    * 浏览器不给后台标签页出帧，这是浏览器行为；观众这侧把这一帧冻着，
@@ -4121,6 +4124,7 @@ export function EmulatorPlayer({
             setNotice(info.hostName ? `${info.title} · ${info.hostName}` : info.title)
             // 面板要的是干净的名字，不是上面那句拼好的提示
             setLiveHostName(info.hostName ?? null)
+            setLiveHostPresence(info.presence)
           },
           onNetplay: (id, kind) => {
             setLiveNetplayRoom(id)
@@ -7183,6 +7187,7 @@ export function EmulatorPlayer({
       ? createPortal(
           <LiveWatchPanel
             hostName={liveHostName}
+            hostPresence={liveHostPresence}
             viewers={liveViewers}
             roster={liveRoster}
             netplayRoomId={liveNetplayRoom}

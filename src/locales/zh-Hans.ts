@@ -435,8 +435,8 @@ export const zhHans = {
     ageGateUnderageLocked: '出生日期已记录在账号上，年满 18 岁当天会自动解锁。',
     ageGateSaveFailed: '出生日期保存失败，请重试。',
     ageGateAlreadySet: '出生日期已经设置过，不能修改。',
-    favorited: '✓ 已加入稍后玩',
-    favorite: '🕒 稍后玩',
+    favorited: '已加入稍后玩',
+    favorite: '稍后玩',
     share: '🔗 分享',
     createRoom: '👥 创建联机房间',
     createIpxRoom: '👥 创建 DOS IPX 房间',
@@ -1075,6 +1075,7 @@ export const zhHans = {
     open: '可加入',
     hostLabel: '房主 {name}',
     slotFree: '空位',
+    slotClosed: '暂时关闭',
     // 房间卡片上房主的三个小格子：设备 💻📱❓ / 地区 🇨🇳 / 网络 👌🀄️👎。
     // 这里的文案只进 title，emoji 本身在 components/game/PresenceTags.tsx
     deviceDesktop: '电脑',
@@ -1399,7 +1400,7 @@ export const zhHans = {
       chatEmpty: '还没有人说话，来第一个。',
       /* 观众端右栏的直播面板（见 LiveWatchPanel） */
       watchHost: '主播',
-      watchViewers: '在看',
+      watchViewers: '观众',
       watchMatch: '联机',
       watchHistory: '弹幕记录',
       chatHistoryHint: '观众发过的弹幕。只存这一局，关播就清空。',

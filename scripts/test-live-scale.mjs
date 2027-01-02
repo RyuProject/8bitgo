@@ -282,33 +282,33 @@ check('⚠️ 沉浸模式优先：那时侧栏是收起的，播放器该吃满
   assert.match(GDP, /const watchLayout = Boolean\(liveInvite\) && !matchPlayer && !immersive/, '沉浸模式下还在按 8 列排')
 })
 
-check('看直播或联机时播放器缩到 8 列；自己玩时播放器整行、下面资料 + 341px 右栏（2026-11 新版设计稿）', () => {
+check('看直播或联机时播放器缩到三分之二宽；自己玩时播放器整行、下面资料 + 341px 右栏（2026-11 新版设计稿）', () => {
   assert.match(
     GDP,
     /const twoColumn = watchLayout \|\| matchLayout/,
     '两种侧栏布局必须共用同一判断',
   )
-  // 看直播 / 联机仍是 12 列里的 8/4；自己玩时网格换成「正文 + 341px 右栏」，播放器跨两列整行
+  // 看直播 / 联机是 2:1 两栏、间距 16px（2027-01 新稿，1440 屏上 768 + 384）；自己玩时网格换成「正文 + 341px 右栏」，播放器跨两列整行
   assert.match(
     GDP,
-    /twoColumn \? 'gap-8 lg:grid-cols-12' : 'gap-x-6 gap-y-5 xl:gap-y-\[21px\] xl:grid-cols-\[minmax\(0,1fr\)_341px\]'/,
+    /twoColumn\s*\? 'gap-x-4 gap-y-8 lg:grid-cols-\[minmax\(0,2fr\)_minmax\(0,1fr\)\]'\s*: 'gap-x-6 gap-y-5 xl:gap-y-\[21px\] xl:grid-cols-\[minmax\(0,1fr\)_341px\]'/,
     '网格两种形态的列定义不对',
   )
   assert.match(
     GDP,
-    /cx\('w-full min-w-0', twoColumn \? 'lg:col-span-8' : 'xl:col-span-2'\)/,
+    /cx\('w-full min-w-0', !twoColumn && 'xl:col-span-2'\)/,
     '播放器那一层的列宽不对',
   )
 })
 
-check('⚠️ 看直播 / 联机时侧栏要显式排到第 9 列、第 1 行、跨两行', () => {
+check('⚠️ 看直播 / 联机时侧栏要显式排到第 2 列、第 1 行、跨两行', () => {
   /*
     不写这一条的话自动排版是：播放器 8 列落第 1 行 → 资料区 8 列放不下落第 2 行 →
     侧栏补到第 2 行右边。结果侧栏和**标题**齐平，比播放器矮一整行 —— 正是参考图里没有的样子。
   */
   assert.match(
     GDP,
-    /twoColumn\s*\?\s*'lg:col-span-4 lg:col-start-9 lg:row-start-1 lg:row-span-2'/,
+    /twoColumn\s*\?\s*'lg:col-start-2 lg:row-start-1 lg:row-span-2'/,
     '侧栏没有显式定位',
   )
 })

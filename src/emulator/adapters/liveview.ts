@@ -38,6 +38,7 @@
  *     带同一把 key 改连 socket 再 watch 一次，服务端把事件流换成 socket，SRS 拉流不断（switchToSocket）。
  * 事件流断了按退避重连（同一把 key，45 秒内服务端把拉流认领回来），画面照常不受影响。
  */
+import { normalizePresence, type Presence } from '@/services/presence'
 import type { Capability, CaptureSources, MountOptions, PadButton, RuntimeHandle } from '../types'
 import { getT, fmt } from '@/services/i18n'
 import { connectLive, exchangeLiveSrsSdp, liveEnabled, liveIceConfig, liveSrsErrorStatus, liveSrsIceServers, preferLiveSrsCodecs, srsOfferSdp, srsPeerConfiguration, tuneLiveSrsJitter, type LiveChatMessage, type LiveSocket, type LiveViewerEntry } from '@/services/live'
@@ -61,7 +62,7 @@ export interface LiveSession {
    * 每次 `viewers` 事件都是**全量**，不是增量 —— 名单最多 MAX_VIEWERS 条，全量最省心。
    */
   onRoster?: (list: LiveViewerEntry[]) => void
-  onInfo?: (info: { title: string; hostName: string; gameName: string }) => void
+  onInfo?: (info: { title: string; hostName: string; gameName: string; presence?: Presence }) => void
   /**
    * 主播把这个直播间同时开成了联机房（或者刚关掉，回传 null）。
    *
@@ -136,6 +137,8 @@ type RoomSnapshot = {
   list?: LiveViewerEntry[]
   /** 这一局有 2P 位（事件流观众据此改连 socket 去申请上场） */
   coopOpen?: boolean
+  /** 主播的设备 / 地区 / 网络 */
+  presence?: Presence
 }
 type WatchAck = RoomSnapshot & { hostId: string | null }
 
@@ -1448,7 +1451,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     }
     if (!joined) {
       joined = true
-      live.onInfo?.({ title: info.title, hostName: info.hostName, gameName: info.gameName })
+      live.onInfo?.({ title: info.title, hostName: info.hostName, gameName: info.gameName, presence: normalizePresence(info.presence) })
       /*
         补上进房之前的弹幕（2026-09-11 接回来的，站长拍板要）。
 

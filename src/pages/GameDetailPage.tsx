@@ -1,3 +1,4 @@
+import playLaterIcon from '@/assets/game-detail/play-later.svg'
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import type { RuntimeHandle } from '@/emulator/types'
 import type { ScoreMemoryAccess } from '@/emulator/scoreMemory'
@@ -39,7 +40,7 @@ import { KeymapCards } from '@/components/game/KeymapCards'
 import { TranslateButton } from '@/components/game/TranslateButton'
 import {
   ContributorsSection,
-  DETAIL_PILL_BUTTON,
+  DETAIL_SEGMENT_BUTTON,
   DetailSectionTitle,
   GameActivity,
   GameCollectionsSection,
@@ -166,11 +167,11 @@ export function GameDetailPage() {
    */
   const stageCap = stageHeightCap(immersive)
   /**
-   * 看直播或联机玩家才缩成 8/4：观众端小一圈能减轻视频流的模糊感，联机玩家则要给右侧弹幕留位置。
+   * 看直播或联机玩家才缩成 2:1 两栏：观众端小一圈能减轻视频流的模糊感，联机玩家则要给右侧弹幕留位置。
    * 普通游玩在超宽屏用 9/3，让右侧评论从播放器顶边开始；较窄桌面仍让播放器独占一行，避免评论挤窄。
    *
    * 为什么观众要这一套：观众看到的是一路被编码压过的流，画面越大糊得越明显。
-   * 1440 的屏上满宽播放器是 1121 宽，缩回 8 列约 726 —— 小一圈，糊就被压下去了。
+   * 1440 的屏上满宽播放器是 1121 宽，缩回三分之二约 768 —— 小一圈，糊就被压下去了。
    * 站长的原话是「主播推过来的流糊没关系，观众端看起来糊就用小播放器来弥补」。
    *
    * ⚠️ **观看判据是 URL 上的 `?live=`**，不会因短暂断流跳版。
@@ -552,7 +553,7 @@ export function GameDetailPage() {
             舞台和弹幕栏合计 621px；桌面行距补偿边框占用的 1px，让下方两栏仍从设计稿 y=728 开始。
             右栏固定 341px（设计稿值）只在 xl 以上分两栏 —— 1024 宽时侧边导航还占着 240px，
             分两栏左边只剩三百来像素，简介四格和卡片网格都排不开，所以 xl 以下上下排。
-          · 看直播 / 联机玩家：照旧 12 列里的 8/4，右栏从播放器顶边开始（实时面板要和画面同屏）。
+          · 看直播 / 联机玩家：2:1 两栏、间距 16px，右栏从播放器顶边开始（实时面板要和画面同屏）。
 
         ⚠️ 两种版面是**同一个网格元素只换类名**：`<EmulatorPlayer>` 只有这一处 JSX，
         版面切换时它不会被卸载 —— 卸载就是直播断流 / 这一局没落盘的进度丢失。
@@ -561,10 +562,11 @@ export function GameDetailPage() {
         data-game-detail-grid
         className={cx(
           'grid grid-cols-1',
-          twoColumn ? 'gap-8 lg:grid-cols-12' : 'gap-x-6 gap-y-5 xl:gap-y-[21px] xl:grid-cols-[minmax(0,1fr)_341px]',
+          twoColumn
+            ? 'gap-x-4 gap-y-8 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]' : 'gap-x-6 gap-y-5 xl:gap-y-[21px] xl:grid-cols-[minmax(0,1fr)_341px]',
         )}
       >
-        <div className={cx('w-full min-w-0', twoColumn ? 'lg:col-span-8' : 'xl:col-span-2')}>
+        <div className={cx('w-full min-w-0', !twoColumn && 'xl:col-span-2')}>
           {hotfix.notice && (
             <p role="status" className={cx('mb-3 rounded-lg border border-coin/50 bg-coin/15 px-3 py-2 text-sm text-fg', stageCap)}>
               {t.game.hotfixNotice[hotfix.notice]}
@@ -783,14 +785,14 @@ export function GameDetailPage() {
           )}
         </div>
 
-          <div className={cx('min-w-0 space-y-7', twoColumn ? 'lg:col-span-8' : immersive ? 'xl:col-span-2' : undefined)}>
+          <div className={cx('min-w-0 space-y-7', twoColumn ? undefined : immersive ? 'xl:col-span-2' : undefined)}>
             <GameDetailHeading
               game={game}
               title={seoTitle}
               platform={platform}
               devices={devices}
               actions={
-                <>
+                <div className="flex items-center drop-shadow-[0_1px_1.5px_#0000000d]">
                   {/*
                     「稍后玩」留在标题右边（设计稿这里是一块留白）：侧边栏那句「登录后可加入稍后玩」
                     指的就是它，去掉的话整个功能就没有入口了。其余次要动作收进「⋯」。
@@ -801,12 +803,14 @@ export function GameDetailPage() {
                       onClick={() => onToggleFavorite(game.slug)}
                       disabled={favBusy}
                       aria-pressed={isFav}
-                      className={cx(DETAIL_PILL_BUTTON, isFav && 'border-brand/60 text-brand-hover')}
+                      className={cx(DETAIL_SEGMENT_BUTTON, 'rounded-l-lg', isFav && 'text-brand-hover')}
                     >
+                      <PlayLaterIcon />
                       {isFav ? t.game.favorited : t.game.favorite}
                     </button>
                   ) : (
-                    <button type="button" onClick={openAuthModal} className={DETAIL_PILL_BUTTON}>
+                    <button type="button" onClick={openAuthModal} className={cx(DETAIL_SEGMENT_BUTTON, 'rounded-l-lg')}>
+                      <PlayLaterIcon />
                       {t.game.favorite}
                     </button>
                   )}
@@ -831,7 +835,7 @@ export function GameDetailPage() {
                       { key: 'report', label: t.game.report, onSelect: reportProblem },
                     ]}
                   />
-                </>
+                </div>
               }
             />
 
@@ -928,11 +932,11 @@ export function GameDetailPage() {
             className={cx(
               'min-w-0',
               /*
-                看直播 / 联机：侧栏显式排到第 9 列、第 1 行、跨两行，和播放器顶边齐平。
+                看直播 / 联机：侧栏显式排到第 2 列、第 1 行、跨两行，和播放器顶边齐平。
                 不写的话自动排版会把侧栏放到第 2 行（和标题齐平），比画面矮一整行。
               */
               twoColumn
-                ? 'lg:col-span-4 lg:col-start-9 lg:row-start-1 lg:row-span-2'
+                ? 'lg:col-start-2 lg:row-start-1 lg:row-span-2'
                 : 'flex flex-col gap-4',
               immersive && 'hidden',
             )}
@@ -948,7 +952,7 @@ export function GameDetailPage() {
               lg:sticky：左边播放器很高，右栏内容比它短；不 sticky 的话往下滚一点弹幕就出画了。
             */}
             {watchLayout ? (
-              <div ref={setLivePanelSlot} className="lg:sticky lg:top-20" />
+              <div ref={setLivePanelSlot} className="lg:sticky lg:top-16" />
             ) : matchLayout ? (
               <div ref={setMatchPanelSlot} className="lg:sticky lg:top-20" />
             ) : (
@@ -1003,6 +1007,10 @@ export function GameDetailPage() {
   )
 }
 
+function PlayLaterIcon() {
+  return <img src={playLaterIcon} alt="" width={15} height={15} draggable={false} className="block h-[15.375px] w-[14.68px] shrink-0" />
+}
+
 /**
  * 标题右边的「⋯」菜单（分享 / 加入合集 / 创建联机房间 / 反馈问题）。
  *
@@ -1042,7 +1050,7 @@ function MoreActionsMenu({
   }, [open])
 
   return (
-    <div ref={rootRef} className="relative">
+    <div ref={rootRef} className="relative -ml-px">
       <button
         ref={buttonRef}
         type="button"
@@ -1051,7 +1059,7 @@ function MoreActionsMenu({
         aria-expanded={open}
         aria-controls={open ? menuId : undefined}
         onClick={() => setOpen((v) => !v)}
-        className={cx(DETAIL_PILL_BUTTON, 'w-8 px-0 text-base leading-none')}
+        className={cx(DETAIL_SEGMENT_BUTTON, 'w-[38px] rounded-r-lg px-0 font-bold leading-[15px] text-[#263329]')}
       >
         <span aria-hidden>⋯</span>
       </button>

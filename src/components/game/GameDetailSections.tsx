@@ -67,9 +67,12 @@ export function DetailSectionTitle({
   )
 }
 
-/** 设计稿那种 32px 高、2px #dfe4ea 描边、底部 4px 同色实心阴影的小按钮 */
-export const DETAIL_PILL_BUTTON =
-  'inline-flex h-8 shrink-0 items-center justify-center gap-2 rounded-2xl border-2 border-[#dfe4ea] bg-white px-3 text-xs font-bold text-[#263329] shadow-[0_4px_0_0_#dfe4ea] transition-[transform,box-shadow,background-color] duration-100 hover:bg-surface-2 active:translate-y-[3px] active:shadow-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50'
+/**
+ * 标题右边「稍后玩 | ⋯」那一组：36px 高、白底、1px #dfdfdf，两颗共用中间一条线。
+ * 圆角和 -1px 的叠边由各自的调用处加；悬停 / 聚焦时抬高层级，中间那条线才不会被旁边盖住。
+ */
+export const DETAIL_SEGMENT_BUTTON =
+  'relative inline-flex h-9 shrink-0 items-center justify-center gap-1.5 border border-[#dfdfdf] bg-white px-3 text-sm leading-[17px] text-[#171717] transition-colors hover:z-[1] hover:bg-surface-2 focus-visible:z-[2] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand disabled:pointer-events-none disabled:opacity-50'
 
 /* ---------------- 标题区 ---------------- */
 

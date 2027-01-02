@@ -356,7 +356,10 @@ export function LiveChatBar({
    * 输入框左边是「弹幕记录」小钟，发送键与输入框拼成蓝色分段控件；右侧开播键是白底细描边。
    * 行为（发送、限流提示、还字、历史面板）两版完全共用，只换外观。
    */
-  variant?: 'default' | 'page'
+  /**
+   * 'panel' = 看直播的右栏（LiveWatchPanel）：发送键压在输入框右端，外框由面板统一画。
+   */
+  variant?: 'default' | 'page' | 'panel'
 }) {
   const t = useT()
   const tt = t.player.tools
@@ -441,6 +444,49 @@ export function LiveChatBar({
       <LiveChatHistory messages={history} className="max-h-48" />
     </div>
   )
+
+  if (variant === 'panel') {
+    return (
+      <div className={className}>
+        <div className="relative h-9">
+          <input
+            value={text}
+            onChange={(e) => onInputChange(e.target.value)}
+            onKeyDown={onInputKeyDown}
+            disabled={!onSend}
+            aria-label={tt.chatPlaceholder}
+            placeholder={tt.chatPlaceholder}
+            className={cx(
+              'h-9 w-full rounded-lg border border-[#dfdfdf] bg-white pl-3 text-sm tracking-[-0.3px] text-fg shadow-[0_2px_10px_0_#0000001a] placeholder:text-[#a1a1a1] focus:border-brand focus:outline-none focus:ring-1 focus:ring-brand/30 disabled:cursor-not-allowed',
+              remaining < 20 ? 'pr-[68px]' : 'pr-[46px]',
+            )}
+          />
+          {remaining < 20 && (
+            <span className="pointer-events-none absolute right-11 top-1/2 -translate-y-1/2 text-[11px] tabular-nums text-dim">{remaining}</span>
+          )}
+          <button
+            type="button"
+            onClick={send}
+            disabled={!onSend || !sanitizeChatText(text)}
+            aria-label={tt.chatSend}
+            title={tt.chatSend}
+            className={cx(
+              'absolute right-0 top-0 inline-flex size-9 items-center justify-center rounded-r-lg border border-[#0060e6] bg-gradient-to-b from-[#08f] to-[#0070ff] text-sm font-semibold leading-5 text-white shadow-[inset_0_2px_0_0_#4ba0ff] transition-[filter] hover:brightness-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand disabled:cursor-not-allowed',
+              // 只是还没打字时保持设计稿的正常态；真的发不了（没连上 / 散场）才变淡
+              !onSend && 'opacity-50',
+            )}
+          >
+            →
+          </button>
+        </div>
+        {notice && (
+          <p role="status" className="px-1 pt-1.5 text-[11px] leading-relaxed text-live">
+            {notice === 'too-fast' ? tt.chatTooFast : tt.chatDropped}
+          </p>
+        )}
+      </div>
+    )
+  }
 
   if (variant === 'page') {
     /*
@@ -792,7 +838,12 @@ function ToggleButton({ icon, t, expands }: { icon: string; t: ChatBarToggle; ex
  */
 const STICK_SLACK = 24
 
-export function LiveChatHistory({ messages, className }: { messages: LiveChatMessage[]; className?: string }) {
+export function LiveChatHistory({ messages, className, bare = false }: {
+  messages: LiveChatMessage[]
+  className?: string
+  /** 看直播的右栏：不画「弹幕记录」小标题（改成读屏标签），边框圆角跟面板走 */
+  bare?: boolean
+}) {
   const t = useT()
   const authorLabel = useAuthorLabel()
   const boxRef = useRef<HTMLDivElement>(null)
@@ -813,14 +864,15 @@ export function LiveChatHistory({ messages, className }: { messages: LiveChatMes
 
   return (
     <div className={cx('flex min-h-0 flex-col', className)}>
-      <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-dim">{t.player.tools.watchHistory}</p>
+      {!bare && <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-dim">{t.player.tools.watchHistory}</p>}
       <div
         ref={boxRef}
         onScroll={onScroll}
         /* role=log + aria-live：读屏会把新来的那条念出来，而不是要求用户自己去翻 */
         role="log"
         aria-live="polite"
-        className="min-h-0 flex-1 space-y-1.5 overflow-y-auto rounded-xl border border-line bg-surface p-2.5 text-sm"
+        aria-label={bare ? t.player.tools.watchHistory : undefined}
+        className={cx('min-h-0 flex-1 space-y-1.5 overflow-y-auto border border-line p-2.5 text-sm', bare ? 'rounded-lg bg-white' : 'rounded-xl bg-surface')}
       >
         {messages.length === 0 ? (
           <p className="text-xs text-dim">{t.player.tools.chatEmpty}</p>
