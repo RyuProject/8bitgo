@@ -28,6 +28,16 @@ if (typeof globalThis.FileReader === 'undefined') {
   }
 }
 
+// 空地址不能变成「下载当前网页」。
+{
+  const nativeFetch = globalThis.fetch
+  let requests = 0
+  globalThis.fetch = async () => { requests++; return new Response('<html>', { headers: { 'content-type': 'text/html' } }) }
+  await assert.rejects(loadGameBytes(''), /没有拿到游戏文件地址/)
+  globalThis.fetch = nativeFetch
+  assert.equal(requests, 0, '空地址不该发出任何请求')
+}
+
 const compressed = Buffer.alloc(8)
 compressed.write('CWS', 0, 'ascii')
 compressed.writeUInt32LE(MAX_SWF_BYTES + 1, 4)

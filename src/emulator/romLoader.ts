@@ -192,6 +192,9 @@ export async function loadGameBytes(
     return { name: game.name, data }
   }
 
+  // fetch('') 取的是当前网页：不拦的话会报成「ROM 地址返回了网页」，被当成 ROM 或线路坏了去查。
+  if (!game.trim()) throw new Error('没有拿到游戏文件地址')
+
   if (romArchiveRef(game)) {
     const validateExtracted = limits.maxUnpackedBytes === undefined && !limits.validate && !limits.validateBlob
       ? undefined

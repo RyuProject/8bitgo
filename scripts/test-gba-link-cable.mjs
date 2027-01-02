@@ -141,3 +141,12 @@ testNormal32()
 testMultiPak()
 testTimeoutAndCleanup()
 console.log('GBA 串口桥通过生产 gbajs2-fix 核心：普通 8/32 位、Multi-Pak、IRQ/状态结算、有限超时与销毁恢复')
+
+// 看直播的会话没有 game：切到电缆核心时要用本页游戏的 ROM，不能拿空地址开局（2027-01-02《口袋妖怪：无界》）。
+{
+  const { readFileSync } = await import('node:fs')
+  const player = readFileSync(new URL('../src/emulator/EmulatorPlayer.tsx', import.meta.url), 'utf8')
+  if (!/const linkGame = session\.game \|\| romUrl\s+if \(!linkGame\)[\s\S]{0,160}?return[\s\S]{0,220}?begin\(linkGame, session\.platform, linkRuntime\)/.test(player)) {
+    throw new Error('GBA 电缆联机切换核心时没有处理观看直播的空地址')
+  }
+}

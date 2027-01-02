@@ -7126,9 +7126,17 @@ export function EmulatorPlayer({
               setGbaLinkNetplayOpen(false)
               return
             }
+            // 正在看直播（或云游戏没有地址）时会话里的 game 是空串：拿它开局会把当前网页当 ROM 下载，
+            // 报「ROM 地址返回了网页」。这时改用本页这款游戏自己的 ROM。
+            const linkGame = session.game || romUrl
+            if (!linkGame) {
+              setNotice(t.player.matchFailed)
+              setGbaLinkNetplayOpen(false)
+              return
+            }
             setGbaLinkPendingRoomId(mode === 'join' ? roomId : '')
             setGbaLinkNetplayAutoHost(mode === 'host')
-            begin(session.game, session.platform, linkRuntime)
+            begin(linkGame, session.platform, linkRuntime)
             // 面板仍挂在当前播放器上，自己的网络延迟状态会随运行时替换保留。
             void bufferFrames
           }}
