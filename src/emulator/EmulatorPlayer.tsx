@@ -48,7 +48,6 @@ import { LiveControls, type LiveControlsHandle } from './LiveControls'
 import { createPortal } from 'react-dom'
 import { connectLive, liveEnabled, useLiveRooms, type LiveChatMessage, type LiveSocket, type LiveViewerEntry } from '@/services/live'
 import { LiveChatBar, LiveChatLane, useLiveChat } from './LiveChat'
-import { LiveWatchPanel } from './LiveWatchPanel'
 import type { Presence } from '@/services/presence'
 import { MatchChatPanel } from './MatchChatPanel'
 import { sendChatWithAck } from './chatSend'
@@ -166,6 +165,16 @@ type Status = 'idle' | 'loading' | 'running' | 'error'
 type Mode = 'local' | 'online'
 /** 联机走哪条路：p2p = 房主浏览器直推（默认）；cloud = 游戏跑在服务器上（付费） */
 type Channel = 'p2p' | 'cloud'
+
+// 只有看直播的人用得到：静态引入会把国旗等依赖塞进每一局游戏的启动链
+const loadLiveWatchPanel = () => import('./LiveWatchPanel')
+const liveWatchPanelChunk = lazyChunkFile(loadLiveWatchPanel)
+const LazyLiveWatchPanel = lazy(() => importWithRetry(loadLiveWatchPanel, liveWatchPanelChunk, import.meta.url)
+  .catch((error: unknown) => {
+    tagLazyFailure(error, liveWatchPanelChunk, 'LiveWatchPanel')
+    throw error
+  })
+  .then(({ LiveWatchPanel }) => ({ default: LiveWatchPanel })))
 
 /**
  * 触屏手柄只给少数「触屏设备 + 运行时声明 touchpad」的会话使用。
@@ -7185,17 +7194,19 @@ export function EmulatorPlayer({
     */}
     {watchPanelOn && livePanelSlot
       ? createPortal(
-          <LiveWatchPanel
-            hostName={liveHostName}
-            hostPresence={liveHostPresence}
-            viewers={liveViewers}
-            roster={liveRoster}
-            netplayRoomId={liveNetplayRoom}
-            messages={chat.messages}
-            /* 观众发弹幕走 liveview 那一路的 handle；拿不到就传 null 让输入框禁用 */
-            onSend={handle?.liveChat ? (text) => handle.liveChat?.(text) : null}
-            coop={coopCtl}
-          />,
+          <Suspense fallback={null}>
+            <LazyLiveWatchPanel
+              hostName={liveHostName}
+              hostPresence={liveHostPresence}
+              viewers={liveViewers}
+              roster={liveRoster}
+              netplayRoomId={liveNetplayRoom}
+              messages={chat.messages}
+              /* 观众发弹幕走 liveview 那一路的 handle；拿不到就传 null 让输入框禁用 */
+              onSend={handle?.liveChat ? (text) => handle.liveChat?.(text) : null}
+              coop={coopCtl}
+            />
+          </Suspense>,
           livePanelSlot,
         )
       : null}

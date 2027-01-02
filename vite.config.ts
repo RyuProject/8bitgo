@@ -466,6 +466,14 @@ export default defineConfig(({ mode }) => {
               name: 'arcade-panels',
               test: /[\\/](?:src[\\/](?:emulator[\\/](?:mahjongPanel|lightgunAim)|lib[\\/]mameStateSupport)\.ts|shared[\\/](?:mahjong-panel-sets|lightgun-sets)\.js)$/,
             },
+            {
+              /*
+                弹幕文本规则、动效偏好、剪贴板三个不到 1KB 的小模块。看直播的右栏改成按需加载后，
+                弹幕规则会单独拆成一个文件，把模拟器启动顶过扇出预算；合在一起只发一次请求。
+              */
+              name: 'player-helpers',
+              test: /[\\/](?:src[\\/]lib[\\/](?:motion|clipboard)\.ts|shared[\\/]live-chat\.js)$/,
+            },
           ],
         },
       },
