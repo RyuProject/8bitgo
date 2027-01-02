@@ -52,7 +52,32 @@ export async function gameTitlesForUsers(run, userIds) {
       place,
     })
   }
+  await markSelectedTitles(run, result)
   return result
+}
+
+/**
+ * 标出玩家在个人中心选的那个称号（users.title_slug），评论只显示它。
+ * 选中的称号被别人超过后不在列表里，前台退回名次最高的一个；重新拿回时选择仍然有效。
+ */
+async function markSelectedTitles(run, result) {
+  const ids = [...result.keys()].filter((id) => result.get(id).length > 1)
+  if (!ids.length) return
+  let rows
+  try {
+    rows = await run(
+      `SELECT id, title_slug FROM users WHERE title_slug IS NOT NULL AND id IN (${ids.map(() => '?').join(', ')})`,
+      ids,
+    )
+  } catch (error) {
+    // 部署时代码先于迁移生效：缺列就当没人选过，评论照常显示。
+    if (error?.code === 'ER_BAD_FIELD_ERROR') return
+    throw error
+  }
+  for (const row of rows) {
+    const award = result.get(String(row.id))?.find((item) => item.gameSlug === row.title_slug)
+    if (award) award.selected = true
+  }
 }
 
 /** 评论页一次取完作者与引用作者的称号，避免逐条查询。 */

@@ -16,7 +16,7 @@ import { SkeletonBlock } from '@/components/ui/PageSkeleton'
 import { AccountSection } from '@/components/profile/AccountSection'
 import { AuthorizedApps } from '@/components/profile/AuthorizedApps'
 import { MyGameTitles } from '@/components/profile/MyGameTitles'
-import { fetchMyGameTitles, type GameTitleAward } from '@/services/gameTitles'
+import { displayedTitle, fetchMyGameTitles, saveMyGameTitle, type GameTitleAward } from '@/services/gameTitles'
 import { CloudSaves } from '@/components/profile/CloudSaves'
 import { MyCollections } from '@/components/profile/MyCollections'
 import { DangerZone } from '@/components/profile/DangerZone'
@@ -54,6 +54,7 @@ export function ProfilePage() {
   const [error, setError] = useState<string | null>(null)
   const [stats, setStats] = useState<MeStats | null>(null)
   const [selectedTitle, setSelectedTitle] = useState<{ userId: string; slug: string } | null>(null)
+  const [titleError, setTitleError] = useState(false)
   const [awards, setAwards] = useState<{ userId: string; titles: GameTitleAward[] } | null>(null)
   const userId = user?.id
 
@@ -68,19 +69,19 @@ export function ProfilePage() {
   const favorites = useGamesBySlugs(user?.favorites ?? [])
   const recent = useGamesBySlugs(user?.recent ?? [])
 
-  // 称号选择跟账号隔离，避免同一浏览器切换账号后沿用上一位的展示。
+  // 旧版只把选择存在本机，评论里看不到。账号上还没选过时补存一次，之后不再用本机那份。
   useEffect(() => {
-    if (!userId) {
-      setSelectedTitle(null)
-      return
-    }
-    try {
-      const slug = localStorage.getItem('8bitgo.profile.title.v1:' + userId)
-      setSelectedTitle(slug ? { userId, slug } : null)
-    } catch {
-      setSelectedTitle(null)
-    }
-  }, [userId])
+    if (!userId || awards?.userId !== userId) return
+    const key = '8bitgo.profile.title.v1:' + userId
+    let slug: string | null = null
+    try { slug = localStorage.getItem(key) } catch { return }
+    if (!slug) return
+    const forget = () => { try { localStorage.removeItem(key) } catch { /* 存储不可用时无需清理 */ } }
+    if (awards.titles.some((award) => award.selected)) { forget(); return }
+    if (!awards.titles.some((award) => award.gameSlug === slug)) return
+    setSelectedTitle({ userId, slug })
+    saveMyGameTitle(slug).then(forget, () => { /* 下次打开个人中心再补存 */ })
+  }, [userId, awards])
 
   // 排名会变化，定时刷新并丢弃切换账号前尚未完成的请求。
   useEffect(() => {
@@ -186,14 +187,20 @@ export function ProfilePage() {
   ]
 
   const titles = awards?.userId === user.id ? awards.titles : []
-  const currentTitle = titles.find((award) => selectedTitle?.userId === user.id && award.gameSlug === selectedTitle.slug) ?? titles[0]
+  const currentTitle = titles.find((award) => selectedTitle?.userId === user.id && award.gameSlug === selectedTitle.slug) ?? displayedTitle(titles)
 
-  function chooseTitle(slug: string) {
-    setSelectedTitle({ userId: user!.id, slug })
+  async function chooseTitle(slug: string) {
+    const previous = selectedTitle
+    const id = user!.id
+    setSelectedTitle({ userId: id, slug })
+    setTitleError(false)
     try {
-      localStorage.setItem('8bitgo.profile.title.v1:' + user!.id, slug)
+      await saveMyGameTitle(slug)
+      try { localStorage.removeItem('8bitgo.profile.title.v1:' + id) } catch { /* 存储不可用时无需清理 */ }
     } catch {
-      // 本地存储不可用时，本次页面仍可切换称号。
+      // 没存上就退回原来的选择，否则页面显示的和评论里的不一致。期间又选了别的则不动。
+      setSelectedTitle((current) => (current?.userId === id && current.slug === slug ? previous : current))
+      setTitleError(true)
     }
   }
 
@@ -242,13 +249,14 @@ export function ProfilePage() {
                     <select
                       aria-label={TITLE_COPY[lang].choose}
                       value={currentTitle.gameSlug}
-                      onChange={(event) => chooseTitle(event.target.value)}
+                      onChange={(event) => void chooseTitle(event.target.value)}
                     >
                       {titles.map((game) => <option key={game.gameSlug} value={game.gameSlug}>{gameTitle(game, lang)}</option>)}
                     </select>
                   </label>
                 )}
               </div>
+              {titleError && <p role="alert" className="text-xs text-live">{TITLE_COPY[lang].failed}</p>}
               <p className="profile-email">{user.email} · {fmt(t.profile.joined, { date: user.createdAt })}</p>
               <div className="profile-actions">
                 <button type="button" className="profile-action" onClick={() => setEditing(true)}>
@@ -347,14 +355,14 @@ export function ProfilePage() {
 const TITLE_MEDALS = { 1: '🏆', 2: '🥈', 3: '🥉' } as const
 
 const TITLE_COPY = {
-  'zh-Hans': { earned: '获得称号', choose: '选择展示称号' },
-  'zh-Hant': { earned: '獲得稱號', choose: '選擇展示稱號' },
-  en: { earned: 'Titles earned', choose: 'Choose displayed title' },
-  ja: { earned: '獲得した称号', choose: '表示する称号を選択' },
-  es: { earned: 'Títulos obtenidos', choose: 'Elegir título visible' },
-  fr: { earned: 'Titres obtenus', choose: 'Choisir le titre affiché' },
-  de: { earned: 'Erhaltene Titel', choose: 'Angezeigten Titel wählen' },
-  it: { earned: 'Titoli ottenuti', choose: 'Scegli il titolo mostrato' },
+  'zh-Hans': { earned: '获得称号', choose: '选择展示称号', failed: '称号没有保存，请重试' },
+  'zh-Hant': { earned: '獲得稱號', choose: '選擇展示稱號', failed: '稱號未能儲存，請重試' },
+  en: { earned: 'Titles earned', choose: 'Choose displayed title', failed: 'Your title was not saved. Please try again.' },
+  ja: { earned: '獲得した称号', choose: '表示する称号を選択', failed: '称号を保存できませんでした。もう一度お試しください' },
+  es: { earned: 'Títulos obtenidos', choose: 'Elegir título visible', failed: 'No se guardó el título. Inténtalo de nuevo.' },
+  fr: { earned: 'Titres obtenus', choose: 'Choisir le titre affiché', failed: 'Le titre n’a pas été enregistré. Réessayez.' },
+  de: { earned: 'Erhaltene Titel', choose: 'Angezeigten Titel wählen', failed: 'Der Titel wurde nicht gespeichert. Bitte erneut versuchen.' },
+  it: { earned: 'Titoli ottenuti', choose: 'Scegli il titolo mostrato', failed: 'Il titolo non è stato salvato. Riprova.' },
 }
 
 function Stat({ label, value, sub }: { label: string; value: string; sub?: string }) {

@@ -499,6 +499,12 @@ const patches = [
       ),
   },
   {
+    name: 'users.title_slug（个人中心选中的称号，评论只显示这一个）',
+    table: 'users',
+    needed: async () => !(await hasColumn('users', 'title_slug')),
+    run: () => conn.query('ALTER TABLE `users` ADD COLUMN `title_slug` VARCHAR(120) NULL DEFAULT NULL'),
+  },
+  {
     name: 'users.birth_date（成人内容年龄验证：出生日期记在账号上，填一次锁定）',
     table: 'users',
     needed: async () => !(await hasColumn('users', 'birth_date')),

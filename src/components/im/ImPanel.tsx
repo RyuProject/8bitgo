@@ -881,7 +881,7 @@ function CommentReplyNotices({
                     <time className="shrink-0 text-[10px] leading-[15px] text-mist-dim">{timeAgo(notice.createdAt)}</time>
                   </span>
                   <span className="block truncate text-[11px] leading-[17px] text-mist-text">{notice.content}</span>
-                  {!!notice.author.titles?.length && <GameTitleBadges titles={notice.author.titles} />}
+                  {!!notice.author.titles?.length && <GameTitleBadges titles={notice.author.titles} single />}
                 </Link>
               </li>
             )

@@ -8,6 +8,17 @@ export interface GameTitleAward {
   titleI18n?: Record<string, string>
   titleLocalized?: Record<string, string>
   place: 1 | 2 | 3
+  /** 玩家在个人中心选中的那一个 */
+  selected?: boolean
+}
+
+/** 对外只展示一个称号时用哪个：玩家选中的优先，没选或已失去则取名次最高的（接口按名次排序） */
+export function displayedTitle(titles: GameTitleAward[]): GameTitleAward | undefined {
+  return titles.find((award) => award.selected) ?? titles[0]
+}
+
+export async function saveMyGameTitle(gameSlug: string): Promise<void> {
+  await api.put('/api/me/title', { gameSlug })
 }
 
 export async function fetchMyGameTitles(signal?: AbortSignal): Promise<GameTitleAward[]> {

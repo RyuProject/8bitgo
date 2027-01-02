@@ -616,6 +616,8 @@ CREATE TABLE IF NOT EXISTS users (
   -- 这种行的主人第一次用验证码或第三方登录时，应用层清掉那份来历不明的密码并作废旧令牌（routes/auth.js）。
   -- 老库加列时 migrate.mjs 只回填能证明验过的行（无密码 / 注册验码上线后新建的），其余留 NULL。
   email_verified_at DATETIME  NULL DEFAULT NULL,
+  -- 个人中心选中的称号（游戏 slug）；NULL 或已失去该称号时，评论显示名次最高的一个。
+  title_slug    VARCHAR(120)  NULL DEFAULT NULL,
   created_at    TIMESTAMP     NOT NULL DEFAULT CURRENT_TIMESTAMP,
   UNIQUE KEY uniq_email (email),
   KEY idx_role (role, status)

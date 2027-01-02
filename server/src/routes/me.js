@@ -38,6 +38,19 @@ meRouter.get('/titles', async (req, res, next) => {
   }
 })
 
+/** 选择对外展示的称号。只能选自己现在拥有的。 */
+meRouter.put('/title', async (req, res, next) => {
+  try {
+    const slug = typeof req.body?.gameSlug === 'string' ? req.body.gameSlug : ''
+    const titles = (await gameTitlesForUsers(query, [req.user.id])).get(String(req.user.id)) ?? []
+    if (!titles.some((award) => award.gameSlug === slug)) return res.status(400).json({ error: '你现在没有这个称号' })
+    await query('UPDATE users SET title_slug = ? WHERE id = ?', [slug, req.user.id])
+    return res.json({ gameSlug: slug })
+  } catch (error) {
+    return next(error)
+  }
+})
+
 async function publicWithData(userRow) {
   const [f, r] = await Promise.all([favIds(userRow.id), recentIds(userRow.id)])
   return userRowToPublic(userRow, f, r)

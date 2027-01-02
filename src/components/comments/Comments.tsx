@@ -734,7 +734,7 @@ function CommentItem({
             )}
           </div>
 
-          {!!authorTitles.length && <div className="mt-1"><GameTitleBadges titles={authorTitles} /></div>}
+          {!!authorTitles.length && <div className="mt-1"><GameTitleBadges titles={authorTitles} single /></div>}
 
           {/* 引用卡片：回复谁、说了什么 */}
           {comment.quote && (
@@ -749,7 +749,7 @@ function CommentItem({
                   />
                 </span>
               </p>
-              {!comment.quote.deleted && !!quoteTitles.length && <div className="mt-1"><GameTitleBadges titles={quoteTitles} /></div>}
+              {!comment.quote.deleted && !!quoteTitles.length && <div className="mt-1"><GameTitleBadges titles={quoteTitles} single /></div>}
               <p className={cx('mt-0.5 line-clamp-2 break-words', comment.quote.deleted ? 'italic text-dim' : 'text-muted')}>
                 {comment.quote.deleted ? c.quoteDeleted : comment.quote.content}
               </p>
