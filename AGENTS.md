@@ -1584,6 +1584,9 @@ Worker 的 `authorizedAsync` 先比 ADMIN_TOKEN，再用同一把 `ROM_UPLOAD_SI
 服务端自己的转换任务（PSP / Sockdrive）仍用 `PSP_CONVERT_WORKER_TOKEN` / ADMIN_TOKEN，**那里必须是真实值**——
 2026-11-22 生产 `.env` 里它写的也是字面量 `ADMIN_TOKEN`，转换任务读 staging 全 401。回归：`worker/tests/upload-credential.test.mjs`。
 
+⚠️ **R2 `complete()` 的返回值不带 `customMetadata`**（2027-01-02 线上实测）：合并后直接拿返回值核对完整性标记，每次都先误报 503
+`integrity_object_changed`，控制台满屏报错，靠客户端重试才成功。要看标记必须 `head()` 回读并核对同一 ETag；测试桩已按线上行为去掉该字段。
+
 改 `worker/` 下任何源码后跑 `npm run test:worker`（内存版 R2 mock，不联网；分片只是其中一部分）。
 改了 `worker/src/` **还要**跑 `npm --prefix worker run build:standalone` 重建单文件包 ——
 `worker/tests/standalone.test.mjs` 会逐字节比对模块化实现和那份 bundle，忘了重建它就会红。

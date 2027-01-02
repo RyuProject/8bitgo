@@ -1333,7 +1333,11 @@ async function completeMultipart(request, env, key, uploadId, cors, scopedCreden
     }
     const integrityPublished = integrityRequired && Boolean(integrityManifest)
     if (integrityPublished) {
-      if (object.size !== expectedSize || object.customMetadata?.['8bitgo-integrity-required'] !== 'sha256-v1') {
+      // R2 的 complete() 返回值不带 customMetadata（2027-01-02 线上实测）。直接拿它判断，每次合并成功
+      // 都会先回一个 503，要靠客户端重试才算上传完成。标记以回读的同一版本对象为准。
+      const stored = object.customMetadata?.['8bitgo-integrity-required'] ? object : await bucket.head(key)
+      if (stored?.httpEtag !== object.httpEtag || stored.size !== expectedSize ||
+          stored.customMetadata?.['8bitgo-integrity-required'] !== 'sha256-v1') {
         throw new HttpError(503, '合并后的 ROM 对象缺少预期大小或完整性标记', 'integrity_object_changed')
       }
       await publishIntegrityManifest(env, key, object.httpEtag, object.size, integrityManifest)

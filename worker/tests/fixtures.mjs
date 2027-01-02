@@ -153,7 +153,10 @@ export class Bucket {
         const arrays = parts.map(p => { const part = u.parts.get(p.partNumber); if (!part || part.etag !== p.etag) throw Error('InvalidPart'); return part.data })
         const size = arrays.reduce((n,a) => n + a.length,0), out = new Uint8Array(size); let at = 0
         for (const a of arrays) { out.set(a,at); at += a.length }
-        const result = bucket.view(bucket.seed(key, out, u.options)); bucket.uploads.delete(uploadId); return result
+        const result = bucket.view(bucket.seed(key, out, u.options)); bucket.uploads.delete(uploadId)
+        // 线上 R2 的 complete() 返回值不带 customMetadata（2027-01-02 实测）；桩带上它会掩盖误判。
+        delete result.customMetadata
+        return result
       },
     }
   }

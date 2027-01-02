@@ -458,9 +458,10 @@ function parseRange(value, size) {
   return { offset: a, length: end - a + 1 }
 }
 function isWebGameKey(key) {
-  // PvZ、CS 与宝可梦暮光的大资源从各自的公开读取域直读网页游戏桶。
+  // PvZ、CS、宝可梦暮光与 Terraria 的网页游戏运行时从公开资源域读取网页游戏桶。
   return key.startsWith('web/cs15/') || key.startsWith('web/cs16/') ||
-    key.startsWith('web/pokemon-twilight/') || key.startsWith('PvZ/properties/')
+    key.startsWith('web/pokemon-twilight/') || key.startsWith('web/terraria/') ||
+    key.startsWith('PvZ/properties/')
 }
 function readBuckets(env, key) {
   // CS 的大包已经迁到独立桶。迁移期仍回退旧 ROM 桶，避免漏传一个对象就让线上整局黑屏；
@@ -2205,7 +2206,11 @@ async function completeMultipart(request, env, key, uploadId, cors, scopedCreden
     }
     const integrityPublished = integrityRequired && Boolean(integrityManifest)
     if (integrityPublished) {
-      if (object.size !== expectedSize || object.customMetadata?.['8bitgo-integrity-required'] !== 'sha256-v1') {
+      // R2 的 complete() 返回值不带 customMetadata（2027-01-02 线上实测）。直接拿它判断，每次合并成功
+      // 都会先回一个 503，要靠客户端重试才算上传完成。标记以回读的同一版本对象为准。
+      const stored = object.customMetadata?.['8bitgo-integrity-required'] ? object : await bucket.head(key)
+      if (stored?.httpEtag !== object.httpEtag || stored.size !== expectedSize ||
+          stored.customMetadata?.['8bitgo-integrity-required'] !== 'sha256-v1') {
         throw new HttpError(503, '合并后的 ROM 对象缺少预期大小或完整性标记', 'integrity_object_changed')
       }
       await publishIntegrityManifest(env, key, object.httpEtag, object.size, integrityManifest)
