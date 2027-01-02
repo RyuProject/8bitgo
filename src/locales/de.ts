@@ -1431,6 +1431,7 @@ const de: Translation = {
     padHintOverlay: 'Die Bildschirmsteuerung liegt über dem Bild',
     padHintKeys: 'Steuerkreuz bewegt, A / B sind die Aktionstasten (Sprung, Schuss), START startet',
     padHintKeysArcade: 'Erst Münze einwerfen, dann Start drücken; Steuerkreuz bewegt, Zifferntasten sind die Aktionen',
+    padHintLightgun: 'Erst INSERT COIN, dann Start. Zum Zielen und Schießen auf das Bild tippen, bei leerem Magazin auf Nachladen',
     padHintKeysDos: 'DOS-Spiele: Steuerkreuz bewegt, A = Strg (meist Feuer / Bestätigen), B = Alt, START = Enter, SELECT = Esc öffnet das Menü. Passt das nicht, über ⌨ am Gamepad neu belegen',
     padHintTouch: 'Diese Konsole wird per Touch gespielt – tippe direkt auf den unteren Bildschirm 👇',
     padHintTouchKeys: 'Für Spiele mit Tasten: „Bildschirmtasten“ unter 🎮 in der Werkzeugleiste einblenden',
@@ -1831,6 +1832,8 @@ const de: Translation = {
     ejsMameDiskMismatch: 'MAME-Mediendisk falsch konfiguriert: {disk}.chd gehört zu {expected}, diese ROM ist aber {actual}.',
     /** 麻将机手柄选牌光标的提示（adapters/emulatorjs.ts 的 showMahjongCursor） */
     mahjongCursor: 'Stein {tile} · A zum Abwerfen',
+    /** 光枪街机触屏上的换弹键（lightgunAim.ts） */
+    lightgunReload: 'Nachladen',
     ejsMameDiskMissing: 'Diesem {board}-Spiel fehlt die benötigte Mediendisk {disk}.chd; es kann noch nicht starten.',
     ejsMameDiskFailed: 'Die MAME-Mediendisk {disk}.chd konnte nicht geladen werden: {msg}',
     ejsArcadeRomDownloadFailed: 'Die Arcade-Datei konnte nicht geladen werden: {msg}',
@@ -1907,6 +1910,14 @@ const de: Translation = {
     mjBig: 'Groß',
     mjSmall: 'Klein',
     mjNote: 'Das ist ein Mahjong-Automat: MAME liest die Tastatur direkt, A–N werfen den Stein ab, unter dem auf dem Bildschirm derselbe Buchstabe steht. Ohne rechte Strg-Taste (Mac, die meisten Laptops) nimmst du mit S die Punkte; Pon geht auch mit P. Gamepad: Steuerkreuz links/rechts wählt einen Stein, A wirft ihn ab; B Chi, X Pon, Y Kan, LB Reach, RB Ron, LT setzen, RT Punkte nehmen, L3 verdoppeln, ↑ groß, ↓ klein, Select Münze, Start Start.',
+    /** 光枪街机（lightgunAim.ts）的操作说明 */
+    lgAim: 'Zielen',
+    lgFire: 'Schießen',
+    lgReload: 'Nachladen',
+    lgMouse: 'Maus bewegen',
+    lgLeft: 'Linksklick',
+    lgRight: 'Rechtsklick',
+    lgNote: 'Das ist ein Lightgun-Spiel: Das Fadenkreuz folgt dem Mauszeiger. Ein Schuss auf den äußersten Bildrand lädt ebenfalls nach, Ziele direkt am Rand sind deshalb nicht zu treffen. Auf dem Handy tippst du zum Schießen auf das Bild und für neue Munition auf Nachladen.',
   },
 
   /* ---------------- SEO-Beschreibungen ---------------- */

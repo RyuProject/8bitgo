@@ -1430,6 +1430,7 @@ const en: Translation = {
     padHintOverlay: 'On-screen controls are on the screen',
     padHintKeys: 'D-pad to move, A / B to act (jump, fire), START to begin',
     padHintKeysArcade: 'Insert a coin first, then press Start; D-pad to move, number buttons to act',
+    padHintLightgun: 'Tap INSERT COIN, then Start. Tap the screen to aim and fire, and tap Reload when you run out',
     padHintKeysDos: 'DOS games: D-pad to move, A = Ctrl (usually fire / confirm), B = Alt, START = Enter, SELECT = Esc for the menu. If that does not suit the game, tap ⌨ on the pad to rebind',
     padHintTouch: 'This console is played by touch — tap the lower screen directly 👇',
     padHintTouchKeys: 'Games that need buttons: turn on “On-screen buttons” under 🎮 in the toolbar',
@@ -1830,6 +1831,8 @@ const en: Translation = {
     ejsMameDiskMismatch: 'MAME media disc misconfigured: {disk}.chd belongs to {expected}, but this ROM is {actual}.',
     /** 麻将机手柄选牌光标的提示（adapters/emulatorjs.ts 的 showMahjongCursor） */
     mahjongCursor: 'Tile {tile} · press A to discard',
+    /** 光枪街机触屏上的换弹键（lightgunAim.ts） */
+    lightgunReload: 'Reload',
     ejsMameDiskMissing: 'This {board} game is missing its required media disc {disk}.chd and cannot start yet.',
     ejsMameDiskFailed: 'The MAME media disc {disk}.chd could not be loaded: {msg}',
     ejsArcadeRomDownloadFailed: 'Could not download the arcade game file: {msg}',
@@ -1906,6 +1909,14 @@ const en: Translation = {
     mjBig: 'Big',
     mjSmall: 'Small',
     mjNote: 'This is a mahjong cabinet: MAME reads the keyboard directly, and A–N discard the tile labelled with that letter on screen. Keyboards without Right Ctrl (Macs, most laptops) can press S to take score; P also works for Pon. Gamepad: D-pad left/right picks a tile and A discards it; B Chi, X Pon, Y Kan, LB Reach, RB Ron, LT Bet, RT Take score, L3 Double up, ↑ Big, ↓ Small, Select inserts a coin, Start starts.',
+    /** 光枪街机（lightgunAim.ts）的操作说明 */
+    lgAim: 'Aim',
+    lgFire: 'Fire',
+    lgReload: 'Reload',
+    lgMouse: 'Move mouse',
+    lgLeft: 'Left click',
+    lgRight: 'Right click',
+    lgNote: 'This is a light gun game: the crosshair follows your mouse pointer. Shooting the very edge of the picture also reloads, so targets right at the edge cannot be hit. On a phone, tap the screen to fire and tap Reload for more bullets.',
   },
 
   /* ---------------- SEO descriptions ---------------- */

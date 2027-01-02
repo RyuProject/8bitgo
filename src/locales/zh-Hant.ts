@@ -1428,6 +1428,7 @@ const zhHant: Translation = {
     padHintOverlay: '觸控手柄就在畫面上',
     padHintKeys: '十字鍵移動，A / B 是動作鍵（跳躍、開火），START 開始',
     padHintKeysArcade: '先按「投幣」，再按「開始」；十字鍵移動，數字鍵是動作鍵',
+    padHintLightgun: '先按「投幣」，再按「開始」；點畫面就是瞄準開槍，沒子彈點「換彈」',
     padHintKeysDos: 'DOS 遊戲：十字鍵移動，A = Ctrl（多為開火 / 確定），B = Alt，START = Enter，SELECT = Esc 開選單。不合手就在手把上點 ⌨ 自己綁',
     padHintTouch: '這台機器用觸控玩 —— 直接點畫面下方那塊螢幕 👇',
     padHintTouchKeys: '需要實體按鍵的遊戲，在工具列 🎮 裡把「螢幕按鍵」叫出來',
@@ -1775,6 +1776,8 @@ const zhHant: Translation = {
     ejsMameDiskMismatch: 'MAME 媒體碟設定錯誤：{disk}.chd 屬於 {expected}，目前 ROM 是 {actual}。',
     /** 麻将机手柄选牌光标的提示（adapters/emulatorjs.ts 的 showMahjongCursor） */
     mahjongCursor: '選牌 {tile} · 按 A 出牌',
+    /** 光枪街机触屏上的换弹键（lightgunAim.ts） */
+    lightgunReload: '換彈',
     ejsMameDiskMissing: '這款 {board} 遊戲缺少必需的媒體碟 {disk}.chd，暫時無法啟動。',
     ejsMameDiskFailed: 'MAME 媒體碟 {disk}.chd 無法載入：{msg}',
     ejsArcadeRomDownloadFailed: '街機遊戲檔案下載失敗：{msg}',
@@ -1849,6 +1852,14 @@ const zhHant: Translation = {
     mjBig: '大',
     mjSmall: '小',
     mjNote: '這是麻將機：MAME 直接讀取鍵盤，A～N 打出畫面上牌下方印著同一個字母的那張牌。沒有右 Ctrl 的鍵盤（Mac、多數筆電）按 S 得分；碰也可以按 P。手把：十字鍵左右選牌、A 出牌，B 吃、X 碰、Y 槓、LB 聽、RB 胡，LT 押注、RT 得分、L3 比倍、↑ 大、↓ 小，Select 投幣、Start 開始。',
+    /** 光枪街机（lightgunAim.ts）的操作说明 */
+    lgAim: '瞄準',
+    lgFire: '開槍',
+    lgReload: '換彈',
+    lgMouse: '移動滑鼠',
+    lgLeft: '滑鼠左鍵',
+    lgRight: '滑鼠右鍵',
+    lgNote: '這是光槍遊戲：準星就在滑鼠指標的位置。對準畫面最邊上開槍也會換彈，所以貼邊的目標打不中是正常的。手機上直接點畫面開槍，點「換彈」裝子彈。',
   },
 
   seo: {

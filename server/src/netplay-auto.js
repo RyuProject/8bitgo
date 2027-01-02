@@ -17,6 +17,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { normalizeGamePlayers, normalizeNetplayMode } from '../../shared/netplay-players.js'
 import { romsetNameFromKey } from './arcade-bios-index.js'
+import { isLightgunRomset } from '../../shared/lightgun-sets.js'
 import { isMahjongPanelRomset } from '../../shared/mahjong-panel-sets.js'
 
 /**
@@ -72,6 +73,8 @@ export function inferNetplayPlayers({ platform, romKeys = [], romData = '' }, lo
     而且这类游戏的输入走键盘直通，EmulatorJS 联机只同步 RetroPad，房主打的牌对方根本收不到。
   */
   if ([...names].some((n) => isMahjongPanelRomset(n))) return 1
+  // 光枪游戏：EmulatorJS 联机只同步按键，不同步指针位置，2P 的准星动不了
+  if ([...names].some((n) => isLightgunRomset(n))) return 1
   if (!lookup) return null
   const drv = romDataDriverName(romData)
   // RomData 游戏的包名是自定义的（wofcn），只有 DrvName 认得

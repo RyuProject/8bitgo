@@ -182,6 +182,8 @@ export function getDefaultKeymap(
   arcadeCore?: string | null,
   /** 只有麻将面板的 MAME 麻将机（isMahjongPanelGame）。键盘直通给 MAME，键位是麻将面板那一套 */
   mahjongPanel?: boolean,
+  /** 光枪街机（isLightgunGame）：鼠标 / 手指瞄准，按键只剩投币、开始 */
+  lightgun?: boolean,
 ): KeymapInfo {
   const t = getT()
   const quickSave = Boolean(runtimeId && QUICK_SAVE.has(runtimeId))
@@ -495,6 +497,23 @@ export function getDefaultKeymap(
       rebind: 'none',
       quickSave,
       pad: true,
+      touch: 'all',
+    }
+  }
+
+  if (platform === 'arcade' && lightgun) {
+    return {
+      rows: [
+        { button: t.keymap.lgAim, key: t.keymap.lgMouse },
+        { button: t.keymap.lgFire, key: t.keymap.lgLeft },
+        { button: t.keymap.lgReload, key: `${t.keymap.lgRight} / R` },
+        { button: t.keymap.coin, key: keysOf(2, currentArcadeKeys), slot: 'select' as const },
+        { button: 'Start', key: keysOf(3, currentArcadeKeys), slot: 'start' as const },
+      ],
+      note: t.keymap.lgNote,
+      rebind: 'engine',
+      quickSave,
+      pad: false,
       touch: 'all',
     }
   }

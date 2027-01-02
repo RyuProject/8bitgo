@@ -804,6 +804,21 @@ FBNeo 没有 Model 2，只能走 mame-current（全量 MAME 0.289 核心里 90 �
   MAME 源码 TODO 还写着 doa / doaa 声音会花、逐渐无声。上架前在目标设备上实测到正式对战。
 - 回归：`npm run test:mame-set-catalog`（真实目录 + 合成 merged 包 + 字节级重组 + 接线断言）。
 
+### 2.8.3.2.1 MAME 光枪游戏（《死亡之屋》hotd、《VR 特警》vcop / vcop2）：鼠标、手指的绝对位置就是准星（2027-01-02）
+
+名单在 `shared/lightgun-sets.js`，实现在 `src/emulator/lightgunAim.ts`。左键 / 点画面开枪，右键 / R / 屏幕「换弹」键换弹。
+
+- 核心选项必须是 `mame_lightgun_mode=touchscreen` + `mame_mouse_enable=disabled`；`lightgun` 档在浏览器里没有输入来源。
+- ⚠️ touchscreen 档里**两位玩家的扳机恒为按下**（机台测试菜单 INPUT TEST 里常亮 ON），准星对也开不出枪。开局前给这份 ROM 写一份
+  MAME cfg，把扳机改绑成只认 RetroPad 的 B。cfg 目录跟着街机隔离存档目录走，要在 `bindArcadeSaveIdentity` **之后**从 retroarch.cfg 里读，不能写死。
+- rwebinput 会把坐标再乘一次 devicePixelRatio，高分屏上准星成倍偏出去，所以原生 mousemove / mousedown / mouseup 一律拦下、折算后代发。
+  漏拦 mousedown 的表现是右键换弹变成原地白打一枪。
+- 换弹 = 对准画面最外圈 5% 开枪，所以贴边目标打不中是机台规则。联机推断 1 人：指针位置不走联机同步。
+- 已用真实 ROM 在无头 Chrome 里实测 hotd（1 倍、2 倍像素比、模拟手机触屏）；vcop 系列只核对过源码端口，真机手机未测。
+- ⚠️ 已知问题：hotd 读即时存档后游戏卡死（同一局存了马上读也一样），是核心的 Model 2 驱动问题，未处理。
+
+回归：`npm run test:lightgun-aim`。
+
 ### 2.8.3.3 MAME 麻将机（《龙虎争霸》lhzb 等）：键盘直通 + 白名单，触屏换麻将面板（2026-11-19）
 
 只有麻将面板的 IGS 麻将机（名单在 `shared/mahjong-panel-sets.js`，按 MAME 源码沿 PORT_INCLUDE 展开得出；

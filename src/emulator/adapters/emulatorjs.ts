@@ -128,6 +128,7 @@ import { guardFrameGamepads, readGamepadsSafe } from '../gamepadAccess'
 import { engineScriptName, engineScriptSyntaxError, type EngineScriptError } from '../engineScriptErrors'
 import { isTyping } from '../hotkeyBridge'
 import { installMahjongKeyboard, startMahjongGamepad, type MahjongGamepad, type MahjongKeyboard, type MahjongTileKey } from '../mahjongPanel'
+import { installLightgunAim, isLightgunGame, LIGHTGUN_CORE_OPTIONS, lightgunTriggerCfg, lightgunVirtualPad, type LightgunAim } from '../lightgunAim'
 import { isMahjongPanelDipRomset, isMahjongPanelRomset, mahjongPanelDipDefault } from '../../../shared/mahjong-panel-sets.js'
 import { isLowMemoryAbort, isLowmemOomMessage, lowmemOomMessage, probeWasmMemoryCeilingMB, vendorBrowserName } from '../memoryRecovery'
 import { isNdsBareAbort, isNdsWasmCrash, isWasmRuntimeCrash } from '../ndsCrash'
@@ -3367,6 +3368,9 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
   let mahjongGamepad: MahjongGamepad | null = null
   let mahjongHud: HTMLElement | null = null
   let mahjongHudTimer = 0
+  /** 光枪街机（shared/lightgun-sets.js）：指针 / 手指的绝对位置就是准星，见 lightgunAim.ts */
+  let lightgun = false
+  let lightgunAim: LightgunAim | null = null
   let cancelBootFastForward: (() => void) | null = null
   /** 最近一次「引擎还在动」的时刻，卡死检测用 */
   // 本局开局时读一次：库挂死过就整局关掉引擎缓存（读 / 写 / 预热探测都不碰 IndexedDB）
@@ -5577,6 +5581,37 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     diagLog('mahjong', 'info', `麻将面板接管键盘 / 手柄（${mameBootRomset}）`)
   }
 
+  /** 光枪游戏的扳机改绑，必须赶在 callMain 之前（为什么见 lightgunTriggerCfg）。写不进去就开不了枪，要留痕 */
+  const writeLightgunCfg = (emu: EjsEmulator) => {
+    try {
+      const fs = emu.gameManager?.FS
+      if (!fs?.writeFile || !fs.readFile) throw new Error('FS 不可用')
+      const cfg = lightgunTriggerCfg(mameBootRomset, new TextDecoder().decode(fs.readFile(RETROARCH_CFG_PATH)))
+      ensureParentDir(fs, cfg.path)
+      fs.writeFile(cfg.path, cfg.text)
+    } catch (error) {
+      console.warn('[emulatorjs] 光枪扳机配置没写进去，游戏里会开不了枪', error)
+    }
+  }
+
+  /** 光枪游戏的瞄准 / 开枪 / 换弹（为什么见 lightgunAim.ts 的文件头）。开局后才有画布和 gameManager */
+  const installLightgunInput = (win: Window & Record<string, unknown>) => {
+    const emu = win.EJS_emulator as EjsEmulator | undefined
+    const parent = emu?.elements?.parent
+    const canvas = emu?.canvas
+    if (!emu || !parent || !canvas || lightgunAim) return
+    lightgunAim = installLightgunAim({
+      canvas,
+      parent,
+      win,
+      input: (player, index, value) => emu.gameManager?.simulateInput?.(player, index, value),
+      busy: () => emu.paused === true || emu.isPopupOpen?.() === true,
+    })
+    caps.add('lightgun')
+    options.onCaps?.(caps)
+    diagLog('lightgun', 'info', `光枪瞄准已接管（${mameBootRomset}）`)
+  }
+
   /** 手柄选牌光标的提示。实机牌下印着 A–N，这里只说「选中的是哪个字母」，不必知道牌的位置 */
   const showMahjongCursor = (parent: HTMLElement, tile: MahjongTileKey) => {
     if (!mahjongHud) {
@@ -5678,6 +5713,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
       console.error('[emulatorjs] 键位初始化失败，沿用引擎当前键位：', error)
     }
     if (mahjongPanel) installMahjongInput(win)
+    if (lightgun) installLightgunInput(win)
     /*
       《狂热节拍》这类开机自检要跑一分多钟（S RAM / HDD 迟迟不出 OK，见 mameBootSkip.ts）：
       单人开局时快进跑过去。联机不行 —— 两边帧必须同步，房主快进会直接失步。
@@ -5696,7 +5732,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
       !hasTouchScreen && !coarse) return`，桌面浏览器根本进不去；而锁定指针恰恰只在
       桌面上发生（手机上没有 pointer lock 这回事）。放在这里、按平台判，才覆盖得到。
     */
-    if (POINTER_FIRST.has(options.platform)) {
+    if (POINTER_FIRST.has(options.platform) || lightgun) {
       const emu = emuOf()
       if (emu) releaseMouseLock(emu)
     }
@@ -6447,6 +6483,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
           : ''
         mameBootRomset = mameRomset
         mahjongPanel = options.platform === 'arcade' && isMahjongPanelRomset(mameRomset)
+        lightgun = isLightgunGame(options.platform, core, [mameRomset])
         const mismatchedDisk = activeMameDisks.find((disk) => disk.romset !== mameRomset)
         if (mismatchedDisk) {
           failLoad(fmt(rt.ejsMameDiskMismatch, { disk: mismatchedDisk.name, expected: mismatchedDisk.romset, actual: mameRomset || '?' }), 'config')
@@ -6527,7 +6564,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
           // 摇杆还会把对角线松掉、投币键写着「选择」。见 ARCADE_VIRTUAL_PAD 的注释
           ...(options.platform === 'arcade'
             ? {
-                EJS_VirtualGamepadSettings: arcadeVirtualPad(
+                EJS_VirtualGamepadSettings: lightgun ? lightgunVirtualPad(rt.lightgunReload) : arcadeVirtualPad(
                   effectiveArcadeButtons(options.arcadeButtons ?? namcoSet?.buttons ?? mameCatalogSet?.buttons, options.biosSet?.name, options.gameSlug),
                   core,
                 ),
@@ -6555,7 +6592,10 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
           // 按**最终**核心算：改版包指纹可能在上面把 mame2003 等纠正成 fbneo，挂载时那份
           // coreDefaultOptions 还是旧核心的键，FBNeo 的 CPU 时钟 / 采样默认值就会整套丢失。
           ...(() => {
-            const defaults = core === coreDefaultOptionsCore ? coreDefaultOptions : coreDefaultOptionsFor(core)
+            const defaults = {
+              ...(core === coreDefaultOptionsCore ? coreDefaultOptions : coreDefaultOptionsFor(core)),
+              ...(lightgun ? LIGHTGUN_CORE_OPTIONS : {}),
+            }
             return Object.keys(defaults).length ? { EJS_defaultOptions: defaults } : {}
           })(),
           EJS_color: '#0078f2',
@@ -7058,6 +7098,8 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
                 relocateMameRom?.(emu)
                 relocateMameBios?.(emu)
                 bindArcadeSaveIdentity?.(emu)
+                // 存档目录刚在上一步定下来，扳机改绑要写进那里
+                if (lightgun) writeLightgunCfg(emu)
                 selectNdsArchiveRom?.(emu)
                 selectPsxChd?.(emu)
                 configureGbaScaling?.(emu)
@@ -7251,6 +7293,8 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     mahjongGamepad = null
     mahjongKeyboard?.dispose()
     mahjongKeyboard = null
+    lightgunAim?.dispose()
+    lightgunAim = null
     window.clearTimeout(mahjongHudTimer)
     stopFramePerf?.()
     stopFramePerf = null

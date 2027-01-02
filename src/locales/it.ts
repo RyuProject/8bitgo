@@ -1431,6 +1431,7 @@ const it: Translation = {
     padHintOverlay: 'I comandi a schermo sono sull’immagine',
     padHintKeys: 'Croce direzionale per muoverti, A / B per agire (salto, fuoco), START per iniziare',
     padHintKeysArcade: 'Inserisci prima una moneta, poi premi Start; croce per muoverti, tasti numerati per agire',
+    padHintLightgun: 'Premi INSERT COIN, poi Start. Tocca lo schermo per mirare e sparare, e Ricarica quando finisci i colpi',
     padHintKeysDos: 'Giochi DOS: croce direzionale per muoverti, A = Ctrl (di solito fuoco / conferma), B = Alt, START = Invio, SELECT = Esc per il menu. Se non si adatta, tocca ⌨ sul pad per rimappare',
     padHintTouch: 'Questa console si gioca al tocco: tocca direttamente lo schermo in basso 👇',
     padHintTouchKeys: 'Per i giochi con i tasti, mostra «Tasti a schermo» da 🎮 nella barra degli strumenti',
@@ -1831,6 +1832,8 @@ const it: Translation = {
     ejsMameDiskMismatch: 'Disco multimediale MAME configurato male: {disk}.chd appartiene a {expected}, ma questa ROM è {actual}.',
     /** 麻将机手柄选牌光标的提示（adapters/emulatorjs.ts 的 showMahjongCursor） */
     mahjongCursor: 'Tessera {tile} · A per scartare',
+    /** 光枪街机触屏上的换弹键（lightgunAim.ts） */
+    lightgunReload: 'Ricarica',
     ejsMameDiskMissing: 'A questo gioco {board} manca il disco multimediale obbligatorio {disk}.chd e non può ancora avviarsi.',
     ejsMameDiskFailed: 'Impossibile caricare il disco multimediale MAME {disk}.chd: {msg}',
     ejsArcadeRomDownloadFailed: 'Impossibile scaricare il file arcade: {msg}',
@@ -1907,6 +1910,14 @@ const it: Translation = {
     mjBig: 'Alto',
     mjSmall: 'Basso',
     mjNote: 'È un cabinato di mahjong: MAME legge direttamente la tastiera e A–N scartano la tessera contrassegnata da quella lettera sullo schermo. Senza Ctrl destro (Mac, gran parte dei portatili) premi S per incassare; anche P vale come Pon. Gamepad: croce sinistra/destra sceglie la tessera, A la scarta; B Chi, X Pon, Y Kan, LB Reach, RB Ron, LT punta, RT incassa, L3 raddoppia, ↑ alto, ↓ basso, Select gettone, Start avvio.',
+    /** 光枪街机（lightgunAim.ts）的操作说明 */
+    lgAim: 'Mira',
+    lgFire: 'Fuoco',
+    lgReload: 'Ricarica',
+    lgMouse: 'Muovi il mouse',
+    lgLeft: 'Clic sinistro',
+    lgRight: 'Clic destro',
+    lgNote: 'È un gioco con pistola: il mirino segue il puntatore del mouse. Sparare sul bordo dell’immagine ricarica, quindi i bersagli attaccati al bordo non si possono colpire. Sul telefono tocca lo schermo per sparare e Ricarica per avere altri colpi.',
   },
 
   /* ---------------- Descrizioni SEO ---------------- */

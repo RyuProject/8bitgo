@@ -1416,6 +1416,7 @@ const ja: Translation = {
     padHintOverlay: 'タッチパッドは画面上にあります',
     padHintKeys: '十字キーで移動、A / B がアクション（ジャンプ・攻撃）、START で開始',
     padHintKeysArcade: '先にコインを入れてからスタート。十字キーで移動、数字ボタンがアクション',
+    padHintLightgun: '「コイン」→「スタート」の順に押します。画面をタップして射撃、弾切れは「リロード」',
     padHintKeysDos: 'DOS ゲーム：十字キーで移動、A = Ctrl（多くは攻撃 / 決定）、B = Alt、START = Enter、SELECT = Esc でメニュー。合わないゲームはパッドの ⌨ で割り当て直せます',
     padHintTouch: 'この機種はタッチで遊びます —— 画面下側を直接タップ 👇',
     padHintTouchKeys: 'ボタンが要るゲームは、ツールバーの 🎮 から「画面ボタン」を出してください',
@@ -1768,6 +1769,8 @@ const ja: Translation = {
     ejsMameDiskMismatch: 'MAME メディアディスクの設定エラー：{disk}.chd は {expected} 用ですが、現在の ROM は {actual} です。',
     /** 麻将机手柄选牌光标的提示（adapters/emulatorjs.ts 的 showMahjongCursor） */
     mahjongCursor: '選択中 {tile} · A で捨て牌',
+    /** 光枪街机触屏上的换弹键（lightgunAim.ts） */
+    lightgunReload: 'リロード',
     ejsMameDiskMissing: 'この {board} のゲームには必須のメディアディスク {disk}.chd がないため、まだ起動できません。',
     ejsMameDiskFailed: 'MAME メディアディスク {disk}.chd を読み込めません：{msg}',
     ejsArcadeRomDownloadFailed: 'アーケードゲームのファイルをダウンロードできませんでした：{msg}',
@@ -1844,6 +1847,14 @@ const ja: Translation = {
     mjBig: 'ビッグ',
     mjSmall: 'スモール',
     mjNote: '麻雀筐体です。MAME がキーボードを直接読み取り、A～N で画面の牌の下に書かれた同じ文字の牌を捨てます。右 Ctrl のないキーボード（Mac・多くのノート PC）は S でスコア取得、ポンは P でも押せます。ゲームパッド：十字キー左右で牌を選び A で捨て牌、B チー・X ポン・Y カン・LB リーチ・RB ロン、LT ベット・RT スコア取得・L3 ダブルアップ・↑ ビッグ・↓ スモール、Select でクレジット、Start でスタート。',
+    /** 光枪街机（lightgunAim.ts）的操作说明 */
+    lgAim: '照準',
+    lgFire: '射撃',
+    lgReload: 'リロード',
+    lgMouse: 'マウス移動',
+    lgLeft: '左クリック',
+    lgRight: '右クリック',
+    lgNote: 'ガンシューティングです。照準はマウスポインターの位置に合います。画面の一番端を撃ってもリロードになるため、端の標的には当たりません。スマホでは画面をタップして射撃し、「リロード」で弾を込めます。',
   },
 
   /* ---------------- SEO 用の説明文 ---------------- */

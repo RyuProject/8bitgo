@@ -543,6 +543,8 @@ export type Capability =
    * 和 touchpad 互斥 —— 十字键 + A/B 在麻将机上一张牌都打不出去。
    */
   | 'mahjongPad'
+  /** 光枪街机（lightgunAim.ts）：直接点画面瞄准开枪，开局提示不能再教十字键 */
+  | 'lightgun'
 
 /**
  * 屏幕手柄能按的键。取 NES/FC 的键位作最小公约数 —— 手机屏上再多按键也放不下，

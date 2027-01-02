@@ -41,6 +41,7 @@ import { planBiosFiles } from './biosPlan'
 import { biosSetUrlSync, platformBiosUrlSync, resolvePlatformBiosForStartup } from '@/services/platformBios'
 import { downloadBlob } from './recorder'
 import { PadDiagram } from './PadDiagram'
+import { isLightgunGame } from './lightgunAim'
 import { isMahjongPanelGame } from './mahjongPanel'
 import { isManagedRa2VmEntry, shouldWaitForRa2PlayableSignal } from './html5GameSdkPolicy'
 import { LiveControls, type LiveControlsHandle } from './LiveControls'
@@ -5774,7 +5775,7 @@ export function EmulatorPlayer({
                     : activeRuntime?.id === 'jsdos'
                       ? t.player.padHintKeysDos
                       : (session?.platform ?? platform.id) === 'arcade'
-                        ? t.player.padHintKeysArcade
+                        ? caps.has('lightgun') ? t.player.padHintLightgun : t.player.padHintKeysArcade
                         : t.player.padHintKeys}
                 </span>
                 <button
@@ -6006,6 +6007,7 @@ export function EmulatorPlayer({
                       arcadeBios={arcadeBios}
                       core={session?.coreOverride ?? core}
                       mahjongPanel={isMahjongPanelGame(platform.id, session?.coreOverride ?? core, [romUrl])}
+                      lightgun={isLightgunGame(platform.id, session?.coreOverride ?? core, [romUrl])}
                       className="mb-1 max-sm:hidden"
                     />
                   )}

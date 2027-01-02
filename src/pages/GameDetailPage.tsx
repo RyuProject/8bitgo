@@ -63,6 +63,7 @@ import { isInlineIsolatedPlatform } from '../../shared/inline-isolated-platforms
 import { useLeaveIsolatedDocument } from '@/services/leaveIsolatedDocument'
 import { newStartupId, recordStartupEvent } from '@/services/startupFunnel'
 import { useGameHotfix } from '@/services/hotfixes'
+import { isLightgunGame } from '@/emulator/lightgunAim'
 import { isMahjongPanelGame } from '@/emulator/mahjongPanel'
 import { html5EmbedLoginFor } from '@/emulator/html5EmbedLogin'
 import { grindcraftHtml5Entry } from '@/emulator/grindcraftHtml5'
@@ -915,6 +916,7 @@ export function GameDetailPage() {
                 core={game.core}
                 players={game.players}
                 mahjongPanel={isMahjongPanelGame(playerPlatform.id, game.core, [game.rom, ...Object.values(game.roms ?? {})])}
+                lightgun={isLightgunGame(playerPlatform.id, game.core, [game.rom, ...Object.values(game.roms ?? {})])}
               />
             </section>
           </div>
