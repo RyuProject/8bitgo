@@ -9,7 +9,9 @@ import { forgetScoreBoardConfigured } from '@/services/scoreBoard'
 import { usePlatformBiosUrl } from '@/services/platformBios'
 import type { RuntimeHandle } from '@/emulator/types'
 import type { Game } from '@/types'
-import { candidateProfileInput, type ScanCandidate, type ScanIssue, type ScanResult } from '@/emulator/scoreScan'
+import { candidateProfileInput, type ScanCandidate, type ScanIssue, type ScanResult, type ScanWrite } from '@/emulator/scoreScan'
+import { probeScore, scoreWrites } from '@/emulator/scoreProbe'
+import type { ScoreWrites } from '@/emulator/scoreMemory'
 import type { ScoreScanLabelInfo, ScoreScanRequest, ScoreScanResponse } from '@/emulator/scoreScanWorker'
 import {
   decodeScore,
@@ -17,6 +19,7 @@ import {
   serializeScoreProfile,
   type DecodedScore,
   type ScorePlatform,
+  type ScoreProfile,
   type ScoreProfileInput,
   type ScoreRegion,
 } from '../../shared/score-profile.js'
@@ -32,6 +35,8 @@ import { describeScoreEncoding, formatScoreAddress, SCORE_PLATFORM_LABEL } from 
  *   - 管理员看到某个候选的值和画面一致，点它下面的确认按钮即可，不用打字（按钮上写着读数，防止点错）；
  *     也可以在输入框里敲一次画面分数（输入时游戏自动暂停，画面和内存对得上）；
  *   - 一个分数标记 + 分数变过一次通常就能定位；遇到「当前分和最高分一直相等」会提示重开一局；
+ *   - 候选读数分叉时直接列出来二选一；也可以点「试写验证」往候选地址写一个多位数，看画面跟不跟着变，
+ *     一次就能分清最高分和字节顺序，不用等 Game Over 或打到一万分；
  *   - 「保存并启用」直接写进数据库，玩家下次打开分数榜就生效。
  */
 
@@ -63,12 +68,12 @@ const ISSUE_TEXT: Record<ScanIssue, string> = {
   'need-frames': '正在采集内存，开始玩就行。',
   'need-label': '在下面输入一次画面上的分数，或在读数和画面一致的候选上点确认。',
   'need-score-change': '还需要分数变化一次：继续玩到分数变了，再确认一次新分数。',
-  'ambiguous-encoding': '分数的存法还有两种可能（每字节一位数 / 压缩 BCD）。等分数里出现相邻的两个非零数字（比如 1250）再确认一次就能分清。',
-  'ambiguous-order': '确认过的分数还太小，分不清高位和低位的字节顺序，现在保存以后可能读错。等分数多进一位（比如从几千涨到一万以上）再确认一次。',
-  twins: '有字段和它一直同步（通常是当前分和最高分）。Game Over 后重开一局，分数归零时两者就分开了。',
+  'ambiguous-encoding': '分数的存法还有两种可能（每字节一位数 / 压缩 BCD）。等分数里出现相邻的两个非零数字（比如 1250）再确认一次，或点「试写验证」，就能分清。',
+  'ambiguous-order': '确认过的分数还太小，分不清高位和低位的字节顺序，现在保存以后可能读错。等分数多进一位（比如从几千涨到一万以上）再确认一次；不想等就点「试写验证」。',
+  twins: '有字段和它一直同步（通常是当前分和最高分）。Game Over 后重开一局，分数归零时两者就分开了；不想等就点「试写验证」。',
   'many-candidates': '还有多个候选对得上，继续玩，等分数变了再确认一次。',
   'no-match': '没有地址能对上你输入的分数。核对一下：画面末尾固定的 0 也要照写，开头的 0 写不写都行。',
-  'label-conflict': '有一次确认对不上，下面是最接近的候选，仅供对照。敲错了就点「撤销上一次」或「全部重来」再确认。',
+  'label-conflict': '有一次确认对不上，下面是最接近的候选，仅供对照。敲错了就点那个数字旁边的 × 删掉再确认。',
   'weak-trend': '这只是按变化规律猜的，把握不大，确认一次画面分数会准得多。',
 }
 
@@ -153,6 +158,20 @@ function useScanWorker(platform: ScorePlatform) {
 
   return { post, reset, frames, labels, result, analysisMs, layoutChanged, error }
 }
+
+/** 一次进行中的试写。 */
+interface Probe {
+  profile: ScoreProfile
+  value: number
+  before: number
+  /** 写之前那几个字节的原值，还原用。 */
+  original: ScoreWrites
+  /** check：等管理员看画面；done：已经确认过，只剩还原。 */
+  phase: 'writing' | 'check' | 'done'
+}
+
+/** 读档异步生效，给核心这么久；超时说明没接受，或者游戏马上把它改回去了。 */
+const PROBE_SETTLE_MS = 2500
 
 function profileForCandidate(candidate: ScanCandidate, platform: ScorePlatform, gameSlug: string) {
   return normalizeScoreProfile(candidateProfileInput(candidate, { gameSlug, platform, romSha256: null, version: 'preview' }))
@@ -283,6 +302,16 @@ function ScoreWorkbench({
   const [saveMessage, setSaveMessage] = useState('')
   const [saveError, setSaveError] = useState('')
   const scoreMemory = handle?.scoreMemory ?? null
+  const [probe, setProbe] = useState<Probe | null>(null)
+  const [probeLive, setProbeLive] = useState<string | null>(null)
+  const [probeMessage, setProbeMessage] = useState('')
+  const probeRef = useRef<Probe | null>(null)
+  const pokingRef = useRef(false)
+  const updateProbe = useCallback((next: Probe | null) => {
+    probeRef.current = next
+    setProbe(next)
+    setProbeLive(next ? String(next.value) : null)
+  }, [])
 
   const onRuntimeHandleChange = useCallback((next: RuntimeHandle | null) => {
     if (next && lastHandleRef.current !== next) {
@@ -291,9 +320,11 @@ function ScoreWorkbench({
       lastHandleRef.current = next
       startedAtRef.current = performance.now()
       setRomSha256(null)
+      updateProbe(null)
+      setProbeMessage('')
     }
     setHandle(next)
-  }, [reset])
+  }, [reset, updateProbe])
 
   useEffect(() => {
     if (!scoreMemory) return
@@ -329,8 +360,8 @@ function ScoreWorkbench({
   }, [selectedProfile])
 
   /** 取一份快照送进 Worker；label 不为空时这一帧就是管理员确认过的画面分数。 */
-  const sendFrame = useCallback((label?: string, labelValueOnly = false): boolean => {
-    const regions = scoreMemory?.snapshot()
+  const sendFrame = useCallback((label?: string, labelValueOnly = false, written?: { regions: NonNullable<ReturnType<NonNullable<typeof scoreMemory>['snapshot']>>; write: ScanWrite }): boolean => {
+    const regions = written?.regions ?? scoreMemory?.snapshot()
     if (!regions) return false
     const buffers: Partial<Record<ScoreRegion, ArrayBuffer>> = {}
     const transfer: Transferable[] = []
@@ -341,7 +372,9 @@ function ScoreWorkbench({
     }
     const profile = selectedProfileRef.current
     if (profile) setLive(decodeScore(regions[profile.region], profile))
-    post({ type: 'frame', atMs: Math.round(performance.now() - startedAtRef.current), regions: buffers, label, labelValueOnly }, transfer)
+    const probing = probeRef.current
+    if (probing) setProbeLive(decodeScore(regions[probing.profile.region], probing.profile)?.value ?? null)
+    post({ type: 'frame', atMs: Math.round(performance.now() - startedAtRef.current), regions: buffers, label, labelValueOnly, write: written?.write }, transfer)
     return true
   }, [post, scoreMemory])
 
@@ -349,7 +382,8 @@ function ScoreWorkbench({
     if (!scoreMemory) return
     const timer = window.setInterval(() => {
       // 暂停时（管理员在输入分数）画面不动，重复帧只占内存。
-      if (pausedRef.current || document.hidden) return
+      // 试写途中也不采：没标记的帧里突然跳出一个大数，会被当成真的得分。
+      if (pausedRef.current || pokingRef.current || document.hidden) return
       sendFrame()
     }, SAMPLE_INTERVAL_MS)
     return () => window.clearInterval(timer)
@@ -372,11 +406,18 @@ function ScoreWorkbench({
       setInputError('只填画面上的数字。')
       return false
     }
+    const probing = probeRef.current
+    if (probing?.phase === 'writing') return false
+    if (probing?.phase === 'check' && Number(clean) === probing.before) {
+      setInputError(`画面还停在试写前的 ${clean}，多半没刷新。先在游戏里再拿一次分，再看画面。`)
+      return false
+    }
     if (!sendFrame(clean, valueOnly)) {
       setInputError('还读不到游戏内存，等游戏开始后再试。')
       return false
     }
     setInputError('')
+    if (probing?.phase === 'check') updateProbe({ ...probing, phase: 'done' })
     return true
   }
 
@@ -400,6 +441,71 @@ function ScoreWorkbench({
     setSelectedKey(candidate.key)
     // 只认数值：display 里的前导 0 是按这个候选的宽度补的，当成画面写法会把宽度不同的正确读法排除掉。
     labelWith(decoded.value, true)
+  }
+
+  /** 写几个字节并等它在内存里生效；无论成没成，都把这一刻标成「试写」，免得跳变被当成得分。 */
+  const pokeAndMark = async (profile: ScoreProfile, writes: ScoreWrites, value: number, before: number): Promise<boolean> => {
+    if (!scoreMemory?.poke) return false
+    pokingRef.current = true
+    try {
+      if (!(await scoreMemory.poke(profile.region, writes))) return false
+      const deadline = performance.now() + PROBE_SETTLE_MS
+      for (;;) {
+        const regions = scoreMemory.snapshot()
+        const settled = Boolean(regions) && decodeScore(regions![profile.region], profile)?.value === String(value)
+        if (regions && (settled || performance.now() > deadline)) {
+          sendFrame(undefined, false, { regions, write: { region: profile.region, byteOffsets: writes.map(([offset]) => offset), value, before } })
+        }
+        if (settled || performance.now() > deadline) return settled
+        await new Promise((resolve) => window.setTimeout(resolve, 30))
+      }
+    } finally {
+      pokingRef.current = false
+    }
+  }
+
+  const startProbe = async () => {
+    const profile = selectedProfile
+    const regions = scoreMemory?.snapshot()
+    const bytes = profile ? regions?.[profile.region] : null
+    const now = profile ? decodeScore(bytes, profile) : null
+    if (!profile || !bytes || !now) {
+      setProbeMessage('这个候选现在读不出数字，没法试写。')
+      return
+    }
+    const before = Number(now.value)
+    const value = probeScore(before, profile)
+    const writes = value === null ? null : scoreWrites(value, profile, bytes)
+    if (value === null || !writes?.length) {
+      setProbeMessage('这个候选装不下更大的分数，没法试写；换一个候选，或照常玩着确认。')
+      return
+    }
+    const next: Probe = { profile, value, before, original: writes.map(([offset]) => [offset, bytes[offset]] as const), phase: 'writing' }
+    updateProbe(next)
+    setProbeMessage('')
+    setInputError('')
+    const settled = await pokeAndMark(profile, writes, value, before)
+    // 等待期间换了游戏 / 重开：旧的试写作废。
+    if (probeRef.current !== next) return
+    if (settled) {
+      updateProbe({ ...next, phase: 'check' })
+      handle?.focus?.()
+    } else {
+      updateProbe(null)
+      setProbeMessage('没写进去：核心没接受，或者游戏马上又改了回去（这一处可能只是画面用的副本）。换一个候选试，或照常玩着确认。')
+    }
+  }
+
+  const restoreProbe = async (rejected = false) => {
+    const current = probeRef.current
+    if (!current || current.phase === 'writing') return
+    if (rejected) post({ type: 'reject', region: current.profile.region, byteOffsets: current.original.map(([offset]) => offset) })
+    updateProbe({ ...current, phase: 'writing' })
+    const restored = await pokeAndMark(current.profile, current.original, current.before, Number(probeLive ?? current.value))
+    updateProbe(null)
+    setProbeMessage(rejected
+      ? `已排除这个位置${restored ? '并还原' : ''}，看看剩下的候选。`
+      : restored ? '已还原成试写前的分数。' : '没能还原，不影响识别；介意的话重开一局。')
   }
 
   const save = async () => {
@@ -497,7 +603,7 @@ function ScoreWorkbench({
           <ol className="grid gap-1 text-xs leading-relaxed text-muted sm:grid-cols-3">
             <li><b className="text-fg">① 正常玩</b>：内存每 0.3 秒自动采集，候选会自己冒出来。</li>
             <li><b className="text-fg">② 确认一次</b>：候选的读数和画面一致才点它；不一致就在右边敲一次画面分数。</li>
-            <li><b className="text-fg">③ 再变一次</b>：分数变了再确认一次，最好多进一位，显示「已确定」后保存。</li>
+            <li><b className="text-fg">③ 再变一次</b>：分数变了再确认一次，或点「试写验证」，显示「已确定」后保存。</li>
           </ol>
         </section>
 
@@ -530,6 +636,24 @@ function ScoreWorkbench({
               </ul>
             )}
 
+            {results && results.choices.length > 1 && !probe && (
+              <div className="mt-3 rounded-xl bg-coin-soft px-3 py-2 text-xs text-fg">
+                <p className="font-semibold">几种读法现在对不上了，画面上的分数是哪一个？点一下就能分清。</p>
+                <div className="mt-2 flex flex-wrap gap-2">
+                  {results.choices.map((value) => (
+                    <button
+                      key={value}
+                      type="button"
+                      className="rounded-lg border border-line bg-surface px-2.5 py-1 font-mono text-sm font-bold text-fg transition hover:bg-surface-2"
+                      onClick={() => post({ type: 'label-at', atMs: results.choicesAtMs, value })}
+                    >
+                      {value}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
             <label className="mt-3 block text-xs font-semibold text-muted">
               画面上的分数（输入时游戏自动暂停）
               <div className="mt-1 flex gap-2">
@@ -549,14 +673,49 @@ function ScoreWorkbench({
               </div>
             </label>
             {inputError && <p role="alert" className="mt-1 text-xs text-live">{inputError}</p>}
+            {scoreMemory?.poke && (probe ? (
+              <div className="mt-3 rounded-xl border border-line bg-bg px-3 py-2 text-xs leading-relaxed text-fg" role="status">
+                {probe.phase === 'writing' && <p>正在写入…</p>}
+                {probe.phase === 'check' && (
+                  <>
+                    <p>
+                      已把 {formatScoreAddress(probe.profile.region, probe.profile.byteOffsets)} 从 {probe.before} 改成 <b className="font-mono">{probe.value}</b>。
+                      回到游戏<b>再拿一次分</b>让画面刷新，然后看<b>当前分数</b>（不是最高分 HI / TOP）：
+                    </p>
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      <Button onClick={() => { if (probeLive) labelWith(probeLive, true) }} disabled={!probeLive}>画面上正好是 {probeLive ?? '—'}</Button>
+                      <Button variant="secondary" onClick={() => void restoreProbe(true)}>拿过分了，画面没跟着变</Button>
+                    </div>
+                    <p className="mt-2 text-muted">画面变成了别的数，就把它敲进上面的输入框。</p>
+                  </>
+                )}
+                {probe.phase === 'done' && (
+                  <button type="button" className="text-muted underline hover:text-fg" onClick={() => void restoreProbe()}>试写完成，还原成原来的分数</button>
+                )}
+              </div>
+            ) : selected && (
+              <div className="mt-3 flex flex-wrap items-center gap-2 text-xs text-muted">
+                <Button variant="secondary" onClick={() => void startProbe()} disabled={!runtimeReady || !selected.latest}>试写验证</Button>
+                <span className="min-w-0 flex-1">往选中的候选里写一个大分数，看画面跟不跟着变；一次就能分清最高分和字节顺序，还能看出位数够不够。只改这一局，但游戏自己存的最高分可能留下这个数。</span>
+              </div>
+            ))}
+            {probeMessage && <p role="status" className="mt-2 text-xs text-fg">{probeMessage}</p>}
+            {results && results.rejected > 0 && (
+              <p className="mt-2 text-xs text-muted">
+                试写排除过 {results.rejected} 处
+                <button type="button" className="ml-1.5 underline hover:text-fg" onClick={() => post({ type: 'clear-rejected' })}>恢复</button>
+              </p>
+            )}
             {scan.labels.length > 0 && (
               <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs">
                 <span className="text-muted">已确认：</span>
                 {scan.labels.slice(-8).map((label) => (
-                  <span key={`${label.atMs}-${label.display}`} className="rounded bg-surface-2 px-1.5 py-0.5 font-mono text-fg">{label.display}</span>
+                  <span key={`${label.atMs}-${label.display}`} className={`inline-flex items-center rounded pl-1.5 font-mono text-fg ${results?.conflicts.includes(label.display) ? 'bg-live/15' : 'bg-surface-2'}`}>
+                    {label.display}
+                    <button type="button" aria-label={`删除确认 ${label.display}`} className="px-1.5 py-0.5 text-muted hover:text-live" onClick={() => post({ type: 'unlabel', atMs: label.atMs })}>×</button>
+                  </span>
                 ))}
-                <button type="button" className="ml-1 text-muted underline hover:text-fg" onClick={() => post({ type: 'undo' })}>撤销上一次</button>
-                <button type="button" className="text-muted underline hover:text-fg" onClick={reset}>全部重来</button>
+                <button type="button" className="text-muted underline hover:text-fg" onClick={() => { reset(); updateProbe(null); setProbeMessage('') }}>全部重来</button>
               </div>
             )}
           </section>
@@ -593,7 +752,8 @@ function ScoreWorkbench({
                         {` · 增加 ${candidate.increases} 次`}
                         {candidate.resets > 0 && ` · 归零 ${candidate.resets} 次`}
                         {` · 变化规律像分数 ${candidate.likeness}/100`}
-                        {candidate.twins > 0 && ` · ${candidate.twins} 个同步字段（可能是最高分）`}
+                        {candidate.proven && ' · 试写验证通过'}
+                        {candidate.twins > 0 && !candidate.proven && ` · ${candidate.twins} 个同步字段（可能是最高分）`}
                       </p>
                       <button
                         type="button"

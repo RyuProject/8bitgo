@@ -14,12 +14,19 @@ import type { ScorePlatform, ScoreRegion } from '../../shared/score-profile.js'
 
 export type ScoreRegions = Partial<Record<ScoreRegion, Uint8Array>>
 
+export type ScoreWrites = ReadonlyArray<readonly [offset: number, byte: number]>
+
 export interface ScoreMemoryAccess {
   platform: ScorePlatform
   /** 这局能读到哪些区域（不读内容）。 */
   regionIds: readonly ScoreRegion[]
   /** 读一份快照；引擎没就绪、核心不支持或即时存档格式认不出时返回 null。 */
   snapshot: () => ScoreRegions | null
+  /**
+   * 往区域里写几个字节，只给后台分数识别的「试写验证」用，玩家界面不调用。
+   * 返回 true 只表示已经交给核心；真正生效要再读快照核对（读档是异步的，游戏也可能马上改回去）。
+   */
+  poke?: (region: ScoreRegion, writes: ScoreWrites) => Promise<boolean>
   /** 当前 ROM 裸文件的 SHA-256；排行榜按它分版本。失败后几秒内不重试，传 retry 可强制重试。 */
   romSha256: (retry?: boolean) => Promise<string | null>
 }
@@ -89,21 +96,40 @@ export function mgbaRegions(core: Uint8Array): { iwram: Uint8Array; ewram: Uint8
   }
 }
 
-/** 每个平台从一份即时存档里取出哪些区域。 */
+/** 每个平台从一份即时存档里取出哪些区域（复制品）。 */
 export function regionsFromState(platform: ScorePlatform, state: Uint8Array): ScoreRegions | null {
+  const views = regionViews(platform, state)
+  return views && Object.fromEntries(Object.entries(views).map(([region, bytes]) => [region, bytes.slice()]))
+}
+
+/** 直接改字节；越界或值不合法时一个都不写。 */
+export function writeBytes(target: Uint8Array | null | undefined, writes: ScoreWrites): boolean {
+  if (!target || !writes.length) return false
+  if (writes.some(([offset, byte]) => !Number.isInteger(offset) || offset < 0 || offset >= target.length || (byte & 0xff) !== byte)) return false
+  for (const [offset, byte] of writes) target[offset] = byte
+  return true
+}
+
+/** 返回改好字节的整份即时存档（新的一份），读回去就等于改了游戏内存；存档格式没有校验和。 */
+export function patchStateRegion(platform: ScorePlatform, state: Uint8Array, region: ScoreRegion, writes: ScoreWrites): Uint8Array | null {
+  const copy = state.slice()
+  return writeBytes(regionViews(platform, copy)?.[region], writes) ? copy : null
+}
+
+/** 指向存档内部的视图，写它就是写存档。 */
+function regionViews(platform: ScorePlatform, state: Uint8Array): ScoreRegions | null {
   const core = coreStateOf(state)
   if (!core) return null
   switch (platform) {
     case 'snes': {
       const wram = snes9xWram(core)
-      return wram ? { wram: wram.slice() } : null
+      return wram ? { wram } : null
     }
     case 'gba': {
-      const regions = mgbaRegions(core)
-      return regions ? { iwram: regions.iwram.slice(), ewram: regions.ewram.slice() } : null
+      return mgbaRegions(core)
     }
     case 'arcade':
-      return { state: core.slice() }
+      return { state: core }
     default:
       return null
   }

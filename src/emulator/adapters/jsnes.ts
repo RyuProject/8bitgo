@@ -22,7 +22,7 @@ import { JsnesNetplay, encodeInput, jsnesRomFingerprint, NETPLAY_ACTIONS, releas
 import type { JsnesNetplaySession } from '../types'
 import { JsnesStateRestoreError, MAX_JSNES_STATE_BYTES, restoreJsnesState, snapshotJsnesState } from '../jsnesState'
 import { prepareJsnesBattery, type JsnesBattery, type JsnesBatteryCore, type JsnesBatteryIssue } from '../jsnesBattery'
-import { hashBytes, memoizedRomHash } from '../scoreMemory'
+import { hashBytes, memoizedRomHash, writeBytes } from '../scoreMemory'
 
 /**
  * 手柄键 → jsnes 的按键编号（node_modules/jsnes/src/controller.js 的静态常量）。
@@ -1064,6 +1064,11 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
       snapshot() {
         const mem = browser?.nes?.cpu?.mem
         return mem && mem.length >= 0x800 ? { ram: mem.slice(0, 0x800) } : null
+      },
+      poke: async (_region, writes) => {
+        const mem = browser?.nes?.cpu?.mem
+        // cpu.mem 是普通数组或 TypedArray，只允许改前 2 KiB 工作内存。
+        return Boolean(mem) && writes.every(([offset]) => offset < 0x800) && writeBytes(mem as Uint8Array, writes)
       },
       romSha256: scoreRomSha256,
     },

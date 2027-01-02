@@ -81,7 +81,7 @@ import { ensureParentDir } from '../fsWrite'
 import { canonicalMameRomset } from '../mameRomset'
 import { fastForwardBoot, mameBootFastForwardFrames } from '../mameBootSkip'
 import { ejsInputDefaultOptions, nesVirtualPad, repairEjsSeats, restoredButtonIds } from '../ejsSeats'
-import { hashRomInFs, memoizedRomHash, regionsFromState, STATE_SCORE_REGIONS, stateScoreCoreSupported, type ScoreMemoryAccess } from '../scoreMemory'
+import { hashRomInFs, memoizedRomHash, patchStateRegion, regionsFromState, STATE_SCORE_REGIONS, stateScoreCoreSupported, writeBytes, type ScoreMemoryAccess } from '../scoreMemory'
 import type { ScorePlatform } from '../../../shared/score-profile.js'
 import { identifyKnownMameArcadeMedia, mameDiskSatisfies, readMameChdHeader, type MameArcadeDiskProfile } from '@/lib/mameArcadeMedia'
 import { identifyNamcoMameSet, type NamcoMameMatch } from '@/lib/namcoMameSets'
@@ -7465,6 +7465,11 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
           const ram = readSystemRam()
           return ram?.length === 0x800 ? { ram } : null
         },
+        async poke(_region, writes) {
+          // 桥返回的是 WASM 堆上的活视图（读取器为此才要复制），直接写就是改游戏内存。
+          const live = memoryReader?.('RETRO_MEMORY_SYSTEM_RAM')
+          return live?.length === 0x800 && writeBytes(live, writes)
+        },
         romSha256,
       }
     } else {
@@ -7479,6 +7484,20 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
             return ArrayBuffer.isView(state) ? regionsFromState(statePlatform, state) : null
           } catch {
             return null
+          }
+        },
+        async poke(region, writes) {
+          try {
+            const state = manager.getState()
+            const patched = ArrayBuffer.isView(state) ? patchStateRegion(statePlatform, state, region, writes) : null
+            if (!patched) return false
+            // 街机读档是排队异步执行的，走站内同一条带确认的路径；其它核心当场接受。
+            if (statePlatform === 'arcade') await loadArcadeState(manager, patched)
+            else return restoreEjsState(manager, patched)
+            return true
+          } catch (e) {
+            logEngine(`[score-poke] ${safeStr(e)}`)
+            return false
           }
         },
         romSha256,
@@ -7509,6 +7528,10 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
             snapshot() {
               const emu = emuOf()
               return emu ? scoreMemoryFor(emu)?.snapshot() ?? null : null
+            },
+            poke(region, writes) {
+              const emu = emuOf()
+              return (emu && scoreMemoryFor(emu)?.poke?.(region, writes)) ?? Promise.resolve(false)
             },
             romSha256(retry?: boolean) {
               const emu = emuOf()

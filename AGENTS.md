@@ -5233,6 +5233,9 @@ Godot 3 导出默认走 GLES3，启动页只查 WebGL1；没有 WebGL2 时下完
   只配大端编码（交换 + 小端只会凑巧合）；`byteOffsets` 因此按读取顺序排、可以不递增，别加回递增校验。
   只动过一个字节时必须报 `ambiguous-order`，NES 的 16 位二进制分数同样会中招。没见过前导 0 不能推断画面位数。
   核对方法：自写 68000 程序、CRC 补成驱动清单值跑真核心，不需要商业 ROM。
+- **试写验证（2027-01-02）**：`ScoreMemoryAccess.poke` 往候选地址写一个多位数（`scoreProbe.ts` 挑数），看画面跟不跟着变，一次就能分清
+  最高分和字节顺序。只给后台工作台用，玩家界面不要调用。写入那一帧带 `write`，`epoch` 加一：跨 epoch 的变化不算得分，标记的 2.5 秒容差也
+  不能跨过去，否则写之前的旧画面分数会被凑上。画面没刷新（仍等于写入前的分数）时不接受确认。四种运行时都用自写小程序在真核心上核对过。
 - 部署要 `cd server && npm run migrate`（新表 `game_score_profiles`）；缺表时分数榜按「未配置」处理，后台保存报错。
   旧接口 `/api/nes-scores` 与后台 `/admin/nes-score` 已删除（后者重定向到游戏列表）。回归：`npm run test:score`（已挂 prebuild）。
 

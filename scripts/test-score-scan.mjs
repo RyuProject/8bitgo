@@ -4,6 +4,7 @@
  */
 import assert from 'node:assert/strict'
 import { ScoreScanner, makeScanLabel, candidateProfileInput } from '../src/emulator/scoreScan.ts'
+import { encodeScore, probeScore, scoreWrites } from '../src/emulator/scoreProbe.ts'
 import { decodeScore, normalizeScoreProfile } from '../shared/score-profile.js'
 
 let seed = 12345
@@ -362,7 +363,7 @@ function playSmb(scanner, state, steps, { labelEvery = 0, labels = [] } = {}) {
   assert.equal(conflict.confidence, 'none', '有确认对不上就不能保存')
   assert.deepEqual(conflict.best?.byteOffsets, expected)
   assert.equal(conflict.best.labelsMatched, 3)
-  assert.equal(typo.scanner.removeLastLabel(), true)
+  assert.equal(typo.scanner.setLabelAt(typo.scanner.labels().at(-1).atMs, null), true, '只删敲错的那一次')
   assert.deepEqual(typo.scanner.analyze().conflicts, [])
 
   // 没有交换的街机（Z80 板，连续大端 BCD）不能被新排列带偏。
@@ -391,6 +392,174 @@ function playSmb(scanner, state, steps, { labelEvery = 0, labels = [] } = {}) {
   const longState = new Uint8Array(size)
   longState.set([4, 3, 2, 1, 0, 0, 6, 5], at) // 客体顺序 1 2 3 4 5 6 0 0
   assert.equal(decodeScore(longState, longProfile)?.value.endsWith('3456' + '00'), true)
+}
+
+// ── 5c. 试写验证：只确认过小分数、没重开过，写一次就能同时分清最高分和字节顺序 ──
+{
+  const size = 275763
+  const at = 0x3b3c8
+  const swap = (value) => {
+    const digits = String(value).padStart(8, '0')
+    const guest = [0, 2, 4, 6].map((i) => parseInt(digits.slice(i, i + 2), 16))
+    return [guest[1], guest[0], guest[3], guest[2]]
+  }
+  const unswap = (bytes) => Number([1, 0, 3, 2].map((i) => bytes[i].toString(16).padStart(2, '0')).join(''))
+  /** 仿街机：游戏按自己的规则加分，最高分只在超过时跟上；内存里的字节可以被外面改。 */
+  const machine = (encode, decode) => {
+    const scanner = new ScoreScanner({ platform: 'arcade' })
+    const state = new Uint8Array(size)
+    for (let i = 0; i < 0x30000; i += 1) state[i] = Math.floor(rand() * 256)
+    let atMs = 0
+    const read = (offset) => decode(state.subarray(offset, offset + 4))
+    const game = {
+      scanner,
+      state,
+      score: () => read(at),
+      frames(count, label = null, write = null) {
+        for (let i = 0; i < count; i += 1) {
+          for (let k = 0; k < 300; k += 1) state[Math.floor(rand() * 0x30000)] = Math.floor(rand() * 256)
+          atMs += 300 + Math.floor(rand() * 200)
+          const last = i === count - 1
+          assert.equal(scanner.addFrame({ state: state.slice() }, atMs, last ? label : null, last ? write : null), true)
+        }
+      },
+      gain(points) {
+        const next = read(at) + points
+        state.set(encode(next), at)
+        if (next > read(at + 0x10)) state.set(encode(next), at + 0x10)
+        game.frames(6)
+      },
+      /** 与工作台同一套步骤：按候选布局挑数、编码、只写变了的字节。 */
+      probe(candidate) {
+        const profile = normalizeScoreProfile(candidateProfileInput(candidate, { gameSlug: 'g', platform: 'arcade', romSha256: null, version: 't' }))
+        const before = Number(decodeScore(state, profile).value)
+        const value = probeScore(before, profile)
+        const writes = scoreWrites(value, profile, state)
+        assert.ok(writes.length)
+        for (const [offset, byte] of writes) state[offset] = byte
+        assert.equal(decodeScore(state, profile).value, String(value))
+        game.frames(1, null, { region: 'state', byteOffsets: writes.map(([offset]) => offset), value, before })
+        return { value, before, offsets: writes.map(([offset]) => offset) }
+      },
+    }
+    return game
+  }
+  const expected = [at + 1, at, at + 3, at + 2]
+
+  const game = machine(swap, unswap)
+  game.frames(5)
+  for (const points of [100, 500, 600, 2400]) game.gain(points)
+  game.frames(1, makeScanLabel('3600', true))
+  const before = game.scanner.analyze()
+  assert.equal(before.confidence, 'low')
+  assert.ok(before.issues.includes('ambiguous-order') && before.issues.includes('twins'), JSON.stringify(before.issues))
+
+  const wrote = game.probe(before.best)
+  const pending = game.scanner.analyze()
+  assert.notEqual(pending.confidence, 'high', '写完但还没看过画面，不能算确定')
+  assert.equal(pending.best.proven, false)
+  game.gain(100)
+  const shown = game.score()
+  game.frames(1, makeScanLabel(String(shown), true))
+  const proven = game.scanner.analyze()
+  assert.equal(proven.best.proven, true)
+  assert.equal(proven.confidence, 'high', JSON.stringify(proven.issues))
+  assert.deepEqual(proven.issues, [])
+  assert.deepEqual(proven.best.byteOffsets, expected, '选的是当前分，不是跟着变的最高分')
+  assert.ok(wrote.value > 100_000)
+
+  // 候选选成了最高分：写进去画面的当前分不动，排除后剩下的就是当前分。
+  const wrong = machine(swap, unswap)
+  wrong.frames(5)
+  for (const points of [100, 500, 600, 2400]) wrong.gain(points)
+  wrong.frames(1, makeScanLabel('3600'))
+  const first = wrong.scanner.analyze().best
+  const top = { ...first, byteOffsets: first.byteOffsets.map((offset) => offset + 0x10) }
+  const onTop = wrong.probe(top)
+  wrong.gain(100)
+  assert.equal(wrong.score(), 3700)
+  wrong.frames(1, makeScanLabel('3700'))
+  const excluded = wrong.scanner.analyze()
+  assert.ok(excluded.best.byteOffsets.every((offset) => offset < at + 4), '照画面敲当前分，写过的最高分就被淘汰')
+  assert.ok(!excluded.issues.includes('twins'))
+  assert.equal(excluded.best.proven, false)
+  // 点「画面没跟着变」也一样，而且可以反悔。
+  wrong.scanner.setLabelAt(wrong.scanner.labels().at(-1).atMs, null)
+  wrong.scanner.reject('state', onTop.offsets)
+  const rejected = wrong.scanner.analyze()
+  assert.equal(rejected.rejected, 1)
+  assert.ok(rejected.candidates.every((item) => !item.byteOffsets.some((offset) => onTop.offsets.includes(offset))))
+  wrong.scanner.clearRejected()
+  assert.equal(wrong.scanner.analyze().rejected, 0)
+
+  // 先猜的字节顺序是错的（Z80 板没有交换）：画面会显示别的数，照敲就改选正确的读法。
+  const straight = (value) => { const [a, b, c, d] = swap(value); return [b, a, d, c] }
+  const z80 = machine(straight, (bytes) => unswap([bytes[1], bytes[0], bytes[3], bytes[2]]))
+  z80.frames(5)
+  for (const points of [100, 500, 600, 2400]) z80.gain(points)
+  z80.frames(1, makeScanLabel('3600'))
+  const guess = z80.scanner.analyze().best
+  z80.probe(guess)
+  z80.gain(100)
+  z80.frames(1, makeScanLabel(String(z80.score())))
+  const fixed = z80.scanner.analyze()
+  assert.equal(fixed.best?.latest.value, String(z80.score()))
+  assert.equal(fixed.best.orderAmbiguous, false, JSON.stringify(fixed.issues))
+  // 到这里只见过四位数，读法只留了六位宽；用纠正后的读法再写一次，六位数会把宽度撑到八位。
+  z80.probe(fixed.best)
+  z80.gain(100)
+  z80.frames(1, makeScanLabel(String(z80.score()), true))
+  const wide = z80.scanner.analyze()
+  assert.equal(wide.best.proven, true)
+  assert.equal(wide.confidence, 'high', JSON.stringify(wide.issues))
+  const z80Profile = normalizeScoreProfile(candidateProfileInput(wide.best, { gameSlug: 'g', platform: 'arcade', romSha256: null, version: 't' }))
+  const later = new Uint8Array(size)
+  later.set([0x01, 0x23, 0x45, 0x00], at)
+  assert.equal(decodeScore(later, z80Profile)?.value, '1234500')
+
+  // 读数刚分叉时列出来二选一；选中哪个，就按那一帧淘汰其余读法。
+  const fork = machine(swap, unswap)
+  fork.frames(5)
+  for (const points of [100, 500, 3000]) fork.gain(points)
+  fork.frames(1, makeScanLabel('3600'))
+  assert.deepEqual(fork.scanner.analyze().choices, [], '还没分叉时不问')
+  for (const points of [5800, 24200]) fork.gain(points)
+  const forked = fork.scanner.analyze()
+  assert.equal(forked.choices[0], '33600')
+  assert.ok(forked.choices.length >= 2 && forked.choices.length <= 4, JSON.stringify(forked.choices))
+  assert.equal(fork.scanner.setLabelAt(forked.choicesAtMs, makeScanLabel(forked.choices[0], true)), true)
+  const chosen = fork.scanner.analyze()
+  assert.deepEqual(chosen.best.byteOffsets, expected)
+  assert.equal(chosen.best.orderAmbiguous, false)
+  assert.deepEqual(chosen.choices, [])
+}
+
+// ── 5d. 试写的编码：每种存法都能写回去读出同一个数；装不下就不写 ──
+{
+  const make = (platform, region, byteOffsets, encoding, extra = {}) => normalizeScoreProfile({ gameSlug: 'g', version: 't', platform, region, byteOffsets, encoding, ...extra })
+  const profiles = [
+    make('nes', 'ram', [1, 2, 3, 4, 5, 6], { kind: 'decimal-digits', byteOrder: 'big' }, { scoreMultiplier: 10 }),
+    make('nes', 'ram', [1, 2, 3, 4, 5], { kind: 'decimal-digits', byteOrder: 'little' }, { scoreMultiplier: 100 }),
+    make('nes', 'ram', [1, 2], { kind: 'binary', byteOrder: 'little' }, { scoreMultiplier: 100 }),
+    make('nes', 'ram', [1, 2], { kind: 'binary', byteOrder: 'big' }),
+    make('snes', 'wram', [1, 2, 3], { kind: 'packed-bcd', byteOrder: 'little', nibbleOrder: 'high-first' }),
+    make('snes', 'wram', [1, 2, 3], { kind: 'packed-bcd', byteOrder: 'big', nibbleOrder: 'low-first' }),
+    make('snes', 'wram', [1, 2, 3, 4, 5, 6], { kind: 'ascii-decimal' }),
+    make('gba', 'iwram', [1, 2, 3, 4], { kind: 'binary', byteOrder: 'little' }),
+    make('arcade', 'state', [2, 1, 4, 3], { kind: 'packed-bcd', byteOrder: 'big', nibbleOrder: 'high-first' }, { regionSize: 64 }),
+  ]
+  for (const profile of profiles) {
+    assert.ok(profile)
+    for (const current of [0, 3600, 12300]) {
+      const value = probeScore(current, profile)
+      assert.ok(value > current, `${JSON.stringify(profile.encoding)} ${current}`)
+      const bytes = new Uint8Array(profile.regionSize ?? { ram: 0x800, wram: 0x20000, iwram: 0x8000 }[profile.region])
+      for (const [offset, byte] of scoreWrites(value, profile, bytes)) bytes[offset] = byte
+      assert.equal(decodeScore(bytes, profile)?.value, String(value))
+    }
+  }
+  assert.equal(encodeScore(70000, profiles[3]), null, '16 位装不下就不写，不能截断')
+  assert.equal(encodeScore(125, profiles[0]), null, '除不尽倍率')
 }
 
 // ── 6. 内存预算：超出后自动抽稀旧帧，但标记帧不能丢 ──

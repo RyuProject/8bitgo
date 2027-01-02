@@ -50,7 +50,8 @@ const stubs = new Map([
     }
   `],
   ['../scoreMemory', `export async function hashBytes() { return null }
-    export function memoizedRomHash() { return async () => null }`],
+    export function memoizedRomHash() { return async () => null }
+    export function writeBytes() { return false }`],
   ['jsnes', `
     export class NES {}
     export class Browser {

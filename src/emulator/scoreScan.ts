@@ -11,6 +11,9 @@
  * 值始终一模一样、字节却不相交的两处叫「孪生」（典型是当前分和最高分）。没见过新开一局
  * （分数归零）之前，孪生一律判为没确认 —— 超级马力欧兄弟 $07D8–$07DD 读到最高分就是这么来的。
  *
+ * 试写：工作台可以把一个多位数写进候选地址（addFrame 的 write）。没被写的字段后来跟着变，说明它在下游；
+ * 被写的字段又和画面对得上，就是当前分本身 —— 不用等 Game Over 分开最高分，也不用等进位分清字节顺序。
+ *
  * 街机读的是整份即时存档，16 / 32 位 CPU 的内存在里面按字交换过字节（见 layoutsFor），所以同一串分数字节
  * 还要按几种排列各找一遍。排列没分清之前（分数太小，只动过一个字节）必须报 ambiguous-order。
  *
@@ -70,6 +73,8 @@ export interface ScanCandidate {
    * 《恐龙快打》0 / 3600 / 9400 都只动一个字节，过万才露馅（2027-01-02）。
    */
   orderAmbiguous: boolean
+  /** 试写过这几个字节，之后画面上的分数和它一致：是当前分本身，不是最高分。 */
+  proven: boolean
 }
 
 export type ScanIssue =
@@ -97,12 +102,29 @@ export interface ScanResult {
   truncated: boolean
   /** 没有候选能对上全部确认时，最接近的候选对不上的那些（按输入写法）。 */
   conflicts: string[]
+  /** 对得上全部确认、但此刻读数已经分叉的几种读数；在 choicesAtMs 那一帧上选一个就能淘汰其余的。 */
+  choices: string[]
+  choicesAtMs: number
+  /** 试写后画面没反应、已经排除的位置数。 */
+  rejected: number
+}
+
+/** 工作台往内存里试写了一个分数；附在写完后的第一帧上。 */
+export interface ScanWrite {
+  region: ScoreRegion
+  /** 真正改动过的字节；值没变的高位 0 不算，它们可能属于隔壁变量。 */
+  byteOffsets: number[]
+  value: number
+  before: number
 }
 
 interface Frame {
   atMs: number
   label: ScanLabel | null
   regions: ScanRegions
+  write: ScanWrite | null
+  /** 到这一帧为止试写过几次。跨过试写的变化是我们造成的，不是得分，也不能拿写之前的帧去凑标记。 */
+  epoch: number
 }
 
 interface RegionTrack {
@@ -358,6 +380,8 @@ export class ScoreScanner {
   private frames: Frame[] = []
   private tracks = new Map<ScoreRegion, RegionTrack>()
   private totalBytes = 0
+  private rejected = new Set<string>()
+  private rejections = 0
 
   constructor(options: ScoreScannerOptions) {
     this.platform = options.platform
@@ -380,13 +404,25 @@ export class ScoreScanner {
     this.frames = []
     this.tracks.clear()
     this.totalBytes = 0
+    this.clearRejected()
+  }
+
+  /** 试写后画面没有反应：含这些字节的读法都不是当前分。 */
+  reject(region: ScoreRegion, byteOffsets: readonly number[]): void {
+    for (const offset of byteOffsets) this.rejected.add(`${region}:${offset}`)
+    this.rejections += 1
+  }
+
+  clearRejected(): void {
+    this.rejected.clear()
+    this.rejections = 0
   }
 
   /**
    * 追加一帧。区域大小和第一帧不同（换了 ROM / 核心）时返回 false，调用方应 reset 后重来，
    * 不能把两份不同的内存布局混在一起比较。
    */
-  addFrame(regions: ScanRegions, atMs: number, label: ScanLabel | null = null): boolean {
+  addFrame(regions: ScanRegions, atMs: number, label: ScanLabel | null = null, write: ScanWrite | null = null): boolean {
     const entries = Object.entries(regions) as Array<[ScoreRegion, Uint8Array]>
     if (!entries.length) return false
     if (this.tracks.size) {
@@ -426,7 +462,7 @@ export class ScoreScanner {
       }
       this.totalBytes += bytes.length
     }
-    this.frames.push({ atMs, label, regions })
+    this.frames.push({ atMs, label, regions, write, epoch: (previous?.epoch ?? 0) + (write ? 1 : 0) })
     this.thin()
     return true
   }
@@ -437,17 +473,15 @@ export class ScoreScanner {
     if (frame) frame.label = label
   }
 
-  removeLastLabel(): boolean {
-    for (let i = this.frames.length - 1; i >= 0; i -= 1) {
-      if (this.frames[i].label) {
-        this.frames[i].label = null
-        return true
-      }
-    }
-    return false
+  /** 按采集时间找帧来补 / 撤标记；帧已经被抽稀掉时返回 false。 */
+  setLabelAt(atMs: number, label: ScanLabel | null): boolean {
+    const frame = this.frames.find((item) => item.atMs === atMs && (label !== null || item.label !== null))
+    if (!frame) return false
+    frame.label = label
+    return true
   }
 
-  /** 超出内存预算时，从较早的一半里隔一个丢一个未标记帧；首帧、末尾 24 帧和标记帧永远保留。 */
+  /** 超出内存预算时，从较早的一半里隔一个丢一个未标记帧；首帧、末尾 24 帧、标记帧和试写帧永远保留。 */
   private thin(): void {
     while (this.totalBytes > this.maxBytes && this.frames.length > 32) {
       const protectedTail = this.frames.length - 24
@@ -456,7 +490,7 @@ export class ScoreScanner {
       let toggle = false
       for (let i = 0; i < this.frames.length; i += 1) {
         const frame = this.frames[i]
-        const removable = i > 0 && i < protectedTail && !frame.label && i < Math.ceil(this.frames.length * 0.75)
+        const removable = i > 0 && i < protectedTail && !frame.label && !frame.write && i < Math.ceil(this.frames.length * 0.75)
         if (removable) {
           toggle = !toggle
           if (toggle) {
@@ -506,6 +540,9 @@ export class ScoreScanner {
       issues,
       truncated: false,
       conflicts: [],
+      choices: [],
+      choicesAtMs: 0,
+      rejected: this.rejections,
     })
     if (frames.length < 2) return empty(['need-frames'], labeled.length ? 'supervised' : 'unsupervised')
 
@@ -541,6 +578,10 @@ export class ScoreScanner {
       }
     }
 
+    if (this.rejected.size) {
+      raw = raw.filter((candidate) => !offsetsOf(candidate).some((offset) => this.rejected.has(`${candidate.region}:${offset}`)))
+    }
+
     const typed = labeled.filter((item) => !item.label.valueOnly)
     const displayDigits = inferDisplayDigits(typed.map((item) => item.label))
     const scored: Scored[] = []
@@ -560,6 +601,7 @@ export class ScoreScanner {
         lowInactive: this.lowInactive(candidate),
         lowSameWord: this.lowSameWord(candidate),
         lowExtra: Math.max(0, this.lowInactive(candidate) - 1),
+        proven: !conflicts.length && this.provenByWrite(candidate, labeled),
       })
     }
     if (!scored.length) return { ...empty([labeled.length ? 'no-match' : 'need-score-change'], mode), truncated }
@@ -589,6 +631,7 @@ export class ScoreScanner {
       .map(({ rep, variants, twins, ambiguous }) => this.toCandidate(rep, labeled.length, labeled.length - conflicts.length, variants, twins, ambiguous))
       .sort((a, b) => (
         b.labelsMatched - a.labelsMatched ||
+        Number(b.proven) - Number(a.proven) ||
         Number(b.displayExact) - Number(a.displayExact) ||
         b.likeness - a.likeness ||
         // 像分数程度到顶（100）时，变化次数多的更像分数：吃一个金币也要加分，分数变得至少和金币一样勤。
@@ -603,6 +646,7 @@ export class ScoreScanner {
     let best = candidates[0] ?? null
     const issues: ScanIssue[] = []
     let confidence: ScanResult['confidence'] = 'low'
+    let choices: string[] = []
     if (mode === 'unsupervised') {
       issues.push('need-label')
       if (best && best.increases < 2) issues.push('need-score-change')
@@ -643,7 +687,8 @@ export class ScoreScanner {
         }
         return false
       }
-      const leader = nearTwins.find((candidate) => leads(candidate, best!))
+      // 试写已经证明谁在上游时，不再靠先后去猜。
+      const leader = best.proven ? undefined : nearTwins.find((candidate) => leads(candidate, best!))
       if (leader) {
         candidates.splice(candidates.indexOf(leader), 1)
         candidates.unshift(leader)
@@ -652,16 +697,19 @@ export class ScoreScanner {
         nearTwins = competitors.filter(nearTwin)
       }
       best.orderAmbiguous = this.orderAmbiguous(best, scored)
-      const twinRisk = (best.twins > 0 || nearTwins.length > 0) && best.resets === 0
+      // 没被写过的字段也跟着变成了同一个数：都是 best 的下游（最高分、画面副本），不算竞争者。
+      if (best.proven) competitors = nearTwins = []
+      const twinRisk = !best.proven && (best.twins > 0 || nearTwins.length > 0) && best.resets === 0
       if (twinRisk) issues.push('twins')
       if (competitors.length > nearTwins.length) issues.push('many-candidates')
-      if (best.increases < 1) issues.push('need-score-change')
-      if (best.likeness < 50) issues.push('weak-trend')
+      if (best.increases < 1 && !best.proven) issues.push('need-score-change')
+      if (best.likeness < 50 && !best.proven) issues.push('weak-trend')
       if (best.encodingAmbiguous) issues.push('ambiguous-encoding')
       if (best.orderAmbiguous) issues.push('ambiguous-order')
-      const unique = competitors.length === nearTwins.length && !twinRisk && !best.encodingAmbiguous && !best.orderAmbiguous && best.increases >= 1
-      if (unique && distinctLabels >= 2) confidence = 'high'
+      const unique = competitors.length === nearTwins.length && !twinRisk && !best.encodingAmbiguous && !best.orderAmbiguous && (best.proven || best.increases >= 1)
+      if (unique && (best.proven || distinctLabels >= 2)) confidence = 'high'
       else if (unique && best.likeness >= 60 && best.increases >= 2) confidence = 'medium'
+      if (!conflicts.length) choices = this.divergentReadings(best, scored, competitors)
       if (conflicts.length) {
         // 有确认对不上就不算结果：候选只供对照，工作台据此不让保存。
         confidence = 'none'
@@ -679,6 +727,9 @@ export class ScoreScanner {
       issues,
       truncated,
       conflicts,
+      choices,
+      choicesAtMs: frames[frames.length - 1].atMs,
+      rejected: this.rejections,
     }
   }
 
@@ -688,6 +739,8 @@ export class ScoreScanner {
   private seriesFrameIndexes(labeledIndexes: number[]): number[] {
     const count = this.frames.length
     const picked = new Set<number>(labeledIndexes)
+    // 试写那一帧必须在内：没被写的孪生字段往往只有这一帧和它不同。
+    this.frames.forEach((frame, index) => { if (frame.write) picked.add(index) })
     const slots = Math.min(count, MAX_SERIES_FRAMES)
     for (let slot = 0; slot < slots; slot += 1) {
       picked.add(Math.round(slot * (count - 1) / Math.max(1, slots - 1)))
@@ -699,7 +752,7 @@ export class ScoreScanner {
   private toleranceFrames(index: number): Frame[] {
     const at = this.frames[index].atMs
     const picked = [this.frames[index]]
-    for (let i = index - 1; i >= 0 && picked.length < 3 && at - this.frames[i].atMs <= LABEL_TOLERANCE_MS; i -= 1) {
+    for (let i = index - 1; i >= 0 && picked.length < 3 && this.sameEpoch(i, index) && at - this.frames[i].atMs <= LABEL_TOLERANCE_MS; i -= 1) {
       if (at - this.frames[i].atMs >= (picked.length * LABEL_TOLERANCE_MS) / 3) picked.push(this.frames[i])
     }
     return picked
@@ -805,10 +858,49 @@ export class ScoreScanner {
     return next.size > 1
   }
 
+  private sameEpoch(a: number, b: number): boolean {
+    return this.frames[a].epoch === this.frames[b].epoch
+  }
+
+  /** 写进去的数它读得出来，写完之后（下一次试写之前）又有一次确认和它一致。 */
+  private provenByWrite(candidate: RawCandidate, labeled: Array<{ index: number; label: ScanLabel }>): boolean {
+    return this.frames.some((frame) => {
+      const { write } = frame
+      const buf = frame.regions[candidate.region]
+      if (!write || !buf || write.region !== candidate.region) return false
+      if (!offsetsOf(candidate).some((offset) => write.byteOffsets.includes(offset))) return false
+      if (decodeAt(buf, candidate) * candidate.m !== write.value) return false
+      // 画面还停在写之前的数，说明没刷新，证明不了什么。
+      return labeled.some((item) => (
+        this.frames[item.index].epoch === frame.epoch && item.label.value !== write.before &&
+        this.matchesLabel(candidate, item.index, item.label.value)
+      ))
+    })
+  }
+
+  /** 以前每次确认都对得上、现在读数却不同的几种读法：这一刻让管理员看一眼画面，比任何推断都准。 */
+  private divergentReadings(best: ScanCandidate, scored: Scored[], competitors: ScanCandidate[]): string[] {
+    const last = this.frames[this.frames.length - 1]
+    const changed = this.tracks.get(best.region)?.changed
+    if (!best.latest || last.label) return []
+    const active = new Set(best.byteOffsets.filter((offset) => changed?.[offset]))
+    const values = new Map<string, number>()
+    const add = (value: string, rank: number) => values.set(value, Math.max(rank, values.get(value) ?? -1))
+    for (const item of scored) {
+      if (item.raw.region !== best.region || !offsetsOf(item.raw).some((offset) => active.has(offset))) continue
+      const raw = decodeAt(last.regions[best.region]!, item.raw)
+      if (raw >= 0) add(String(raw * item.raw.m), item.stats.likeness)
+    }
+    for (const other of competitors) if (other.latest) add(other.latest.value, other.likeness)
+    values.delete(best.latest.value)
+    if (!values.size) return []
+    return [best.latest.value, ...[...values].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([value]) => value)]
+  }
+
   private matchesLabel(candidate: RawCandidate, index: number, value: number): boolean {
     const frames = this.frames
     const at = frames[index].atMs
-    for (let i = index; i >= 0 && at - frames[i].atMs <= LABEL_TOLERANCE_MS; i -= 1) {
+    for (let i = index; i >= 0 && this.sameEpoch(i, index) && at - frames[i].atMs <= LABEL_TOLERANCE_MS; i -= 1) {
       const buf = frames[i].regions[candidate.region]
       if (!buf) continue
       const raw = decodeAt(buf, candidate)
@@ -821,7 +913,7 @@ export class ScoreScanner {
   private renderAt(candidate: RawCandidate, index: number, displayDigits: number | null): string | null {
     const at = this.frames[index].atMs
     const label = this.frames[index].label
-    for (let i = index; i >= 0 && at - this.frames[i].atMs <= LABEL_TOLERANCE_MS; i -= 1) {
+    for (let i = index; i >= 0 && this.sameEpoch(i, index) && at - this.frames[i].atMs <= LABEL_TOLERANCE_MS; i -= 1) {
       const buf = this.frames[i].regions[candidate.region]
       if (!buf) continue
       const raw = decodeAt(buf, candidate)
@@ -893,9 +985,11 @@ export class ScoreScanner {
   private seriesStats(candidate: RawCandidate, indexes: number[]): SeriesStats | null {
     const values: number[] = []
     const times: number[] = []
+    const epochs: number[] = []
     let started = false
     for (const index of indexes) {
       times.push(this.frames[index].atMs)
+      epochs.push(this.frames[index].epoch)
       const buf = this.frames[index].regions[candidate.region]
       const raw = buf ? decodeAt(buf, candidate) : -1
       if (raw < 0) {
@@ -908,6 +1002,7 @@ export class ScoreScanner {
       values.push(raw * candidate.m)
     }
     const validTimes = times.filter((_, index) => values[index] >= 0)
+    const validEpochs = epochs.filter((_, index) => values[index] >= 0)
     const valid = values.filter((value) => value >= 0)
     if (valid.length < 2) return null
     const changeTimes: number[] = []
@@ -925,7 +1020,8 @@ export class ScoreScanner {
       if (value > max) max = value
       if (i === 0) continue
       const before = valid[i - 1]
-      if (value === before) continue
+      // 跨过试写的跳变是我们写进去的，不能算得分，也不能算归零。
+      if (value === before || validEpochs[i] !== validEpochs[i - 1]) continue
       changes += 1
       changeTimes.push(validTimes[i])
       if (value > before) {
@@ -1091,6 +1187,7 @@ export class ScoreScanner {
       variants,
       encodingAmbiguous,
       orderAmbiguous: false,
+      proven: item.proven,
     }
     candidate.latest = this.latest(candidate)
     return candidate
@@ -1133,7 +1230,7 @@ function capacityFits(candidate: RawCandidate, displayDigits: number | null): bo
  */
 const PREFERRED_BINARY_WIDTH: Record<ScorePlatform, number> = { nes: 3, snes: 3, gba: 4, arcade: 4 }
 
-type Scored = { raw: RawCandidate; stats: SeriesStats; displayExact: boolean; displayDigits: number | null; lowInactive: number; lowSameWord: number; lowExtra: number }
+type Scored = { raw: RawCandidate; stats: SeriesStats; displayExact: boolean; displayDigits: number | null; lowInactive: number; lowSameWord: number; lowExtra: number; proven: boolean }
 
 /**
  * 画面末尾的 0 是「固定显示的字形」还是「内存里一直为 0 的字节」，光看数据分不出来，只能按先验取舍：
@@ -1209,7 +1306,8 @@ function pickRepresentative(members: Scored[], displayDigits: number | null, pla
 }
 
 function compareCandidates(a: Scored, b: Scored): number {
-  return Number(b.displayExact) - Number(a.displayExact) ||
+  return Number(b.proven) - Number(a.proven) ||
+    Number(b.displayExact) - Number(a.displayExact) ||
     a.lowExtra - b.lowExtra ||
     b.stats.resets - a.stats.resets ||
     b.stats.likeness - a.stats.likeness ||

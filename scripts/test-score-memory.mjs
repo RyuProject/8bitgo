@@ -13,7 +13,7 @@ import {
   hashRomInFs,
   memoizedRomHash,
   mgbaRegions,
-  regionsFromState,
+  regionsFromState, patchStateRegion, writeBytes,
   snes9xWram,
   stateScoreCoreSupported,
 } from '../src/emulator/scoreMemory.ts'
@@ -87,6 +87,19 @@ assert.equal(stateScoreCoreSupported('gba', 'mgba'), true)
 assert.equal(stateScoreCoreSupported('arcade', 'fbneo-lowmem'), true)
 assert.equal(stateScoreCoreSupported('arcade', 'mame2003_plus'), true)
 assert.equal(stateScoreCoreSupported('nes', 'fceumm'), false)
+
+// ── 试写：改的是存档内部那几个字节，原件不动；越界一个都不写 ──
+const patched = patchStateRegion('gba', rastate(mgba), 'ewram', [[0x21, 0x5a], [0x22, 0xa5]])
+assert.deepEqual([...regionsFromState('gba', patched).ewram.slice(0x20, 0x23)], [0xbb, 0x5a, 0xa5])
+assert.equal(patched.length, rastate(mgba).length)
+const original = rastate(arcadeCore)
+assert.equal(regionsFromState('arcade', patchStateRegion('arcade', original, 'state', [[7, 0xee]])).state[7], 0xee)
+assert.deepEqual(original, rastate(arcadeCore), '不能改到核心还在用的那份')
+assert.equal(patchStateRegion('arcade', original, 'state', [[1000, 1]]), null)
+assert.equal(patchStateRegion('arcade', original, 'ram', [[1, 1]]), null)
+const plainRam = new Uint8Array(4)
+assert.equal(writeBytes(plainRam, [[1, 9], [4, 9]]), false)
+assert.deepEqual([...plainRam], [0, 0, 0, 0], '有一个越界就整组不写')
 
 // ── 解码 ──
 const profile = (raw) => normalizeScoreProfile({ gameSlug: 'g', version: 'v', ...raw })
