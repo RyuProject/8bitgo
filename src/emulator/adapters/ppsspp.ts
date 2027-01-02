@@ -562,6 +562,12 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     ]
     return parts.filter(Boolean).join('，')
   })
+  /**
+   * 有的游戏（《青空下的约定》）每隔一两帧就重新登记同一个 VBLANK 回调，核心每次都按错误级别打一行
+   * 「duplicate handler」，每秒约 30 行。原登记一直有效，PPSSPP 源码也注明很常见。不拦的话控制台刷屏，
+   * 几秒就把只有 80 行的诊断缓冲占满（每行时间戳不同，去重挡不住），真出故障时现场已经被挤掉。
+   */
+  const NOISY_CORE_LINE = /sceKernelRegisterSubIntrHandler\(.*duplicate handler/
   /** 核心 stdout 里 I[...] 级别的日志很多，只留错误 / 警告和几个关键里程碑 */
   const KEY_CORE_LINE = /(?:^|\s)[EW]\[|Booted|Loading|failed|error|timeout|Range|warn/i
   const tapFrameConsole = (win: Window) => {
@@ -574,6 +580,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
         try {
           const first = typeof args[0] === 'string' ? args[0] : ''
           const text = args.map((a) => (typeof a === 'string' ? a : '')).join(' ')
+          if (NOISY_CORE_LINE.test(text)) return
           // 性能采样每 5 秒一条，交给快照只留最新的，别把日志挤掉
           const isSample = first.includes('性能采样')
           if (!isSample && (level === 'error' || level === 'warn' || KEY_CORE_LINE.test(text))) {
