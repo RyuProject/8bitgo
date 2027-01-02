@@ -1756,6 +1756,8 @@ const ja: Translation = {
     memoryCleanRetry: 'メモリが足りません。新しいページで開き直しています…',
     originAssetsRetry: '高速回線が遅すぎるため、メインサイトから再読み込みしています…',
     ejsWebglUnavailable: 'このブラウザーでは WebGL コンテキストを作成できません。ハードウェア アクセラレーションを有効にするか、WebGL 対応のブラウザーまたは端末をお使いください',
+    webglContextLost: 'WebGL の描画コンテキストが作成直後に失われました。グラフィックメモリ不足の可能性があります。ほかのタブやアプリを閉じ、ブラウザーを再起動してもう一度お試しいただくか、別の端末をお使いください',
+    webglCleanRetry: 'WebGL の描画コンテキストが失われました。新しいページで開き直しています…',
     ejsArcadeJsCoreUnavailable: 'このゲームのアーケードコアには WebAssembly が必要です',
     ejsScriptConflict: 'ブラウザー内の別のスクリプト（多くは拡張機能）がエミュレーターと同じグローバル名「{name}」を使っているため、エミュレーターを起動できません。ブラウザーの拡張機能を無効にするか、シークレット ウィンドウで開いてもう一度お試しください。',
     ejsArcadeRomInvalid: 'アーケードゲームのファイルが不完全か、有効な ZIP ではありません：{name}',

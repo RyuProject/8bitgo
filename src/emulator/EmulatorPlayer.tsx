@@ -3383,12 +3383,14 @@ export function EmulatorPlayer({
           旧文档里的引擎 iframe、ROM 副本、编译产物随之释放，被占碎的地址空间有机会腾出来
           （memoryRecovery.ts）。每款游戏十分钟内只自动做一次，第二次照常报错；只在详情页做。
         */
-        if (!ready && isMemoryPressureMessage(failureReason) && typeof window !== 'undefined') {
+        // WebGL 上下文一建好就丢（html5 适配器）同样要靠释放旧页面的显存，走同一条恢复路径
+        const webglContextLost = failureReason === t.runtime.webglContextLost
+        if (!ready && (webglContextLost || isMemoryPressureMessage(failureReason)) && typeof window !== 'undefined') {
           const target = cleanPageRetryUrl(window.location.href)
           if (target && takeCleanPageRetry(gameSlug ?? '')) {
             reportPlayerFailure(`${failureReason}（换干净页面重开一次）`)
             setError(null)
-            setNotice(t.runtime.memoryCleanRetry)
+            setNotice(webglContextLost ? t.runtime.webglCleanRetry : t.runtime.memoryCleanRetry)
             setStatus('loading')
             // 让启动漏斗的 keepalive 请求先发出去
             window.setTimeout(() => window.location.assign(target), 300)

@@ -5180,6 +5180,14 @@ E32 头校验才运行它，否则运行 `<代号>`，不运行的那份不写 `
 
 `src/emulator/gbajs2Storage.ts` 的 `readGbaJs2StorageValue()` 统一保护存储属性、`null` 存储对象和 `getItem()` 异常。存储不可用时只跳过本地 SRAM 恢复；ROM 开局、可用浏览器的 SRAM 恢复与既有写入行为保持不变。GBAJS2 适配器不得留下直接的 `localStorage.getItem()` 调用。回归：`npm run test:gba-fallback`；发布仍要跑 `npm test`、`npm run build`，并由部署脚本验证 NES、CPS1 与 GBA 开局。
 
+### 2.40.15 网页游戏的 WebGL 上下文一创建就丢失（2026-12-31，诊断包 #5890《土豆兄弟》，iPhone Safari 27）
+
+玩家看到 `null is not an object (evaluating 'gl.getContextAttributes().antialias')`：Godot 的 Emscripten 胶水建完上下文就读属性，
+而规范规定只有上下文已丢失时它才返回 null。现场没有内存数据，系统为什么收回它未证实（约 104MB 的包加移动端，显存 / 内存压力最像）。
+同一页面里立刻重开仍是同一个错，所以 `isWebglContextLostText` 命中后按 `'config'` 报 `webglContextLost`，不原地重试，
+走 `takeCleanPageRetry` 换干净页面重开一次，再失败才显示提示。不要只在胶水里给 `antialias` 加判空：上下文仍是丢的，只会变成黑屏还报「可玩」。
+诊断归为 `error.webgl_context_lost`。回归：`npm run test:html5-runtime-bridge && npm run test:startup-diagnostics`。
+
 ### 2.41 分数识别：NES / SNES / GBA / 街机共用一套布局，后台智能识别生成（2026-12-14）
 
 旧 NES 分数榜从来没生效过：内置的超级马力欧兄弟配置 `romSha256` 为 null，服务端白名单要求 64 位哈希，永远匹配不上；

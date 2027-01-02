@@ -1763,6 +1763,8 @@ const zhHant: Translation = {
     memoryCleanRetry: '記憶體不足，正在換一個乾淨的頁面重開一次…',
     originAssetsRetry: '加速線路太慢，正在改從主站重新載入…',
     ejsWebglUnavailable: '瀏覽器無法建立 WebGL 畫面。請開啟硬體加速，或改用支援 WebGL 的瀏覽器或裝置',
+    webglContextLost: '瀏覽器的圖形畫面（WebGL）剛開啟就被系統收回了，多半是顯示記憶體或記憶體不足。請關閉其他分頁和應用程式，重新啟動瀏覽器後再試，或換一台裝置',
+    webglCleanRetry: '圖形畫面被系統收回了，正在換一個乾淨的頁面重開一次…',
     ejsArcadeJsCoreUnavailable: '此遊戲需要的街機核心暫不支援無 WebAssembly 的環境',
     ejsScriptConflict: '瀏覽器裡有別的腳本（常見是瀏覽器擴充功能）和模擬器用了同一個全域名稱「{name}」，模擬器無法啟動。請停用擴充功能，或在無痕視窗中開啟再試',
     ejsArcadeRomInvalid: '街機遊戲檔案不完整或不是有效的 ZIP：{name}',

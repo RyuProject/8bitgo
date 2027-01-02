@@ -11,9 +11,12 @@ import { installAudioTap, type AudioTap } from '../audioTap'
 import { captureCanvasScreenshot } from '../recorder'
 import { findHtml5Canvas, html5CanvasCapabilities, html5MediaBridge } from '../html5Media'
 import { dispatchHtml5RuntimeSignal, html5CanvasHasFrame, html5RuntimeSignal } from '../html5Lifecycle'
+import { isWebglContextLostText } from '../webglSupport'
 import { html5PopupMayEscapeSandbox } from '../html5PopupPolicy'
 import { gameOAuthAuthorizeUrl, normalizeGameOAuthStart } from '../html5OAuthBridge'
 import { api, getToken } from '@/services/api'
+import { getT } from '@/services/i18n'
+import { diagLog } from '@/services/startupDiagnostics'
 import { cloudSaveAccountTag, cloudSaveOwnerId, recordAutoSaveConflict } from '@/services/saves'
 import { coverCdnHint, onCnSite } from '@/services/cnHost'
 import { hotfixFlags } from '@/services/hotfixFlags'
@@ -755,7 +758,15 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
       firstFrame: () => markFirstFrame(true),
       playable: () => markPlayable(true),
       firstInteraction: reportFirstInteraction,
-      failed: (detail) => options.onError?.(detail, 'runtime'),
+      failed: (detail) => {
+        if (!isWebglContextLostText(detail)) {
+          options.onError?.(detail, 'runtime')
+          return
+        }
+        // 原文留给诊断包；玩家看到的是能照着做的提示。'config' = 不在这张页面里原地重试
+        diagLog('html5', 'error', `WebGL 上下文创建后已丢失：${detail}`)
+        options.onError?.(getT().runtime.webglContextLost, 'config')
+      },
     })
   }
   window.addEventListener('message', onRuntimeBridgeMessage)

@@ -11,6 +11,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import vm from 'node:vm'
+import { isWebglContextLostText } from '../src/emulator/webglSupport.ts'
 import { dispatchHtml5RuntimeSignal, html5RuntimeSignal } from '../src/emulator/html5Lifecycle.ts'
 
 const source = readFileSync(new URL('../public/html5-api/8bitgo-runtime-bridge.js', import.meta.url), 'utf8')
@@ -225,6 +226,24 @@ test('父页分派：progress 只喂看门狗，绝不当失败；只有 failed 
   assert.ok(adapter.includes('dispatchHtml5RuntimeSignal(signal'), 'HTML5 适配器必须经显式分派处理桥消息')
   assert.ok(adapter.includes('hasPlayableState: () => playable'), 'HTML5 适配器必须把自身的可玩状态交给桥消息分派器')
   assert.ok(!/else options\.onError\?\.\(signal\.detail/.test(adapter), '不能再用 else 把未知信号当失败')
+})
+
+test('WebGL 上下文创建后已丢失：三家浏览器都认得，换干净页面而不是原地重试', () => {
+  for (const text of [
+    "null is not an object (evaluating 'gl.getContextAttributes().antialias')",
+    "Cannot read properties of null (reading 'antialias')",
+    'gl.getContextAttributes() is null',
+  ]) assert.equal(isWebglContextLostText(text), true, text)
+  for (const text of [
+    'null function or function signature mismatch',
+    "null is not an object (evaluating 'window.parent.postMessage')",
+    "Cannot read properties of null (reading 'postMessage')",
+    'WebGL not available',
+  ]) assert.equal(isWebglContextLostText(text), false, text)
+  const adapter = readFileSync(new URL('../src/emulator/adapters/html5.ts', import.meta.url), 'utf8')
+  assert.match(adapter, /onError\?\.\(getT\(\)\.runtime\.webglContextLost, 'config'\)/)
+  const player = readFileSync(new URL('../src/emulator/EmulatorPlayer.tsx', import.meta.url), 'utf8')
+  assert.match(player, /\(webglContextLost \|\| isMemoryPressureMessage\(failureReason\)\)[\s\S]{0,200}cleanPageRetryUrl/)
 })
 
 console.log(`✓ 网页游戏生命周期桥 ${passed} 项通过`)

@@ -312,6 +312,10 @@ export function diagnoseStartupFailure({ event, runtime, platform, detail, elaps
   if (runtime === 'ppsspp' && has(/null is not an object.{0,120}prevviewport\s*\[\s*0\s*\]/)) {
     return hit('runtime_trap', 'PPSSPP 画布视口状态异常', 'runtime', 'high', 'error.ppsspp_viewport_null')
   }
+  // 只有上下文已丢失时 getContextAttributes() 才返回 null（iPhone Safari《土豆兄弟》）；与「建不出 WebGL」分开归组。
+  if (has(/getcontextattributes\(\)(?:\.antialias['"]?\)|\s+is null)|of null \(reading 'antialias'\)/)) {
+    return hit('webgl', 'WebGL 上下文创建后已丢失', 'graphics', 'high', 'error.webgl_context_lost')
+  }
   if (has(/glctx|webglcontextlost|webgl.*(?:unavailable|not supported|failed|error|could not|unable)|(?:failed|error|unable|cannot).*webgl|无法创建.*webgl|不支持.*webgl|webgl.*(?:失败|不可用)/)) {
     return hit('webgl', 'WebGL 初始化失败或不可用', 'graphics', 'high', 'error.webgl')
   }

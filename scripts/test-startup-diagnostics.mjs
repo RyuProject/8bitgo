@@ -387,6 +387,19 @@ const read = (p) => readFileSync(new URL(`../${p}`, import.meta.url), 'utf8')
   })
   assert.equal(oldPspViewportSample.diagnostics.diagnosis.signals[0], 'error.ppsspp_viewport_null',
     '旧 Safari 现场读回后台时也应显示具体的 viewport 修复点')
+  for (const reason of [
+    "null is not an object (evaluating 'gl.getContextAttributes().antialias')",
+    "Cannot read properties of null (reading 'antialias')",
+    'gl.getContextAttributes() is null',
+  ]) {
+    const sample = shapeSample({
+      id: '5890', event: 'failed', runtime: 'html5', platform: 'html5', payload: JSON.stringify({
+        v: 1, capture: { level: 'full' }, reason,
+        diagnosis: { code: 'unknown', label: '原因未能自动识别', phase: 'unknown', confidence: 'low', signals: ['no_specific_signal'] },
+      }),
+    })
+    assert.equal(sample.diagnostics.diagnosis.signals[0], 'error.webgl_context_lost', `上下文丢失必须能认出来：${reason}`)
+  }
   const j2meJarBadName = diagnoseStartupFailure({
     event: 'failed', runtime: 'j2me', platform: 'j2me',
     diagnostics: { resources: [{ n: '8bitgo.com/j2me/jar/%E4%BB%99%E5%89%91.jar', i: 'fetch', at: 100, st: 400 }] },

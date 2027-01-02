@@ -40,3 +40,15 @@ export function canCreateWebgl2(doc: Document = document): boolean {
     return false
   }
 }
+
+/**
+ * 画布拿到了上下文，但它已经处于丢失状态：规范规定只有这时 `getContextAttributes()` 才返回 null。
+ *
+ * 2026-12-31 iPhone / Safari 27《土豆兄弟》：Godot 的 Emscripten 胶水建完上下文就读 `gl.getContextAttributes().antialias`，
+ * 玩家看到一句「null is not an object」。同一页面里立刻重开也是同一个错，所以不原地重试，换干净页面开一次。
+ * 三家浏览器的说法不同：Safari 带表达式，Firefox 只写「… is null」，Chrome 只给属性名。
+ */
+export function isWebglContextLostText(text: string): boolean {
+  return /getContextAttributes\(\)(?:\.antialias['"]?\)|\s+is null)/i.test(text) ||
+    /Cannot read propert(?:y|ies) (?:'antialias' )?of null(?: \(reading 'antialias'\))/i.test(text)
+}
