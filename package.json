@@ -155,6 +155,7 @@
     "test:undertale-transfer": "node scripts/test-undertale-transfer.mjs",
     "test:html5-runtime-bridge": "node --experimental-strip-types --import ./scripts/helpers/ts-register.mjs scripts/test-html5-runtime-bridge.mjs",
     "test:leave-isolation": "node --experimental-strip-types --import ./scripts/helpers/ts-register.mjs scripts/test-leave-isolated-document.mjs",
+    "test:minecraft-loader": "node scripts/test-minecraft-loader.mjs",
     "test:html5-pages-bridge": "node --experimental-strip-types --import ./scripts/helpers/ts-register.mjs scripts/test-html5-pages-bridge.mjs",
     "test:i18n-content": "node --experimental-strip-types --import ./scripts/helpers/ts-register.mjs scripts/test-i18n-content.mjs",
     "test:timefactor": "node scripts/test-time-factor.mjs",

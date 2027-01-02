@@ -81,7 +81,16 @@ for (const name of selected) {
       assert.ok(html.includes(`/html5-api/8bitgo-game-sdk.min.js?v=${gameSdkVersion}`), `${name}/${file} 没有加载当前版本 8BitGo SDK`)
       assert.match(html, /data-ready-selector="body#game_frame canvas"/, `${name}/${file} 必须等 Eaglercraft 创建游戏画布后才报告可玩`)
       assert.match(html, /data-canvas-selector="body#game_frame canvas"/, `${name}/${file} 没有把 Minecraft 画布登记给 SDK`)
-      assert.ok(html.indexOf('8bitgo-media-bridge.js?v=') >= 0 && html.indexOf('8bitgo-media-bridge.js?v=') < html.indexOf('src="classes.js"'), `${name}/${file} 必须在 Eaglercraft 初始化前安装媒体桥`)
+      assert.ok(html.indexOf('8bitgo-media-bridge.js?v=') >= 0 && html.indexOf('8bitgo-media-bridge.js?v=') < html.indexOf('src="8bitgo-loader.js?v='), `${name}/${file} 必须在 Eaglercraft 初始化前安装媒体桥`)
+      assert.doesNotMatch(html, /src="[^"]*classes\.js/, `${name}/${file} 不能再同步加载 classes.js：慢线路上整页会卡在 99%`)
+      const loaderConfig = JSON.parse(html.match(/data-config='([^']+)'/)[1].replaceAll('&#39;', "'").replaceAll('&amp;', '&'))
+      for (const item of loaderConfig.files) {
+        const bytes = readFileSync(resolve(root, 'web', config.sourceDir, 'eaglercraft', item.name))
+        assert.equal(bytes.length, item.size, `${name} 的 ${item.name} 长度与加载器清单不一致`)
+        assert.equal(createHash('sha256').update(bytes).digest('hex'), item.sha256, `${name} 的 ${item.name} 摘要与加载器清单不一致`)
+      }
+      assert.deepEqual(readFileSync(resolve(root, 'web', config.sourceDir, 'eaglercraft/8bitgo-loader.js')),
+        readFileSync(resolve(repo, 'deploy/cloudflare-pages/minecraft/loader.js')), `${name} 加载器与主仓库版本不一致`)
     } else if (name === 'cs16') {
       assert.ok(html.includes(`/html5-api/8bitgo-game-sdk.min.js?v=${gameSdkVersion}`), `${name}/${file} 没有加载当前版本 8BitGo SDK`)
       assert.match(html, /data-canvas-selector="#canvas"/, `${name}/${file} 没有把 CS1.6 主画布登记给 SDK`)

@@ -3518,6 +3518,12 @@ npm run minecraft:check
   `MINECRAFT_CLIENT_SRC` 指向一份已构建好的客户端目录，`redeploy.sh` 会在构建前自动同步
   （不设则跳过，假定之前已就位）。两种情况下客户端都来自 operator 自己正版 MC 1.8 的构建，
   不进 git、不分发。
+- **「一直卡 99%」（2027-01-02）**：线上入口曾把 24MB 的 `classes.js` 当同步 `<script>` 从 `download.8bitgo.com` 取（大陆实测 40 秒约四分之一，
+  同一时刻 cn-assets 4 秒、Pages 5.5 秒），没下完 iframe 就不 load，播放器按时间走的条子停在 99%。那版的兜底是给同一个 `<script>` 换 `src`，
+  **浏览器对已开始的脚本不会再取第二次**，两种失败在 Chrome 里都没有第二个请求；而且那段代码只在本机 `.cloudflare-pages/` 里，没进仓库。
+  现在 `deploy/cloudflare-pages/minecraft/loader.js` 由打包脚本装进 Pages 页：大陆先 cn-assets、其它地区先 Pages，没响应头 / 太慢 / 失败就并行另开一条，
+  SHA-256 对上才用，进度按真实字节画在游戏页里并报给启动看门狗。脚本的 blob 地址不能撤销（单人世界的 Worker 会再取它）。
+  换客户端后重新打包即可，R2 没同步时自动落到 Pages 那份。上线用 `npm run pages:web-game:deploy -- minecraft`，部署主站不生效。回归：`npm run test:minecraft-loader`。
 - **启动壳跳转用绝对路径**：`public/web/Minecraft/index.html` 基于 `location.pathname` 算出
   `/web/Minecraft/eaglercraft/index.html` 再 `location.replace`。**不能写相对 `./eaglercraft/`**——
   路由 `/web/:name` 直接 `sendFile` 吐页面、URL 不留尾斜杠，浏览器会把 `./eaglercraft/` 相对

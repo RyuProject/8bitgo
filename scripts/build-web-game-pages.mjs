@@ -7,6 +7,7 @@
 import { createHash } from 'node:crypto'
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, relative, resolve } from 'node:path'
+import { gzipSync } from 'node:zlib'
 import { fileURLToPath } from 'node:url'
 import { WEB_GAME_PAGES, webGamePage } from '../deploy/cloudflare-pages/web-games-config.js'
 import { copyGtaVc7zRuntime } from './copy-gta-vc-7z.mjs'
@@ -19,6 +20,7 @@ const outputRoot = resolve(repo, '.cloudflare-pages')
 const bridgeSource = resolve(repo, 'public/html5-api/8bitgo-runtime-bridge.js')
 const mediaBridgeSource = resolve(repo, 'public/html5-api/8bitgo-media-bridge.js')
 const gameSdkMinSource = resolve(repo, 'public/html5-api/8bitgo-game-sdk.min.js')
+const minecraftLoaderSource = resolve(repo, 'deploy/cloudflare-pages/minecraft/loader.js')
 const undertaleSaveBridgeSource = resolve(repo, 'public/web/undertale/8bitgo-save-bridge.js')
 const bridgeVersion = createHash('sha256').update(readFileSync(bridgeSource)).digest('hex').slice(0, 16)
 const mediaBridgeVersion = createHash('sha256').update(readFileSync(mediaBridgeSource)).digest('hex').slice(0, 16)
@@ -112,9 +114,48 @@ function injectPvzGameSdk(path) {
   injectGameSdk(path, 'body.game-mode canvas#canvas', /<script\b[^>]*\bsrc=(['"])[^'"]*pvz-wasm-loader\.js(?:\?[^'"]*)?\1[^>]*>/i)
 }
 
+/**
+ * Eaglercraft 原版入口同步加载 24MB 的 classes.js，再由 load 处理器启动。线路慢时整页一直不 load，
+ * 播放器只能停在 99%。换成 deploy/cloudflare-pages/minecraft/loader.js：多线路下载 + 真实进度 + SHA-256 核对。
+ * 上游入口结构变了就直接失败，不能静默发出一份没有加载器的页面。
+ */
+function installMinecraftLoader(path) {
+  const dir = dirname(path)
+  const file = (name, compressed) => {
+    const bytes = readFileSync(resolve(dir, name))
+    return {
+      name,
+      size: bytes.length,
+      // 进度按实际传输量加权：classes.js 走 gzip / br，assets.epk 本身已压缩
+      transfer: compressed ? gzipSync(bytes).length : bytes.length,
+      sha256: createHash('sha256').update(bytes).digest('hex'),
+    }
+  }
+  const config = { files: [file('classes.js', true), file('assets.epk', false)] }
+  const loader = readFileSync(minecraftLoaderSource)
+  const version = createHash('sha256').update(loader).digest('hex').slice(0, 16)
+  writeFileSync(resolve(dir, '8bitgo-loader.js'), loader)
+
+  let html = readFileSync(path, 'utf8')
+  const replaceOnce = (before, after) => {
+    if (html.split(before).length !== 2) throw new Error(`${path} 的上游结构变了，找不到唯一的：${before}`)
+    html = html.replace(before, () => after)
+  }
+  const attribute = JSON.stringify(config).replaceAll('&', '&amp;').replaceAll("'", '&#39;')
+  replaceOnce('<script type="text/javascript" src="classes.js"></script>',
+    `<script src="8bitgo-loader.js?v=${version}" data-config='${attribute}'></script>`)
+  // 启动参数沿用上游那段，只是改由加载器在文件到齐后调用
+  replaceOnce('window.addEventListener("load", function() {', 'window.__8bgEaglerOptions = function(assetsURI) {')
+  replaceOnce('assetsURI: "assets.epk"', 'assetsURI: assetsURI')
+  const ending = /main\(\);\s*\}\s*\}\);/g
+  if ((html.match(ending) || []).length !== 1) throw new Error(`${path} 的上游启动代码结构变了`)
+  html = html.replace(ending, 'return window.eaglercraftXOpts;\n\t\t\t\t}\n\t\t\t};')
+  writeFileSync(path, html)
+}
+
 function injectMinecraftGameSdk(path) {
-  // Eaglercraft 在 classes.js 初始化时创建 WebAudio；媒体桥必须先于它安装。
-  injectGameSdk(path, 'body#game_frame canvas', /<script\b[^>]*\bsrc=(['"])[^'"]*classes\.js(?:\?[^'"]*)?\1[^>]*>/i)
+  // Eaglercraft 在 classes.js 初始化时创建 WebAudio；媒体桥必须先于加载器安装。
+  injectGameSdk(path, 'body#game_frame canvas', /<script\b[^>]*\bsrc=(['"])8bitgo-loader\.js\?[^'"]*\1[^>]*>/i)
 }
 
 function injectCs16GameSdk(path) {
@@ -217,7 +258,10 @@ for (const name of selected) {
     injectRuntimeBridge(path, selector)
     if (name === 'pvz' && ['cn/index.html', 'en/index.html', 'de/index.html', 'fr/index.html', 'es/index.html', 'it/index.html'].includes(file)) injectPvzGameSdk(path)
     if (name === 'gamblers-table' && file === 'index.html') injectGameSdk(path, '#canvas', /<script\b[^>]*\bsrc=(['"])[^'"]*index\.js(?:\?[^'"]*)?\1[^>]*>/i)
-    if (name === 'minecraft' && file === 'eaglercraft/index.html') injectMinecraftGameSdk(path)
+    if (name === 'minecraft' && file === 'eaglercraft/index.html') {
+      installMinecraftLoader(path)
+      injectMinecraftGameSdk(path)
+    }
     if (name === 'cs16' && file === 'index.html') injectCs16GameSdk(path)
     if (name === 'undertale' && file === 'index.html') {
       injectGameSdk(path, '#canvas')
