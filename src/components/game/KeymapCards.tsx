@@ -33,12 +33,14 @@ interface Props {
   mahjongPanel?: boolean
   /** 光枪街机（lightgunAim.ts 的 isLightgunGame）：鼠标 / 手指瞄准 */
   lightgun?: boolean
+  /** 读档会卡死、已关掉即时存档的游戏（lib/mameStateSupport.ts）：不摆 F2 / F4，并说明原因 */
+  noSaveState?: boolean
   /** 'sm' 是给窄栏用的（PlayLocalPage 的侧列） */
   size?: 'md' | 'sm'
   className?: string
 }
 
-export function KeymapCards({ runtimeId, platform, gameSlug, arcadeButtons, arcadeBios, core, mahjongPanel, lightgun, players, size = 'md', className }: Props) {
+export function KeymapCards({ runtimeId, platform, gameSlug, arcadeButtons, arcadeBios, core, mahjongPanel, lightgun, noSaveState, players, size = 'md', className }: Props) {
   const t = useT()
   const [, bump] = useState(0)
   // 玩家在播放器里改了存读档快捷键或红白机键位，这张表得立刻跟上，不能还写着旧的
@@ -64,7 +66,7 @@ export function KeymapCards({ runtimeId, platform, gameSlug, arcadeButtons, arca
    * 详情页此时还没挂游戏，无法知道桥是否会出现；按 runtime 一概展示 F2/F4 会把 CS1.6
    * 这类没有存档桥的页面宣传成“可快速存档”。真正接上桥后，播放器工具栏仍会按 caps 显示。
    */
-  const showQuickSave = keymap.quickSave && runtimeId !== 'html5'
+  const showQuickSave = keymap.quickSave && runtimeId !== 'html5' && !noSaveState
 
   /*
    * 存 / 读档快捷键是站点自己实现的（emulator/hotkeyBridge.ts 直接监听键盘）。
@@ -105,6 +107,7 @@ export function KeymapCards({ runtimeId, platform, gameSlug, arcadeButtons, arca
   const note = [
     hasKeys ? t.game.controlsDesc : '',
     keymap.note,
+    noSaveState ? t.keymap.noSaveState : '',
     rebindNote,
     keymap.pad ? t.keymap.gamepadAuto : '',
     touchNote,

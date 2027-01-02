@@ -1918,6 +1918,8 @@ const de: Translation = {
     lgLeft: 'Linksklick',
     lgRight: 'Rechtsklick',
     lgNote: 'Das ist ein Lightgun-Spiel: Das Fadenkreuz folgt dem Mauszeiger. Ein Schuss auf den äußersten Bildrand lädt ebenfalls nach, Ziele direkt am Rand sind deshalb nicht zu treffen. Auf dem Handy tippst du zum Schießen auf das Bild und für neue Munition auf Nachladen.',
+    /** 读档会卡死、已关掉即时存档的游戏（lib/mameStateSupport.ts） */
+    noSaveState: 'Schnellspeichern ist bei diesem Spiel abgeschaltet, weil es beim Laden einfriert.',
   },
 
   /* ---------------- SEO-Beschreibungen ---------------- */

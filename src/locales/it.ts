@@ -1918,6 +1918,8 @@ const it: Translation = {
     lgLeft: 'Clic sinistro',
     lgRight: 'Clic destro',
     lgNote: 'È un gioco con pistola: il mirino segue il puntatore del mouse. Sparare sul bordo dell’immagine ricarica, quindi i bersagli attaccati al bordo non si possono colpire. Sul telefono tocca lo schermo per sparare e Ricarica per avere altri colpi.',
+    /** 读档会卡死、已关掉即时存档的游戏（lib/mameStateSupport.ts） */
+    noSaveState: 'Il salvataggio rapido è disattivato per questo gioco perché si blocca al caricamento.',
   },
 
   /* ---------------- Descrizioni SEO ---------------- */

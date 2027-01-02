@@ -1917,6 +1917,8 @@ const es: Translation = {
     lgLeft: 'Clic izquierdo',
     lgRight: 'Clic derecho',
     lgNote: 'Es un juego de pistola: la mira sigue al puntero del ratón. Disparar al borde de la imagen también recarga, así que no se puede acertar a los blancos pegados al borde. En el móvil, toca la pantalla para disparar y Recargar para tener más balas.',
+    /** 读档会卡死、已关掉即时存档的游戏（lib/mameStateSupport.ts） */
+    noSaveState: 'El guardado rápido está desactivado en este juego porque se congela al cargar.',
   },
 
   /* ---------------- Descripciones SEO ---------------- */

@@ -1923,6 +1923,8 @@ const fr: Translation = {
     lgLeft: 'Clic gauche',
     lgRight: 'Clic droit',
     lgNote: 'C’est un jeu de tir au pistolet : le viseur suit le pointeur de la souris. Tirer tout au bord de l’image recharge aussi, donc les cibles collées au bord ne peuvent pas être touchées. Sur mobile, touchez l’écran pour tirer et Recharger pour reprendre des balles.',
+    /** 读档会卡死、已关掉即时存档的游戏（lib/mameStateSupport.ts） */
+    noSaveState: 'La sauvegarde rapide est désactivée pour ce jeu, car il se fige au chargement.',
   },
 
   /* ---------------- Descriptions SEO ---------------- */

@@ -815,7 +815,9 @@ FBNeo 没有 Model 2，只能走 mame-current（全量 MAME 0.289 核心里 90 �
   漏拦 mousedown 的表现是右键换弹变成原地白打一枪。
 - 换弹 = 对准画面最外圈 5% 开枪，所以贴边目标打不中是机台规则。联机推断 1 人：指针位置不走联机同步。
 - 已用真实 ROM 在无头 Chrome 里实测 hotd（1 倍、2 倍像素比、模拟手机触屏）；vcop 系列只核对过源码端口，真机手机未测。
-- ⚠️ 已知问题：hotd 读即时存档后游戏卡死（同一局存了马上读也一样），是核心的 Model 2 驱动问题，未处理。
+- ⚠️ hotd / hotdo / hotdp 关掉了即时存档（`src/lib/mameStateSupport.ts`）：读档后必卡死，同一局存了马上读也一样。MAME 0.289 的 MB86235
+  协处理器只存了 `pr` 一组寄存器，与主 CPU 之间的 FIFO 内容也没存；核心却照样答「支持存档」。修复要改 MAME 源码重编 mame-current。
+  其它 Model 2 游戏在 MAME 里同样没标支持存档，未实测。
 
 回归：`npm run test:lightgun-aim`。
 

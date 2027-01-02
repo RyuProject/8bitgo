@@ -1917,6 +1917,8 @@ const en: Translation = {
     lgLeft: 'Left click',
     lgRight: 'Right click',
     lgNote: 'This is a light gun game: the crosshair follows your mouse pointer. Shooting the very edge of the picture also reloads, so targets right at the edge cannot be hit. On a phone, tap the screen to fire and tap Reload for more bullets.',
+    /** 读档会卡死、已关掉即时存档的游戏（lib/mameStateSupport.ts） */
+    noSaveState: 'Save states are turned off for this game because loading one freezes it.',
   },
 
   /* ---------------- SEO descriptions ---------------- */

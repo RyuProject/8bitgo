@@ -155,4 +155,16 @@ await check('接线：核心选项、改绑时机、安装与清理、按键说�
   for (const file of ['src/emulator/EmulatorPlayer.tsx', 'src/pages/GameDetailPage.tsx']) assert.match(readFileSync(file, 'utf8'), /lightgun=\{isLightgunGame\(/)
 })
 
+await check('《死亡之屋》读档会卡死：关掉即时存档，按键说明不摆 F2 / F4', async () => {
+  const { isMameStateBroken } = await import('../src/lib/mameStateSupport.ts')
+  for (const set of ['hotd', 'hotdo', 'hotdp']) assert.equal(isMameStateBroken('arcade', 'mame-current', [`roms/arcade/${set}.zip.8bg`]), true)
+  for (const set of ['vcop', 'doa', 'tekken']) assert.equal(isMameStateBroken('arcade', 'mame-current', [`${set}.zip`]), false)
+  assert.equal(isMameStateBroken('arcade', 'fbneo', ['hotd.zip']), false)
+  const adapter = readFileSync('src/emulator/adapters/emulatorjs.ts', 'utf8')
+  assert.match(adapter, /if \(isMameStateBroken\(options\.platform, core, \[mameRomset\]\)\) \{\s*caps\.delete\('saveState'\)/)
+  assert.doesNotMatch(adapter, /caps\.add\('saveState'\)/, '摘掉之后不能再被加回来')
+  assert.match(readFileSync('src/components/game/KeymapCards.tsx', 'utf8'), /runtimeId !== 'html5' && !noSaveState/)
+  assert.match(readFileSync('src/pages/GameDetailPage.tsx', 'utf8'), /noSaveState=\{isMameStateBroken\(/)
+})
+
 console.log(`光枪瞄准回归：${passed} 项通过`)

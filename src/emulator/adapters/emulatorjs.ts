@@ -128,6 +128,7 @@ import { guardFrameGamepads, readGamepadsSafe } from '../gamepadAccess'
 import { engineScriptName, engineScriptSyntaxError, type EngineScriptError } from '../engineScriptErrors'
 import { isTyping } from '../hotkeyBridge'
 import { installMahjongKeyboard, startMahjongGamepad, type MahjongGamepad, type MahjongKeyboard, type MahjongTileKey } from '../mahjongPanel'
+import { isMameStateBroken } from '@/lib/mameStateSupport'
 import { installLightgunAim, isLightgunGame, LIGHTGUN_CORE_OPTIONS, lightgunTriggerCfg, lightgunVirtualPad, type LightgunAim } from '../lightgunAim'
 import { isMahjongPanelDipRomset, isMahjongPanelRomset, mahjongPanelDipDefault } from '../../../shared/mahjong-panel-sets.js'
 import { isLowMemoryAbort, isLowmemOomMessage, lowmemOomMessage, probeWasmMemoryCeilingMB, vendorBrowserName } from '../memoryRecovery'
@@ -6484,6 +6485,11 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
         mameBootRomset = mameRomset
         mahjongPanel = options.platform === 'arcade' && isMahjongPanelRomset(mameRomset)
         lightgun = isLightgunGame(options.platform, core, [mameRomset])
+        // 核心会答「支持存档」，但读回来就卡死（见 mameStateSupport.ts），趁按钮还没亮就摘掉
+        if (isMameStateBroken(options.platform, core, [mameRomset])) {
+          caps.delete('saveState')
+          options.onCaps?.(caps)
+        }
         const mismatchedDisk = activeMameDisks.find((disk) => disk.romset !== mameRomset)
         if (mismatchedDisk) {
           failLoad(fmt(rt.ejsMameDiskMismatch, { disk: mismatchedDisk.name, expected: mismatchedDisk.romset, actual: mameRomset || '?' }), 'config')

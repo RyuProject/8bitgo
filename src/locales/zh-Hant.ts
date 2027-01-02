@@ -1860,6 +1860,8 @@ const zhHant: Translation = {
     lgLeft: '滑鼠左鍵',
     lgRight: '滑鼠右鍵',
     lgNote: '這是光槍遊戲：準星就在滑鼠指標的位置。對準畫面最邊上開槍也會換彈，所以貼邊的目標打不中是正常的。手機上直接點畫面開槍，點「換彈」裝子彈。',
+    /** 读档会卡死、已关掉即时存档的游戏（lib/mameStateSupport.ts） */
+    noSaveState: '這款遊戲不支援即時存檔：模擬器讀檔後會卡死。',
   },
 
   seo: {
