@@ -455,6 +455,14 @@ export default defineConfig(({ mode }) => {
               name: 'rom-catalog',
               test: /[\\/]src[\\/](?:services[\\/](roms|romIntegrityData)|lib[\\/]romArchiveUrl)\.ts$/,
             },
+            {
+              /*
+                街机特殊面板（麻将机、光枪）的名单与输入桥：详情页、播放器、街机适配器都要读，
+                各自只有几 KB。不合并就会多拆出一个共享小文件，把详情页和适配器顶过 40 个的扇出预算。
+              */
+              name: 'arcade-panels',
+              test: /[\\/](?:src[\\/](?:emulator[\\/](?:mahjongPanel|lightgunAim)|lib[\\/]mameStateSupport)\.ts|shared[\\/](?:mahjong-panel-sets|lightgun-sets)\.js)$/,
+            },
           ],
         },
       },
