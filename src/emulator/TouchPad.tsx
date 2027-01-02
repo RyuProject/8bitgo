@@ -443,14 +443,14 @@ export function TouchPad({ handle, layout = 'overlay', onInput, highlight, class
   )
 
   /** SELECT / START 视觉仍是小胶囊，但垂直命中区保持 44px，拇指不用瞄准文字本身 */
-  const sysButton = (button: 'select' | 'start', cls: string) =>
+  const sysButton = (button: 'select' | 'start', cls: string, positionStyle?: CSSProperties) =>
     !has(button) ? null : (
     <button
       type="button"
       aria-label={button === 'select' ? 'Select' : 'Start'}
       {...btnProps(button)}
       className={cx(face, 'min-h-11 rounded-full px-2 py-1 text-[10px] tracking-wider', cls)}
-      style={PAD_STYLE}
+      style={{ ...PAD_STYLE, ...positionStyle }}
     >
       {button === 'select' ? 'SELECT' : 'START'}
     </button>
@@ -719,7 +719,8 @@ export function TouchPad({ handle, layout = 'overlay', onInput, highlight, class
         'flex items-center gap-1',
         inline
           ? 'min-h-11 justify-end px-[max(0.5rem,env(safe-area-inset-right))]'
-          : 'absolute left-1/2 top-2 -translate-x-1/2',
+          : /* 浮层贴右上角：放正中会压住画面顶部的分数和命数，也和开局提示叠在一起 */
+            'absolute right-[max(0.5rem,env(safe-area-inset-right))] top-2',
       )}
     >
       {localCoop && (
@@ -866,12 +867,25 @@ export function TouchPad({ handle, layout = 'overlay', onInput, highlight, class
       {hidden ? null : (
         <>
           {hasDirs && dpad}
-          {faceButton('b', 'absolute bottom-[10%] right-[26%]')}
-          {faceButton('a', 'absolute bottom-[24%] right-[5%]', {
-            right: 'max(5%, calc(env(safe-area-inset-right) + 0.5rem))',
+          {/*
+            A / B 按固定间距斜排，不再各自用百分比：812px 宽时百分比会把 B 推到画面正中、离 A 有 100px。
+            SELECT / START 放到十字键和 A 键上方 —— 原来在画面底部中间，正好挡住人物和菜单。
+          */}
+          {faceButton('b', 'absolute bottom-[8%]', {
+            right: `calc(max(4%, env(safe-area-inset-right) + 0.5rem) + ${FACE} * 0.95)`,
           })}
-          {sysButton('select', 'absolute bottom-[8%] left-1/2 -translate-x-[115%]')}
-          {sysButton('start', 'absolute bottom-[8%] left-1/2 translate-x-[15%]')}
+          {faceButton('a', 'absolute', {
+            right: 'max(4%, calc(env(safe-area-inset-right) + 0.5rem))',
+            bottom: `calc(8% + ${FACE} * 0.8)`,
+          })}
+          {sysButton('select', 'absolute', {
+            left: 'max(4%, calc(env(safe-area-inset-left) + 0.5rem))',
+            bottom: `calc(8% + ${DPAD} + 0.75rem)`,
+          })}
+          {sysButton('start', 'absolute', {
+            right: 'max(4%, calc(env(safe-area-inset-right) + 0.5rem))',
+            bottom: `calc(8% + ${FACE} * 1.8 + 0.75rem)`,
+          })}
         </>
       )}
       {remapPanel}

@@ -1423,6 +1423,7 @@ const en: Translation = {
     padHintBelow: 'On-screen controls are below 👇',
     padHintOverlay: 'On-screen controls are on the screen',
     padHintKeys: 'D-pad to move, A / B to act (jump, fire), START to begin',
+    padHintKeysArcade: 'Insert a coin first, then press Start; D-pad to move, number buttons to act',
     padHintKeysDos: 'DOS games: D-pad to move, A = Ctrl (usually fire / confirm), B = Alt, START = Enter, SELECT = Esc for the menu. If that does not suit the game, tap ⌨ on the pad to rebind',
     padHintTouch: 'This console is played by touch — tap the lower screen directly 👇',
     padHintTouchKeys: 'Games that need buttons: turn on “On-screen buttons” under 🎮 in the toolbar',

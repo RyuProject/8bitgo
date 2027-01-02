@@ -1517,3 +1517,19 @@ html:has(.home-page) {
     padding-inline: 1rem;
   }
 }
+
+/*
+  手机横着打开游戏页：一共只有 320～400px 高，顶栏 + 底部导航占掉 125px，「开始游戏」会贴着导航甚至被盖住。
+  这一页横屏时先收起底部导航（菜单按钮里有同样的入口），舞台也不再高过一屏。
+*/
+@media (orientation: landscape) and (max-height: 499.98px) and (pointer: coarse) {
+  nav[data-game-page] {
+    display: none;
+  }
+  .game-stage-short {
+    max-height: calc(100dvh - 4.5rem);
+  }
+  .game-stage-poster {
+    display: none;
+  }
+}

@@ -268,6 +268,12 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
   container.appendChild(host)
 
   const onResize = () => browser?.fitInParent?.()
+  /*
+    只听 window resize 不够：手机转屏时 resize 先到，React 稍后才把「画面下面的手柄」换成浮层、
+    收起工具栏。那一刻量到的容器还扣着竖屏手柄的高度，画布被定成一小块（812×375 上实测 116×109），
+    之后容器变大却再没有 resize 事件。盯容器自己的尺寸，版面什么时候落定就什么时候重算。
+  */
+  const hostResize = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(onResize)
 
   // 快照里也有 APU 采样率，它属于保存时的设备；读档后按本机声卡重算，
   // 否则从 44.1 kHz 设备读到 48 kHz 设备时会持续欠载或变速。
@@ -329,6 +335,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     try { unlockAudio?.() } catch { /* 清理一个失效的手势监听不能挡住后续资源释放 */ }
     unlockAudio = null
     window.removeEventListener('resize', onResize)
+    hostResize?.disconnect()
     try { padKeyboard?.() } catch { /* 继续清理 Browser 自己的键盘监听 */ }
     padKeyboard = null
     try { gamepad?.stop() } catch { /* 轮询停止失败不能留下音频和 DOM */ }
@@ -976,6 +983,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
       if (browser._frameTimer) installClock(browser._frameTimer)
 
       window.addEventListener('resize', onResize)
+      hostResize?.observe(host)
 
       for (const c of ['screenshot', 'record', 'gamepad', 'touchpad'] as Capability[]) caps.add(c)
       if (!options.jsnesNetplay) caps.add('pause')

@@ -1409,6 +1409,7 @@ const ja: Translation = {
     padHintBelow: '画面の下にタッチパッドがあります 👇',
     padHintOverlay: 'タッチパッドは画面上にあります',
     padHintKeys: '十字キーで移動、A / B がアクション（ジャンプ・攻撃）、START で開始',
+    padHintKeysArcade: '先にコインを入れてからスタート。十字キーで移動、数字ボタンがアクション',
     padHintKeysDos: 'DOS ゲーム：十字キーで移動、A = Ctrl（多くは攻撃 / 決定）、B = Alt、START = Enter、SELECT = Esc でメニュー。合わないゲームはパッドの ⌨ で割り当て直せます',
     padHintTouch: 'この機種はタッチで遊びます —— 画面下側を直接タップ 👇',
     padHintTouchKeys: 'ボタンが要るゲームは、ツールバーの 🎮 から「画面ボタン」を出してください',

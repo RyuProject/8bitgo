@@ -1423,6 +1423,7 @@ const es: Translation = {
     padHintBelow: 'Los controles táctiles están abajo 👇',
     padHintOverlay: 'Los controles táctiles están sobre la imagen',
     padHintKeys: 'Cruceta para moverte, A / B para actuar (saltar, disparar), START para empezar',
+    padHintKeysArcade: 'Primero inserta una moneda y luego pulsa Start; cruceta para moverte, botones numerados para actuar',
     padHintKeysDos: 'Juegos DOS: cruceta para moverte, A = Ctrl (normalmente disparar / confirmar), B = Alt, START = Intro, SELECT = Esc para el menú. Si no encaja, toca ⌨ en el mando para reasignar',
     padHintTouch: 'Esta consola se juega con el táctil: toca directamente la pantalla de abajo 👇',
     padHintTouchKeys: 'Para juegos con botones, activa «Botones en pantalla» en 🎮 de la barra de herramientas',

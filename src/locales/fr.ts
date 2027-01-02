@@ -1425,6 +1425,7 @@ const fr: Translation = {
     padHintBelow: 'Les commandes tactiles sont en dessous 👇',
     padHintOverlay: 'Les commandes tactiles sont sur l’image',
     padHintKeys: 'Croix directionnelle pour bouger, A / B pour agir (saut, tir), START pour lancer',
+    padHintKeysArcade: 'Insérez d’abord une pièce, puis appuyez sur Start ; croix pour bouger, boutons numérotés pour agir',
     padHintKeysDos: 'Jeux DOS : croix directionnelle pour bouger, A = Ctrl (souvent tir / valider), B = Alt, START = Entrée, SELECT = Échap pour le menu. Si ça ne convient pas, touchez ⌨ sur la manette pour réassigner',
     padHintTouch: 'Cette console se joue au toucher — touchez directement l’écran du bas 👇',
     padHintTouchKeys: 'Pour les jeux à boutons : affichez « Boutons à l’écran » depuis 🎮 dans la barre d’outils',

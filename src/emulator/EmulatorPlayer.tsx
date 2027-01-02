@@ -1490,6 +1490,40 @@ export function EmulatorPlayer({
    * 叠上去会撞；那两种场合保留原来「框里最后一行」的做法。
    */
   const overlayBar = !touchDevice && (fullscreen || !compact)
+  /**
+   * 竖屏玩的时候 ROM 语言只留一颗 44px 的 🌐，原生下拉透明盖在上面，点开还是系统那个选单。
+   * 「简体中文」四个字要占 111px，375 宽的手机正好因此折成两行，画面少掉 48px 高。
+   */
+  const compactRomLang = narrow && (playMode || fullscreen)
+  /**
+   * 手机横屏玩游戏时的工具栏：平时整条收起，左上角留一颗「⋯」，点开才压在画面底部。
+   *
+   * 横屏一共只有 320～400px 高，常驻一行工具栏要吃掉 60px；按钮一多折成两行就是 113px，
+   * 剩下的高度连引擎的屏幕按键都放不下 —— GBA 的 L / R 被顶到 iframe 上边界外面，根本按不到。
+   * 不复用 overlayBar 的「指针一动就出来」：触屏上手指一直在动，那条规则会让工具栏一直盖着按键。
+   */
+  const landscapeBar = touchDevice && shortViewport && !narrow && (playMode || fullscreen)
+  const [landscapeBarOpen, setLandscapeBarOpen] = useState(false)
+  useEffect(() => {
+    if (!landscapeBar || status !== 'running') setLandscapeBarOpen(false)
+  }, [landscapeBar, status])
+  // 点画面任何地方就收起：玩家要么在玩，要么想回去玩。工具栏自己和那颗「⋯」除外
+  useEffect(() => {
+    if (!landscapeBarOpen) return
+    const host = hostRef.current
+    return observeFrameDocs(host, (doc) => {
+      const onDown = (event: Event) => {
+        if (doc === document) {
+          const target = event.target
+          if (!(target instanceof Element) || !host?.contains(target)) return
+          if (target.closest('[data-testid=emulator-toolbar], [data-landscape-tools]')) return
+        }
+        setLandscapeBarOpen(false)
+      }
+      doc.addEventListener('pointerdown', onDown, true)
+      return () => doc.removeEventListener('pointerdown', onDown, true)
+    })
+  }, [landscapeBarOpen])
   /** 叠加工具栏此刻是否收起。只有 overlayBar && running 时会为 true */
   const [barHidden, setBarHidden] = useState(false)
   /** 指针在工具栏上 / 焦点在工具栏里：钉住不收（音量条、手柄面板、存档弹窗都在它的 DOM 里） */
@@ -5141,6 +5175,23 @@ export function EmulatorPlayer({
       setPadHint(false)
     }
   }, [hasOnscreenPad])
+  /*
+    引擎自带的按键画在 iframe 里，没有 TouchPad 的 onInput 可用。玩家真按到了就算学会了，
+    提示立刻收起 —— 它贴在画面上沿，多留几秒就多挡几秒分数。
+  */
+  useEffect(() => {
+    if (!padHint || !caps.has('enginePad')) return
+    return observeFrameDocs(frameRef.current, (doc) => {
+      if (doc === document) return
+      const onDown = (event: Event) => {
+        // iframe 有自己的 Element 构造函数，跨 realm 的 instanceof 恒为 false，只能按能力判断
+        const target = event.target as Element | null
+        if (target?.closest?.('.ejs_virtualGamepad_parent')) dismissPadHint()
+      }
+      doc.addEventListener('pointerdown', onDown, true)
+      return () => doc.removeEventListener('pointerdown', onDown, true)
+    })
+  }, [padHint, caps, dismissPadHint])
 
   /**
    * 把键盘 / 手柄的焦点交给运行时。
@@ -5556,7 +5607,8 @@ export function EmulatorPlayer({
           fullscreen
             ? 'relative h-full'
             : playMode
-              ? 'fixed inset-0 z-[60]'
+              ? // touch-none：手指落在画面两侧的黑边上时，双击放大 / 拖动页面都不该发生
+                cx('fixed inset-0 z-[60]', 'touch-none')
               : embedFill
                 ? 'relative h-full'
                 : /*
@@ -5651,6 +5703,21 @@ export function EmulatorPlayer({
             </Suspense>
           )}
 
+          {/* 横屏工具栏的把手（见 landscapeBar）。往右让开 4rem：矮屏上 GBA / SNES 的 L 键会升到左上角 */}
+          {landscapeBar && status === 'running' && (
+            <button
+              type="button"
+              data-landscape-tools=""
+              onClick={() => setLandscapeBarOpen((open) => !open)}
+              aria-label={t.player.tools.more}
+              title={t.player.tools.more}
+              aria-expanded={landscapeBarOpen}
+              className="absolute left-[calc(max(0.5rem,env(safe-area-inset-left))+4rem)] top-1 z-30 inline-flex size-11 touch-manipulation items-center justify-center rounded-lg border border-white/20 bg-black/40 text-lg font-bold leading-none text-white/75 backdrop-blur-sm"
+            >
+              <span aria-hidden>⋯</span>
+            </button>
+          )}
+
           {/*
             开局提示气泡。玩家的视线在画面里，所以提示画在画面里，然后把他引到按键那儿去。
 
@@ -5689,7 +5756,9 @@ export function EmulatorPlayer({
                     ? t.player.padHintTouchKeys
                     : activeRuntime?.id === 'jsdos'
                       ? t.player.padHintKeysDos
-                      : t.player.padHintKeys}
+                      : (session?.platform ?? platform.id) === 'arcade'
+                        ? t.player.padHintKeysArcade
+                        : t.player.padHintKeys}
                 </span>
                 <button
                   type="button"
@@ -5841,7 +5910,7 @@ export function EmulatorPlayer({
                       {stagePoster && (
                         <div
                           aria-hidden
-                          className="size-[72px] overflow-hidden rounded-[7px] drop-shadow-[0_4px_3.35px_rgba(0,0,0,0.1)] max-sm:hidden lg:size-[111px]"
+                          className="game-stage-poster size-[72px] overflow-hidden rounded-[7px] drop-shadow-[0_4px_3.35px_rgba(0,0,0,0.1)] max-sm:hidden lg:size-[111px]"
                         >
                           {stagePoster}
                         </div>
@@ -5895,7 +5964,7 @@ export function EmulatorPlayer({
                       {stagePoster && (
                         <div
                           aria-hidden
-                          className="size-[72px] overflow-hidden rounded-[7px] drop-shadow-[0_4px_3.35px_rgba(0,0,0,0.1)] max-sm:hidden lg:size-[111px]"
+                          className="game-stage-poster size-[72px] overflow-hidden rounded-[7px] drop-shadow-[0_4px_3.35px_rgba(0,0,0,0.1)] max-sm:hidden lg:size-[111px]"
                         >
                           {stagePoster}
                         </div>
@@ -5991,7 +6060,8 @@ export function EmulatorPlayer({
                     */}
                     {/* 下载入口出现前先占住同宽位置，防止分享按钮组被重新居中。 */}
                     {pagePresentation && (onShare || (!online && (romUrl || romChecking))) && (
-                      <span className="inline-flex items-stretch">
+                      // 手机上检查在线版本时主按钮文字更长，这组会折到第二行，把「选择 ROM」顶出画面框
+                      <span className={cx('inline-flex items-stretch', !online && romChecking && !romUrl && 'max-sm:hidden')}>
                         {!online && romUrl ? (
                           <button
                             type="button"
@@ -6380,7 +6450,13 @@ export function EmulatorPlayer({
         {/* 工具栏放进播放器框体底部，而不是作为详情页里的下一块内容 */}
         <div
           data-testid="emulator-toolbar"
-          data-overlay={overlayBar ? (barHidden ? 'hidden' : 'shown') : undefined}
+          data-overlay={
+            overlayBar
+              ? (barHidden ? 'hidden' : 'shown')
+              : landscapeBar
+                ? (status === 'running' && !landscapeBarOpen ? 'hidden' : 'shown')
+                : undefined
+          }
           className={cx(
             figmaDesktop && 'player-figma-toolbar',
             /*
@@ -6403,10 +6479,19 @@ export function EmulatorPlayer({
                   ),
                   barHidden && 'pointer-events-none translate-y-0.5 opacity-0',
                 )
-              : cx(
-                  'relative bg-surface py-1.5 sm:py-2',
-                  status === 'running' && 'border-t border-line',
-                ),
+              : landscapeBar
+                ? cx(
+                    // z-30 盖过 z-20 的屏幕手柄：点开的时候玩家是来用工具栏的。
+                    // 收起用 invisible 而不是只变透明，读屏和 Tab 才不会走进看不见的按钮。
+                    'player-overlay-bar absolute inset-x-0 bottom-0 z-30 bg-black/85 py-1.5',
+                    status === 'running' && !landscapeBarOpen && 'pointer-events-none invisible',
+                  )
+                : cx(
+                    'relative py-1.5 sm:py-2',
+                    // 手机上玩的时候上面整块是黑的，白色工具栏在暗处很刺眼；换成叠加工具栏那套深色令牌
+                    playMode || (fullscreen && touchDevice) ? 'player-overlay-bar bg-black' : 'bg-surface',
+                    status === 'running' && 'border-t border-line',
+                  ),
             // 游玩布局：这一条压在视口最底下 —— 手指在上面一划不能把底下的页面滚走（touch-none），
             // 底边让出 iPhone 的 Home 指示条（safe-area），没有的设备上 max() 取回原来的 py
             playMode &&
@@ -6727,14 +6812,24 @@ export function EmulatorPlayer({
                  （`inRoom` 拦不住这条：它只认 netplay / cloud / 自己开播。）
           */}
           {romLangs && romLangs.length > 1 && onRomLangChange && !inRoom && !session?.live && (
-            <label className={cx('relative', figmaDesktop && 'player-toolbar-language')} title={t.player.romLangTitle}>
+            <label
+              className={cx(
+                'relative',
+                figmaDesktop && 'player-toolbar-language',
+                compactRomLang && 'inline-flex size-11 items-center justify-center rounded-md border border-line text-base focus-within:ring-2 focus-within:ring-brand',
+              )}
+              title={t.player.romLangTitle}
+            >
               <span className="sr-only">{t.player.romLang}</span>
+              {compactRomLang && <span aria-hidden>🌐</span>}
               {figmaDesktop && <img src={languageDeviceIcon} alt="" aria-hidden draggable={false} className="player-toolbar-language-icon" />}
               <select
                 data-player-language={figmaDesktop ? '' : undefined}
                 value={romLangSelection ?? romLang ?? ''}
                 onChange={(e) => switchRomLang(e.target.value)}
-                className={cx(buttonClasses('secondary', 'sm'), 'cursor-pointer appearance-none pr-7', figmaDesktop && 'player-toolbar-language-select')}
+                className={compactRomLang
+                  ? 'absolute inset-0 size-full cursor-pointer appearance-none opacity-0'
+                  : cx(buttonClasses('secondary', 'sm'), 'cursor-pointer appearance-none pr-7', figmaDesktop && 'player-toolbar-language-select')}
               >
                 {/* 当前用的是通用 rom（不属于任何语言槽）时，给个占位项，
                     免得 select 自作主张显示成第一个语言，看起来像已经选了它 */}
@@ -6747,7 +6842,7 @@ export function EmulatorPlayer({
               </select>
               {figmaDesktop
                 ? <img src={toolbarChevronIcon} alt="" aria-hidden draggable={false} className="player-toolbar-language-chevron" />
-                : <span aria-hidden className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-[10px] text-muted">▾</span>}
+                : !compactRomLang && <span aria-hidden className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-[10px] text-muted">▾</span>}
             </label>
           )}
           {status === 'running' && handle?.caps.has('discControl') && handle.discControl && !inRoom && !session?.live && (
@@ -6834,7 +6929,8 @@ export function EmulatorPlayer({
               {shellAvailable && (
               <Button
                 data-player-immersion={figmaDesktop ? '' : undefined}
-                variant={immersive ? 'primary' : 'secondary'}
+                // 手机游玩布局里它是「退出」：绿色主按钮紧挨着暂停 / 存档，容易被当成主操作误点
+                variant={immersive && !playMode ? 'primary' : 'secondary'}
                 size="sm"
                 /* 图标可以只留一个，命中区不能跟着缩；44px 才能在移动中稳定点中。 */
                 className={cx('max-sm:h-11 max-sm:min-w-11 max-sm:px-2', figmaDesktop && 'player-toolbar-segment player-toolbar-segment-first')}
@@ -6847,7 +6943,8 @@ export function EmulatorPlayer({
                 <span className="sm:hidden" aria-hidden>
                   {glyphOnly(immersive ? t.player.exitImmersive : t.player.enterImmersive)}
                 </span>
-                <span className="hidden sm:inline">{textWithoutGlyph(t.player.enterImmersive)}</span>
+                {/* 横屏玩的时候这颗是出口：写「沉浸」看不出点了会退出；各语言的「退出沉浸」又太长会折行，所以只画 ✕ */}
+                <span className="hidden sm:inline">{playMode ? glyphOnly(t.player.exitImmersive) : textWithoutGlyph(t.player.enterImmersive)}</span>
               </Button>
               )}
               {/* 没有 Fullscreen API 的浏览器（iPhone Safari）不画：点了什么都不发生的按钮比没有更糟 */}

@@ -301,13 +301,16 @@ const FIGMA_PLAYER_ICONS: Partial<Record<PlayerIconName, string>> = {
   record: figmaRecordIcon,
 }
 
+/** Font Awesome 没有 fa-record，直接拼类名会得到一颗空白按钮；它的录制圆点叫 circle */
+const FONT_AWESOME_NAME: Partial<Record<PlayerIconName, string>> = { record: 'circle' }
+
 function PlayerIcon({ name, fallback, loaded, figma = false }: { name: PlayerIconName; fallback: string; loaded: boolean; figma?: boolean }) {
   const figmaIcon = figma ? FIGMA_PLAYER_ICONS[name] : undefined
   if (figmaIcon) {
     return <img src={figmaIcon} alt="" aria-hidden draggable={false} width="46" height="42" className="player-figma-control-art" />
   }
   return loaded
-    ? <i className={cx('fa-solid fa-fw', `fa-${name}`)} aria-hidden="true" />
+    ? <i className={cx('fa-solid fa-fw', `fa-${FONT_AWESOME_NAME[name] ?? name}`)} aria-hidden="true" />
     : <span aria-hidden="true">{fallback}</span>
 }
 

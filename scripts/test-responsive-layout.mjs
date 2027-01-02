@@ -79,3 +79,26 @@ assert.match(css, /\.home-page \.home-game-track > \.scrollbar-none > \*/s)
 assert.match(css, /\.home-page \.home-card-skeleton-track\[data-home-card-kind="game"\]/)
 
 console.log('✅ 内容区、卡片网格与加载骨架使用统一的自适应布局规则')
+
+// ---------- 手机游玩布局（2027-01-02）----------
+const player = read('src/emulator/EmulatorPlayer.tsx')
+const jsnes = read('src/emulator/adapters/jsnes.ts')
+const ejs = read('src/emulator/adapters/emulatorjs.ts')
+const pad = read('src/emulator/TouchPad.tsx')
+// 竖屏开局再转横屏：window resize 早于 React 换版面，只听它画布会停在 116×109
+assert.match(jsnes, /new ResizeObserver\(onResize\)/, 'jsnes 画布必须跟着容器尺寸重算')
+assert.match(jsnes, /hostResize\?\.observe\(host\)/)
+assert.match(jsnes, /hostResize\?\.disconnect\(\)/, '销毁时要摘掉 ResizeObserver')
+// 横屏常驻工具栏会把 GBA / SNES 的 L、R 顶出屏幕
+assert.match(player, /const landscapeBar = touchDevice && shortViewport && !narrow && \(playMode \|\| fullscreen\)/, '手机横屏游玩时工具栏必须收起、只在触屏矮屏生效')
+assert.match(player, /landscapeBar && status === 'running' && \([\s\S]{0,400}aria-expanded=\{landscapeBarOpen\}[\s\S]{0,200}size-11/, '收起后必须留一颗 44px 的入口')
+assert.match(player, /const compactRomLang = narrow && \(playMode \|\| fullscreen\)/, '竖屏游玩时语言下拉要收成图标，否则工具栏折成两行')
+assert.match(ejs, /\.ejs_virtualGamepad_open \{ display: none !important; \}/, '引擎菜单栏已隐藏，打开它的「☰」不能留成死按钮')
+assert.match(ejs, /\.ejs_virtualGamepad_bottom > \.ejs_virtualGamepad_button::after/, '投币 / 开始需要补足触控高度')
+for (const id of ['select', 'start', 'arc_coin', 'arc_start']) {
+  assert.match(ejs, new RegExp(`\\.ejs_virtualGamepad_bottom > \\.b_${id}\\b`), `横屏时 ${id} 仍压在画面中间`)
+}
+assert.doesNotMatch(pad, /bottom-\[8%\] left-1\/2/, '浮层 SELECT / START 不能再压在画面底部中间')
+for (const lang of ['zh-Hans', 'zh-Hant', 'en', 'ja', 'de', 'fr', 'es', 'it']) {
+  assert.match(read(`src/locales/${lang}.ts`), /padHintKeysArcade: '/, `${lang} 缺少街机按键提示`)
+}

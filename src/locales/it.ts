@@ -1424,6 +1424,7 @@ const it: Translation = {
     padHintBelow: 'I comandi a schermo sono sotto 👇',
     padHintOverlay: 'I comandi a schermo sono sull’immagine',
     padHintKeys: 'Croce direzionale per muoverti, A / B per agire (salto, fuoco), START per iniziare',
+    padHintKeysArcade: 'Inserisci prima una moneta, poi premi Start; croce per muoverti, tasti numerati per agire',
     padHintKeysDos: 'Giochi DOS: croce direzionale per muoverti, A = Ctrl (di solito fuoco / conferma), B = Alt, START = Invio, SELECT = Esc per il menu. Se non si adatta, tocca ⌨ sul pad per rimappare',
     padHintTouch: 'Questa console si gioca al tocco: tocca direttamente lo schermo in basso 👇',
     padHintTouchKeys: 'Per i giochi con i tasti, mostra «Tasti a schermo» da 🎮 nella barra degli strumenti',

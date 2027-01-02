@@ -139,7 +139,7 @@ function DetailStageFrame({
               {(stagePoster || displayTitle) && (
                 <div className="flex max-w-full flex-col items-center gap-3 lg:gap-4">
                   {stagePoster && (
-                    <div aria-hidden className="size-[72px] overflow-hidden rounded-[7px] drop-shadow-[0_4px_3.35px_rgba(0,0,0,0.1)] max-sm:hidden lg:size-[111px]">
+                    <div aria-hidden className="game-stage-poster size-[72px] overflow-hidden rounded-[7px] drop-shadow-[0_4px_3.35px_rgba(0,0,0,0.1)] max-sm:hidden lg:size-[111px]">
                       {stagePoster}
                     </div>
                   )}
@@ -301,7 +301,7 @@ function DetailStageToolbar({
             disabled
             aria-label={t.player.enterImmersive}
             title={t.player.immersiveTitle}
-            className="player-toolbar-segment player-toolbar-segment-first inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#6b6b6e] px-2 text-sm text-white sm:rounded-none sm:px-3"
+            className="player-toolbar-segment player-toolbar-segment-first inline-flex h-9 items-center max-sm:min-w-11 max-sm:justify-center gap-1.5 rounded-lg border border-[#6b6b6e] px-2 text-sm text-white sm:rounded-none sm:px-3"
           >
             <img src={immersionIcon} alt="" aria-hidden draggable={false} className="hidden sm:block" />
             <span className="sm:hidden" aria-hidden>{t.player.enterImmersive.slice(0, 1)}</span>
@@ -312,7 +312,7 @@ function DetailStageToolbar({
             disabled
             aria-label={t.player.fullscreen}
             title={t.player.fullscreenTitle}
-            className="player-toolbar-segment player-toolbar-segment-last inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#6b6b6e] px-2 text-sm text-white sm:rounded-none sm:px-3"
+            className="player-toolbar-segment player-toolbar-segment-last inline-flex h-9 items-center max-sm:min-w-11 max-sm:justify-center gap-1.5 rounded-lg border border-[#6b6b6e] px-2 text-sm text-white sm:rounded-none sm:px-3"
           >
             <img src={fullscreenIcon} alt="" aria-hidden draggable={false} className="hidden sm:block" />
             <span className="sm:hidden" aria-hidden>{t.player.fullscreen.slice(0, 1)}</span>
@@ -400,7 +400,7 @@ function PagePlayerLauncher({
           </span>{' '}{props.romChecking ? t.player.checkingCloud : props.romUrl ? t.player.start : t.player.pickRom}
         </Button>
         {(props.onShare || props.romUrl || props.romChecking) && (
-          <span className="inline-flex items-stretch">
+          <span className={cx('inline-flex items-stretch', props.romChecking && !props.romUrl && 'max-sm:hidden')}>
             {props.romUrl ? (
               <button
                 type="button"

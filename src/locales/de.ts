@@ -1424,6 +1424,7 @@ const de: Translation = {
     padHintBelow: 'Die Bildschirmsteuerung ist unten 👇',
     padHintOverlay: 'Die Bildschirmsteuerung liegt über dem Bild',
     padHintKeys: 'Steuerkreuz bewegt, A / B sind die Aktionstasten (Sprung, Schuss), START startet',
+    padHintKeysArcade: 'Erst Münze einwerfen, dann Start drücken; Steuerkreuz bewegt, Zifferntasten sind die Aktionen',
     padHintKeysDos: 'DOS-Spiele: Steuerkreuz bewegt, A = Strg (meist Feuer / Bestätigen), B = Alt, START = Enter, SELECT = Esc öffnet das Menü. Passt das nicht, über ⌨ am Gamepad neu belegen',
     padHintTouch: 'Diese Konsole wird per Touch gespielt – tippe direkt auf den unteren Bildschirm 👇',
     padHintTouchKeys: 'Für Spiele mit Tasten: „Bildschirmtasten“ unter 🎮 in der Werkzeugleiste einblenden',

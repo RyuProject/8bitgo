@@ -1421,6 +1421,7 @@ const zhHant: Translation = {
     padHintBelow: '觸控手柄在畫面下方 👇',
     padHintOverlay: '觸控手柄就在畫面上',
     padHintKeys: '十字鍵移動，A / B 是動作鍵（跳躍、開火），START 開始',
+    padHintKeysArcade: '先按「投幣」，再按「開始」；十字鍵移動，數字鍵是動作鍵',
     padHintKeysDos: 'DOS 遊戲：十字鍵移動，A = Ctrl（多為開火 / 確定），B = Alt，START = Enter，SELECT = Esc 開選單。不合手就在手把上點 ⌨ 自己綁',
     padHintTouch: '這台機器用觸控玩 —— 直接點畫面下方那塊螢幕 👇',
     padHintTouchKeys: '需要實體按鍵的遊戲，在工具列 🎮 裡把「螢幕按鍵」叫出來',

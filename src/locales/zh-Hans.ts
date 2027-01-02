@@ -1479,6 +1479,7 @@ export const zhHans = {
     padHintBelow: '触屏手柄在画面下方 👇',
     padHintOverlay: '触屏手柄就在画面上',
     padHintKeys: '十字键移动，A / B 是动作键（跳跃、开火），START 开始',
+    padHintKeysArcade: '先按「投币」，再按「开始」；十字键移动，数字键是动作键',
     padHintKeysDos: 'DOS 游戏：十字键移动，A = Ctrl（多为开火 / 确定），B = Alt，START = 回车，SELECT = Esc 开菜单。不合手就在手柄上点 ⌨ 自己绑',
     padHintTouch: '这台机器用触屏玩 —— 直接点画面下方那块屏幕 👇',
     padHintTouchKeys: '要实体按键的游戏，在工具栏 🎮 里把「屏幕按键」调出来',

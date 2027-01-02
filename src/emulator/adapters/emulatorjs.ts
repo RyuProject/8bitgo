@@ -746,6 +746,28 @@ const FRAME_HTML = `<!doctype html>
     （这段注释里刻意不写反引号 —— 它在 srcdoc 那个模板字符串里面，一个反引号就把它截断了。）
   */
   .ejs_menu_bar { display: none !important; }
+  /* 右上角那颗「☰」只负责开关上面这条栏：栏藏了它就是死按钮，还压着街机的分数，一起收掉 */
+  .ejs_virtualGamepad_open { display: none !important; }
+  /*
+    投币 / 开始 / 选择 / 快 / 慢画出来只有 31px 高，拇指很难一次点中。外观和位置不动，
+    用伪元素把命中区上下各撑 7px（31 + 14 ≈ 45px）；伪元素上的触摸算在按钮自己头上。
+  */
+  .ejs_virtualGamepad_bottom > .ejs_virtualGamepad_button::after {
+    content: ""; position: absolute; inset: -7px 0;
+  }
+  /*
+    手机横屏：引擎把选择 / 开始摆在画面正中靠下，正好压住人物和血条。挪到左右两侧拇指下方的空档，
+    那里是画面外的黑边。left 以居中容器（宽 124、margin-left -62）为原点换算到屏幕两端；
+    竖着的容器、平板和桌面触屏（高于 500px）不动。
+  */
+  @media (orientation: landscape) and (max-height: 500px) {
+    .ejs_virtualGamepad_bottom { bottom: -28px; }
+    .ejs_virtualGamepad_bottom > .ejs_virtualGamepad_button { top: 0 !important; }
+    .ejs_virtualGamepad_bottom > .b_select, .ejs_virtualGamepad_bottom > .b_arc_coin { left: calc(78px - 50vw) !important; }
+    .ejs_virtualGamepad_bottom > .b_speed_fast { left: calc(138px - 50vw) !important; }
+    .ejs_virtualGamepad_bottom > .b_start, .ejs_virtualGamepad_bottom > .b_arc_start { left: calc(50vw - 4px) !important; }
+    .ejs_virtualGamepad_bottom > .b_speed_slow { left: calc(50vw - 64px) !important; }
+  }
 </style>
 </head>
 <body><div id="game"></div></body>

@@ -202,7 +202,8 @@ export function detailPageScreenAspect(platform: PlatformId, geometry?: { width:
  */
 const CAP = {
   immersive: 'max-h-[calc(100dvh-7rem)]',
-  normal: 'lg:max-h-[calc(100dvh-10rem)]',
+  // game-stage-short（index.css）：手机横屏时舞台不高过一屏，「开始游戏」不用滚就能点到
+  normal: 'game-stage-short lg:max-h-[calc(100dvh-10rem)]',
 } as const
 
 export const stageHeightCap = (immersive: boolean): string => (immersive ? CAP.immersive : CAP.normal)
