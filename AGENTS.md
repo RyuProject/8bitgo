@@ -1574,6 +1574,11 @@ download.8bitgo.com（0.17 秒）；首段测速把握手和约 1 秒首字节�
 2. binding **没有 `listParts`**：complete 时必须把每片的 `{partNumber, etag}` 全报回去，所以这份账只能记在前端 —— **换浏览器就续不上**
 3. binding 也**没有 `listMultipartUploads`**：没合并的分片在 R2 默认 7 天自动中止之前仍占用存储；自定义生命周期可能改变期限。Worker 在 `_uploads/` 下写标记对象，后台「ROM 存储」页靠它列出并清理残留；R2 自动中止后标记对象仍需手动清理
 
+⚠️ **合并报 R2 10025（分片失效）不能当临时故障重试（2027-01-02，PSP 镜像 196 片）**：6 片因 45 秒无进展中断后重传，合并一直报
+`One or more of the specified parts could not be found`；推测是旧请求晚落地换掉了 ETag（日志无法证实）。旧逻辑回 503「暂时失败」，
+续传又沿用同一份账本，永远失败。现在 Worker 回 409 `upload_parts_invalid`（会话保留），前端按账本里的 `retried` 标记只重传可疑片再合并一次，
+仍不行就中止会话、提示重新上传。回归：`npm run test:r2-upload-client`、`npm run test:worker`。
+
 ⚠️ **后台的 Worker 口令自动填（2026-11-22）**：管理员把提示里的占位词「ADMIN_TOKEN」原样填进口令框，所有上传 401。
 现在登录后台（`site:manage`）时 `AdminLayout` 调 `ensureRomCredential()`（`src/services/romUploadCredential.ts`），
 向 `GET /api/admin/rom-upload-credential` 领一张 12 小时的 HMAC 凭据（`8bg1.<过期秒>.<随机>.<签名>`，

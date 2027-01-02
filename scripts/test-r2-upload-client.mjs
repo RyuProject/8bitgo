@@ -1222,6 +1222,52 @@ console.log('✅ 残留列表翻完所有页；清理失败会报错')
 }
 console.log('✅ 新 Worker 协商计划校验后，分片 URL 固定且每片携带 marker、partNumber 与签名凭据')
 
+// 2027-01-02 线上：196 片里 6 片中断重传过，R2 合并报 10025；旧逻辑每次都拿同一份失效 ETag 去合并，永远失败。
+for (const mode of ['repairable', 'never', 'no-suspect']) {
+  const key = `roms/ps2/stale-part-${mode}.iso`
+  const file = new File([new Uint8Array(24 * 1024 * 1024 + 1)], `stale-part-${mode}.iso`, { lastModified: 777 })
+  const uploads = []
+  const merges = []
+  let aborted = 0
+  let broke = mode === 'no-suspect'
+  globalThis.fetch = async (url, init) => {
+    const target = String(url)
+    if (target.endsWith('?uploads')) return Response.json({ uploadId: `up-stale-${mode}`, marker: '_uploads/stale.marker', partNumberInHeader: true })
+    if (init?.method === 'DELETE') { aborted++; return Response.json({ ok: true }) }
+    if (init?.method === 'POST') {
+      const parts = JSON.parse(init.body).parts
+      merges.push(parts)
+      assert.deepEqual(parts.map((part) => part.partNumber), [1, 2, 3, 4])
+      assert.ok(parts.every((part) => !('retried' in part)), '本地标记不发给 Worker')
+      if (mode === 'repairable' && merges.length === 2) return Response.json({ ok: true, key, size: file.size })
+      return Response.json({ error: '有分片失效', code: 'upload_parts_invalid', fatal: false, retryable: false }, { status: 409 })
+    }
+    throw new Error(`unexpected request: ${target}`)
+  }
+  xhrResponse = (xhr) => {
+    const n = Number(xhr.headers['x-8bg-part-number'] || new URL(xhr.url).searchParams.get('partNumber'))
+    uploads.push(n)
+    if (n === 2 && !broke) { broke = true; return { error: true } }
+    return { status: 200, body: JSON.stringify({ etag: `e${n}-${uploads.length}`, partNumberInHeader: true }) }
+  }
+  const task = uploadRomMultipart(file, key)
+  if (mode === 'repairable') {
+    assert.equal((await task).size, file.size)
+    assert.equal(uploads.filter((n) => n === 2).length, 3, '只补传中断过的第 2 片')
+    assert.equal(uploads.length, 6, '其余分片不重传')
+    const etag = (merge, n) => merge.find((part) => part.partNumber === n).etag
+    assert.notEqual(etag(merges[0], 2), etag(merges[1], 2), '第二次合并必须用新 ETag')
+    assert.equal(etag(merges[0], 1), etag(merges[1], 1))
+    assert.equal(aborted, 0)
+  } else {
+    await assert.rejects(task, /重新上传/)
+    assert.equal(merges.length, mode === 'never' ? 2 : 1, '最多补一轮，不无限循环')
+    assert.equal(aborted, 1, '补不回来就中止会话，不留下必然失败的续传记录')
+  }
+  assert.equal(listPendingUploads().some((item) => item.key === key), false)
+}
+console.log('✅ 合并报分片失效时只补传中断过的片；补不回来就明确作废，不再死循环')
+
 // 大文件账本按最多四个已完成分片批量落盘，合并前仍完整保存所有 ETag。
 {
   const key = 'roms/ps2/batched-ledger.iso'

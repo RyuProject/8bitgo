@@ -387,11 +387,24 @@ export function isMissingMultipartUpload(error) {
     /specified multipart upload does not exist/i.test(message)
 }
 
+/**
+ * R2 10025：合并清单里有分片编号 / ETag 对不上（常见于断线重试后旧请求又落地，ETag 被换掉）。
+ * 原样重试永远失败，必须和临时故障分开，让客户端重传可疑分片。
+ */
+export function isInvalidMultipartPart(error) {
+  const code = String(error?.code ?? '').toLowerCase()
+  const message = error instanceof Error ? error.message : String(error)
+  return code === 'invalidpart' || code === '10025' || /\b(?:InvalidPart|10025)\b/i.test(message) ||
+    /specified parts could not be found/i.test(message)
+}
+
 /** Unknown/transient R2 failures MUST NOT invalidate a client's resumable upload. */
 export function storageFailure(error, cors, operation = 'storage') {
   if (error instanceof HttpError) return json({ error: error.message, code: error.code }, cors, error.status)
   logStorageFailure(error, operation)
   // 只有明确的 R2 10024 / NoSuchUpload 才作废续传；其它未知故障仍保留上传账本。
   if (isMissingMultipartUpload(error)) return json({ error: '分片会话不存在或已结束', code: 'upload_gone', fatal: true, retryable: false }, cors, 409)
+  // fatal: false —— 会话仍在，其余分片有效；不能让客户端把整份上传作废。
+  if (isInvalidMultipartPart(error)) return json({ error: '有分片在存储端已失效，需要重传这些分片', code: 'upload_parts_invalid', fatal: false, retryable: false }, cors, 409)
   return json({ error: `${operation} 暂时失败，请保留续传信息后重试`, code: 'storage_unavailable', fatal: false, retryable: true }, cors, 503, { 'Retry-After': '2' })
 }

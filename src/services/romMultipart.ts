@@ -92,8 +92,12 @@ export interface PendingUpload {
   /** 新版 Worker 签发的会话凭据：在保持 Bearer 鉴权的前提下避免每片都读一次 R2 marker。 */
   partTicket?: string
   contentType?: string
-  /** 只有浏览器已核对本地内容后才允许续传复用；无版本号按旧 v1 核验，清单路径使用 v2。 */
-  parts: { partNumber: number; etag: string; contentHash?: string; contentHashVersion?: 1 | 2 }[]
+  /**
+   * retried：这一片曾有请求中断 / 失败后重传。旧请求可能在重传之后才在 R2 落地并换掉 ETag，
+   * 合并报「分片失效」时先重传这些片。
+   * 只有浏览器已核对本地内容后才允许续传复用；无版本号按旧 v1 核验，清单路径使用 v2。
+   */
+  parts: { partNumber: number; etag: string; contentHash?: string; contentHashVersion?: 1 | 2; retried?: true }[]
   updatedAt: number
 }
 
@@ -1184,6 +1188,9 @@ function retryable(err: unknown): boolean {
   return !(err.status === 400 || err.status === 401 || err.status === 403 || err.status === 409 || err.status === 413)
 }
 
+/** R2 认不出清单里的某些分片：会话还在，但原样重试合并永远失败。 */
+const isInvalidPartsError = (err: unknown) => err instanceof UploadHttpError && err.code === 'upload_parts_invalid'
+
 const sleep = (ms: number, signal?: AbortSignal) => new Promise<void>((resolve, reject) => {
   if (signal?.aborted) {
     reject(new MultipartUploadAborted())
@@ -1232,6 +1239,7 @@ async function putPartWithRetry(
   stopRequested: () => boolean = () => false,
   stopOnFatalError?: (error: unknown) => void,
   signal?: AbortSignal,
+  onAttemptFailed?: () => void,
 ): Promise<string> {
   const noteFatalError = (error: unknown, usedHeaderProtocol: boolean) => {
     // 老 Worker 会用 400 表示不认识请求头里的分片号；这属于协议降级信号，不是上传致命错误。
@@ -1269,6 +1277,7 @@ async function putPartWithRetry(
       }, blob.size, beforeDrain, signal)
     } catch (err) {
       if (err instanceof MultipartStoppedAfterSiblingFailure) throw err
+      onAttemptFailed?.()
       if (useHeaderProtocol && requiresLegacyPartNumber(err)) {
         // 在并发闸之外为本片回退，让闸门先看到 status 0 / 400 并收敛并发。
         // 旧 Worker 的成功响应没有能力标记时才会降级整局；新 Worker 会在响应中确认能力。
@@ -1594,6 +1603,48 @@ export async function uploadRomMultipart(
     : Promise.resolve()
   report(true)
 
+  // 上次中断时仍在传、或已传完但没来得及记账的片，旧请求同样可能晚到；它们总是最靠前的缺口。
+  let resumeSuspects = resumedState ? MAX_CONCURRENCY + PART_STATE_SAVE_MAX_DIRTY_PARTS : 0
+
+  const uploadOnePart = async (n: number, suspect: boolean) => {
+    const start = (n - 1) * partSize
+    const blob = file.slice(start, start + sizeOfPart(n))
+    let retried = suspect
+    // 摘要与 XHR 同时读各自的小块，正常上传不多一次整文件扫描，断点恢复则能核验已在 R2 的字节。
+    const hashTask = resumable
+      ? Promise.resolve().then(() => integrityPartFingerprint
+          ? integrityPartFingerprint(start, blob.size)
+          : fingerprintRomPart(blob)).then(
+          (hash) => ({ hash, version: integrityPartFingerprint ? 2 as const : 1 as const, settledAt: performance.now() }),
+          () => ({ hash: null, version: null, settledAt: performance.now() }),
+        )
+      : null
+    const etag = await putPartWithRetry(ctx, state, n, blob, (bytes, serverWaitMs) => {
+      setLoaded(n, bytes, serverWaitMs)
+    }, uploadGate, () => failure !== null, (error) => { failure ??= error }, signal, () => { retried = true })
+    const uploadFinishedAt = performance.now()
+    const hashResult = hashTask ? await hashTask : null
+    if (hashResult) {
+      // 已提前算完的分片计为 0，等待中的分片计实际延迟，避免均值只包含慢摘要样本。
+      hashWaitTotalMs += Math.max(0, hashResult.settledAt - uploadFinishedAt)
+      hashWaitSamples++
+    }
+    const contentHash = hashResult?.hash ?? null
+    // R2 已确认本次分片来自当前文件；摘要失败只禁用这片的未来复用，不能把成功上传报成失败。
+    // 续传核验会主动重传没有摘要的旧片，因此安全性不变，也避免管理员因浏览器加密 API 短暂故障重传整局。
+    state.parts.push({
+      partNumber: n,
+      etag,
+      ...(retried ? { retried: true as const } : {}),
+      ...(contentHash ? { contentHash, ...(hashResult?.version === 2 ? { contentHashVersion: 2 as const } : {}) } : {}),
+    })
+    finished.add(n)
+    setLoaded(n, sizeOfPart(n))
+    // 短间隔批量落账，避免每个 8 MiB 分片都重写不断增长的整份账本。
+    if (resumable) scheduleStateSave(state)
+    report(true)
+  }
+
   const runner = async () => {
     for (;;) {
       if (failure) return
@@ -1602,15 +1653,19 @@ export async function uploadRomMultipart(
         return
       }
       let n: number | undefined
+      let suspect = false
       while (nextPartNumber <= total) {
         const candidate = nextPartNumber++
         if (!previousPartNumbers.has(candidate)) {
           n = candidate
+          suspect = resumeSuspects > 0
+          if (suspect) resumeSuspects--
           break
         }
       }
       if (n === undefined && nextRejectedPart < rejectedPreviousParts.length) {
         n = rejectedPreviousParts[nextRejectedPart++]
+        suspect = true
       }
       if (n === undefined) {
         if (!verificationDone) {
@@ -1619,41 +1674,8 @@ export async function uploadRomMultipart(
         }
         return
       }
-      const start = (n - 1) * partSize
-      const blob = file.slice(start, start + sizeOfPart(n))
       try {
-        // 摘要与 XHR 同时读各自的小块，正常上传不多一次整文件扫描，断点恢复则能核验已在 R2 的字节。
-        const hashTask = resumable
-          ? Promise.resolve().then(() => integrityPartFingerprint
-              ? integrityPartFingerprint(start, blob.size)
-              : fingerprintRomPart(blob)).then(
-              (hash) => ({ hash, version: integrityPartFingerprint ? 2 as const : 1 as const, settledAt: performance.now() }),
-              () => ({ hash: null, version: null, settledAt: performance.now() }),
-            )
-          : null
-        const etag = await putPartWithRetry(ctx, state, n, blob, (bytes, serverWaitMs) => {
-          setLoaded(n, bytes, serverWaitMs)
-        }, uploadGate, () => failure !== null, (error) => { failure ??= error }, signal)
-        const uploadFinishedAt = performance.now()
-        const hashResult = hashTask ? await hashTask : null
-        if (hashResult) {
-          // 已提前算完的分片计为 0，等待中的分片计实际延迟，避免均值只包含慢摘要样本。
-          hashWaitTotalMs += Math.max(0, hashResult.settledAt - uploadFinishedAt)
-          hashWaitSamples++
-        }
-        const contentHash = hashResult?.hash ?? null
-        // R2 已确认本次分片来自当前文件；摘要失败只禁用这片的未来复用，不能把成功上传报成失败。
-        // 续传核验会主动重传没有摘要的旧片，因此安全性不变，也避免管理员因浏览器加密 API 短暂故障重传整局。
-        state.parts.push({
-          partNumber: n,
-          etag,
-          ...(contentHash ? { contentHash, ...(hashResult?.version === 2 ? { contentHashVersion: 2 as const } : {}) } : {}),
-        })
-        finished.add(n)
-        setLoaded(n, sizeOfPart(n))
-        // 短间隔批量落账，避免每个 8 MiB 分片都重写不断增长的整份账本。
-        if (resumable) scheduleStateSave(state)
-        report(true)
+        await uploadOnePart(n, suspect)
       } catch (err) {
         // 保留最先发生的真实上传错误；后续排队 runner 只会收到停止哨兵。
         if (!(err instanceof MultipartStoppedAfterSiblingFailure)) {
@@ -1699,7 +1721,29 @@ export async function uploadRomMultipart(
     // 因为一次网络抖动就把几十 MB 判成失败太可惜
     // 合并是有副作用的提交点：从这里开始不再响应取消，最多三次幂等请求各自受 60 秒时限保护；
     // 否则首次响应若在 R2 完成后丢失，客户端会误报失败并留下看似可续传的旧 uploadId。
-    completed = await withRetry(() => completeUpload(ctx, state, atomicIntegrityUpload ? integrityManifest : undefined), 3, retryable)
+    const complete = () => withRetry(() => completeUpload(ctx, state, atomicIntegrityUpload ? integrityManifest : undefined), 3, retryable)
+    try {
+      completed = await complete()
+    } catch (err) {
+      const suspects = isInvalidPartsError(err) ? state.parts.filter((part) => part.retried).map((part) => part.partNumber) : []
+      if (!suspects.length) throw err
+      // R2 不说是哪一片。先从账本划掉可疑片并落盘：补传中途断了，下次续传也会接着补，而不是又拿旧 ETag 去合并。
+      const suspectSet = new Set(suspects)
+      state.parts = state.parts.filter((part) => !suspectSet.has(part.partNumber))
+      for (const n of suspects) {
+        finished.delete(n)
+        setLoaded(n, 0)
+      }
+      if (resumable) saveState(state)
+      report(true)
+      // 逐片补：这些片本来就是在不稳的线路上出的问题，数量也少。只补一轮，仍不认就作废重来，不无限循环。
+      for (const n of suspects) {
+        if (signal?.aborted) throw new MultipartUploadAborted()
+        await uploadOnePart(n, true)
+      }
+      if (resumable) flushPendingStateWrite(state.key)
+      completed = await complete()
+    }
   } catch (err) {
     if (err instanceof CompletionUncertainError) {
       clearState(key)
@@ -1766,7 +1810,8 @@ async function explainFailure(err: unknown, ctx: Ctx, state: PendingUpload, tota
   if (!cleanupConfirmed) return new Error(`${base}（${at}；自动清理未确认，请到「ROM 存储」检查残留分片）`)
   if (!resumable) return new Error(`${base}（${at}，这次的分片已清理）`)
   if (fatal) return new Error(`${base}（本次分片上传已作废，续传记录已清理，请重新上传）`)
-  return new Error(`${base}（${at}；重新选同一个文件再点上传，会从第 ${state.parts.length + 1} 片继续）`)
+  const left = total - state.parts.length
+  return new Error(`${base}（${at}；重新选同一个文件再点上传，会${left > 0 ? `接着传剩下的 ${left} 片` : '直接重试合并'}）`)
 }
 
 /* ---------------- 残留清理（「ROM 存储」页用） ---------------- */

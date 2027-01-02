@@ -104,6 +104,15 @@ test('transient createMultipartUpload failures return an explicitly retryable st
   assert.equal(r.status,503);const j=await r.json();assert.equal(j.code,'storage_unavailable');assert.equal(j.retryable,true)
   assert.match(j.error,/开始分片上传/);assert.equal(count(e.ROMS,'createMultipartUpload'),1)
 })
+test('R2 10025 invalid parts is a distinct non-fatal 409 and keeps the session',async()=>{
+  const e=environment();const s=await create(e);const p=await part(e,s)
+  e.ROMS.fail.complete=Error('completeMultipartUpload: One or more of the specified parts could not be found. (10025)')
+  const send=()=>worker.fetch(req('/'+s.key+'?uploadId='+s.uploadId,'POST',{parts:[p],marker:s.marker,size:3},{},true),e)
+  const r=await send();assert.equal(r.status,409);const j=await r.json()
+  assert.equal(j.code,'upload_parts_invalid');assert.equal(j.fatal,false);assert.equal(j.retryable,false)
+  assert(e.ROMS.objects.has(s.marker),'会话标记必须保留，客户端还要补传');assert.equal(count(e.ROMS,'abort'),0)
+  delete e.ROMS.fail.complete;assert.equal((await send()).status,200)
+})
 test('known-length part is streamed; Request.arrayBuffer is never called',async()=>{
   const e=environment();const s=await create(e);const r=req('/roms/a?uploadId='+s.uploadId+'&partNumber=1','PUT','abc',{'Content-Length':'3'},true)
   r.arrayBuffer=()=>{throw Error('must not buffer known-length part')}
