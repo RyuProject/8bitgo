@@ -235,6 +235,60 @@ test('versioned public GET is stored in edge cache without blocking the response
     else globalThis.caches = previous
   }
 })
+test('mir2 aligned blocks are cached briefly at the edge without changing client caching', async () => {
+  const previous = globalThis.caches
+  const store = new Map()
+  const waits = []
+  globalThis.caches = { default: {
+    async match(request) { return store.get(request.url)?.clone() },
+    async put(request, response) {
+      const body = await response.arrayBuffer()
+      store.set(request.url, new Response(body, { status: response.status, headers: response.headers }))
+    },
+  } }
+  const context = { waitUntil(promise) { waits.push(promise) } }
+  const MiB = 1024 * 1024
+  const get = (e, path, range, headers = {}) => worker.fetch(req(path, 'GET', undefined, { Range: range, ...headers }), e, context)
+  try {
+    for (const [path, block] of [['/mir2/Map/0.map', MiB], ['/mir2/Data/Tiles.wil', 256 * 1024]]) {
+      store.clear()
+      const e = environment(); e.ROMS.seed(path.slice(1), new Uint8Array(3 * MiB).fill(7))
+      const range = `bytes=${block}-${block * 2 - 1}`
+      const first = await get(e, path, range)
+      assert.equal(first.status, 206)
+      assert.equal((await first.arrayBuffer()).byteLength, block)
+      await Promise.all(waits)
+      assert.equal(store.size, 1)
+      // 素材可能被原地替换：边缘只留 60 秒，不能当成不可变 ROM。
+      assert.equal([...store.values()][0].headers.get('Cache-Control'), 'public, max-age=60')
+
+      const reads = count(e.ROMS, 'get')
+      const second = await get(e, path, range)
+      assert.equal(second.status, 206)
+      assert.equal(second.headers.get('Content-Range'), first.headers.get('Content-Range'))
+      assert.equal(second.headers.get('Cache-Control'), first.headers.get('Cache-Control'))
+      assert.equal(second.headers.get('X-8BitGo-Client-Cache-Control'), null)
+      assert.equal((await second.arrayBuffer()).byteLength, block)
+      assert.equal(count(e.ROMS, 'get'), reads)
+    }
+    // 不对齐、带查询串、带条件头或其它目录都直达 R2，不产生缓存键。
+    store.clear()
+    const e = environment()
+    for (const key of ['mir2/Map/0.map', 'mir2/Wav/a.wav']) e.ROMS.seed(key, new Uint8Array(3 * MiB))
+    for (const [path, range, headers] of [
+      ['/mir2/Map/0.map', 'bytes=1-10', {}],
+      ['/mir2/Map/0.map', `bytes=0-${256 * 1024 - 1}`, {}],
+      ['/mir2/Map/0.map?x=1', `bytes=0-${MiB - 1}`, {}],
+      ['/mir2/Map/0.map', `bytes=0-${MiB - 1}`, { 'Cache-Control': 'no-cache' }],
+      ['/mir2/Wav/a.wav', `bytes=0-${MiB - 1}`, {}],
+    ]) assert.equal((await get(e, path, range, headers)).status, 206)
+    await Promise.all(waits)
+    assert.equal(store.size, 0)
+  } finally {
+    if (previous === undefined) delete globalThis.caches
+    else globalThis.caches = previous
+  }
+})
 test('unversioned objects and reflected CORS responses bypass edge cache', async () => {
   const previous = globalThis.caches
   let calls = 0

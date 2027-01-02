@@ -937,8 +937,12 @@ const IMMUTABLE_CACHE_CONTROL = 'public, max-age=31536000, s-maxage=31536000, im
 const SOCKDRIVE_VERSION_SUFFIX = /(?:^|[-_.])(?:v\d+(?:[-_.][a-z0-9]+)*|[a-f0-9]{8,64})$/i
 const ROM_DOWNLOAD_RANGE_BYTES = 8 * 1024 * 1024
 const PSP_RANGE_BYTES = 2 * 1024 * 1024
+const MIR2_MAP_RANGE_BYTES = 1024 * 1024
+const MIR2_DATA_RANGE_BYTES = 256 * 1024
+const MIR2_RANGE_CACHE_TTL_SECONDS = 60
 const RANGE_CACHE_PARAM = '__8bg_edge_range'
 const RANGE_CACHE_HEADER = 'X-8BitGo-Stored-Range'
+const RANGE_CACHE_CLIENT_CONTROL_HEADER = 'X-8BitGo-Client-Cache-Control'
 // Worker 只缓存清单对象的存在状态，不解析大清单；浏览器或 Node 端读取并验证 JSON 与 ROM 摘要。
 const integrityManifestPresence = new Map()
 const integrityManifestPresenceLoads = new Map()
@@ -1137,6 +1141,28 @@ export function contentAddressedMediaVersion(pathname) {
 function romRangeCachePlan(request, url, cors) {
   if (request.method !== 'GET' || cors['Access-Control-Allow-Origin'] !== '*') return null
   if (request.headers.get('X-8BG-Integrity-Forward-Aligned') === 'sha256-v1') return null
+  const mir2Path = /^\/mir2\/(Map|Data)\/([^/]+)$/.exec(url.pathname)
+  if (mir2Path) {
+    // Mir2 的素材 URL 没有内容版本号；只缓存固定目录下、客户端确实会请求的整块，且短暂缓存，
+    // 避免把可替换素材当成不可变 ROM 长期保存，也避免任意 Range 制造大量缓存键。
+    if (url.search || request.headers.has('Authorization') ||
+        ['If-Match', 'If-Range', 'If-None-Match', 'If-Modified-Since', 'If-Unmodified-Since'].some(name => request.headers.has(name)) ||
+        /\b(?:no-cache|no-store)\b/i.test(request.headers.get('Cache-Control') || '')) return null
+    let filename
+    try { filename = decodeURIComponent(mir2Path[2]) } catch { return null }
+    if (!filename || filename.includes('/') || filename.includes('\\') || filename.includes('..') || /[\x00-\x1f\x7f]/.test(filename)) return null
+    const blockBytes = mir2Path[1] === 'Map' ? MIR2_MAP_RANGE_BYTES : MIR2_DATA_RANGE_BYTES
+    const match = /^bytes=(\d+)-(\d+)$/.exec(request.headers.get('Range') || '')
+    if (!match) return null
+    const start = Number(match[1]); const end = Number(match[2])
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start % blockBytes !== 0 || end - start + 1 !== blockBytes) return null
+    const cacheUrl = new URL(url)
+    cacheUrl.searchParams.set(RANGE_CACHE_PARAM, `${start}-${end}`)
+    return {
+      key: new Request(cacheUrl, { method: 'GET' }), start, end, blockBytes,
+      mutable: true, edgeTtlSeconds: MIR2_RANGE_CACHE_TTL_SECONDS,
+    }
+  }
   /*
    * 过去只缓存街机 .zip.8bg 与 PSP，导致 NDS / DOS 的 8MB 分片、PS1 / PS2 / Dolphin 的 2MB
    * 光盘块每位玩家都重新穿透到 R2。romv 已把 URL 锁到对象 ETag，范围又必须严格对齐，
@@ -1168,7 +1194,7 @@ function romRangeCachePlan(request, url, cors) {
 function verifiedRangeHeaders(response, plan, stored = false) {
   if (response.status !== (stored ? 200 : 206) || response.headers.get('Content-Encoding')) return null
   // 内容寻址的媒体盘：身份是路径里的 SHA-1，不靠 R2 ETag（它们没有 romv 可比）
-  if (!plan.contentAddressed && response.headers.get('ETag') !== `"${plan.version}"`) return null
+  if (!plan.mutable && !plan.contentAddressed && response.headers.get('ETag') !== `"${plan.version}"`) return null
   const value = response.headers.get(stored ? RANGE_CACHE_HEADER : 'Content-Range') || ''
   const match = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(value)
   if (!match) return null
@@ -1183,14 +1209,23 @@ function verifiedRangeHeaders(response, plan, stored = false) {
 function restoredRangeResponse(hit, contentRange) {
   const headers = new Headers(hit.headers)
   headers.delete(RANGE_CACHE_HEADER)
+  const clientCacheControl = headers.get(RANGE_CACHE_CLIENT_CONTROL_HEADER)
+  headers.delete(RANGE_CACHE_CLIENT_CONTROL_HEADER)
+  if (clientCacheControl) headers.set('Cache-Control', clientCacheControl)
   headers.set('Content-Range', contentRange)
   return edgeCacheHeader(new Response(hit.body, r2BodyResponseInit(headers, 206)), 'HIT')
 }
 
-function rangeCacheResponse(response, contentRange) {
+function rangeCacheResponse(response, contentRange, plan) {
   const headers = new Headers(response.headers)
   headers.delete('Content-Range')
   headers.set(RANGE_CACHE_HEADER, contentRange)
+  if (plan?.edgeTtlSeconds) {
+    const clientCacheControl = headers.get('Cache-Control')
+    if (clientCacheControl) headers.set(RANGE_CACHE_CLIENT_CONTROL_HEADER, clientCacheControl)
+    // Cache API 遵循存入响应的 Cache-Control；此 TTL 只作用于 Worker 内部的整块副本。
+    headers.set('Cache-Control', `public, max-age=${plan.edgeTtlSeconds}`)
+  }
   return new Response(response.clone().body, r2BodyResponseInit(headers))
 }
 
@@ -2670,7 +2705,7 @@ export default {
     const rangeContent = rangePlan && verifiedRangeHeaders(response, rangePlan)
     if (edgeCache && rangePlan && rangeContent) {
       context.waitUntil(
-        edgeCache.put(rangePlan.key, rangeCacheResponse(response, rangeContent)).catch((error) => {
+        edgeCache.put(rangePlan.key, rangeCacheResponse(response, rangeContent, rangePlan)).catch((error) => {
           console.warn('[rom-cache] range put failed', error instanceof Error ? error.message : String(error))
         }),
       )

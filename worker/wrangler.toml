@@ -7,33 +7,22 @@ compatibility_date = "2026-01-01"
 
 # 玩家端固定使用这个公开地址；路由到 Worker 后才会执行 Range、CORS 与 Cache API。
 # R2 binding 直接返回的响应不会仅凭 Cache-Control 自动进入边缘缓存。
+#
+# 8bitgo.com 的 NS 已迁出 Cloudflare，旧区域已删除；这些主机名以 custom hostname 身份挂在
+# SaaS 区域 8bitgo.top 上，路由也只能建在那里。不要再加 zone_name = "8bitgo.com" 或
+# custom_domain = true 的路由：Worker 自定义域只能建在本账号现有的区域，`wrangler deploy` 会失败。
 routes = [
-  { pattern = "assets.8bitgo.com/*", zone_name = "8bitgo.com" },
-  # 封面独立域名也必须经过同一个 Worker，才能带 CORS / CORP 并读取 COVERS 桶。
-  { pattern = "image.8bitgo.com/*", zone_name = "8bitgo.com" },
-  # 开放平台凭据下载与旧 8BG 对象的域名；DNS 不走代理、CNAME 到第三方优选域名。
-  # 和 assets 共用同一个 Worker，私有前缀保护、romv 校验、Range 边缘缓存都照常生效。
-  { pattern = "download.8bitgo.com/*", zone_name = "8bitgo.com" },
-  # 站内播放器读取明文 ROM / BIOS / 系统镜像的专用域名，与 download 共用 R2 对象和 Worker。
-  # DNS-only CNAME 到优选域名；两者的 CNAME 目标由
-  # deploy/cname-optimizer 定时体检、失效时自动换成别的优选域名。
-  { pattern = "rom.8bitgo.com/*", zone_name = "8bitgo.com" },
-  # 这两个自定义域名原先只存在于 Cloudflare 控制台。Wrangler 部署会用本文件覆盖远端
-  # 路由，若不一并声明，后台上传/PSP 转换使用的 roms 域名会在一次正常发布后消失。
-  { pattern = "roms.8bitgo.com", custom_domain = true },
-  { pattern = "image.8bitgo.com", custom_domain = true },
-  # Cloudflare for SaaS 预备（2026-11-17）：NS 迁出 Cloudflare 后，8bitgo.com 的这些主机名以
-  # custom hostname 身份挂在 SaaS 区域 8bitgo.top 上，Worker 路由也必须建在那个区域。
-  # 迁移前两套并存：主机名在 8bitgo.com 区域有效时只走上面那组。迁移后删掉上面**整组**，即
-  # zone_name = "8bitgo.com" 的四条 **以及** 两条没写 zone_name 的 custom_domain 路由
-  # （roms.8bitgo.com、image.8bitgo.com）——后者同样挂在 8bitgo.com 区域，NS 迁走后留着会让
-  # `wrangler deploy` 失败（Worker 自定义域只能建在本区域，SaaS 上用下面的普通路由代替）。
   { pattern = "assets.8bitgo.com/*", zone_name = "8bitgo.top" },
+  # 封面独立域名也必须经过同一个 Worker，才能带 CORS / CORP 并读取 COVERS 桶。
   { pattern = "image.8bitgo.com/*", zone_name = "8bitgo.top" },
+  # 开放平台凭据下载与旧 8BG 对象的域名；和 assets 共用同一个 Worker，私有前缀保护、
+  # romv 校验、Range 边缘缓存都照常生效。
   { pattern = "download.8bitgo.com/*", zone_name = "8bitgo.top" },
+  # 站内播放器读取明文 ROM / BIOS / 系统镜像的专用域名，与 download 共用 R2 对象和 Worker。
   { pattern = "rom.8bitgo.com/*", zone_name = "8bitgo.top" },
+  # 后台上传与 PSP 转换使用。
   { pattern = "roms.8bitgo.com/*", zone_name = "8bitgo.top" },
-  # html5 迁移前是 8bitgo-webgame 桶的 R2 自定义域，迁移后由 src/html5.js 只读接管。
+  # html5 原是 8bitgo-webgame 桶的 R2 自定义域，现由 src/html5.js 只读接管。
   { pattern = "html5.8bitgo.com/*", zone_name = "8bitgo.top" },
 ]
 

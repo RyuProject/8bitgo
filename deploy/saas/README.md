@@ -83,7 +83,7 @@ curl 不带 Referer 时是 200，所以命令行验收看不出来。首个现�
    `--once` 确认令牌权限（缺权限会以退出码 2 直接说明），再跑 `--now --dry-run` 看要发的 PATCH。
    ⚠️ 在大陆网络上跑时，最后的核对会因为走了 EdgeOne 线路而报「没有 saas」，加 `--no-probe` 或换海外机器核对。
 4. 在注册商处改 NS，盯着脚本输出；它退出 0 才算海外切换完成。脚本没开着的话，就手动在 8bitgo.top 的自定义主机名页面逐个点 Refresh。
-5. 稳定后：删掉 `worker/wrangler.toml` 里属于 8bitgo.com 区域的**全部**路由，删掉测试主机名 `saas-test.8bitgo.com`。
+5. （`worker/wrangler.toml` 的旧路由已于 2027-01-02 删除）稳定后：删掉 `worker/wrangler.toml` 里属于 8bitgo.com 区域的**全部**路由，删掉测试主机名 `saas-test.8bitgo.com`。
    要删的是六条：`zone_name = "8bitgo.com"` 的 `assets` / `image` / `download` / `rom` 四条，**加上**两条没写
    `zone_name` 的 `custom_domain = true` 路由 `roms.8bitgo.com`、`image.8bitgo.com`。后两条也挂在 8bitgo.com 区域，
    只删带 `zone_name` 的那组的话它们会留下，NS 迁走后 `wrangler deploy` 直接失败。`zone_name = "8bitgo.top"` 的路由保留
