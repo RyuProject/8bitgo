@@ -20,6 +20,7 @@
     "cs15:bundle": "esbuild public/web/cs15/cs15.js --bundle --format=esm --platform=browser --target=es2022 --outfile=public/web/cs15/cs15.bundle.js",
     "cs15:repack": "python3 scripts/repack-cs15.py",
     "cs15:upload": "node scripts/upload-cs15-r2.mjs",
+    "test:ra2vm": "node scripts/test-ra2vm-loader.mjs",
     "test:stone-age-mirror": "node scripts/test-stone-age-asset-mirror.mjs",
     "test:cs15": "node scripts/test-cs15-pack.mjs",
     "cs16:bundle": "esbuild public/web/cs16/cs16.js --bundle --format=esm --platform=browser --target=es2022 --loader:.wasm=binary --preserve-symlinks --outfile=public/web/cs16/cs16.bundle.js",

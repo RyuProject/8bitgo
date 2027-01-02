@@ -5146,6 +5146,12 @@ E32 头校验才运行它，否则运行 `<代号>`，不运行的那份不写 `
 站内入口由 `shared/builtin-web-games.js` 固定到 pages.dev。引擎、主包和素材包从 R2 `web/stoneage/` 取，最后退回 Pages 旧部署 `77681246`，**不要删那次部署**。
 客户端源码不在本仓库，重新发布整包会盖掉提速，要按 `deploy/cloudflare-pages/stone-age/README.md` 重跑。回归：`npm run test:stone-age-mirror`。
 
+### 2.43 红色警戒 2：对 Pages 构建产物打补丁，热点页先下（2027-01-02）
+
+`8bitgo-ra2vm` 带站内改动的源码不在本仓库，界面和加载逻辑由 `deploy/cloudflare-pages/ra2vm/prepare.mjs` 对固定部署 `497a833b` 逐处替换，**不要删那次部署**。
+游戏文件切成 4MB Brotli 分块放 R2 `web/ra2vm/v2/<版本>/`，对象必须带 `Content-Encoding: br`；进菜单只等 `hot-pages.json` 里录下的页（约 20MB），其余边玩边下。
+漏录的页只会多等一块，不会出错。进游戏后断网不结束本局，一直等到网络恢复。步骤见该目录 README，回归：`npm run test:ra2vm`。
+
 ## 3. 常用命令
 
 ```bash
