@@ -3475,7 +3475,12 @@ export function EmulatorPlayer({
       setCaps(new Set())
       setGeometry(null)
       setScreenLayout(null)
-      handle?.destroy()
+      // 这里在 React 的卸载阶段：某个运行时收尾抛错会让整页崩到兜底页，只记录、不外抛
+      try {
+        handle?.destroy()
+      } catch (error) {
+        console.error('[player] 关闭运行时出错', error)
+      }
       if (sessionPrewarm && promotedPrewarmRef.current === sessionPrewarm) {
         sessionPrewarm.abort()
         promotedPrewarmRef.current = null

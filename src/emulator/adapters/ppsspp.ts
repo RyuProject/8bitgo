@@ -20,6 +20,7 @@ import { alternateRomUrls, rememberRomHostForUrl } from '@/services/romHosts'
 import { rankRomRoutes, recordRomRouteFailure, recordRomRouteTransfer } from '@/services/romRouteHealth'
 import { fmt, getT } from '@/services/i18n'
 import { diagLog, registerDiagnosticSnapshot, watchFramePerformance } from '@/services/startupDiagnostics'
+import { isBrokenPspFrame } from '../pspFrame'
 import { pspSystemLanguage } from '../pspLanguage'
 import { pspHotBlocksFor, type PspHotBlocks } from '@/data/pspHotBlocks'
 import { createVisibilityTimeout, type VisibilityTimeout } from '../visibilityTimeout'
@@ -595,6 +596,11 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
   }
   iframe.addEventListener('load', () => {
     if (destroyed) return
+    if (!ready && !fatalReported && isBrokenPspFrame(iframe)) {
+      // 404 / 被拦时不会再有任何桥消息，别让玩家白等两分钟；按网络故障交给播放器重试
+      failSession(fmt(rt.ppssppLoadFailed, { msg: 'player frame unavailable' }), 'PPSSPP 播放框架没有加载成功', 'network')
+      return
+    }
     try {
       const win = iframe.contentWindow
       if (!win) return
@@ -732,7 +738,12 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
       window.removeEventListener('message', onMessage)
       rejectPending('PPSSPP 会话已经关闭')
       // 移除 iframe 会销毁它的 IndexedDB 回调，先给记忆棒一次有限时的冲刷机会。
-      const shutdown = (iframe.contentWindow as PPSSPPFrameWindow | null)?.__8bitgoPspShutdown
+      // 框架没加载成功时里面是浏览器的跨源错误页，读它的属性会抛 SecurityError；
+      // 这里在 React 的卸载阶段执行，抛出去整个页面都会崩（2027-01-03）。
+      let shutdown: PPSSPPFrameWindow['__8bitgoPspShutdown']
+      try {
+        shutdown = (iframe.contentWindow as PPSSPPFrameWindow | null)?.__8bitgoPspShutdown
+      } catch { /* 打不开的框架没有存档可冲刷 */ }
       if (!shutdown) {
         iframe.remove()
         return

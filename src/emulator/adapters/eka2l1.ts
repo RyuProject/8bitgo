@@ -220,8 +220,11 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
         settled = true
         clearWait()
         // 核心 wasm / data 在 iframe 里下载，诊断包要看得到这些请求
-        stopFrameWatch = watchFramePerformance(iframe.contentWindow)
-        const player = (iframe.contentWindow as PlayerWindow | null)?.EightBitGoSymbianPlayer
+        let player: PlayerWindow['EightBitGoSymbianPlayer']
+        try {
+          stopFrameWatch = watchFramePerformance(iframe.contentWindow)
+          player = (iframe.contentWindow as PlayerWindow | null)?.EightBitGoSymbianPlayer
+        } catch { /* 404 时框架里是跨源错误页，读属性会抛错；按没有播放脚本处理 */ }
         if (player) resolve(player)
         else reject(new Error('play.html is missing the player script'))
       }, { once: true })

@@ -7,6 +7,7 @@ import tailwindcss from '@tailwindcss/vite'
 import { defineConfig, loadEnv } from 'vite'
 import { builtinWebGameFor } from './shared/builtin-web-games.js'
 import { HUGE_STATIC_DIRS } from './scripts/lib/vite-static-exclusions.mjs'
+import { copyPublicDir } from './scripts/lib/copy-public-dir.mjs'
 import { inlineEdgeRouteHtml } from './scripts/lib/edge-route-inline.mjs'
 import { optOutRocketLoader } from './shared/rocket-loader-optout.js'
 import { assetIntegrityPlugin } from './scripts/lib/vite-asset-integrity.mjs'
@@ -23,21 +24,13 @@ import { resilientPreloadPlugin } from './scripts/lib/vite-resilient-preload.mjs
  *   · Dolphin、PPSSPP：生成器只新增带版本号的目录，不会原地覆盖旧 URL。
  * js-dos / Ruffle 虽也有版本目录，但其生成脚本允许重写同版本产物，故仍保留 dist 快照。
  *
- * Vite 没有「public 里排除某个子目录」的选项（`copyPublicDir` 只能全开或全关，
- * 全关就得自己把剩下的资源也拷一遍）。所以做法是**构建期间把目录挪出去**：
- * buildStart 移走 → Vite 看不见 → closeBundle 移回来，并在产物里放一根软链，
- * 这样 Express（`/web/:name` 那条路由和 express.static）和本地预览照样读得到
- * —— 两者都会跟随软链。
+ * Vite 没有「public 里排除某个子目录」的选项（`copyPublicDir` 只能全开或全关），
+ * 所以关掉它，由下面的插件在同一时机（renderStart）自己复制、跳过清单里的目录，
+ * closeBundle 再在产物里放软链指回源目录。Express 与本地预览都会跟随软链。
  *
- * ⚠️⚠️ **移回来只能在 closeBundle 里做，不能提到 buildEnd**。
- * rollup 的钩子顺序是 buildStart → buildEnd → renderStart → writeBundle → closeBundle，
- * 而 Vite 复制 `public/` 就是在 renderStart 那一带（构建日志里 `vite:prepare-out-dir
- * renderStart` 那一行）—— 在 buildEnd 里移回来的话，目录刚好赶在复制之前回到 public，
- * 白忙一场，构建仍会复制这些大目录。
- *
- * ⚠️ 于是失败时的自愈改为两条：下一次 buildStart 先把暂存区里的东西放回去（幂等），
- * 外加一个 `process.on('exit')` 兜底。前者挡「上次崩了」，后者挡「这次崩了」；
- * 只靠 closeBundle 的话，一次语法错误就会让目录凭空消失。
+ * ⚠️⚠️ **构建期间不许移动 public/ 里的任何目录**。以前是先挪到 `.public-staging`、构建完再挪回：
+ * 生产机就在线上目录里现场构建，dist 的软链正指着它们，每次部署约一分钟内
+ * PSP / GameCube / 塞班的文件全部 404，玩家等两分钟后失败（2027-01-02 诊断 #6037）。
  */
 // 可变网页游戏目录和 EmulatorJS 仍不能挪：部署时它们的固定 URL 可能被更新，保留 dist
 // 快照才能避免旧 HTML 与新运行时代码在 git pull / build 窗口里混用。
@@ -50,10 +43,6 @@ const HUGE_STATIC = HUGE_STATIC_DIRS
 const PUBLIC_DIR = path.resolve(import.meta.dirname, 'public')
 const DIST_DIR = path.resolve(import.meta.dirname, 'dist/client')
 const STAGE_DIR = path.resolve(import.meta.dirname, '.public-staging')
-const BUILD_STOP_SIGNALS: ReadonlyArray<readonly [NodeJS.Signals, number]> = [
-  ['SIGINT', 130],
-  ['SIGTERM', 143],
-]
 
 /**
  * 主站（浏览、登录、搜索、后台）能安全覆盖到的浏览器下限。
@@ -79,6 +68,7 @@ const LEGACY_BROWSER_TARGETS = [
 /** CSS 也要按同一代浏览器降级；否则 JS 能跑，压缩器却可能产出旧 WebView 不认的颜色语法。 */
 const LEGACY_CSS_TARGETS = ['chrome64', 'edge79', 'firefox67', 'safari12', 'ios12']
 
+/** 旧版构建会把目录挪进暂存区；只用于把中断时留下的放回原位，现在不再往里挪。 */
 function restoreAll() {
   for (const rel of HUGE_STATIC) {
     const live = path.join(PUBLIC_DIR, rel)
@@ -121,11 +111,11 @@ function ensureDirectorySymlink(source: string, dest: string) {
 }
 
 function skipHugeStatic() {
-  let armed = false
-  let signalHandlersInstalled = false
+  let copied = false
   return {
     name: 'skip-huge-static',
     apply: 'build' as const,
+    config: () => ({ build: { copyPublicDir: false } }),
     buildStart() {
       /*
         旧版曾把整个 cs15 / cs16 目录做成绝对软链。Vite 的 emptyOutDir 为避免越界删除，
@@ -140,44 +130,26 @@ function skipHugeStatic() {
           /* 第一次构建本来就不存在 */
         }
       }
-      // 上一次构建崩在半路的话，暂存区里可能还留着东西 —— 先放回去再重新挪
+      // 旧版构建若崩在半路，暂存区里可能还留着目录，放回去
       restoreAll()
-      if (!armed) {
-        // 这次崩在半路的兜底。renameSync 是同步的，放在 exit 钩子里是安全的
-        process.on('exit', restoreAll)
-        armed = true
-      }
-      if (!signalHandlersInstalled) {
-        // Ctrl-C / SIGTERM 默认不会触发 Node 的 exit 事件；收到时先把 public 里的静态运行时放回去。
-        for (const [signal, code] of BUILD_STOP_SIGNALS) {
-          process.once(signal, () => {
-            try {
-              restoreAll()
-            } catch (error) {
-              console.error('[vite] 中止构建时恢复静态运行时目录失败：', error)
-            }
-            process.exit(code)
-          })
-        }
-        signalHandlersInstalled = true
-      }
-      for (const rel of HUGE_STATIC) {
-        const live = path.join(PUBLIC_DIR, rel)
-        const staged = path.join(STAGE_DIR, rel)
-        if (!existsSync(live) || existsSync(staged)) continue
-        mkdirSync(path.dirname(staged), { recursive: true })
-        renameSync(live, staged)
-      }
+    },
+    renderStart: {
+      order: 'pre' as const,
+      handler() {
+        // legacy 插件会让同一次构建渲染两遍，public 只需复制一次
+        if (copied) return
+        copied = true
+        copyPublicDir(PUBLIC_DIR, DIST_DIR, HUGE_STATIC)
+      },
     },
     closeBundle() {
-      restoreAll()
       // 产物里不留实体，只留一根软链回源目录；源目录不在（生产机没放这些数据包）
       // 就什么都不做，页面自然 404，不会静默出错
       for (const rel of HUGE_STATIC) {
         const live = path.join(PUBLIC_DIR, rel)
         if (!existsSync(live)) continue
         const dest = path.join(DIST_DIR, rel)
-        // 目录被挪走了，产物里本来不该有它；有就是上一次留下的旧实体，删掉再链。
+        // 复制时跳过了它，产物里本来不该有；有就是上一次留下的旧实体，删掉再链。
         // legacy 构建会并发进入两次 closeBundle，创建动作必须能容忍另一边已经先完成。
         ensureDirectorySymlink(live, dest)
       }

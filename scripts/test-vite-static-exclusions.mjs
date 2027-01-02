@@ -1,8 +1,12 @@
 #!/usr/bin/env node
 /** 守住 Vite 大型静态目录的排除边界，避免把可变运行时误改成构建期软链。 */
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
+import {
+  existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync,
+} from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { copyPublicDir } from './lib/copy-public-dir.mjs'
 import { HUGE_STATIC_DIRS, VERSIONED_RUNTIME_DIRS } from './lib/vite-static-exclusions.mjs'
 import { CACHE, staticCacheHeaders } from '../server/src/cache.js'
 
@@ -38,8 +42,28 @@ for (const snapshot of ['jsdos', 'ruffle']) {
 const viteConfig = readFileSync(join(root, 'vite.config.ts'), 'utf8')
 assert.match(viteConfig, /import \{ HUGE_STATIC_DIRS \} from '\.\/scripts\/lib\/vite-static-exclusions\.mjs'/)
 assert.match(viteConfig, /const HUGE_STATIC = HUGE_STATIC_DIRS/)
-assert.match(viteConfig, /for \(const \[signal, code\] of BUILD_STOP_SIGNALS\) \{\s*process\.once\(signal, \(\) => \{\s*try \{\s*restoreAll\(\)/)
-assert.match(viteConfig, /console\.error\('\[vite\] 中止构建时恢复静态运行时目录失败：', error\)[\s\S]*process\.exit\(code\)/)
+// 生产机在线上目录里现场构建：只许把旧暂存目录放回，不许再把 public 里的目录挪走
+assert.deepEqual(viteConfig.match(/renameSync\([^)]*\)/g), ['renameSync(staged, live)'], '构建不能移动正在对外服务的 public 目录')
+assert.match(viteConfig, /copyPublicDir: false/)
+assert.match(viteConfig, /copyPublicDir\(PUBLIC_DIR, DIST_DIR, HUGE_STATIC\)/)
+{
+  const tmp = mkdtempSync(join(tmpdir(), 'copy-public-'))
+  const src = join(tmp, 'public')
+  const dest = join(tmp, 'dist')
+  for (const file of ['a.txt', 'ppsspp/v1/core.js', 'web/cs15/packs/big.bin', 'web/cs15/index.html', 'other/ppsspp/keep.js']) {
+    mkdirSync(join(src, file, '..'), { recursive: true })
+    writeFileSync(join(src, file), file)
+  }
+  mkdirSync(dest)
+  symlinkSync(join(src, 'ppsspp'), join(dest, 'ppsspp'), 'dir')
+  copyPublicDir(src, dest, ['ppsspp', 'web/cs15/packs'])
+  assert.equal(readFileSync(join(dest, 'ppsspp/v1/core.js'), 'utf8'), 'ppsspp/v1/core.js', '构建期间软链目录必须一直可读')
+  assert.ok(lstatSync(join(dest, 'ppsspp')).isSymbolicLink())
+  assert.equal(readFileSync(join(dest, 'web/cs15/index.html'), 'utf8'), 'web/cs15/index.html')
+  assert.ok(!existsSync(join(dest, 'web/cs15/packs')), '清单里的嵌套目录不能复制')
+  assert.ok(existsSync(join(dest, 'other/ppsspp/keep.js')), '只按完整相对路径跳过，不能误伤同名目录')
+  rmSync(tmp, { recursive: true })
+}
 
 // EKA2L1 的版本目录在 public/ 与 dist/client/ 间软链；页面壳需短缓存，pthread 资源需隔离头。
 for (const [file, expectedCache] of [
