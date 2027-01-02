@@ -268,6 +268,16 @@ export async function loadGameBytes(
       // 存进去之前校验过，这里再挡一次：万一是历史上写坏的记录，也不至于喂给模拟器。
       // 坏的那条要**扔掉再走网络**，不然自动重试还是撞上它，这台浏览器上这款游戏就永远起不来
       let integrityRefresh: { tag: string; manifest: NonNullable<Awaited<ReturnType<typeof fetchRomIntegrityManifest>>>; repaired: boolean } | null = null
+      const persistCachedIntegrityRefresh = () => {
+        if (!cacheKey || !integrityRefresh) return
+        const { tag, manifest, repaired } = integrityRefresh
+        if (repaired) {
+          // 格式与平台校验已通过才替换缓存，避免坏 ROM 的异步回写越过下方失效清理。
+          void romCachePut(cacheKey, cached!, cachedIntegrityRequired, manifest, tag).catch(() => {})
+        } else if (cachedIdentity) {
+          void romCacheMarkIntegrityVerified(cacheKey, tag, cached!.byteLength, cachedIdentity, manifest).catch(() => {})
+        }
+      }
       try {
         assertSizeLimit(cached.byteLength, limits.maxBytes, '游戏文件')
         assertNotHtml(cached)
@@ -308,17 +318,6 @@ export async function loadGameBytes(
         await romCacheDelete(cacheKey).catch(() => {})
         // 旧缓存对应的续传片也可能不可信；一并清掉，回源不能再拼出同一份坏内容。
         await downloadResumeStore.clear(cacheKey).catch(() => {})
-      }
-
-      function persistCachedIntegrityRefresh() {
-        if (!cacheKey || !integrityRefresh) return
-        const { tag, manifest, repaired } = integrityRefresh
-        if (repaired) {
-          // 格式与平台校验已通过才替换缓存，避免坏 ROM 的异步回写越过下方失效清理。
-          void romCachePut(cacheKey, cached!, cachedIntegrityRequired, manifest, tag).catch(() => {})
-        } else if (cachedIdentity) {
-          void romCacheMarkIntegrityVerified(cacheKey, tag, cached!.byteLength, cachedIdentity, manifest).catch(() => {})
-        }
       }
     }
   }

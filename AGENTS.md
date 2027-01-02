@@ -4751,6 +4751,14 @@ React 仍从原父元素删那个文本节点 → 整页崩到兜底页（facebo
 - 回归：`cd server && npm run test:nowasm-lists`。用 Chromium 110 加 `--js-flags=--noexpose-wasm` 实测首页只剩 NES / GB、
   平台入口只剩 nes / gb / gbc、请求带 `nowasm=1`、顶部出提示；正常浏览器不变。
 
+### 2.38.1 旧浏览器包必须是严格模式（2027-01-02，「Flash 内容加载失败：TypeError: s is not a function」）
+
+`@vitejs/plugin-legacy` 把 ES 模块改写成 SystemJS 经典脚本后没有 `'use strict'`，压缩器却仍按模块语义改名：代码块里的函数声明可以和外层变量同名。
+非严格模式会把它提升成整个函数的 `var`，盖住外层变量。`loadGameBytes` 里的块内函数被压成 `s`，盖掉导入的缓存读取函数，Chrome 105 以下的浏览器
+（Chrome 100、WebView 91、vivo 浏览器 10）开 Flash 每次必报；现代包是原生模块，测不出来。用到 `loadGameBytes` 的其它运行时在旧浏览器上同样会撞。
+`scripts/lib/vite-legacy-strict.mjs` 在压缩之后补指令，并用 `augmentChunkHash` 换文件名（同名文件是一年缓存）；`test:browser-compat --dist` 逐个核对入口能到达的 legacy chunk。
+本地验旧包：在新版 Chrome 里拦截详情页 HTML，去掉 `type="module"` 脚本、把 `nomodule` 脚本的属性去掉，就会走 legacy 包。
+
 ### 2.39 坏 chunk 自修复：出错时按 SHA-256 清单核对、重取，正常加载零开销（2026-11-15）
 
 PK / TH 两份现场：`The requested module './live-Cqhc9j-k.js' does not provide an export named 'x'`。源站那份有这个导出，

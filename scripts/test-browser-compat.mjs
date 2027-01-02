@@ -6,9 +6,11 @@
  *   npm run test:browser-compat -- --dist   # 客户端构建后再验 legacy 标签和产物
  */
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import vm from 'node:vm'
 import { cssEscape } from '../src/lib/cssEscape.ts'
+import { LEGACY_STRICT_WRAPPER, LEGACY_WRAPPER, makeLegacyChunkStrict } from './lib/vite-legacy-strict.mjs'
 
 const root = new URL('..', import.meta.url).pathname
 const read = (file) => readFileSync(join(root, file), 'utf8')
@@ -67,6 +69,18 @@ assert.doesNotMatch(sources, /CSS\.escape\(/, '业务组件不要直调 CSS.esca
 assert.equal(cssEscape('a"b'), 'a\\"b')
 assert.equal(cssEscape('1abc'), '\\31 abc')
 
+// 旧浏览器包必须是严格模式：块内函数压缩后可与外层变量重名，非严格模式会提升并盖住它（Flash「s is not a function」）
+assert.match(config, /legacyStrictPlugin\(\)/)
+const collision = `${LEGACY_WRAPPER}function(){var s=()=>'ok';result=(function(x){let r=s();if(x){function s(){return 'block'}}return r})(0)})})()`
+const runLegacy = (code) => {
+  const context = { result: '', System: { register: (run) => run() } }
+  vm.runInNewContext(code.replace('result=', 'globalThis.result='), context)
+  return context.result
+}
+assert.throws(() => runLegacy(collision), /s is not a function/, '样例必须能复现旧包的报错')
+assert.equal(runLegacy(makeLegacyChunkStrict(collision, 'x.js')), 'ok')
+assert.throws(() => makeLegacyChunkStrict('System.register([])', 'x.js'), /SystemJS/)
+
 if (process.argv.includes('--dist')) {
   const htmlFile = join(root, 'dist/client/index.html')
   assert.ok(existsSync(htmlFile), '没有 dist/client/index.html；请先跑客户端构建')
@@ -86,6 +100,21 @@ if (process.argv.includes('--dist')) {
     const file = join(root, 'dist/client', url.replace(/^\//, ''))
     assert.ok(existsSync(file), `HTML 指向了不存在的 legacy chunk：${url}`)
   }
+
+  // dist 里保留着历次部署的旧 chunk（emptyOutDir: false），只查本次入口能到达的那些
+  const assets = join(root, 'dist/client/assets')
+  const existing = new Set(readdirSync(assets))
+  const queue = legacy.map((url) => url.split('/').pop()).filter((name) => !name.startsWith('polyfills-legacy-'))
+  const seen = new Set()
+  while (queue.length) {
+    const name = queue.pop()
+    if (seen.has(name) || !existing.has(name)) continue
+    seen.add(name)
+    const code = readFileSync(join(assets, name), 'utf8')
+    assert.ok(code.startsWith(LEGACY_STRICT_WRAPPER), `${name} 没有严格模式，旧浏览器会出现变量被盖住的随机报错`)
+    for (const [, next] of code.matchAll(/\.\/([\w.-]+-legacy-[\w-]+\.js)/g)) queue.push(next)
+  }
+  assert.ok(seen.size > 50, `只找到 ${seen.size} 个 legacy chunk，检查没有覆盖到懒加载文件`)
 }
 
 console.log(`✅ 浏览器兼容回归通过${process.argv.includes('--dist') ? '（含生产产物）' : ''}`)

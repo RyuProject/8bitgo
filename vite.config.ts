@@ -10,6 +10,7 @@ import { HUGE_STATIC_DIRS } from './scripts/lib/vite-static-exclusions.mjs'
 import { inlineEdgeRouteHtml } from './scripts/lib/edge-route-inline.mjs'
 import { optOutRocketLoader } from './shared/rocket-loader-optout.js'
 import { assetIntegrityPlugin } from './scripts/lib/vite-asset-integrity.mjs'
+import { legacyStrictPlugin } from './scripts/lib/vite-legacy-strict.mjs'
 import { resilientPreloadPlugin } from './scripts/lib/vite-resilient-preload.mjs'
 
 /**
@@ -278,6 +279,8 @@ export default defineConfig(({ mode }) => {
         'abortcontroller-polyfill/dist/polyfill-patch-fetch',
       ],
     }),
+    // 旧浏览器包缺严格模式会让压缩后的块内函数盖住同名变量，见文件头注释
+    legacyStrictPlugin(),
     tailwindcss(),
     skipHugeStatic(),
     // /assets/ 产物的 SHA-256 清单：只在 chunk 出错时由 public/assets/asset-repair-v7.js 读取，正常加载不碰它
