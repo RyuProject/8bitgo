@@ -1,5 +1,5 @@
 diff --git a/Core/FileLoaders/WasmRangeFileLoader.cpp b/Core/FileLoaders/WasmRangeFileLoader.cpp
-index e32e2b3..a85a0b2 100644
+index e32e2b3..9fb8cf1 100644
 --- a/Core/FileLoaders/WasmRangeFileLoader.cpp
 +++ b/Core/FileLoaders/WasmRangeFileLoader.cpp
 @@ -12,10 +12,12 @@
@@ -130,7 +130,7 @@ index e32e2b3..a85a0b2 100644
  		const size_t inside = (size_t)(cursor - blockStart);
  		const size_t available = block->size() > inside ? block->size() - inside : 0;
  		const size_t take = std::min<size_t>(available, (size_t)(wantedEnd - cursor));
-@@ -312,4 +295,78 @@ size_t WasmRangeFileLoader::ReadAt(s64 absolutePos, size_t bytes, void *data, Fl
+@@ -312,4 +295,94 @@ size_t WasmRangeFileLoader::ReadAt(s64 absolutePos, size_t bytes, void *data, Fl
  	return written;
  }
  
@@ -208,9 +208,25 @@ index e32e2b3..a85a0b2 100644
 +	}
 +}
 +
++bool WasmRangeFileLoader::IsReady(s64 absolutePos, s64 bytes) {
++	if (fileSize_ <= 0 || absolutePos < 0 || absolutePos >= fileSize_ || bytes <= 0)
++		return true;
++	const s64 end = bytes > fileSize_ - absolutePos ? fileSize_ : absolutePos + bytes;
++	const s64 first = (absolutePos / blockBytes_) * blockBytes_;
++	// Too large to be held at once: waiting for all of it would never finish.
++	if (end - first > (s64)MAX_CACHE_BYTES / 2)
++		return true;
++	std::lock_guard<std::mutex> guard(readMutex_);
++	for (s64 at = first; at < end; at += blockBytes_) {
++		if (cache_.find(at) == cache_.end())
++			return false;
++	}
++	return true;
++}
++
  #endif  // __EMSCRIPTEN__
 diff --git a/Core/FileLoaders/WasmRangeFileLoader.h b/Core/FileLoaders/WasmRangeFileLoader.h
-index f70cf26..8bafa9b 100644
+index f70cf26..af7d1f3 100644
 --- a/Core/FileLoaders/WasmRangeFileLoader.h
 +++ b/Core/FileLoaders/WasmRangeFileLoader.h
 @@ -7,6 +7,9 @@
@@ -223,13 +239,14 @@ index f70cf26..8bafa9b 100644
  #include <string>
  #include <unordered_map>
  #include <vector>
-@@ -37,23 +40,34 @@ class WasmRangeFileLoader : public FileLoader {
+@@ -37,23 +40,35 @@ class WasmRangeFileLoader : public FileLoader {
  
  	size_t ReadAt(s64 absolutePos, size_t bytes, size_t count, void *data, Flags flags = Flags::NONE) override;
  	size_t ReadAt(s64 absolutePos, size_t bytes, void *data, Flags flags = Flags::NONE) override;
 +	// Downloads the range into the block cache without copying it anywhere. The I/O thread
 +	// calls this before it takes the file system lock, so nobody waits for the network there.
 +	void Prefetch(s64 absolutePos, s64 bytes) override;
++	bool IsReady(s64 absolutePos, s64 bytes) override;
  
  	void Cancel() override { cancelled_.store(true); }
  	std::string LatestError() const override;
@@ -259,7 +276,7 @@ index f70cf26..8bafa9b 100644
  	bool FetchRange(s64 offset, size_t length, std::vector<u8> *output, s64 *totalSize);
  	void SetError(const std::string &message);
  	void ReportProgress(size_t bytes, s64 totalSize);
-@@ -66,10 +80,13 @@ class WasmRangeFileLoader : public FileLoader {
+@@ -66,10 +81,13 @@ class WasmRangeFileLoader : public FileLoader {
  	std::atomic<bool> cancelled_{false};
  	std::atomic<bool> fatalReported_{false};
  	std::atomic<u64> downloadedBytes_{0};
@@ -274,10 +291,10 @@ index f70cf26..8bafa9b 100644
  	size_t cachedBytes_ = 0;
  	u64 clock_ = 0;
 diff --git a/Core/FileSystems/BlockDevices.cpp b/Core/FileSystems/BlockDevices.cpp
-index de9970a..7178900 100644
+index de9970a..4fca0ac 100644
 --- a/Core/FileSystems/BlockDevices.cpp
 +++ b/Core/FileSystems/BlockDevices.cpp
-@@ -318,6 +318,10 @@ bool FileBlockDevice::ReadBlocks(u32 minBlock, int count, u8 *outPtr) {
+@@ -318,6 +318,14 @@ bool FileBlockDevice::ReadBlocks(u32 minBlock, int count, u8 *outPtr) {
  	return true;
  }
  
@@ -285,92 +302,128 @@ index de9970a..7178900 100644
 +	fileLoader_->Prefetch((s64)minBlock * GetBlockSize(), (s64)count * GetBlockSize());
 +}
 +
++bool FileBlockDevice::IsReady(u32 minBlock, int count) {
++	return fileLoader_->IsReady((s64)minBlock * GetBlockSize(), (s64)count * GetBlockSize());
++}
++
  UDFFileBlockDevice::UDFFileBlockDevice(FileLoader *fileLoader)
  	: BlockDevice(fileLoader) {
  	u32 partitionStart = 0;
-@@ -666,6 +670,16 @@ bool CISOFileBlockDevice::ReadBlock(int blockNumber, u8 *outPtr, bool uncached)
+@@ -666,6 +674,26 @@ bool CISOFileBlockDevice::ReadBlock(int blockNumber, u8 *outPtr, bool uncached)
  	return true;
  }
  
-+void CISOFileBlockDevice::Prefetch(u32 minBlock, int count) {
++static bool CisoExtent(const u32 *index, u32 numBlocks, int blockShift, int indexShift, u32 minBlock, int count, s64 *begin, s64 *bytes) {
 +	if (count <= 0 || minBlock >= numBlocks)
-+		return;
++		return false;
 +	const u32 lastBlock = (u32)std::min<u64>((u64)minBlock + count, numBlocks) - 1;
-+	const u64 begin = (u64)(index[minBlock >> blockShift] & 0x7FFFFFFF) << indexShift;
-+	const u64 end = (u64)(index[(lastBlock >> blockShift) + 1] & 0x7FFFFFFF) << indexShift;
-+	if (end > begin)
-+		fileLoader_->Prefetch((s64)begin, (s64)(end - begin));
++	*begin = (s64)((u64)(index[minBlock >> blockShift] & 0x7FFFFFFF) << indexShift);
++	*bytes = (s64)((u64)(index[(lastBlock >> blockShift) + 1] & 0x7FFFFFFF) << indexShift) - *begin;
++	return *bytes > 0;
++}
++
++void CISOFileBlockDevice::Prefetch(u32 minBlock, int count) {
++	s64 begin, bytes;
++	if (CisoExtent(index, numBlocks, blockShift, indexShift, minBlock, count, &begin, &bytes))
++		fileLoader_->Prefetch(begin, bytes);
++}
++
++bool CISOFileBlockDevice::IsReady(u32 minBlock, int count) {
++	s64 begin, bytes;
++	return !CisoExtent(index, numBlocks, blockShift, indexShift, minBlock, count, &begin, &bytes) || fileLoader_->IsReady(begin, bytes);
 +}
 +
  bool CISOFileBlockDevice::ReadBlocks(u32 minBlock, int count, u8 *outPtr) {
  	if (count == 1) {
  		return ReadBlock(minBlock, outPtr);
-@@ -1102,6 +1116,30 @@ bool CHDFileBlockDevice::ReadBlock(int blockNumber, u8 *outPtr, bool uncached) {
+@@ -1102,6 +1130,47 @@ bool CHDFileBlockDevice::ReadBlock(int blockNumber, u8 *outPtr, bool uncached) {
  	return true;
  }
  
-+void CHDFileBlockDevice::Prefetch(u32 minBlock, int count) {
-+	if (!impl_->chd || count <= 0 || minBlock >= numBlocks)
-+		return;
-+	const u32 lastBlock = (u32)std::min<u64>((u64)minBlock + count, numBlocks) - 1;
-+	// Neighbouring hunks are normally stored back to back; join them into one request.
++// Calls visit(offset, bytes) for the compressed data of these blocks until it returns false.
++// Neighbouring hunks are normally stored back to back; they are joined into one range.
++template <typename Visit>
++static bool VisitChdExtents(chd_file *chd, u32 firstHunk, u32 lastHunk, Visit visit) {
 +	u64 begin = 0, end = 0;
-+	for (u32 hunk = minBlock / blocksPerHunk; hunk <= lastBlock / blocksPerHunk; ++hunk) {
++	for (u32 hunk = firstHunk; hunk <= lastHunk; ++hunk) {
 +		uint64_t offset = 0;
 +		uint32_t length = 0;
-+		if (!chd_get_hunk_location(impl_->chd, hunk, &offset, &length))
++		if (!chd_get_hunk_location(chd, hunk, &offset, &length))
 +			continue;
 +		if (end > begin && offset >= begin && offset <= end + 65536) {
 +			end = std::max<u64>(end, offset + length);
 +			continue;
 +		}
-+		if (end > begin)
-+			fileLoader_->Prefetch((s64)begin, (s64)(end - begin));
++		if (end > begin && !visit((s64)begin, (s64)(end - begin)))
++			return false;
 +		begin = offset;
 +		end = offset + length;
 +	}
-+	if (end > begin)
-+		fileLoader_->Prefetch((s64)begin, (s64)(end - begin));
++	return end <= begin || visit((s64)begin, (s64)(end - begin));
++}
++
++void CHDFileBlockDevice::Prefetch(u32 minBlock, int count) {
++	if (!impl_->chd || count <= 0 || minBlock >= numBlocks)
++		return;
++	const u32 lastBlock = (u32)std::min<u64>((u64)minBlock + count, numBlocks) - 1;
++	VisitChdExtents(impl_->chd, minBlock / blocksPerHunk, lastBlock / blocksPerHunk, [this](s64 begin, s64 bytes) {
++		fileLoader_->Prefetch(begin, bytes);
++		return true;
++	});
++}
++
++bool CHDFileBlockDevice::IsReady(u32 minBlock, int count) {
++	if (!impl_->chd || count <= 0 || minBlock >= numBlocks)
++		return true;
++	const u32 lastBlock = (u32)std::min<u64>((u64)minBlock + count, numBlocks) - 1;
++	return VisitChdExtents(impl_->chd, minBlock / blocksPerHunk, lastBlock / blocksPerHunk, [this](s64 begin, s64 bytes) {
++		return fileLoader_->IsReady(begin, bytes);
++	});
 +}
 +
  bool CHDFileBlockDevice::ReadBlocks(u32 minBlock, int count, u8 *outPtr) {
  	if (minBlock >= numBlocks) {
  		memset(outPtr, 0, GetBlockSize() * count);
 diff --git a/Core/FileSystems/BlockDevices.h b/Core/FileSystems/BlockDevices.h
-index 6bf3969..0485c08 100644
+index 6bf3969..56ba4d6 100644
 --- a/Core/FileSystems/BlockDevices.h
 +++ b/Core/FileSystems/BlockDevices.h
-@@ -46,6 +46,9 @@ class BlockDevice {
+@@ -46,6 +46,11 @@ class BlockDevice {
  		}
  		return true;
  	}
 +	// Gets the underlying file data of these blocks ready. Called without the file system
 +	// lock, so it may only touch state that never changes after construction.
 +	virtual void Prefetch(u32 minBlock, int count) {}
++	// False when reading these blocks would have to wait for a download. Same rule about the lock.
++	virtual bool IsReady(u32 minBlock, int count) { return true; }
  	int constexpr GetBlockSize() const { return 2048;}  // forced, it cannot be changed by subclasses. If a subclass uses bigger blocks internally, it must cache and virtualize.
  	virtual u32 GetNumBlocks() const = 0;
  	virtual u64 GetUncompressedSize() const {
-@@ -71,6 +74,7 @@ class CISOFileBlockDevice : public BlockDevice {
+@@ -71,6 +76,8 @@ class CISOFileBlockDevice : public BlockDevice {
  	~CISOFileBlockDevice();
  	bool ReadBlock(int blockNumber, u8 *outPtr, bool uncached = false) override;
  	bool ReadBlocks(u32 minBlock, int count, u8 *outPtr) override;
 +	void Prefetch(u32 minBlock, int count) override;
++	bool IsReady(u32 minBlock, int count) override;
  	u32 GetNumBlocks() const override { return numBlocks; }
  	bool IsDisc() const override { return true; }
  
-@@ -93,6 +97,7 @@ class FileBlockDevice : public BlockDevice {
+@@ -93,6 +100,8 @@ class FileBlockDevice : public BlockDevice {
  	~FileBlockDevice();
  	bool ReadBlock(int blockNumber, u8 *outPtr, bool uncached = false) override;
  	bool ReadBlocks(u32 minBlock, int count, u8 *outPtr) override;
 +	void Prefetch(u32 minBlock, int count) override;
++	bool IsReady(u32 minBlock, int count) override;
  	u32 GetNumBlocks() const override {return (u32)(filesize_ / GetBlockSize());}
  	bool IsDisc() const override { return true; }
  	u64 GetUncompressedSize() const override {
-@@ -203,6 +208,7 @@ class CHDFileBlockDevice : public BlockDevice {
+@@ -203,6 +212,8 @@ class CHDFileBlockDevice : public BlockDevice {
  	~CHDFileBlockDevice();
  	bool ReadBlock(int blockNumber, u8 *outPtr, bool uncached = false) override;
  	bool ReadBlocks(u32 minBlock, int count, u8 *outPtr) override;
 +	void Prefetch(u32 minBlock, int count) override;
++	bool IsReady(u32 minBlock, int count) override;
  	u32 GetNumBlocks() const override { return numBlocks; }
  	bool IsDisc() const override { return true; }
  private:
@@ -443,7 +496,7 @@ index f94746e..1832105 100644
  		return isoFileSystem_->SeekFile(handle, position, type);
  	}
 diff --git a/Core/FileSystems/MetaFileSystem.cpp b/Core/FileSystems/MetaFileSystem.cpp
-index 12053c1..e03b95d 100644
+index 12053c1..a5a12a1 100644
 --- a/Core/FileSystems/MetaFileSystem.cpp
 +++ b/Core/FileSystems/MetaFileSystem.cpp
 @@ -19,6 +19,7 @@
@@ -463,24 +516,33 @@ index 12053c1..e03b95d 100644
  	std::lock_guard<std::recursive_mutex> guard(lock);
  	IFileSystem *sys = GetHandleOwner(handle);
  	if (sys)
-@@ -546,8 +549,26 @@ size_t MetaFileSystem::WriteFile(u32 handle, const u8 *pointer, s64 size)
+@@ -546,8 +549,35 @@ size_t MetaFileSystem::WriteFile(u32 handle, const u8 *pointer, s64 size)
  		return 0;
  }
  
++std::shared_ptr<BlockDevice> MetaFileSystem::FindReadExtent(u32 handle, s64 size, u32 *block, int *count)
++{
++	std::lock_guard<std::recursive_mutex> guard(lock);
++	IFileSystem *sys = GetHandleOwner(handle);
++	if (!sys || !sys->GetReadExtent(handle, size, block, count))
++		return nullptr;
++	return sys->GetBlockDevice();
++}
++
 +void MetaFileSystem::PrefetchRead(u32 handle, s64 size)
 +{
-+	std::shared_ptr<BlockDevice> device;
 +	u32 block = 0;
 +	int count = 0;
-+	{
-+		std::lock_guard<std::recursive_mutex> guard(lock);
-+		IFileSystem *sys = GetHandleOwner(handle);
-+		if (!sys || !sys->GetReadExtent(handle, size, &block, &count))
-+			return;
-+		device = sys->GetBlockDevice();
-+	}
-+	if (device)
++	if (auto device = FindReadExtent(handle, size, &block, &count))
 +		device->Prefetch(block, count);
++}
++
++bool MetaFileSystem::IsReadReady(u32 handle, s64 size)
++{
++	u32 block = 0;
++	int count = 0;
++	auto device = FindReadExtent(handle, size, &block, &count);
++	return !device || device->IsReady(block, count);
 +}
 +
  size_t MetaFileSystem::ReadFile(u32 handle, u8 *pointer, s64 size, int &usec)
@@ -491,20 +553,223 @@ index 12053c1..e03b95d 100644
  	IFileSystem *sys = GetHandleOwner(handle);
  	if (sys)
 diff --git a/Core/FileSystems/MetaFileSystem.h b/Core/FileSystems/MetaFileSystem.h
-index c0362be..57fcb1b 100644
+index c0362be..c5930d3 100644
 --- a/Core/FileSystems/MetaFileSystem.h
 +++ b/Core/FileSystems/MetaFileSystem.h
-@@ -114,6 +114,8 @@ class MetaFileSystem : public IHandleAllocator, public IFileSystem {
+@@ -74,6 +74,7 @@ class MetaFileSystem : public IHandleAllocator, public IFileSystem {
+ 	IFileSystem *GetSystem(std::string_view prefix);
+ 	IFileSystem *GetSystemFromFilename(std::string_view filename);
+ 	IFileSystem *GetHandleOwner(u32 handle) const;
++	std::shared_ptr<BlockDevice> FindReadExtent(u32 handle, s64 size, u32 *block, int *count);
+ 	FileSystemFlags FlagsFromFilename(std::string_view filename) {
+ 		IFileSystem *sys = GetSystemFromFilename(filename);
+ 		return sys ? sys->Flags() : FileSystemFlags::NONE;
+@@ -114,6 +115,10 @@ class MetaFileSystem : public IHandleAllocator, public IFileSystem {
  	void     CloseFile(u32 handle) override;
  	size_t   ReadFile(u32 handle, u8 *pointer, s64 size) override;
  	size_t   ReadFile(u32 handle, u8 *pointer, s64 size, int &usec) override;
 +	// Downloads what the next ReadFile() needs while other threads can still use the file system.
 +	void PrefetchRead(u32 handle, s64 size);
++	// False when the next ReadFile() of this size would have to wait for a download.
++	bool IsReadReady(u32 handle, s64 size);
  	size_t   WriteFile(u32 handle, const u8 *pointer, s64 size) override;
  	size_t   WriteFile(u32 handle, const u8 *pointer, s64 size, int &usec) override;
  	size_t   SeekFile(u32 handle, s32 position, FileMove type) override;
+diff --git a/Core/HLE/HLE.cpp b/Core/HLE/HLE.cpp
+index 944098f..ff12094 100644
+--- a/Core/HLE/HLE.cpp
++++ b/Core/HLE/HLE.cpp
+@@ -585,6 +585,10 @@ void hleEatMicro(int usec) {
+ 	hleEatCycles((int) usToCycles(usec));
+ }
+ 
++const HLEFunction *hleCurrentFunction() {
++	return g_stackSize ? g_stack[0] : nullptr;
++}
++
+ bool hleIsKernelMode() {
+ 	return g_stackSize && (g_stack[0]->flags & HLE_KERNEL_SYSCALL) != 0;
+ }
+diff --git a/Core/HLE/HLE.h b/Core/HLE/HLE.h
+index 3c18ff2..0b99531 100644
+--- a/Core/HLE/HLE.h
++++ b/Core/HLE/HLE.h
+@@ -135,6 +135,8 @@ void hleRunInterrupts();
+ void hleDebugBreak();
+ // Don't set temp regs to 0xDEADBEEF.
+ void hleSkipDeadbeef();
++// The function the running syscall belongs to.
++const HLEFunction *hleCurrentFunction();
+ // Set time spent in realtime sync.
+ void hleSetFlipTime(double t);
+ // Check if the current syscall context is kernel.
+diff --git a/Core/HLE/sceFont.cpp b/Core/HLE/sceFont.cpp
+index 2856a52..7581e25 100644
+--- a/Core/HLE/sceFont.cpp
++++ b/Core/HLE/sceFont.cpp
+@@ -9,6 +9,7 @@
+ #include "Common/Serialize/SerializeFuncs.h"
+ #include "Common/Serialize/SerializeMap.h"
+ #include "Core/HLE/HLE.h"
++#include "Core/HLE/sceIo.h"
+ #include "Core/HLE/ErrorCodes.h"
+ #include "Core/HLE/FunctionWrappers.h"
+ #include "Core/HLE/sceFont.h"
+@@ -1006,7 +1007,19 @@ void __FontDoState(PointerWrap &p) {
+ 	}
+ }
+ 
++static bool WaitForInternalFonts() {
++	if (!internalFonts.empty())
++		return false;
++	std::vector<std::string> files;
++	for (const auto &entry : fontRegistry)
++		files.push_back(std::string("disc0:/PSP_GAME/USRDIR/") + entry.fileName);
++	return __IoRetryWhenDownloaded(files, "fonts downloaded");
++}
++
+ static u32 sceFontNewLib(u32 paramPtr, u32 errorCodePtr) {
++	if (WaitForInternalFonts())
++		return hleNoLog(0);
++
+ 	// Lazy load internal fonts, only when font library first inited.
+ 	__LoadInternalFonts();
+ 
+@@ -1137,6 +1150,9 @@ static u32 sceFontOpenUserFile(u32 libHandle, const char *fileName, u32 mode, u3
+ 		WARN_LOG_REPORT(Log::sceFont, "Loading file directly instead of using handlers: %s", fileName);
+ 	}
+ 
++	if (__IoRetryWhenDownloaded({fileName}, "font downloaded"))
++		return hleNoLog(0);
++
+ 	std::vector<u8> buffer;
+ 	if (pspFileSystem.ReadEntireFile(fileName, buffer) != 0) {
+ 		*errorCode = SCE_FONT_ERROR_HANDLER_OPEN_FAILED;
+diff --git a/Core/HLE/sceIo.cpp b/Core/HLE/sceIo.cpp
+index 32f19be..b9defee 100644
+--- a/Core/HLE/sceIo.cpp
++++ b/Core/HLE/sceIo.cpp
+@@ -598,6 +598,69 @@ static void __IoWakeManager(CoreLifecycle stage) {
+ 	}
+ }
+ 
++// The import stub (jr ra; syscall) the running call came through, or 0 if it can't be told.
++static u32 FindCallerStub() {
++	const u32 ra = currentMIPS->r[MIPS_REG_RA];
++	if (currentMIPS->pc != ra || (ra & 3) != 0 || !Memory::IsValidAddress(ra - 8))
++		return 0;
++	const u32 call = Memory::Read_Instruction(ra - 8, true).encoding;
++	if ((call >> 26) != 3)  // jal
++		return 0;
++	const u32 stub = ((ra - 4) & 0xF0000000) | ((call & 0x03FFFFFF) << 2);
++	if (!Memory::IsValidAddress(stub) || !Memory::IsValidAddress(stub + 4) || Memory::Read_Instruction(stub, true).encoding != 0x03E00008)  // jr ra
++		return 0;
++	const MIPSOpcode op = Memory::Read_Instruction(stub + 4, true);
++	if ((op.encoding & 0xFC00003F) != 0x0000000C)  // syscall
++		return 0;
++	// Something else may have jumped here with a stale ra.
++	const HLEFunction *func = GetSyscallFuncPointer(op);
++	return func && func == hleCurrentFunction() ? stub : 0;
++}
++
++static std::map<std::string, u32> discPrefetches;
++
++bool __IoRetryWhenDownloaded(const std::vector<std::string> &files, const char *reason) {
++	if (!ioManagerThreadEnabled || !__KernelIsDispatchEnabled() || __IsInInterrupt())
++		return false;
++	const u32 stub = FindCallerStub();
++	if (!stub)
++		return false;
++
++	bool waiting = false;
++	for (const std::string &file : files) {
++		const int handle = pspFileSystem.OpenFile(file, (FileAccess)(FILEACCESS_READ | FILEACCESS_PPSSPP_QUIET));
++		if (handle < 0)
++			continue;
++		const s64 size = (s64)pspFileSystem.SeekFile(handle, 0, FILEMOVE_END);
++		pspFileSystem.SeekFile(handle, 0, FILEMOVE_BEGIN);
++		const auto running = discPrefetches.find(file);
++		if (size > 0 && !pspFileSystem.IsReadReady(handle, size)) {
++			if (running == discPrefetches.end()) {
++				discPrefetches[file] = (u32)handle;
++				ioManager.SchedulePrefetch((u32)handle, (size_t)size);
++				waiting = true;
++				continue;
++			}
++			if (ioManager.IsPrefetching(running->second)) {
++				waiting = true;
++			} else {
++				// Downloaded once and already gone again, or it failed. Don't wait forever.
++				discPrefetches.erase(running);
++			}
++		} else if (running != discPrefetches.end()) {
++			discPrefetches.erase(running);
++		}
++		pspFileSystem.CloseFile(handle);
++	}
++	if (!waiting)
++		return false;
++
++	hleSkipDeadbeef();
++	currentMIPS->pc = stub;
++	hleDelayResult(0, reason, 2000);
++	return true;
++}
++
+ void __IoVblank() {
+ 	// We update memstick status here just to avoid possible thread safety issues.
+ 	// It doesn't actually need to be on a vblank.
+@@ -777,6 +840,7 @@ void __IoShutdown() {
+ 		ioManagerThread.join();
+ 		ioManager.Shutdown();
+ 	}
++	discPrefetches.clear();
+ 
+ 	for (int i = 0; i < PSP_COUNT_FDS; ++i) {
+ 		asyncParams[i].op = IoAsyncOp::NONE;
+diff --git a/Core/HLE/sceIo.h b/Core/HLE/sceIo.h
+index 9a30051..12d8258 100644
+--- a/Core/HLE/sceIo.h
++++ b/Core/HLE/sceIo.h
+@@ -17,6 +17,9 @@
+ 
+ #pragma once
+ 
++#include <string>
++#include <vector>
++
+ class PointerWrap;
+ class KernelObject;
+ 
+@@ -25,6 +28,12 @@ void __IoDoState(PointerWrap &p);
+ void __IoShutdown();
+ void __IoVblank();
+ 
++// For calls that read whole files on the emulated CPU. When some of these files still have to
++// be downloaded, puts only the calling thread to sleep, lets the I/O thread fetch them and
++// returns true: the caller must return right away, and the same call runs again afterwards.
++// Returns false when everything is at hand, or when waiting isn't possible: just read.
++bool __IoRetryWhenDownloaded(const std::vector<std::string> &files, const char *reason);
++
+ struct ScePspDateTime;
+ struct tm;
+ 
+diff --git a/Core/HLE/sceKernelModule.cpp b/Core/HLE/sceKernelModule.cpp
+index b6423ee..067d62e 100644
+--- a/Core/HLE/sceKernelModule.cpp
++++ b/Core/HLE/sceKernelModule.cpp
+@@ -1954,6 +1954,9 @@ u32 sceKernelLoadModule(const char *name, u32 flags, u32 optionAddr) {
+ 		}
+ 	}
+ 
++	if (__IoRetryWhenDownloaded({name}, "module downloaded"))
++		return hleNoLog(0);
++
+ 	std::vector<uint8_t> fileData;
+ 	if (pspFileSystem.ReadEntireFile(name, fileData) < 0) {
+ 		const u32 error = hleLogError(Log::Loader, SCE_KERNEL_ERROR_ERRNO_FILE_NOT_FOUND, "file does not exist");
 diff --git a/Core/HW/AsyncIOManager.cpp b/Core/HW/AsyncIOManager.cpp
-index 51072c1..d0fc06d 100644
+index 51072c1..ff747ff 100644
 --- a/Core/HW/AsyncIOManager.cpp
 +++ b/Core/HW/AsyncIOManager.cpp
 @@ -22,6 +22,7 @@
@@ -515,7 +780,58 @@ index 51072c1..d0fc06d 100644
  #include "Core/MIPS/MIPS.h"
  #include "Core/Reporting.h"
  #include "Core/HW/AsyncIOManager.h"
-@@ -132,6 +133,9 @@ void AsyncIOManager::ProcessEvent(AsyncIOEvent ev) {
+@@ -51,9 +52,39 @@ void AsyncIOManager::ScheduleOperation(const AsyncIOEvent &ev) {
+ void AsyncIOManager::Shutdown() {
+ 	std::lock_guard<std::mutex> guard(resultsLock_);
+ 	resultsPending_.clear();
++	prefetching_.clear();
+ 	results_.clear();
+ }
+ 
++void AsyncIOManager::SchedulePrefetch(u32 handle, size_t bytes) {
++	{
++		std::lock_guard<std::mutex> guard(resultsLock_);
++		prefetching_.insert(handle);
++	}
++	AsyncIOEvent ev = IO_EVENT_PREFETCH;
++	ev.handle = handle;
++	ev.bytes = bytes;
++	ScheduleEvent(ev);
++}
++
++bool AsyncIOManager::IsPrefetching(u32 handle) {
++	std::lock_guard<std::mutex> guard(resultsLock_);
++	return prefetching_.find(handle) != prefetching_.end();
++}
++
++void AsyncIOManager::Prefetch(u32 handle, size_t bytes) {
++#ifdef __EMSCRIPTEN__
++	WasmRangeFileLoader::tlsReadMayWait = threadEnabled_;
++#endif
++	pspFileSystem.PrefetchRead(handle, (s64)bytes);
++	{
++		// The handle number may be reused as soon as it is closed.
++		std::lock_guard<std::mutex> guard(resultsLock_);
++		prefetching_.erase(handle);
++	}
++	pspFileSystem.CloseFile(handle);
++}
++
+ bool AsyncIOManager::HasResult(u32 handle) {
+ 	std::lock_guard<std::mutex> guard(resultsLock_);
+ 	return results_.find(handle) != results_.end();
+@@ -125,6 +156,10 @@ void AsyncIOManager::ProcessEvent(AsyncIOEvent ev) {
+ 		Write(ev.handle, ev.buf, ev.bytes);
+ 		break;
+ 
++	case IO_EVENT_PREFETCH:
++		Prefetch(ev.handle, ev.bytes);
++		break;
++
+ 	default:
+ 		ERROR_LOG_REPORT(Log::sceIo, "Unsupported IO event type");
+ 	}
+@@ -132,6 +167,9 @@ void AsyncIOManager::ProcessEvent(AsyncIOEvent ev) {
  
  void AsyncIOManager::Read(u32 handle, u8 *buf, size_t bytes, u32 invalidateAddr) {
  	int usec = 0;
@@ -525,25 +841,69 @@ index 51072c1..d0fc06d 100644
  	s64 result = pspFileSystem.ReadFile(handle, buf, bytes, usec);
  	EventResult(handle, AsyncIOResult(result, usec, invalidateAddr));
  }
+diff --git a/Core/HW/AsyncIOManager.h b/Core/HW/AsyncIOManager.h
+index 00170dc..3d7bf14 100644
+--- a/Core/HW/AsyncIOManager.h
++++ b/Core/HW/AsyncIOManager.h
+@@ -34,6 +34,7 @@ enum AsyncIOEventType {
+ 	IO_EVENT_FINISH,
+ 	IO_EVENT_READ,
+ 	IO_EVENT_WRITE,
++	IO_EVENT_PREFETCH,
+ };
+ 
+ struct AsyncIOEvent {
+@@ -85,6 +86,10 @@ class AsyncIOManager {
+ 	void ScheduleOperation(const AsyncIOEvent &ev);
+ 	void Shutdown();
+ 
++	// Downloads what reading this file needs, then closes the handle. Produces no result.
++	void SchedulePrefetch(u32 handle, size_t bytes);
++	bool IsPrefetching(u32 handle);
++
+ 	bool HasResult(u32 handle);
+ 	bool WaitResult(u32 handle, AsyncIOResult &result);
+ 	u64 ResultFinishTicks(u32 handle);
+@@ -261,6 +266,8 @@ class AsyncIOManager {
+ 	void Read(u32 handle, u8 *buf, size_t bytes, u32 invalidateAddr);
+ 	void Write(u32 handle, const u8 *buf, size_t bytes);
+ 
++	void Prefetch(u32 handle, size_t bytes);
++
+ 	void EventResult(u32 handle, const AsyncIOResult &result);
+ 
+ 	bool threadEnabled_ = false;
+@@ -274,5 +281,6 @@ class AsyncIOManager {
+ 	std::mutex resultsLock_;
+ 	std::condition_variable resultsWait_;
+ 	std::set<u32> resultsPending_;
++	std::set<u32> prefetching_;
+ 	std::map<u32, AsyncIOResult> results_;
+ };
 diff --git a/Core/Loaders.h b/Core/Loaders.h
-index 2aa3d1c..67fae77 100644
+index 2aa3d1c..461c0ef 100644
 --- a/Core/Loaders.h
 +++ b/Core/Loaders.h
-@@ -74,6 +74,8 @@ class FileLoader {
+@@ -74,6 +74,10 @@ class FileLoader {
  
  	virtual ~FileLoader() {}
  
 +	// Remote loaders may download this range ahead of a ReadAt() that must not block.
 +	virtual void Prefetch(s64 absolutePos, s64 bytes) {}
++	// False when a ReadAt() of this range would have to wait for a download.
++	virtual bool IsReady(s64 absolutePos, s64 bytes) { return true; }
  	virtual bool IsRemote() {
  		return false;
  	}
-@@ -137,6 +139,9 @@ class ProxiedFileLoader : public FileLoader {
+@@ -137,6 +141,12 @@ class ProxiedFileLoader : public FileLoader {
  	size_t ReadAt(s64 absolutePos, size_t bytes, void *data, Flags flags = Flags::NONE) override {
  		return backend_->ReadAt(absolutePos, bytes, data, flags);
  	}
 +	void Prefetch(s64 absolutePos, s64 bytes) override {
 +		backend_->Prefetch(absolutePos, bytes);
++	}
++	bool IsReady(s64 absolutePos, s64 bytes) override {
++		return backend_->IsReady(absolutePos, bytes);
 +	}
  	FileLoader *Steal() {
  		FileLoader *backend = backend_;

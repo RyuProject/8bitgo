@@ -30,15 +30,21 @@ function fakeCaches() {
 }
 
 /** gate(start, offset) 返回 Promise 时，正文停在那里等它。 */
-function setup(gate = () => null, caches) {
+function setup(gate = () => null, caches, headers = () => null) {
   const log = []
+  let httpLock = Promise.resolve()
   const fetch = async (_, init) => {
     const [, start, end] = /bytes=(\d+)-(\d+)/.exec(init.headers.Range).map(Number)
     const entry = { start, end, sent: 0, aborted: false }
     log.push(entry)
+    // 照浏览器的规矩来：走 HTTP 缓存的同址请求，要等前一个拿到响应头才能发出。
+    if (init.cache !== 'no-store') { const before = httpLock; let release; httpLock = new Promise(f => { release = f }); await before; entry.release = release }
+    const held = headers(start)
+    if (held) await Promise.race([held, new Promise((_, reject) => init.signal.addEventListener('abort', () => reject(new Error('aborted'))))]).finally(() => entry.release?.())
+    entry.release?.()
     init.signal.addEventListener('abort', () => { entry.aborted = true })
-    const headers = { 'content-range': `bytes ${start}-${end}/${TOTAL}`, etag: '"v1"' }
-    return { status: 206, headers: { get: name => headers[name] ?? null }, body: { getReader: () => ({
+    const values = { 'content-range': `bytes ${start}-${end}/${TOTAL}`, etag: '"v1"' }
+    return { status: 206, headers: { get: name => values[name] ?? null }, body: { getReader: () => ({
       async read() {
         const at = start + entry.sent
         if (at > end) return { done: true }
@@ -212,6 +218,16 @@ const exact = job => assert.deepEqual(Buffer.from(new Uint8Array(job.bytes)), Bu
   const job = broker.need(0)
   await wait(() => status(job) === 1)
   assert.equal(broker.stats().early, 1)
+}
+for (const withLocal of [false, true]) {
+  // 《第三次生日》黑屏：后台下载的首包一直不来时，正式读盘必须照样发出去，不能在 HTTP 缓存里排队。
+  const broker = setup(() => null, withLocal ? fakeCaches() : undefined, start => start === 6 * BLOCK ? new Promise(() => {}) : null)
+  await sleep(20)
+  broker.ahead([6])
+  await wait(() => broker.log.length === 1)
+  const job = broker.need(3 * BLOCK)
+  await wait(() => status(job) === 1, '正式读盘被卡住的后台下载堵住')
+  exact(job)
 }
 console.log('✓ PSP 小块读取：先交付急用段、从急用处开始、让路续传、提前量和块尾通过')
 // 故意停住的下载还挂着时限定时器。

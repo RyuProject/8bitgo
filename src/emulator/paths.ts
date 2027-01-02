@@ -476,10 +476,11 @@ export const PPSSPP_PATH: string = asDir(import.meta.env.VITE_PPSSPP_PATH)
   2027-01-02 v41：读盘代理加热点清单（src/data/pspHotBlocks.ts）和本地盘块缓存。
   2027-01-02 v42：资源包拆开，开机只下 2.4MB；字体 / VFPU 表后台取，核心打开时没到就等（vendor/ppsspp/late-assets.js）。
   2027-01-02 v43：重编核心。按 256KB 要数据、急用的先给；下载在文件系统锁外完成，打开 / 关闭文件不再等网络。
+  2027-01-02 v44：后台下载卡在首包时不再堵住正式读盘（浏览器 HTTP 缓存同址排队）；加载模块 / 字体只让发起的线程等。
 */
-export const PPSSPP_RUNTIME_GENERATION = 'v43'
+export const PPSSPP_RUNTIME_GENERATION = 'v44'
 /** PPSSPP 核心胶水、Wasm、data 与桥同代原子发布，防止弱网重试时混用不同读盘实现。 */
-export const PPSSPP_CORE_ASSET_GENERATION = 'v43'
+export const PPSSPP_CORE_ASSET_GENERATION = 'v44'
 export const PPSSPP_RUNTIME_PATH: string = PPSSPP_PATH
   ? asDir(`${PPSSPP_PATH}${PPSSPP_RUNTIME_GENERATION}`)
   : ''

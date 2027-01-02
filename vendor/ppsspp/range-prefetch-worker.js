@@ -537,7 +537,11 @@ async function readSegment(task, leg, [from, limit]) {
   }
   stats.requests++
   if (resuming && !leg.headersAt) stats.resumes++
-  const response = await fetch(leg.url, { headers, signal: leg.controller.signal, mode: 'cors' })
+  // 浏览器的 HTTP 缓存让同一地址的请求排队：前一个没等到响应头，后一个发不出去（最长 20 秒）。
+  // 后台下载一旦卡在首包，正式读盘就被它堵住，整局停住。盘块有自己的本地缓存，不需要 HTTP 缓存；
+  // 本地缓存不可用时只让唯一在跑的请求用它，后来的仍然绕开。
+  const cache = local.cache || active > 1 ? 'no-store' : 'default'
+  const response = await fetch(leg.url, { headers, signal: leg.controller.signal, mode: 'cors', cache })
   const etag = response.headers.get('etag') || ''
   const modified = response.headers.get('last-modified') || ''
   const invalid = response.status === 412 ? 'version' : response.status !== 206 ? 'status' :

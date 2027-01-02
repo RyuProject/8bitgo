@@ -4004,11 +4004,17 @@ AudioWorklet、Range Worker、SRI 与完整性清单一起发布。同步更新 
 - **v43 重编核心：小块读取 + 读盘不冻画面**（补丁 0011 / 0012）。核心按 256 KiB 要数据，代理仍按 2 MiB 下载和缓存，急用的一段到齐就放行、
   从急用处开始下，剩下的在后台补，新的正式读盘正文一到就让路；没下完的半块也进本地缓存（键后缀 `.part`）。
   `MetaFileSystem::ReadFile` 拿锁之前先把数据下到读盘器缓存，打开 / 关闭 / 查文件不再等网络。
-  加载模块、游戏自带字体（`sceKernelLoadModule` / `sceFontNewLib`）仍在模拟线程上同步读，只能连续下完，AIR 开机后还有约 2.8 秒停顿；
-  `performance` 采样里的 `directReads` 就是这类读取的次数和毫秒。
   重编流程：`npm run ppsspp:build -- --source <源码> --output .ppsspp-build` → `node scripts/refresh-ppsspp-nonblocking-reads-v43.mjs --build .ppsspp-build`。
   站内胶水补丁靠三方合并搬过去（`scripts/helpers/merge-ppsspp-glue.mjs`，有冲突就失败）；v128 跳板写死了导入的压缩名，必须拆掉后按新 Wasm 重装，不能照搬。
   构建脚本固定了资源目录和 `__FILE__` 前缀，别去掉，否则胶水合不上，还会把开发机路径编进核心。回归：`node scripts/test-ppsspp-small-reads.mjs`（在 `test:ppsspp` 里）。
+- **v44 修 v43 的整局停住，并去掉模块 / 字体加载的停顿**（补丁 0011 更新，`scripts/refresh-ppsspp-thread-waits-v44.mjs`）。
+  - v43 让后台下载在正式读盘等首包时继续跑，但浏览器 HTTP 缓存让**同一网址的 Range 请求排队**：前一个没拿到响应头，后一个发不出去（最长约 20 秒）。
+    后台那块卡在首包，正式读盘就一起卡住，画面停住（《第三次生日》黑屏；本地把第 395 块按住即可稳定复现，v42 一有正式读盘就取消后台所以碰不到）。
+    代理的 `fetch` 现在用 `cache: 'no-store'`（盘块有自己的 Cache API 缓存）；本地缓存不可用时只让唯一在跑的请求走 HTTP 缓存。**别改回默认缓存**，`test-ppsspp-small-reads` 守着。
+  - `sceKernelLoadModule` / `sceFontNewLib` / `sceFontOpenUserFile` 要的文件还没下到时，`__IoRetryWhenDownloaded` 把 PC 指回导入桩、让**该线程**睡 2ms 后重新执行，
+    下载交给 I/O 线程；文件已在手、不是 `jal` 直接调到导入桩、中断里或禁止调度时照旧同步读。没有新的存档字段，即时存档与 v43 互通。
+    `performance` 采样里的 `directReads` 是仍让整机等网络的读取，AIR 从 9 次 2.8 秒降到 0。
+  - 胶水合并的基线固定用 v42（最后一版 v12 核心的胶水），不能用 v43：它嵌着 v43 核心的地址。
 - 剩余停顿来自核心持有文件系统锁时的同步读，要改 C++ 重编。回归：`npm run test:ppsspp`。
 - **同日发现的线上故障**：`rom` / `download.8bitgo.com` 从 2026-12-24 05:42 UTC 起（12-27 00:19 只是生产 journal 的最早一条，更早的在 syslog）全部回 `409 error code: 1001`。Cloudflare for SaaS 上这两个
   custom hostname 状态是 deleted，报「custom hostname does not CNAME to this zone」：NS 迁走后它们 CNAME 到第三方优选域名，不指向 SaaS 区域就会被摘除。
