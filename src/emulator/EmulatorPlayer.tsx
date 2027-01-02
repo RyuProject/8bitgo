@@ -1554,6 +1554,8 @@ export function EmulatorPlayer({
   }, [landscapeBarOpen])
   /** 叠加工具栏此刻是否收起。只有 overlayBar && running 时会为 true */
   const [barHidden, setBarHidden] = useState(false)
+  /** 工具栏里的提示（存档 / 读档进度和结果）。工具栏收起时改为浮在画面上 */
+  const [toolMessage, setToolMessage] = useState('')
   /** 指针在工具栏上 / 焦点在工具栏里：钉住不收（音量条、手柄面板、存档弹窗都在它的 DOM 里） */
   const barPinned = useRef(false)
   /** 「有人动了」：显示并重新计时。由下面的 effect 填，工具栏自己的 enter/leave 也调它 */
@@ -6771,6 +6773,7 @@ export function EmulatorPlayer({
               stageRef={hostRef}
               // DOS 读档 = 原地重开这一局（见 restartSession）
               onRestart={restartSession}
+              onMessage={setToolMessage}
               className={figmaDesktop ? 'player-tools-figma' : undefined}
               manualStateLoadBlocked={Boolean(
                 netplayOn || session?.cloud || joining || matchBusy || jsnesNetplayOpen || gbaLinkNetplayOpen || ipxPanelOpen
@@ -7060,6 +7063,12 @@ export function EmulatorPlayer({
             <div aria-hidden className="absolute bottom-0 left-0 z-20 h-2.5 w-1/3 max-w-64" onPointerEnter={() => barPoke.current?.()} />
             <div aria-hidden className="absolute bottom-0 right-0 z-20 h-2.5 w-1/3 max-w-56" onPointerEnter={() => barPoke.current?.()} />
           </>
+        )}
+        {toolMessage && ((overlayBar && barHidden) || (landscapeBar && !landscapeBarOpen)) && (
+          // 读屏由工具栏里那条 role=status 负责，这里只给眼睛看
+          <div aria-hidden data-testid="tool-message" className="pointer-events-none absolute inset-x-0 bottom-4 z-30 flex justify-center px-4">
+            <span className="max-w-full truncate rounded-lg bg-black/80 px-3 py-1.5 text-sm font-semibold text-white">{toolMessage}</span>
+          </div>
         )}
       </div>
 

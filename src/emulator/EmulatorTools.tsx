@@ -140,6 +140,8 @@ interface Props {
    * 重开等于把房间拆了）。不传时读档按钮退回整页刷新 —— 效果一样，只是慢。
    */
   onRestart?: () => void
+  /** 当前提示文字。工具栏收起时播放器把它浮在画面上，否则玩家看不到存档 / 读档结果。 */
+  onMessage?: (text: string) => void
   /** 内嵌游戏自己的存档按钮发来的请求号；变化一次就打开一次统一存档面板。 */
   saveRequest?: number
   /** 联机建房、加入或已在房间时不允许本地单边载入状态，以免锁步两端分叉。 */
@@ -329,7 +331,7 @@ export function EmulatorTools(props: Props) {
 type ReadyProps = Omit<Props, 'handle'> & { handle: RuntimeHandle }
 
 function ReadyEmulatorTools({ handle, caps, droppedSaveRequest, onDroppedSaveFileHandled, gameName, gameSlug, catalogSlug,
-  runtimeId, platform, dosSaveHint, screenLayout, stageRef, onRestart, saveRequest = 0,
+  runtimeId, platform, dosSaveHint, screenLayout, stageRef, onRestart, onMessage, saveRequest = 0,
   manualStateLoadBlocked = false, className }: ReadyProps) {
   const t = useT()
   const lang = useLang()
@@ -527,11 +529,27 @@ function ReadyEmulatorTools({ handle, caps, droppedSaveRequest, onDroppedSaveFil
     }
   }
 
+  const busyMsg = useRef('')
   const say = useCallback((text: string) => {
     setMsg(text)
     window.clearTimeout(msgTimer.current)
     msgTimer.current = window.setTimeout(() => setMsg(''), 4000)
   }, [])
+
+  /** 进行中的提示不自动消失，由结束时的 say() 换掉；提前退出时 settle 负责清掉。 */
+  const sayBusy = useCallback((text: string) => {
+    window.clearTimeout(msgTimer.current)
+    busyMsg.current = text
+    setMsg(text)
+  }, [])
+  const settleBusy = useCallback(() => {
+    const text = busyMsg.current
+    busyMsg.current = ''
+    if (text) setMsg((current) => (current === text ? '' : current))
+  }, [])
+
+  useEffect(() => { onMessage?.(msg) }, [msg, onMessage])
+  useEffect(() => () => onMessage?.(''), [onMessage])
 
   useEffect(() => {
     setBatteryBackups([])
@@ -820,6 +838,7 @@ function ReadyEmulatorTools({ handle, caps, droppedSaveRequest, onDroppedSaveFil
       最终落盘的可能是较早那一份。
     */
     setSaveModal(false)
+    sayBusy(tt.stateSaveInProgress)
     try {
       const blob = await handle.saveState?.()
       if (handle.saveMode === 'remote') {
@@ -893,6 +912,7 @@ function ReadyEmulatorTools({ handle, caps, droppedSaveRequest, onDroppedSaveFil
     } catch (e) {
       say(e instanceof Error && e.message ? e.message : tt.saveFail)
     } finally {
+      settleBusy()
       if (saveGate.end(operation) && mountedRef.current) setSaving(false)
     }
   }
@@ -1206,9 +1226,12 @@ function ReadyEmulatorTools({ handle, caps, droppedSaveRequest, onDroppedSaveFil
     if (!operation) return
     setSaving(true)
     setSaveModal(false)
+    sayBusy(tt.stateLoadInProgress)
     try {
       const read = (key: string) => from === 'cloud'
-        ? fetchCloudSave(saveRuntime, key, archiveSlot)
+        ? fetchCloudSave(saveRuntime, key, archiveSlot, undefined, (ratio) => {
+            if (isCurrentHandle()) sayBusy(`${tt.stateLoadInProgress} ${Math.round(ratio * 100)}%`)
+          })
         : pullLocalSave(saveRuntime, key, archiveSlot)
       let got = await read(archiveGameKey)
       if (!got && hasArcadeSaveKeys) {
@@ -1246,6 +1269,7 @@ function ReadyEmulatorTools({ handle, caps, droppedSaveRequest, onDroppedSaveFil
     } catch (e) {
       say(fmt(tt.loadFail, { msg: e instanceof Error ? e.message : String(e) }))
     } finally {
+      settleBusy()
       if (saveGate.end(operation) && mountedRef.current) setSaving(false)
     }
   }

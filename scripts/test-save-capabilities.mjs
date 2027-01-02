@@ -108,10 +108,15 @@ ok(
 )
 ok(/encodeSaveArchive\(/.test(tools) && /decodeSaveArchiveBlob\(/.test(tools), '文件导出与分块读入走通用存档校验容器')
 ok(
-  /fetchCloudSave\(saveRuntime, key, archiveSlot\)/.test(tools) &&
+  /fetchCloudSave\(saveRuntime, key, archiveSlot,/.test(tools) &&
     /pullLocalSave\(saveRuntime, key, archiveSlot\)/.test(tools) &&
     /let got = await read\(archiveGameKey\)/.test(tools),
   '云端与本地读取使用同一组 archive key + slot',
+)
+ok(/sayBusy\(tt\.stateLoadInProgress\)/.test(tools) && /sayBusy\(tt\.stateSaveInProgress\)/.test(tools), '存档 / 读档一开始就有提示')
+ok(
+  /\{toolMessage && \(\(overlayBar && barHidden\)/.test(readFileSync(new URL('../src/emulator/EmulatorPlayer.tsx', import.meta.url), 'utf8')),
+  '工具栏收起时，存档结果仍浮在画面上',
 )
 ok(/saveModal && !remoteOnly/.test(tools), '远程云游戏不再打开本地/文件三选一面板')
 ok(/!handle\.loadState\) return\s*const operation = saveGate\.begin\(handle\)\s*if \(!operation\) return/.test(tools), '没有读档 API 时不会假报“读取成功”')

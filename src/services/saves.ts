@@ -101,6 +101,10 @@ export function cloudSaveLimitLabel(): string {
 const CLOUD_READ_TIMEOUT_MS = 30_000
 const CLOUD_WRITE_TIMEOUT_MS = 45_000
 const CLOUD_META_TIMEOUT_MS = 12_000
+/** 读档按「多久没有新数据」判超时，这里只防止极慢的滴流把玩家无限期挂住。 */
+const CLOUD_READ_MAX_MS = 5 * 60_000
+/** 上传看不到进度，按最慢 20 KB/s 给大存档留够时间（PSP / PS1 的快照有好几 MB）。 */
+const CLOUD_WRITE_MIN_BYTES_PER_MS = 20
 const CLOUD_LIST_TIMEOUT_MS = 15_000
 /** 自动开局读取只等短窗口，网络不可用时先玩；存档同步不该挡住游戏启动。 */
 const CLOUD_BOOT_READ_TIMEOUT_MS = 6_000
@@ -108,7 +112,7 @@ const CLOUD_BOOT_READ_TIMEOUT_MS = 6_000
 /** 复用全站请求时限实现，并把底层英文超时错误翻成云存档界面能直接显示的提示。 */
 function withCloudRequestTimeout<T>(
   timeoutMs: number,
-  operation: (signal: AbortSignal) => Promise<T>,
+  operation: (signal: AbortSignal, extend: () => void) => Promise<T>,
   parent?: AbortSignal,
 ): Promise<T> {
   return withRequestTimeout(timeoutMs, parent, operation).catch((error: unknown) => {
@@ -275,12 +279,37 @@ async function ensureCloudRevision(
   return result
 }
 
+/** 边收边报字节数。没有可读流的旧浏览器退回一次读完。 */
+async function readCloudBody(res: Response, onBytes: (loaded: number, total: number) => void): Promise<Uint8Array> {
+  const reader = res.body?.getReader?.()
+  if (!reader) return new Uint8Array(await res.arrayBuffer())
+  const total = Number(headerOf(res, 'content-length') || 0)
+  const chunks: Uint8Array[] = []
+  let loaded = 0
+  onBytes(0, total)
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    chunks.push(value)
+    loaded += value.byteLength
+    onBytes(loaded, total)
+  }
+  const out = new Uint8Array(loaded)
+  let at = 0
+  for (const chunk of chunks) {
+    out.set(chunk, at)
+    at += chunk.byteLength
+  }
+  return out
+}
+
 async function decodeCloudResponse(
   res: Response,
   coordinate: SaveArchiveCoordinate,
   owner: string,
+  onBytes?: (loaded: number, total: number) => void,
 ): Promise<{ data: Uint8Array; archive: Uint8Array; updatedAt: number; revision: string; format?: string; details?: SaveArchiveDetails }> {
-  const archive = new Uint8Array(await res.arrayBuffer())
+  const archive = onBytes ? await readCloudBody(res, onBytes) : new Uint8Array(await res.arrayBuffer())
   assertCloudOwner(owner)
   const decoded = await decodeSaveArchive(archive, coordinate)
   assertCloudOwner(owner)
@@ -465,18 +494,25 @@ export async function pullLocalSave(
 export async function fetchCloudSave(
   runtime: SaveRuntime, gameSlug: string, slot = 0,
   expected?: Pick<SaveArchiveDetails, 'core' | 'format' | 'romFingerprint'>,
+  /** 下载进度，0～1；拿不到总长度时不报 */
+  onProgress?: (ratio: number) => void,
 ): Promise<{ data: Uint8Array; archive: Uint8Array; updatedAt: number; revision: string; format?: string; details?: SaveArchiveDetails } | null> {
   if (!cloudSavesEnabled()) return null
   const owner = currentCloudOwner()
   assertCloudOwner(owner)
-  return withCloudRequestTimeout(CLOUD_READ_TIMEOUT_MS, async (signal) => {
+  const startedAt = Date.now()
+  return withCloudRequestTimeout(CLOUD_READ_TIMEOUT_MS, async (signal, extend) => {
     assertCloudOwner(owner)
     const res = await fetch(cloudUrl(runtime, gameSlug, slot), {
       headers: authHeaders(), cache: 'no-store', signal,
     })
     assertCloudOwner(owner)
     if (!res.ok) return null
-    const got = await decodeCloudResponse(res, { runtime, gameSlug, slot }, owner)
+    // 还在收数据就不算超时：大陆线路上 4 MB 的 PSP 存档常常要超过 30 秒。
+    const got = await decodeCloudResponse(res, { runtime, gameSlug, slot }, owner, (loaded, total) => {
+      if (Date.now() - startedAt < CLOUD_READ_MAX_MS) extend()
+      if (total > 0) onProgress?.(Math.min(1, loaded / total))
+    })
     assertCloudOwner(owner)
     assertSaveDetailsCompatible(expected, got.details)
     return got.data.length ? got : null
@@ -761,7 +797,7 @@ async function uploadCloudEntry(
     }
 
     const parentRevision = base.revision
-    const { res, response } = await withCloudRequestTimeout(CLOUD_WRITE_TIMEOUT_MS, async (signal) => {
+    const { res, response } = await withCloudRequestTimeout(CLOUD_WRITE_TIMEOUT_MS + archive.length / CLOUD_WRITE_MIN_BYTES_PER_MS, async (signal) => {
       assertCloudOwner(owner)
       const res = await fetch(cloudUrl(runtime, coordinate.gameSlug, coordinate.slot), {
         method: 'PUT',

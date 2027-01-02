@@ -1391,6 +1391,7 @@ const zhHant: Translation = {
       saveFail: '這一刻取不到存檔，稍後再試',
       loadOk: '讀檔完成',
       loadFail: '讀檔失敗：{msg}',
+      stateSaveInProgress: '正在儲存存檔…',
       stateLoadInProgress: '正在驗證並載入存檔…',
       shot: '截圖',
       shotOk: '截圖已儲存到本機',

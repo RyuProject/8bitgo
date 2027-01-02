@@ -3,10 +3,10 @@
  *
  * 不用 AbortSignal.timeout / any：本站还支持较旧的浏览器，且两个 API 都不是全覆盖。
  */
-export function createRequestTimeout(timeoutMs: number, parent?: AbortSignal): { signal: AbortSignal; dispose: () => void } {
+export function createRequestTimeout(timeoutMs: number, parent?: AbortSignal): { signal: AbortSignal; extend: () => void; dispose: () => void } {
   const controller = new AbortController()
   let disposed = false
-  const timeout = setTimeout(() => controller.abort(), Math.max(1, timeoutMs))
+  let timeout = setTimeout(() => controller.abort(), Math.max(1, timeoutMs))
   const abortFromParent = () => controller.abort()
 
   if (parent?.aborted) controller.abort()
@@ -14,6 +14,12 @@ export function createRequestTimeout(timeoutMs: number, parent?: AbortSignal): {
 
   return {
     signal: controller.signal,
+    /** 收到新数据时重新计时，把总时限变成「多久没有进展」。 */
+    extend() {
+      if (disposed || controller.signal.aborted) return
+      clearTimeout(timeout)
+      timeout = setTimeout(() => controller.abort(), Math.max(1, timeoutMs))
+    },
     dispose() {
       if (disposed) return
       disposed = true
@@ -38,7 +44,7 @@ export class RequestTimeoutError extends Error {
 export async function withRequestTimeout<T>(
   timeoutMs: number,
   parent: AbortSignal | undefined,
-  operation: (signal: AbortSignal) => Promise<T>,
+  operation: (signal: AbortSignal, extend: () => void) => Promise<T>,
 ): Promise<T> {
   if (parent?.aborted) {
     const error = new Error('The operation was aborted')
@@ -67,7 +73,7 @@ export async function withRequestTimeout<T>(
     }
   })
   try {
-    return await Promise.race([operation(request.signal), timedOut, callerAborted])
+    return await Promise.race([operation(request.signal, request.extend), timedOut, callerAborted])
   } finally {
     if (onTimeout) request.signal.removeEventListener('abort', onTimeout)
     removeParentAbort?.()

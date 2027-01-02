@@ -1393,6 +1393,7 @@ const en: Translation = {
       saveFail: 'The core cannot produce a save right now — try again in a moment',
       loadOk: 'State loaded',
       loadFail: 'Could not load state: {msg}',
+      stateSaveInProgress: 'Saving state…',
       stateLoadInProgress: 'Checking and loading save state…',
       shot: 'Screenshot',
       shotOk: 'Screenshot downloaded',

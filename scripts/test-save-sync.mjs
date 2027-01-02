@@ -355,6 +355,16 @@ console.log('\n── 半开云请求有界结束 ──')
   ok(timedOut instanceof RequestTimeoutError, '云请求卡在包体时会以超时错误结束')
   ok(aborted, '超时会取消底层请求，不留下继续占连接的读取')
 
+  // 总耗时 200ms 远超 60ms 时限，但每 20ms 都有新数据，不该被掐断（慢线路下载几 MB 的存档）
+  const slow = await withRequestTimeout(60, undefined, async (_signal, extend) => {
+    for (let i = 0; i < 10; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      extend()
+    }
+    return 'done'
+  })
+  ok(slow === 'done', '还在收数据时重新计时，慢但有进展的读档能完成')
+
   const controller = new AbortController()
   const cancelled = withRequestTimeout(1_000, controller.signal, (signal) => new Promise((_resolve, reject) => {
     signal?.addEventListener('abort', () => reject(signal.reason), { once: true })

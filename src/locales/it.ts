@@ -1394,6 +1394,7 @@ const it: Translation = {
       saveFail: 'Il core non riesce a creare un salvataggio ora, riprova tra poco',
       loadOk: 'Stato caricato',
       loadFail: 'Impossibile caricare lo stato: {msg}',
+      stateSaveInProgress: 'Salvataggio in corso…',
       stateLoadInProgress: 'Verifica e caricamento del salvataggio…',
       shot: 'Screenshot',
       shotOk: 'Screenshot scaricato',

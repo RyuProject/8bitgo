@@ -1394,6 +1394,7 @@ const de: Translation = {
       saveFail: 'Der Kern kann gerade keinen Speicherstand erzeugen – gleich noch einmal versuchen',
       loadOk: 'Speicherstand geladen',
       loadFail: 'Speicherstand konnte nicht geladen werden: {msg}',
+      stateSaveInProgress: 'Spielstand wird gespeichert…',
       stateLoadInProgress: 'Spielstand wird geprüft und geladen…',
       shot: 'Screenshot',
       shotOk: 'Screenshot heruntergeladen',
