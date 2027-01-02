@@ -12,7 +12,7 @@ import type { ScorePlatform, ScoreRegion } from '../../shared/score-profile.js'
 
 export type ScoreScanRequest =
   | { type: 'init'; platform: ScorePlatform; maxBytes?: number }
-  | { type: 'frame'; atMs: number; regions: Partial<Record<ScoreRegion, ArrayBuffer>>; label?: string }
+  | { type: 'frame'; atMs: number; regions: Partial<Record<ScoreRegion, ArrayBuffer>>; label?: string; labelValueOnly?: boolean }
   | { type: 'undo' }
   | { type: 'reset' }
   | { type: 'analyze'; id: number }
@@ -53,7 +53,7 @@ self.onmessage = (event: MessageEvent<ScoreScanRequest>) => {
         for (const [region, buffer] of Object.entries(message.regions) as Array<[ScoreRegion, ArrayBuffer]>) {
           regions[region] = new Uint8Array(buffer)
         }
-        const label = message.label ? makeScanLabel(message.label) : null
+        const label = message.label ? makeScanLabel(message.label, message.labelValueOnly) : null
         const ok = scanner.addFrame(regions, message.atMs, label)
         post({ type: 'frame', ok, frames: scanner.frameCount, labels: scanner.labelCount })
         if (label) post({ type: 'labels', labels: labelInfo() })

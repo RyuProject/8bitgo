@@ -23,14 +23,23 @@ export function formatScoreAddress(region: ScoreRegion, offsets: readonly number
         return `+0x${offset.toString(16).toUpperCase()}`
     }
   }
-  const first = offsets[0]
-  const last = offsets[offsets.length - 1]
-  const contiguous = offsets.every((offset, index) => offset === first + index)
-  const body = contiguous && offsets.length > 1 ? `${one(first)}–${one(last)}` : offsets.map(one).join(', ')
+  // 字节交换的街机布局按读取顺序存（+1,+0,+3,+2），地址仍按从小到大给人看，顺序写在编码说明里。
+  const sorted = [...offsets].sort((a, b) => a - b)
+  const first = sorted[0]
+  const last = sorted[sorted.length - 1]
+  const contiguous = sorted.every((offset, index) => offset === first + index)
+  const body = contiguous && offsets.length > 1 ? `${one(first)}–${one(last)}` : sorted.map(one).join(', ')
   return region === 'state' ? `即时存档 ${body}` : body
 }
 
-export function describeScoreEncoding(encoding: ScoreEncoding, multiplier = 1): string {
+/** 不是从低地址往高地址读时，说明读取顺序；普通布局返回空串。 */
+function describeReadOrder(offsets: readonly number[]): string {
+  if (offsets.every((offset, index) => index === 0 || offset > offsets[index - 1])) return ''
+  const first = Math.min(...offsets)
+  return `，读取顺序 ${offsets.map((offset) => `+${offset - first}`).join(' ')}`
+}
+
+export function describeScoreEncoding(encoding: ScoreEncoding, multiplier = 1, offsets: readonly number[] = []): string {
   const order = 'byteOrder' in encoding ? (encoding.byteOrder === 'little' ? '小端' : '大端') : ''
   const name = encoding.kind === 'binary'
     ? `二进制（${order}）`
@@ -39,7 +48,7 @@ export function describeScoreEncoding(encoding: ScoreEncoding, multiplier = 1): 
       : encoding.kind === 'decimal-digits'
         ? `每字节一位数字（${order}）`
         : 'ASCII 数字'
-  return multiplier > 1 ? `${name} × ${multiplier}` : name
+  return `${name}${multiplier > 1 ? ` × ${multiplier}` : ''}${describeReadOrder(offsets)}`
 }
 
 export const SCORE_PLATFORM_LABEL: Record<ScorePlatform, string> = {

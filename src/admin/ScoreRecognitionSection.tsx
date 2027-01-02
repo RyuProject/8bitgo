@@ -24,7 +24,7 @@ function ProfileLine({ profile }: { profile: ScoreProfileInput }) {
   return (
     <span>
       <b className="font-mono text-fg">{formatScoreAddress(normalized.region, normalized.byteOffsets)}</b>
-      {' · '}{describeScoreEncoding(normalized.encoding, normalized.scoreMultiplier)}
+      {' · '}{describeScoreEncoding(normalized.encoding, normalized.scoreMultiplier, normalized.byteOffsets)}
       {normalized.displayDigits ? ` · 画面 ${normalized.displayDigits} 位` : ''}
     </span>
   )

@@ -88,9 +88,12 @@ export function normalizeScoreProfile(raw) {
 
   const offsets = raw.byteOffsets
   if (!Array.isArray(offsets) || offsets.length < 1 || offsets.length > 16) return null
-  for (let i = 0; i < offsets.length; i += 1) {
-    const offset = offsets[i]
-    if (!Number.isSafeInteger(offset) || offset < 0 || (i > 0 && offset <= offsets[i - 1])) return null
+  // 偏移按「读取顺序」排，不要求递增：68000 街机的存档每两个字节互换（见 scoreScan.ts 的 layoutsFor），
+  // 客体里连续的 00 03 36 00 在存档里是 03 00 00 36，要按 [1,0,3,2] 的顺序读。只禁止重复。
+  const seen = new Set()
+  for (const offset of offsets) {
+    if (!Number.isSafeInteger(offset) || offset < 0 || seen.has(offset)) return null
+    seen.add(offset)
   }
 
   const fixedSize = SCORE_REGION_SIZES[region]
@@ -106,7 +109,7 @@ export function normalizeScoreProfile(raw) {
     // 整份即时存档没有固定大小：不记大小就可能在别的驱动 / 核心版本上读到完全无关的字节。
     return null
   }
-  if (offsets[offsets.length - 1] >= regionSize) return null
+  if (Math.max(...offsets) >= regionSize) return null
 
   const encoding = normalizeEncoding(raw.encoding, offsets.length)
   if (!encoding) return null
@@ -219,7 +222,7 @@ export function decodeScore(regionBytes, profile) {
   if (!regionBytes || typeof regionBytes.length !== 'number') return null
   if (profile.regionSize !== null && regionBytes.length !== profile.regionSize) return null
   const offsets = profile.byteOffsets
-  if (offsets[offsets.length - 1] >= regionBytes.length) return null
+  if (Math.max(...offsets) >= regionBytes.length) return null
   const bytes = offsets.map((offset) => regionBytes[offset])
   const digits = decodeScoreDigits(bytes, profile.encoding)
   if (digits === null) return null

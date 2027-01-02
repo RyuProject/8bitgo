@@ -237,6 +237,162 @@ function playSmb(scanner, state, steps, { labelEvery = 0, labels = [] } = {}) {
   assert.equal(decodeScore(new Uint8Array(size + 1), profile), null, '即时存档大小变了必须拒绝解码')
 }
 
+// ── 5a. NES 单字节分数：只动过一个字节时，16 位大端 / 小端都对得上，必须提醒；过 255 再确认就分清 ──
+{
+  const scanner = new ScoreScanner({ platform: 'nes' })
+  let atMs = 0
+  const hold = (score) => {
+    const ram = new Uint8Array(0x800)
+    ram[0x7e2] = (score / 100) & 0xff
+    ram[0x7e3] = (score / 100) >> 8
+    for (let i = 0; i < 6; i += 1) scanner.addFrame({ ram: ram.slice() }, atMs += 300 + i * 40, i === 5 ? makeScanLabel(String(score)) : null)
+  }
+  for (const score of [0, 500, 1700, 12300]) hold(score)
+  assert.ok(scanner.analyze().issues.includes('ambiguous-order'))
+  assert.equal(scanner.analyze().confidence, 'low')
+  hold(40300)
+  const wide = scanner.analyze()
+  assert.equal(wide.best.orderAmbiguous, false, JSON.stringify(wide.issues))
+  assert.deepEqual(wide.best.encoding, { kind: 'binary', byteOrder: 'little' })
+  assert.equal(wide.confidence, 'high')
+}
+
+// ── 5b. 街机 68000（CPS1《恐龙快打》，2027-01-02 现场）：存档里每两个字节互换 ──
+//      线上同款 fbneo 核心跑自写 68000 程序核对过：写入 00 03 36 00，存档里是 03 00 00 36，区域大小 275763。
+//      以前只试连续字节：0 / 3600 / 9400 只动一个字节都对得上，过万读成 0300003600，确认 33600 后直接「没有结果」。
+{
+  const size = 275763
+  const at = 0x3b3c8
+  const wordSwap = (value) => {
+    const digits = String(value).padStart(8, '0')
+    const guest = [0, 2, 4, 6].map((i) => parseInt(digits.slice(i, i + 2), 16))
+    return [guest[1], guest[0], guest[3], guest[2]]
+  }
+  assert.deepEqual(wordSwap(33600), [0x03, 0x00, 0x00, 0x36])
+  const expected = [at + 1, at, at + 3, at + 2]
+  /** 当前分在 at，最高分孪生在 at + 0x10；周围是 0，别处有噪声。 */
+  const arcade = ({ encode = wordSwap } = {}) => {
+    const scanner = new ScoreScanner({ platform: 'arcade' })
+    const state = new Uint8Array(size)
+    for (let i = 0; i < 0x30000; i += 1) state[i] = Math.floor(rand() * 256)
+    let atMs = 0
+    let top = 0
+    const frame = (score, label = null) => {
+      top = Math.max(top, score)
+      state.set(encode(score), at)
+      state.set(encode(top), at + 0x10)
+      for (let k = 0; k < 300; k += 1) state[Math.floor(rand() * 0x30000)] = Math.floor(rand() * 256)
+      atMs += 300 + Math.floor(rand() * 200)
+      assert.equal(scanner.addFrame({ state: state.slice() }, atMs, label), true)
+    }
+    const hold = (score, label) => {
+      for (let i = 0; i < 8; i += 1) frame(score)
+      if (label) frame(score, label)
+    }
+    return { scanner, hold }
+  }
+  const profileOf = (candidate) => normalizeScoreProfile(JSON.parse(JSON.stringify(candidateProfileInput(candidate, {
+    gameSlug: 'cadillacs-and-dinosaurs', platform: 'arcade', romSha256: null, version: 'test',
+  }))))
+
+  const { scanner, hold } = arcade()
+  hold(0, makeScanLabel('0'))
+  for (const score of [100, 600, 1100, 2100]) hold(score)
+  hold(3600, makeScanLabel('3600'))
+  for (const score of [4100, 5300, 7400]) hold(score)
+  hold(9400, makeScanLabel('9400'))
+
+  // 只确认过小分数：字节顺序还分不清，绝不能当成可靠。
+  const small = scanner.analyze()
+  assert.equal(small.best?.orderAmbiguous, true)
+  assert.ok(small.issues.includes('ambiguous-order'), JSON.stringify(small.issues))
+  assert.equal(small.confidence, 'low')
+  assert.deepEqual(small.best.byteOffsets, expected, '分不清时先猜 68000 的字内交换')
+
+  // 过万但还没确认：首选读数就应和画面一致，不能再显示 0300003600。
+  for (const score of [10400, 21600, 33600]) hold(score)
+  const crossed = scanner.analyze()
+  assert.equal(crossed.best.latest.value, '33600')
+  assert.ok(crossed.issues.includes('ambiguous-order'), '还没确认过万的分数，仍要提醒')
+
+  hold(33600, makeScanLabel('33600'))
+  const confirmed = scanner.analyze()
+  assert.deepEqual(confirmed.best?.byteOffsets, expected)
+  assert.deepEqual(confirmed.best.encoding, { kind: 'packed-bcd', byteOrder: 'big', nibbleOrder: 'high-first' })
+  assert.equal(confirmed.best.labelsMatched, 4)
+  assert.equal(confirmed.best.orderAmbiguous, false)
+  assert.ok(!confirmed.issues.includes('ambiguous-order'), JSON.stringify(confirmed.issues))
+  assert.ok(confirmed.issues.includes('twins'), '最高分孪生仍要提示')
+  assert.equal(confirmed.confidence, 'low', '孪生没分开前不算确定')
+
+  // 新开一局：当前分归零、最高分不动，孪生分开。
+  hold(0)
+  hold(1200, makeScanLabel('1200'))
+  const fresh = scanner.analyze()
+  assert.equal(fresh.confidence, 'high', JSON.stringify(fresh.issues))
+  assert.deepEqual(fresh.best.byteOffsets, expected)
+
+  // 保存 → 服务端校验 → 玩家端解码走的是同一份规则，几次进位都要读对。
+  const profile = profileOf(fresh.best)
+  assert.ok(profile, '非递增的读取顺序必须通过校验')
+  for (const score of [0, 9900, 10000, 33600, 99900, 100000, 1234500]) {
+    const state = new Uint8Array(size)
+    state.set(wordSwap(score), at)
+    assert.equal(decodeScore(state, profile)?.value, String(score))
+  }
+
+  // 点候选确认只认数值：以前把补出来的前导 0 当成画面位数，位数不同的正确读法会被排除。
+  const clicked = arcade()
+  for (const score of [0, 300, 900, 2000]) clicked.hold(score)
+  clicked.hold(3600, makeScanLabel('00003600', true))
+  for (const score of [9400, 12600]) clicked.hold(score)
+  clicked.hold(33600, makeScanLabel('0033600', true))
+  const afterClicks = clicked.scanner.analyze()
+  assert.deepEqual(afterClicks.best?.byteOffsets, expected)
+  assert.equal(afterClicks.best.displayDigits, null)
+
+  // 有一次敲错：列出最接近的候选并指出是哪一次，不给结论；撤销后恢复。
+  const typo = arcade()
+  typo.hold(0)
+  for (const score of [1200, 9400, 12600]) typo.hold(score, makeScanLabel(String(score)))
+  typo.hold(33600, makeScanLabel('38600'))
+  const conflict = typo.scanner.analyze()
+  assert.deepEqual(conflict.conflicts, ['38600'])
+  assert.deepEqual(conflict.issues, ['label-conflict'])
+  assert.equal(conflict.confidence, 'none', '有确认对不上就不能保存')
+  assert.deepEqual(conflict.best?.byteOffsets, expected)
+  assert.equal(conflict.best.labelsMatched, 3)
+  assert.equal(typo.scanner.removeLastLabel(), true)
+  assert.deepEqual(typo.scanner.analyze().conflicts, [])
+
+  // 没有交换的街机（Z80 板，连续大端 BCD）不能被新排列带偏。
+  const plain = arcade({ encode: (value) => { const [a, b, c, d] = wordSwap(value); return [b, a, d, c] } })
+  for (const score of [0, 500, 1200]) plain.hold(score)
+  plain.hold(9400, makeScanLabel('9400'))
+  plain.hold(12600)
+  plain.hold(33600, makeScanLabel('33600'))
+  const straight = plain.scanner.analyze()
+  assert.equal(straight.best.orderAmbiguous, false)
+  const straightProfile = profileOf(straight.best)
+  const later = new Uint8Array(size)
+  later.set([0x01, 0x23, 0x45, 0x00], at)
+  assert.equal(decodeScore(later, straightProfile)?.value, '1234500')
+
+  // CPS3 等 SH-2 板按 32 位字倒序（FBNeo 源码 cps3run.cpp 的地址 ^3）：每字节一位、跨两个字的分数也要认得。
+  const longs = arcade({ encode: (value) => {
+    const guest = String(value).padStart(8, '0').split('').map(Number)
+    return [3, 2, 1, 0, 7, 6, 5, 4].map((i) => guest[i])
+  } })
+  for (const score of [0, 500, 2300]) longs.hold(score)
+  longs.hold(12500, makeScanLabel('12500'))
+  longs.hold(33600, makeScanLabel('33600'))
+  assert.deepEqual(longs.scanner.analyze().best?.latest?.value, '33600')
+  const longProfile = profileOf(longs.scanner.analyze().best)
+  const longState = new Uint8Array(size)
+  longState.set([4, 3, 2, 1, 0, 0, 6, 5], at) // 客体顺序 1 2 3 4 5 6 0 0
+  assert.equal(decodeScore(longState, longProfile)?.value.endsWith('3456' + '00'), true)
+}
+
 // ── 6. 内存预算：超出后自动抽稀旧帧，但标记帧不能丢 ──
 {
   const scanner = new ScoreScanner({ platform: 'nes', maxBytes: 256 * 1024 })

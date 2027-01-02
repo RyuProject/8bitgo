@@ -29,7 +29,7 @@ import { describeScoreEncoding, formatScoreAddress, SCORE_PLATFORM_LABEL } from 
  * 复制代码进仓库 → 发版」。现在：
  *   - 开局后每 0.3 秒自动取一份内存快照，交给 Worker 持续分析；
  *   - 不输入分数时按「像不像分数」（只增不减、变化稀少、步长整齐）自动猜，候选旁边实时显示当前值；
- *   - 管理员看到某个候选的值和画面一致，点「画面就是这个数」即可确认，不用打字；
+ *   - 管理员看到某个候选的值和画面一致，点它下面的确认按钮即可，不用打字（按钮上写着读数，防止点错）；
  *     也可以在输入框里敲一次画面分数（输入时游戏自动暂停，画面和内存对得上）；
  *   - 一个分数标记 + 分数变过一次通常就能定位；遇到「当前分和最高分一直相等」会提示重开一局；
  *   - 「保存并启用」直接写进数据库，玩家下次打开分数榜就生效。
@@ -61,12 +61,14 @@ export interface AdminScoreView {
 
 const ISSUE_TEXT: Record<ScanIssue, string> = {
   'need-frames': '正在采集内存，开始玩就行。',
-  'need-label': '在下面输入一次画面上的分数，或在和画面一致的候选上点「画面就是这个数」。',
+  'need-label': '在下面输入一次画面上的分数，或在读数和画面一致的候选上点确认。',
   'need-score-change': '还需要分数变化一次：继续玩到分数变了，再确认一次新分数。',
   'ambiguous-encoding': '分数的存法还有两种可能（每字节一位数 / 压缩 BCD）。等分数里出现相邻的两个非零数字（比如 1250）再确认一次就能分清。',
+  'ambiguous-order': '确认过的分数还太小，分不清高位和低位的字节顺序，现在保存以后可能读错。等分数多进一位（比如从几千涨到一万以上）再确认一次。',
   twins: '有字段和它一直同步（通常是当前分和最高分）。Game Over 后重开一局，分数归零时两者就分开了。',
   'many-candidates': '还有多个候选对得上，继续玩，等分数变了再确认一次。',
   'no-match': '没有地址能对上你输入的分数。核对一下：画面末尾固定的 0 也要照写，开头的 0 写不写都行。',
+  'label-conflict': '有一次确认对不上，下面是最接近的候选，仅供对照。敲错了就点「撤销上一次」或「全部重来」再确认。',
   'weak-trend': '这只是按变化规律猜的，把握不大，确认一次画面分数会准得多。',
 }
 
@@ -327,7 +329,7 @@ function ScoreWorkbench({
   }, [selectedProfile])
 
   /** 取一份快照送进 Worker；label 不为空时这一帧就是管理员确认过的画面分数。 */
-  const sendFrame = useCallback((label?: string): boolean => {
+  const sendFrame = useCallback((label?: string, labelValueOnly = false): boolean => {
     const regions = scoreMemory?.snapshot()
     if (!regions) return false
     const buffers: Partial<Record<ScoreRegion, ArrayBuffer>> = {}
@@ -339,7 +341,7 @@ function ScoreWorkbench({
     }
     const profile = selectedProfileRef.current
     if (profile) setLive(decodeScore(regions[profile.region], profile))
-    post({ type: 'frame', atMs: Math.round(performance.now() - startedAtRef.current), regions: buffers, label }, transfer)
+    post({ type: 'frame', atMs: Math.round(performance.now() - startedAtRef.current), regions: buffers, label, labelValueOnly }, transfer)
     return true
   }, [post, scoreMemory])
 
@@ -364,13 +366,13 @@ function ScoreWorkbench({
     handle?.setPaused?.(false)
   }
 
-  const labelWith = (display: string) => {
+  const labelWith = (display: string, valueOnly = false) => {
     const clean = display.trim().replace(/[\s,._]/g, '')
     if (!/^\d{1,15}$/.test(clean)) {
       setInputError('只填画面上的数字。')
       return false
     }
-    if (!sendFrame(clean)) {
+    if (!sendFrame(clean, valueOnly)) {
       setInputError('还读不到游戏内存，等游戏开始后再试。')
       return false
     }
@@ -396,7 +398,8 @@ function ScoreWorkbench({
       return
     }
     setSelectedKey(candidate.key)
-    labelWith(decoded.display)
+    // 只认数值：display 里的前导 0 是按这个候选的宽度补的，当成画面写法会把宽度不同的正确读法排除掉。
+    labelWith(decoded.value, true)
   }
 
   const save = async () => {
@@ -493,8 +496,8 @@ function ScoreWorkbench({
           </div>
           <ol className="grid gap-1 text-xs leading-relaxed text-muted sm:grid-cols-3">
             <li><b className="text-fg">① 正常玩</b>：内存每 0.3 秒自动采集，候选会自己冒出来。</li>
-            <li><b className="text-fg">② 确认一次</b>：候选的值和画面一致就点它，或在右边敲一次画面分数。</li>
-            <li><b className="text-fg">③ 再变一次</b>：分数变了再确认一次，显示「已确定」后保存。</li>
+            <li><b className="text-fg">② 确认一次</b>：候选的读数和画面一致才点它；不一致就在右边敲一次画面分数。</li>
+            <li><b className="text-fg">③ 再变一次</b>：分数变了再确认一次，最好多进一位，显示「已确定」后保存。</li>
           </ol>
         </section>
 
@@ -521,7 +524,9 @@ function ScoreWorkbench({
             {scan.error && <p role="alert" className="mt-2 text-xs text-live">分析出错：{scan.error}</p>}
             {results && results.issues.length > 0 && (
               <ul className="mt-2 space-y-1 text-xs leading-relaxed text-fg">
-                {results.issues.map((issue) => <li key={issue}>• {ISSUE_TEXT[issue]}</li>)}
+                {results.issues.map((issue) => (
+                  <li key={issue}>• {ISSUE_TEXT[issue]}{issue === 'label-conflict' && `（对不上的是 ${results.conflicts.join('、')}）`}</li>
+                ))}
               </ul>
             )}
 
@@ -580,23 +585,23 @@ function ScoreWorkbench({
                           aria-label={`选择候选 ${index + 1}`}
                         />
                         <span className="font-mono text-sm font-bold text-fg">{formatScoreAddress(candidate.region, candidate.byteOffsets)}</span>
-                        <span className="ml-auto font-mono text-lg font-black tabular-nums text-fg">{candidate.latest?.display ?? '—'}</span>
+                        <span className="ml-auto font-mono text-lg font-black tabular-nums text-fg">{candidate.latest?.value ?? '—'}</span>
                       </div>
                       <p className="mt-1 text-[11px] text-muted">
-                        {describeScoreEncoding(candidate.encoding, candidate.scoreMultiplier)}
+                        {describeScoreEncoding(candidate.encoding, candidate.scoreMultiplier, candidate.byteOffsets)}
                         {candidate.labelsTotal > 0 && ` · 对上 ${candidate.labelsMatched}/${candidate.labelsTotal} 次确认`}
                         {` · 增加 ${candidate.increases} 次`}
                         {candidate.resets > 0 && ` · 归零 ${candidate.resets} 次`}
-                        {` · 像分数 ${candidate.likeness}/100`}
+                        {` · 变化规律像分数 ${candidate.likeness}/100`}
                         {candidate.twins > 0 && ` · ${candidate.twins} 个同步字段（可能是最高分）`}
                       </p>
                       <button
                         type="button"
-                        className="mt-1.5 text-xs font-semibold text-brand-hover hover:underline disabled:text-muted"
+                        className="mt-2 rounded-lg border border-line bg-surface px-2.5 py-1 text-xs font-semibold text-fg transition hover:bg-surface-2 disabled:text-muted"
                         disabled={!runtimeReady || !candidate.latest}
                         onClick={() => confirmCandidate(candidate)}
                       >
-                        画面就是这个数
+                        {candidate.latest ? `画面上正好是 ${candidate.latest.value}？点这里确认` : '现在读不出数字'}
                       </button>
                     </li>
                   )
@@ -610,10 +615,10 @@ function ScoreWorkbench({
             {selected ? (
               <>
                 <p className="mt-1 text-xs text-muted">
-                  {formatScoreAddress(selected.region, selected.byteOffsets)} · {describeScoreEncoding(selected.encoding, selected.scoreMultiplier)}
+                  {formatScoreAddress(selected.region, selected.byteOffsets)} · {describeScoreEncoding(selected.encoding, selected.scoreMultiplier, selected.byteOffsets)}
                   {selected.displayDigits ? ` · 画面 ${selected.displayDigits} 位` : ''}
                 </p>
-                <p className="mt-1 text-xs text-muted">实时读数：<b className="font-mono text-fg">{live?.display ?? selected.latest?.display ?? '—'}</b>（应当和画面一致）</p>
+                <p className="mt-1 text-xs text-muted">实时读数：<b className="font-mono text-fg">{live?.value ?? selected.latest?.value ?? '—'}</b>（和画面不一致就别保存，在上面输入画面分数重新筛选）</p>
                 <div className="mt-3 grid gap-2 text-xs text-fg">
                   <label className="flex items-center gap-2">
                     <input type="radio" checked={scope === 'all'} onChange={() => setScope('all')} />

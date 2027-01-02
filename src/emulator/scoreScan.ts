@@ -11,9 +11,13 @@
  * 值始终一模一样、字节却不相交的两处叫「孪生」（典型是当前分和最高分）。没见过新开一局
  * （分数归零）之前，孪生一律判为没确认 —— 超级马力欧兄弟 $07D8–$07DD 读到最高分就是这么来的。
  *
+ * 街机读的是整份即时存档，16 / 32 位 CPU 的内存在里面按字交换过字节（见 layoutsFor），所以同一串分数字节
+ * 还要按几种排列各找一遍。排列没分清之前（分数太小，只动过一个字节）必须报 ambiguous-order。
+ *
  * 纯函数、不碰 DOM，Node 测试和 Web Worker 共用。
  */
 import {
+  decodeScoreDigits,
   formatScoreDisplay,
   type ScoreEncoding,
   type ScorePlatform,
@@ -26,12 +30,15 @@ export interface ScanLabel {
   /** 玩家输入的画面写法，保留前导 0。 */
   display: string
   value: number
+  /** 点候选确认的：只有数值可信，位数是我们自己补的，不能当成画面写法。 */
+  valueOnly?: boolean
 }
 
 export interface ScanCandidate {
   key: string
   region: ScoreRegion
   regionSize: number
+  /** 按读取顺序排；字节交换过的街机存档里不是递增的。 */
   byteOffsets: number[]
   encoding: ScoreEncoding
   scoreMultiplier: number
@@ -41,7 +48,7 @@ export interface ScanCandidate {
   latest: { value: string; display: string } | null
   labelsMatched: number
   labelsTotal: number
-  /** 所有标记都和画面写法（含前导 0）逐字一致。 */
+  /** 输入里出现过前导 0，而且所有标记都和画面写法逐字一致。 */
   displayExact: boolean
   increases: number
   /** 分数明显变小（新开一局、扣分）的次数；孪生字段要靠它分开。 */
@@ -58,6 +65,11 @@ export interface ScanCandidate {
    * 只有一个非零数字的值）。两种读法以后会分叉，确认一个含相邻非零数字的分数才能分清。
    */
   encodingAmbiguous: boolean
+  /**
+   * 确认过的分数太小，还有别的字节排列同样对得上：下一次进位时它们会读出不同的数。
+   * 《恐龙快打》0 / 3600 / 9400 都只动一个字节，过万才露馅（2027-01-02）。
+   */
+  orderAmbiguous: boolean
 }
 
 export type ScanIssue =
@@ -65,9 +77,11 @@ export type ScanIssue =
   | 'need-label'
   | 'need-score-change'
   | 'ambiguous-encoding'
+  | 'ambiguous-order'
   | 'twins'
   | 'many-candidates'
   | 'no-match'
+  | 'label-conflict'
   | 'weak-trend'
 
 export interface ScanResult {
@@ -81,6 +95,8 @@ export interface ScanResult {
   issues: ScanIssue[]
   /** 某个标记太小（比如 5）导致模式出现次数过多被截断。 */
   truncated: boolean
+  /** 没有候选能对上全部确认时，最接近的候选对不上的那些（按输入写法）。 */
+  conflicts: string[]
 }
 
 interface Frame {
@@ -130,24 +146,64 @@ const PAD_BYTE = [0, 0, 0, 0, 0, 0, 0, 0, 0x30]
 const HIGH_AT_START = [true, false, true, false, true, false, false, true, true]
 const MULTIPLIERS = [1, 10, 100, 1000]
 
+/**
+ * 客体内存的字节在快照里怎么排。FBNeo / MAME 在小端主机上把 68000 的内存按 16 位字存（访问字节时地址 ^1），
+ * SH-2（CPS3、Psikyo SH2）按 32 位字存（地址 ^3），即时存档原样拷出来就是每组字节倒序。
+ * 2027-01-02 用线上同款 fbneo 核心跑自写 68000 程序核对过：写入 00 03 36 00，存档里是 03 00 00 36。
+ * 分组从哪个偏移起算取决于存档里前面那些变量的总长，所以各种起点（phase）都要试。
+ */
+interface ByteLayout {
+  mask: number
+  phase: number
+}
+const PLAIN: ByteLayout = { mask: 0, phase: 0 }
+const WORD_SWAPPED: ByteLayout[] = [{ mask: 1, phase: 0 }, { mask: 1, phase: 1 }]
+const LONG_SWAPPED: ByteLayout[] = [0, 1, 2, 3].map((phase) => ({ mask: 3, phase }))
+/** NES / SNES / GBA 的区域是客体内存原样拷贝，不需要也不应该试交换。 */
+function layoutsFor(region: ScoreRegion): ByteLayout[] {
+  return region === 'state' ? [PLAIN, ...WORD_SWAPPED, ...LONG_SWAPPED] : [PLAIN]
+}
+
+/**
+ * 需要交换的都是大端 CPU，再配小端读法没有意义，只会凑出巧合：
+ * 普通大端 BCD 00 01 26 00 也能按「交换 + 小端」读成 12600，把永远是 0 的最高字节当成了个位。
+ */
+function plausible(enc: number, layout: ByteLayout): boolean {
+  return !layout.mask || HIGH_AT_START[enc]
+}
+
+/** 客体顺序里的第 i 个字节在快照里的位置；交换是对合的，反过来用也成立。 */
+function physical(i: number, layout: ByteLayout): number {
+  return layout.mask ? ((i + layout.phase) ^ layout.mask) - layout.phase : i
+}
+
+function offsetsOf(raw: Pick<RawCandidate, 'start' | 'width' | 'layout'>): number[] {
+  return Array.from({ length: raw.width }, (_, k) => physical(raw.start + k, raw.layout))
+}
+
+function inBounds(raw: RawCandidate, size: number): boolean {
+  return offsetsOf(raw).every((offset) => offset >= 0 && offset < size)
+}
+
 function isDecimalEncoding(enc: number): boolean {
   return enc !== ENC.BIN_LE && enc !== ENC.BIN_BE
 }
 
 /** 热路径解码：非法字节返回 -1。分数宽度有限，Number 足够（最大约 1e13）。 */
-function decodeAt(buf: Uint8Array, start: number, width: number, enc: number): number {
+function decodeAt(buf: Uint8Array, { start, width, enc, layout }: RawCandidate): number {
+  const at = (i: number) => buf[layout.mask ? physical(i, layout) : i]
   let value = 0
   switch (enc) {
     case ENC.DIG_BE:
       for (let i = 0; i < width; i += 1) {
-        const b = buf[start + i]
+        const b = at(start + i)
         if (b > 9) return -1
         value = value * 10 + b
       }
       return value
     case ENC.DIG_LE:
       for (let i = width - 1; i >= 0; i -= 1) {
-        const b = buf[start + i]
+        const b = at(start + i)
         if (b > 9) return -1
         value = value * 10 + b
       }
@@ -159,7 +215,7 @@ function decodeAt(buf: Uint8Array, start: number, width: number, enc: number): n
       const littleEndian = enc === ENC.BCD_LE_HI || enc === ENC.BCD_LE_LO
       const highFirst = enc === ENC.BCD_BE_HI || enc === ENC.BCD_LE_HI
       for (let k = 0; k < width; k += 1) {
-        const b = buf[start + (littleEndian ? width - 1 - k : k)]
+        const b = at(start + (littleEndian ? width - 1 - k : k))
         const hi = b >>> 4
         const lo = b & 15
         if (hi > 9 || lo > 9) return -1
@@ -168,14 +224,14 @@ function decodeAt(buf: Uint8Array, start: number, width: number, enc: number): n
       return value
     }
     case ENC.BIN_LE:
-      for (let i = width - 1; i >= 0; i -= 1) value = value * 256 + buf[start + i]
+      for (let i = width - 1; i >= 0; i -= 1) value = value * 256 + at(start + i)
       return value
     case ENC.BIN_BE:
-      for (let i = 0; i < width; i += 1) value = value * 256 + buf[start + i]
+      for (let i = 0; i < width; i += 1) value = value * 256 + at(start + i)
       return value
     case ENC.ASCII:
       for (let i = 0; i < width; i += 1) {
-        const d = buf[start + i] - 0x30
+        const d = at(start + i) - 0x30
         if (d < 0 || d > 9) return -1
         value = value * 10 + d
       }
@@ -245,10 +301,10 @@ function parseLabelValue(display: string): number | null {
 }
 
 /** 输入框里的分数整理成标记；非法时返回 null。 */
-export function makeScanLabel(display: string): ScanLabel | null {
+export function makeScanLabel(display: string, valueOnly = false): ScanLabel | null {
   const clean = display.trim().replace(/[\s,._]/g, '')
   const value = parseLabelValue(clean)
-  return value === null ? null : { display: clean, value }
+  return value === null ? null : { display: clean, value, ...(valueOnly ? { valueOnly } : {}) }
 }
 
 // ── 候选内部表示 ────────────────────────────────────────────────────────────
@@ -259,10 +315,12 @@ interface RawCandidate {
   width: number
   enc: number
   m: number
+  /** start / width 是客体顺序里的窗口，落到快照上要经过这一层。 */
+  layout: ByteLayout
 }
 
 function rawKey(c: RawCandidate): string {
-  return `${c.region}:${c.start}:${c.width}:${c.enc}:${c.m}`
+  return `${c.region}:${c.start}:${c.width}:${c.enc}:${c.m}:${c.layout.mask}.${c.layout.phase}`
 }
 
 interface SeriesStats {
@@ -419,11 +477,9 @@ export class ScoreScanner {
     const frame = this.frames[this.frames.length - 1]
     const buf = frame?.regions[candidate.region]
     if (!buf) return null
-    const enc = ENCODINGS.findIndex((item) => JSON.stringify(item) === JSON.stringify(candidate.encoding))
-    if (enc < 0) return null
-    const raw = decodeAt(buf, candidate.byteOffsets[0], candidate.byteOffsets.length, enc)
-    if (raw < 0) return null
-    const value = String(raw * candidate.scoreMultiplier)
+    const digits = decodeScoreDigits(candidate.byteOffsets.map((offset) => buf[offset]), candidate.encoding)
+    if (digits === null) return null
+    const value = (BigInt(digits) * BigInt(candidate.scoreMultiplier)).toString(10)
     return {
       value,
       display: formatScoreDisplay(value, {
@@ -449,6 +505,7 @@ export class ScoreScanner {
       confidence: 'none',
       issues,
       truncated: false,
+      conflicts: [],
     })
     if (frames.length < 2) return empty(['need-frames'], labeled.length ? 'supervised' : 'unsupervised')
 
@@ -459,13 +516,23 @@ export class ScoreScanner {
 
     let raw: RawCandidate[]
     let truncated = false
+    let conflicts: string[] = []
     const mode: ScanResult['mode'] = anchor ? 'supervised' : 'unsupervised'
     if (anchor) {
-      const found = this.searchLabel(this.toleranceFrames(anchor.index), anchor.label.value)
+      // 边搜边拿其余标记核对：街机要试好几种字节排列，先全收下再筛会撞候选上限、把排在后面的排列截掉。
+      // 输入有延迟时，前 2.5 秒内任意一帧对上也算。
+      const found = this.searchLabel(this.toleranceFrames(anchor.index), anchor.label.value, (candidate) => (
+        labeled.every((item) => this.matchesLabel(candidate, item.index, item.label.value))
+      ))
       raw = found.candidates
       truncated = found.truncated
-      // 其余标记逐个核对；输入有延迟时，前 2.5 秒内任意一帧对上也算。
-      raw = raw.filter((candidate) => labeled.every((item) => this.matchesLabel(candidate, item.index, item.label.value)))
+      if (!raw.length && labeled.length >= 3) {
+        // 一个都对不上全部确认：多半是其中一次敲错了，也可能这种存法不支持。拿其它确认过的分数当起点重新搜，
+        // 找出只差一次的候选给管理员对照，而不是直接清空列表让他不知道错在哪。
+        const near = this.searchNearMisses(labeled)
+        raw = near.candidates
+        conflicts = near.conflicts
+      }
     } else {
       raw = this.unsupervisedCandidates(seriesFrames)
       if (labeled.length) {
@@ -474,13 +541,15 @@ export class ScoreScanner {
       }
     }
 
-    const displayDigits = inferDisplayDigits(labeled.map((item) => item.label))
+    const typed = labeled.filter((item) => !item.label.valueOnly)
+    const displayDigits = inferDisplayDigits(typed.map((item) => item.label))
     const scored: Scored[] = []
     for (const candidate of raw) {
       const stats = this.seriesStats(candidate, seriesFrames)
       if (!stats) continue
       if (mode === 'unsupervised' && stats.likeness < 55) continue
-      const exact = labeled.length > 0 && labeled.every((item) => this.renderAt(candidate, item.index, null) === item.label.display)
+      // 没见过前导 0 就没有「画面位数」的证据：确认过两个五位数就选只装得下五位的读法，过十万会丢掉最高位。
+      const exact = displayDigits !== null && typed.every((item) => this.renderAt(candidate, item.index, null) === item.label.display)
       const digitsForProfile = exact ? null : capacityFits(candidate, displayDigits) ? displayDigits : null
       if (labeled.length && displayDigits !== null && !capacityFits(candidate, displayDigits)) continue
       scored.push({
@@ -489,6 +558,7 @@ export class ScoreScanner {
         displayExact: exact,
         displayDigits: digitsForProfile,
         lowInactive: this.lowInactive(candidate),
+        lowSameWord: this.lowSameWord(candidate),
         lowExtra: Math.max(0, this.lowInactive(candidate) - 1),
       })
     }
@@ -516,7 +586,7 @@ export class ScoreScanner {
     }
 
     const ranked = fields
-      .map(({ rep, variants, twins, ambiguous }) => this.toCandidate(rep, labeled.length, variants, twins, ambiguous))
+      .map(({ rep, variants, twins, ambiguous }) => this.toCandidate(rep, labeled.length, labeled.length - conflicts.length, variants, twins, ambiguous))
       .sort((a, b) => (
         b.labelsMatched - a.labelsMatched ||
         Number(b.displayExact) - Number(a.displayExact) ||
@@ -581,15 +651,22 @@ export class ScoreScanner {
         competitors = fullMatches.filter((candidate) => candidate !== best)
         nearTwins = competitors.filter(nearTwin)
       }
+      best.orderAmbiguous = this.orderAmbiguous(best, scored)
       const twinRisk = (best.twins > 0 || nearTwins.length > 0) && best.resets === 0
       if (twinRisk) issues.push('twins')
       if (competitors.length > nearTwins.length) issues.push('many-candidates')
       if (best.increases < 1) issues.push('need-score-change')
       if (best.likeness < 50) issues.push('weak-trend')
       if (best.encodingAmbiguous) issues.push('ambiguous-encoding')
-      const unique = competitors.length === nearTwins.length && !twinRisk && !best.encodingAmbiguous && best.increases >= 1
+      if (best.orderAmbiguous) issues.push('ambiguous-order')
+      const unique = competitors.length === nearTwins.length && !twinRisk && !best.encodingAmbiguous && !best.orderAmbiguous && best.increases >= 1
       if (unique && distinctLabels >= 2) confidence = 'high'
       else if (unique && best.likeness >= 60 && best.increases >= 2) confidence = 'medium'
+      if (conflicts.length) {
+        // 有确认对不上就不算结果：候选只供对照，工作台据此不让保存。
+        confidence = 'none'
+        issues.splice(0, issues.length, 'label-conflict')
+      }
     }
     return {
       frames: frames.length,
@@ -601,6 +678,7 @@ export class ScoreScanner {
       confidence: best ? confidence : 'none',
       issues,
       truncated,
+      conflicts,
     }
   }
 
@@ -627,37 +705,42 @@ export class ScoreScanner {
     return picked
   }
 
-  private searchLabel(frames: Frame[], value: number): { candidates: RawCandidate[]; truncated: boolean } {
+  private searchLabel(
+    frames: Frame[],
+    value: number,
+    accept: (candidate: RawCandidate) => boolean,
+  ): { candidates: RawCandidate[]; truncated: boolean } {
     const out: RawCandidate[] = []
     const seen = new Set<string>()
     let truncated = false
-    for (const frame of frames) for (const [region, buf] of Object.entries(frame.regions) as Array<[ScoreRegion, Uint8Array]>) {
+    for (const frame of frames) for (const [region, buf] of Object.entries(frame.regions) as Array<[ScoreRegion, Uint8Array]>) for (const layout of layoutsFor(region)) {
       for (let enc = 0; enc < ENCODINGS.length; enc += 1) {
+        if (!plausible(enc, layout)) continue
         for (const m of MULTIPLIERS) {
           if (value % m !== 0) continue
           const stored = value / m
           const pattern = minimalPattern(stored, enc)
           if (!pattern) continue
-          const hits = findPattern(buf, pattern, MAX_PATTERN_HITS)
+          const hits = findPattern(buf, pattern, MAX_PATTERN_HITS, layout)
           if (hits.truncated) truncated = true
           for (const position of hits.positions) {
             // 往高位一侧吞掉“前导 0”字节，得到同一位置的各种宽度。
             let start = position
             let width = pattern.length
             for (;;) {
-              const candidate: RawCandidate = { region, start, width, enc, m }
+              const candidate: RawCandidate = { region, start, width, enc, m, layout }
               const key = rawKey(candidate)
               if (!seen.has(key)) {
                 seen.add(key)
-                out.push(candidate)
+                if (accept(candidate)) out.push(candidate)
                 if (out.length >= MAX_RAW_CANDIDATES) return { candidates: out, truncated: true }
               }
               if (width >= MAX_WIDTH[enc]) break
               if (HIGH_AT_START[enc]) {
-                if (start === 0 || buf[start - 1] !== PAD_BYTE[enc]) break
+                if (buf[physical(start - 1, layout)] !== PAD_BYTE[enc]) break
                 start -= 1
               } else {
-                if (start + width >= buf.length || buf[start + width] !== PAD_BYTE[enc]) break
+                if (buf[physical(start + width, layout)] !== PAD_BYTE[enc]) break
               }
               width += 1
             }
@@ -668,13 +751,67 @@ export class ScoreScanner {
     return { candidates: out, truncated }
   }
 
+  /** 换几个确认过的分数当起点，找只有一次确认对不上的候选；至少要有两个不同的非零分数撑着才算数。 */
+  private searchNearMisses(labeled: Array<{ index: number; label: ScanLabel }>): { candidates: RawCandidate[]; conflicts: string[] } {
+    const anchors = [...new Map(labeled.filter((item) => item.label.value > 0).map((item) => [item.label.value, item])).values()]
+      .sort((a, b) => b.label.value - a.label.value)
+      .slice(0, 3)
+    for (const anchor of anchors) {
+      const missedBy = new Map<number, RawCandidate[]>()
+      this.searchLabel(this.toleranceFrames(anchor.index), anchor.label.value, (candidate) => {
+        const missed = labeled.filter((item) => !this.matchesLabel(candidate, item.index, item.label.value))
+        if (missed.length !== 1) return false
+        const supported = new Set(labeled.filter((item) => item !== missed[0] && item.label.value > 0).map((item) => item.label.value))
+        if (supported.size < 2) return false
+        const list = missedBy.get(missed[0].index) ?? []
+        list.push(candidate)
+        missedBy.set(missed[0].index, list)
+        return false
+      })
+      // 不同候选可能错在不同的确认上；只报支持者最多的那一种，文案才说得清是哪一次。
+      const [index, candidates] = [...missedBy].sort((a, b) => b[1].length - a[1].length)[0] ?? []
+      if (candidates) return { candidates, conflicts: [this.frames[index!].label!.display] }
+    }
+    return { candidates: [], conflicts: [] }
+  }
+
+  /**
+   * 确认过的分数还分不清高低字节怎么排：拿和 best 共用活跃字节、同样对得上全部确认的其它读法，
+   * 看它们下一位要进到哪个字节。进到不同的字节，就说明下一次进位会读出不同的数。
+   */
+  private orderAmbiguous(best: ScanCandidate, scored: Scored[]): boolean {
+    const changed = this.tracks.get(best.region)?.changed
+    if (!changed) return false
+    const active = new Set(best.byteOffsets.filter((offset) => changed[offset]))
+    const own = scored.find((item) => rawKey(item.raw) === best.key)
+    if (!own || !active.size) return false
+    const next = new Set<number>()
+    for (const item of scored) {
+      if (item.raw.region !== best.region) continue
+      // GBA 是小端机，大端二进制只是同一个小数字的巧合读法。
+      if (this.platform === 'gba' && item.raw.enc === ENC.BIN_BE) continue
+      const offsets = offsetsOf(item.raw)
+      if (HIGH_AT_START[item.raw.enc]) offsets.reverse() // 低位在前
+      if (!offsets.some((offset) => active.has(offset))) continue
+      // 没确认过的帧上读数已经分叉：对方也像分数时，同样算没分清。
+      if (item.stats.signature !== own.stats.signature) {
+        if (item.stats.likeness >= 30) return true
+        continue
+      }
+      let top = offsets.length - 1
+      while (top >= 0 && !changed[offsets[top]]) top -= 1
+      if (top + 1 < offsets.length) next.add(offsets[top + 1])
+    }
+    return next.size > 1
+  }
+
   private matchesLabel(candidate: RawCandidate, index: number, value: number): boolean {
     const frames = this.frames
     const at = frames[index].atMs
     for (let i = index; i >= 0 && at - frames[i].atMs <= LABEL_TOLERANCE_MS; i -= 1) {
       const buf = frames[i].regions[candidate.region]
       if (!buf) continue
-      const raw = decodeAt(buf, candidate.start, candidate.width, candidate.enc)
+      const raw = decodeAt(buf, candidate)
       if (raw >= 0 && raw * candidate.m === value) return true
     }
     return false
@@ -687,7 +824,7 @@ export class ScoreScanner {
     for (let i = index; i >= 0 && at - this.frames[i].atMs <= LABEL_TOLERANCE_MS; i -= 1) {
       const buf = this.frames[i].regions[candidate.region]
       if (!buf) continue
-      const raw = decodeAt(buf, candidate.start, candidate.width, candidate.enc)
+      const raw = decodeAt(buf, candidate)
       if (raw < 0 || (label && raw * candidate.m !== label.value)) continue
       return formatScoreDisplay(String(raw * candidate.m), {
         encoding: ENCODINGS[candidate.enc],
@@ -722,24 +859,29 @@ export class ScoreScanner {
       const frameLimit = Math.max(3, Math.floor(this.frames.length * 0.9))
       const lively = (i: number) => changed[i] === 1 && changes[i] < frameLimit
       const okFor = (enc: number) => enc === ENC.DIG_BE || enc === ENC.DIG_LE ? digitOk : enc === ENC.ASCII ? asciiOk : bcdOk
-      for (let start = 0; start < size; start += 1) {
+      // 没确认过时只多试 68000 的字内交换：32 位交换的平台少，全试会把候选名额占满。
+      const layouts = region === 'state' ? [...WORD_SWAPPED, PLAIN] : [PLAIN]
+      for (let start = 0; start < size; start += 1) for (const layout of layouts) {
+        const at = (i: number) => physical(i, layout)
         for (let enc = 0; enc < ENCODINGS.length; enc += 1) {
+          if (!plausible(enc, layout)) continue
           const binary = !isDecimalEncoding(enc)
           const minWidth = binary ? 2 : enc === ENC.DIG_BE || enc === ENC.DIG_LE || enc === ENC.ASCII ? 2 : 1
           const ok = binary ? null : okFor(enc)
-          if (ok && !ok[start]) continue
+          if (ok && !ok[at(start)]) continue
           let hasLively = false
           for (let width = 1; width <= MAX_WIDTH[enc] && start + width <= size; width += 1) {
             const last = start + width - 1
-            if (ok && !ok[last]) break
-            if (lively(last) || (width === 1 && lively(start))) hasLively = true
+            if (ok && !ok[at(last)]) break
+            if (lively(at(last))) hasLively = true
             if (width < minWidth || !hasLively) continue
             if (binary) {
               // 二进制分数的最低字节一定在变；只取最低字节活跃的窗口，避免候选爆炸。
               const lowByte = enc === ENC.BIN_LE ? start : last
-              if (!lively(lowByte)) continue
+              if (!lively(at(lowByte))) continue
             }
-            for (const m of [1]) out.push({ region, start, width, enc, m })
+            const candidate: RawCandidate = { region, start, width, enc, m: 1, layout }
+            if (!layout.mask || inBounds(candidate, size)) out.push(candidate)
             if (out.length >= MAX_RAW_CANDIDATES) return out
           }
         }
@@ -755,7 +897,7 @@ export class ScoreScanner {
     for (const index of indexes) {
       times.push(this.frames[index].atMs)
       const buf = this.frames[index].regions[candidate.region]
-      const raw = buf ? decodeAt(buf, candidate.start, candidate.width, candidate.enc) : -1
+      const raw = buf ? decodeAt(buf, candidate) : -1
       if (raw < 0) {
         // 开机前的垃圾字节允许；一旦合法过又变回非法，说明这几个字节不是一直存分数。
         if (started) return null
@@ -775,6 +917,7 @@ export class ScoreScanner {
     let changes = 0
     let stepGcd = 0
     let max = 0
+    const steps: number[] = []
     const distinct = new Set<number>()
     for (let i = 0; i < valid.length; i += 1) {
       const value = valid[i]
@@ -787,6 +930,7 @@ export class ScoreScanner {
       changeTimes.push(validTimes[i])
       if (value > before) {
         increases += 1
+        steps.push(value - before)
         stepGcd = gcd(stepGcd, value - before)
       } else if (value <= Math.floor(before / 4)) {
         resets += 1
@@ -803,6 +947,11 @@ export class ScoreScanner {
       likeness += badDecreases === 0 ? 14 : 4
       likeness += changeRatio <= 0.5 ? 10 : changeRatio <= 0.8 ? 5 : 0
       if (max >= 100) likeness += 4
+      // 平时每次加几百，突然一次加几百万：是进位进到了别的字节，高低位排反了（33600 读成 300003600）。
+      steps.sort((a, b) => a - b)
+      if (steps.length >= 3 && steps[steps.length - 1] >= 1000 * steps[steps.length >> 1]) likeness -= 40
+      // 每次至少加一百万：只读到了高位字节，低位在别处。
+      if (stepGcd >= 1_000_000) likeness -= 30
       // 每次只 +1 的通常是金币、命数、计时器；分数很少按 1 分计。
       if (increases >= 3 && stepGcd === 1) likeness -= 15
       // 分数只在 Game Over / 重开时归零；一段录制里归零好几次的是音效、动画计数这类循环量。
@@ -836,9 +985,7 @@ export class ScoreScanner {
   private splitFields<T extends { raw: RawCandidate }>(group: T[]): T[][] {
     const activeSets = group.map(({ raw }) => {
       const track = this.tracks.get(raw.region)
-      const active: number[] = []
-      for (let i = raw.start; i < raw.start + raw.width; i += 1) if (track?.changed[i]) active.push(i)
-      return { region: raw.region, active }
+      return { region: raw.region, active: offsetsOf(raw).filter((offset) => track?.changed[offset]) }
     })
     const parent = group.map((_, index) => index)
     const find = (i: number): number => (parent[i] === i ? i : (parent[i] = find(parent[i])))
@@ -890,7 +1037,26 @@ export class ScoreScanner {
     let count = 0
     for (let k = 0; k < candidate.width; k += 1) {
       const offset = HIGH_AT_START[candidate.enc] ? candidate.start + candidate.width - 1 - k : candidate.start + k
-      if (track.changed[offset]) break
+      if (track.changed[physical(offset, candidate.layout)]) break
+      count += 1
+    }
+    return count
+  }
+
+  /**
+   * 字节交换的布局里，低位一侧没动过、但和最低活跃字节同在一个 16 / 32 位字里的字节数。
+   * 整字存取的机器上，同一个字的另一半几乎总是同一个变量（恐龙快打的个位、十位），不是隔壁借来的 0。
+   */
+  private lowSameWord(candidate: RawCandidate): number {
+    const { mask, phase } = candidate.layout
+    const inactive = this.lowInactive(candidate)
+    if (!mask || !inactive || inactive >= candidate.width) return 0
+    const highFirst = HIGH_AT_START[candidate.enc]
+    const lowest = highFirst ? candidate.start + candidate.width - 1 - inactive : candidate.start + inactive
+    let count = 0
+    while (count < inactive) {
+      const neighbor = highFirst ? lowest + count + 1 : lowest - count - 1
+      if (((neighbor + phase) | mask) !== ((lowest + phase) | mask)) break
       count += 1
     }
     return count
@@ -899,6 +1065,7 @@ export class ScoreScanner {
   private toCandidate(
     item: Scored,
     labelsTotal: number,
+    labelsMatched: number,
     variants: number,
     twins: number,
     encodingAmbiguous = false,
@@ -909,12 +1076,11 @@ export class ScoreScanner {
       key: rawKey(raw),
       region: raw.region,
       regionSize,
-      byteOffsets: Array.from({ length: raw.width }, (_, index) => raw.start + index),
-      encoding: ENCODINGS[raw.enc],
+      ...profileOrder(raw),
       scoreMultiplier: raw.m,
       displayDigits: item.displayDigits,
       latest: null,
-      labelsMatched: labelsTotal,
+      labelsMatched,
       labelsTotal,
       displayExact: item.displayExact,
       increases: stats.increases,
@@ -924,10 +1090,20 @@ export class ScoreScanner {
       twins,
       variants,
       encodingAmbiguous,
+      orderAmbiguous: false,
     }
     candidate.latest = this.latest(candidate)
     return candidate
   }
+}
+
+/** 读取顺序恰好整段倒过来时（两字节互换、对齐的 32 位字），写成普通的递增偏移 + 反字节序，描述更好懂。 */
+function profileOrder(raw: RawCandidate): { byteOffsets: number[]; encoding: ScoreEncoding } {
+  const byteOffsets = offsetsOf(raw)
+  const encoding = ENCODINGS[raw.enc]
+  const reversed = byteOffsets.length > 1 && byteOffsets.every((offset, index) => index === 0 || offset === byteOffsets[index - 1] - 1)
+  if (!reversed || encoding.kind === 'ascii-decimal') return { byteOffsets, encoding }
+  return { byteOffsets: byteOffsets.reverse(), encoding: { ...encoding, byteOrder: encoding.byteOrder === 'big' ? 'little' : 'big' } }
 }
 
 /** 输入里带前导 0（比如 001200）时，说明画面固定显示这么多位。 */
@@ -957,7 +1133,7 @@ function capacityFits(candidate: RawCandidate, displayDigits: number | null): bo
  */
 const PREFERRED_BINARY_WIDTH: Record<ScorePlatform, number> = { nes: 3, snes: 3, gba: 4, arcade: 4 }
 
-type Scored = { raw: RawCandidate; stats: SeriesStats; displayExact: boolean; displayDigits: number | null; lowInactive: number; lowExtra: number }
+type Scored = { raw: RawCandidate; stats: SeriesStats; displayExact: boolean; displayDigits: number | null; lowInactive: number; lowSameWord: number; lowExtra: number }
 
 /**
  * 画面末尾的 0 是「固定显示的字形」还是「内存里一直为 0 的字节」，光看数据分不出来，只能按先验取舍：
@@ -972,7 +1148,8 @@ const FIXED_ZERO_COST = [0, 1, 3.5, 6]
 function trailingCost(item: Scored): number {
   const zeros = Math.round(Math.log10(item.raw.m))
   const digitsPerByte = isPackedBcd(item.raw.enc) ? 2 : 1
-  return (FIXED_ZERO_COST[zeros] ?? 9) + 2 * item.lowInactive * digitsPerByte
+  const borrowed = item.lowInactive - item.lowSameWord
+  return (FIXED_ZERO_COST[zeros] ?? 9) + 2 * borrowed * digitsPerByte + 0.5 * item.lowSameWord
 }
 
 function isDigitPerByte(enc: number): boolean {
@@ -1008,8 +1185,18 @@ function pickRepresentative(members: Scored[], displayDigits: number | null, pla
     // 装不下目标位数的排后面；装得下的取最贴近目标的那个。
     return capacity >= target ? capacity - target : 100 + target - capacity
   }
+  // 字节交换的读法只信整块的：中间空着一个没读的字节，说明窗口没对齐到字；32 位交换比 16 位少见，排后面。
+  const oddity = ({ raw }: Scored) => {
+    // 排列还分不清时，街机先猜 68000 的 16 位互换：站内能记分的街机大多是它（猜错会由 ambiguous-order 提醒）。
+    if (!raw.layout.mask) return raw.region === 'state' ? 0.5 : 0
+    const offsets = offsetsOf(raw)
+    const holes = Math.max(...offsets) - Math.min(...offsets) + 1 - raw.width
+    // 存档里各变量的长度几乎都是偶数，分组通常从偶数偏移起（恐龙快打实测如此）。
+    return (holes ? 2 : 0) + (raw.layout.mask === 3 ? 1 : 0) + (raw.layout.phase ? 0.25 : 0)
+  }
   return [...pool].sort((a, b) => (
     Number(b.displayExact) - Number(a.displayExact) ||
+    oddity(a) - oddity(b) ||
     // 没有确认过分数时（displayDigits 为空）先按「装得下几位」挑：丢掉一直为 0 的十位会把 100 分一步
     // 变成 +1 一步，看起来就像金币计数了。有确认时 capacityMiss 恒为 0，由 trailingCost 决定。
     capacityMiss(a) - capacityMiss(b) ||
@@ -1033,7 +1220,7 @@ function compareCandidates(a: Scored, b: Scored): number {
 }
 
 /** 在一段内存里找所有出现位置；超过上限就截断（说明这个分数太常见，需要更多标记）。 */
-function findPattern(buf: Uint8Array, pattern: number[], limit: number): { positions: number[]; truncated: boolean } {
+function findPattern(buf: Uint8Array, pattern: number[], limit: number, layout: ByteLayout): { positions: number[]; truncated: boolean } {
   const positions: number[] = []
   const length = pattern.length
   const end = buf.length - length
@@ -1041,10 +1228,16 @@ function findPattern(buf: Uint8Array, pattern: number[], limit: number): { posit
   let pivot = 0
   for (let i = 0; i < length; i += 1) if (pattern[i] !== 0) { pivot = i; break }
   const pivotByte = pattern[pivot]
-  outer: for (let p = 0; p <= end; p += 1) {
-    if (buf[p + pivot] !== pivotByte) continue
-    for (let k = 0; k < length; k += 1) if (buf[p + k] !== pattern[k]) continue outer
+  const found = (p: number) => {
+    for (let k = 0; k < length; k += 1) if (buf[physical(p + k, layout)] !== pattern[k]) return
     positions.push(p)
+  }
+  // 沿快照里的实际位置扫、再换算回客体位置：热循环不必每个字节都做一次地址换算。
+  for (let i = 0; i < buf.length; i += 1) {
+    if (buf[i] !== pivotByte) continue
+    const p = physical(i, layout) - pivot
+    if (p < -layout.phase || p > end + layout.mask) continue
+    found(p)
     if (positions.length >= limit) return { positions, truncated: true }
   }
   return { positions, truncated: false }

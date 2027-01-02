@@ -101,6 +101,11 @@ const badBcd = new Uint8Array(1000); badBcd.set([0x0a, 0, 0], 100)
 assert.equal(decodeScore(badBcd, bcd), null, 'BCD 半字节超过 9 的不是合法分数')
 assert.equal(profile({ platform: 'nes', region: 'iwram', byteOffsets: [1], encoding: { kind: 'binary', byteOrder: 'little' } }), null, '区域必须属于平台')
 assert.equal(profile({ platform: 'arcade', region: 'state', byteOffsets: [1], encoding: { kind: 'binary', byteOrder: 'little' } }), null, '街机布局必须记下存档大小')
+const swapped = { platform: 'arcade', region: 'state', regionSize: 8, encoding: { kind: 'packed-bcd', byteOrder: 'big', nibbleOrder: 'high-first' } }
+assert.equal(decodeScore(new Uint8Array([0, 0, 3, 0, 0, 0x36, 0, 0]), profile({ ...swapped, byteOffsets: [3, 2, 5, 4] }))?.value, '33600')
+assert.equal(decodeScore(new Uint8Array([0, 0, 3, 0, 0, 0x36, 0, 0]), profile({ ...swapped, byteOffsets: [3, 2, 5, 4] }))?.display, '00033600')
+assert.equal(profile({ ...swapped, byteOffsets: [3, 2, 3] }), null, '偏移不能重复')
+assert.equal(profile({ ...swapped, byteOffsets: [8, 2] }), null, '非递增时也要按最大偏移查越界')
 assert.equal(formatScoreDisplay('0', profile({ platform: 'nes', region: 'ram', byteOffsets: [1, 2, 3], encoding: { kind: 'decimal-digits', byteOrder: 'big' }, scoreMultiplier: 10, displayDigits: 6 })), '000000')
 
 // ── 选布局 ──
