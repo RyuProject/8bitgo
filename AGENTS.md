@@ -1597,8 +1597,8 @@ Worker 的 `authorizedAsync` 先比 ADMIN_TOKEN，再用同一把 `ROM_UPLOAD_SI
 `worker/tests/standalone.test.mjs` 会逐字节比对模块化实现和那份 bundle，忘了重建它就会红。
 （2026-09-20：旧的 `scripts/test-worker-multipart.mjs` 测的是重写前的接口形状，已删除。）
 
-⚠️ **线上 Worker 与 `main` 还没对齐（2027-01-02）**：线上是在旧版本上打的小补丁（版本 `c639e86a`）。直接部署 `main` 会让
-`web/terraria/` 改读 `8bitgo-webgame` 桶，也就是换成**另一版** Terraria 构建；先试玩新版再部署。d17819b3 的分片失效补传（Worker 侧 409 `upload_parts_invalid`）也还没上线。曾有一段 `/mir2/Map|Data/` 的
+⚠️ **线上 Worker 与 `main` 还没对齐（2027-01-02）**：线上是在旧版本上打的小补丁（版本 `5b65b876`）。直接部署 `main` 会让
+`web/terraria/` 改读 `8bitgo-webgame` 桶，也就是换成**另一版** Terraria 构建；先试玩新版再部署。曾有一段 `/mir2/Map|Data/` 的
 Range 缓存只部署过、没提交，已从线上源码映射找回。Worker 的改动一律先进 `main` 再部署。
 
 ### 2.13 验证码不能放进程内存
