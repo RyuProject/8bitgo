@@ -3889,6 +3889,11 @@ CHD 固定用自建 `mednafen_psx` 软件核心；该包关闭了上游 Emscript
 `npm run ejspatch` 第十五节让引擎在开局完成前、以及目标就是当前盘时不换盘。排查同类黑屏先看核心日志（引擎 `debug = true`）里
 开局后有没有 `new eject_state: 1`，再对照「只用第一张盘能不能进」。回归在 `test:psx-multidisc`。
 
+**从指定光盘启动（2027-01-02）**：`src/emulator/psxDiscBoot.ts`。核心换盘后约 2 秒内仍报告开盖（按真实时间、整秒计），这时重置会停在 PS1 主菜单，
+所以固定为：刷记忆卡 → 暂停 → 换盘 → 等 3.2 秒 → 重置 → 继续；别为了快缩短等待。记忆卡留在核心内存里，多张盘共用。
+每张盘都能独立启动的游戏登记在 `STANDALONE_DISC_SETS`（《生化危机 2》里昂篇 / 克莱尔篇），菜单点一下直接启动；登记前先核对每张盘自带主程序。
+其它多盘游戏点盘名仍是不重启换盘，右侧另有「从此盘启动」。没有做自动换盘。
+
 ⚠️ EmulatorJS / libretro 的文件读取接口是同步的：Range 缓存未命中时现有同步 XHR 仍可能短暂阻塞主线程；顺序预读与内存上限只能降低概率，不能声称完全消除。要做真正非阻塞随机读，需核心提供异步文件 IO，不能把 `stream_ops.read` 改成返回 Promise。多盘回归：`npm run test:psx-multidisc`，并连跑 `npm run test:psx-range && npm run test:disc-upload && npm run test:psx-conversion`。
 
 🔴 **CHD 不能一律交给 Beetle：自建 `mednafen_psx` 没有 FLAC 解码器（2026-10-25 线上确认）。**

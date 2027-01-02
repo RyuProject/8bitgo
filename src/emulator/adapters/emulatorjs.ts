@@ -96,6 +96,7 @@ import { combinedRomProgress, gateProgressUntilRomComplete } from '../romProgres
 import { chdCompressors, psxCoreForPreparedName, psxCoreForTransfer, PSX_CHD_AUDIO_LATENCY_MS, PSX_CHD_COMPAT_CORE, PSX_CHD_CORE } from '../psxChd'
 import { canStreamPsxChd, preparePsxRangeDisc, preparePsxRangePlaylist, type PsxRangeMedia, type PsxRangeFs } from '../psxRangeDisc'
 import { isPsxM3uUrl } from '../psxM3u'
+import { bootPsxDisc } from '../psxDiscBoot'
 import { MAME_CHD_MAX_BYTES, mameChdCacheKey } from '../mameChdWarm'
 import { emulatorJsCoreDataKey, emulatorJsCoreRoute, warmEmulatorJsStart } from '../ejsStartWarm'
 import { usesBuiltInGbaHleBios } from '../gbaFallback'
@@ -3706,6 +3707,33 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
     }
     caps.delete('saveState')
     options.onCaps?.(caps)
+  }
+
+  let psxDiscBooting = false
+  const selectPsxDisc = (index: number): boolean => {
+    const gm = emuOf()?.gameManager
+    try {
+      const count = Number(gm?.getDiskCount?.())
+      if (!preparedPsxRange?.multiDisc || !Number.isInteger(count) || count < 2 ||
+          !Number.isInteger(index) || index < 0 || index >= count ||
+          typeof gm?.setCurrentDisk !== 'function') return false
+      const previous = Number(gm.getCurrentDisk?.())
+      // 原生换盘调用可能立即读盘，先提升新盘预读优先级。
+      preparedPsxRange.selectDisc?.(index)
+      let current: number
+      try {
+        gm.setCurrentDisk(index)
+        current = Number(gm.getCurrentDisk?.())
+      } catch (error) {
+        if (Number.isInteger(previous)) preparedPsxRange.selectDisc?.(previous)
+        throw error
+      }
+      if (current !== index && Number.isInteger(previous)) preparedPsxRange.selectDisc?.(previous)
+      return current === index
+    } catch (error) {
+      logEngine(`[psx] 切换光盘失败：${error instanceof Error ? error.message : String(error)}`)
+      return false
+    }
   }
 
   /**
@@ -7438,29 +7466,26 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
                 return null
               }
             },
-            select(index: number) {
+            select: selectPsxDisc,
+            async boot(index: number) {
               const gm = emuOf()?.gameManager
+              if (psxDiscBooting || typeof gm?.restart !== 'function') return false
+              psxDiscBooting = true
               try {
-                const count = Number(gm?.getDiskCount?.())
-                if (!preparedPsxRange?.multiDisc || !Number.isInteger(count) || count < 2 ||
-                    !Number.isInteger(index) || index < 0 || index >= count ||
-                    typeof gm?.setCurrentDisk !== 'function') return false
-                const previous = Number(gm.getCurrentDisk?.())
-                // 原生换盘调用可能立即读盘，先提升新盘预读优先级。
-                preparedPsxRange.selectDisc?.(index)
-                let current: number
-                try {
-                  gm.setCurrentDisk(index)
-                  current = Number(gm.getCurrentDisk?.())
-                } catch (error) {
-                  if (Number.isInteger(previous)) preparedPsxRange.selectDisc?.(previous)
-                  throw error
-                }
-                if (current !== index && Number.isInteger(previous)) preparedPsxRange.selectDisc?.(previous)
-                return current === index
+                return await bootPsxDisc(index, {
+                  flushSaves: flushSaveFiles,
+                  pause: () => emuOf()?.pause?.(),
+                  play: () => emuOf()?.play?.(),
+                  currentDisc: () => Number(gm.getCurrentDisk?.()),
+                  selectDisc: selectPsxDisc,
+                  restart: () => gm.restart?.(),
+                  isAlive: () => !destroyed && !loadFailed && emuOf()?.gameManager === gm,
+                })
               } catch (error) {
-                logEngine(`[psx] 切换光盘失败：${error instanceof Error ? error.message : String(error)}`)
+                logEngine(`[psx] 从光盘启动失败：${error instanceof Error ? error.message : String(error)}`)
                 return false
+              } finally {
+                psxDiscBooting = false
               }
             },
           },

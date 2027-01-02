@@ -614,10 +614,11 @@ export interface RuntimeHandle {
   scoreMemory?: ScoreMemoryAccess
   /** 暂停 / 继续 */
   setPaused?: (paused: boolean) => void
-  /** 多盘游戏的站内换盘入口；只切换当前盘，不重启模拟器或游戏。 */
+  /** 多盘游戏的站内换盘入口：select 只切换当前盘；boot 换盘并重启游戏，从所选光盘启动。 */
   discControl?: {
     getState: () => { count: number; current: number; labels: readonly string[] } | null
     select: (index: number) => boolean
+    boot?: (index: number) => Promise<boolean>
   }
   /**
    * 游戏真正输出的逻辑画面尺寸（不是画布尺寸）。直播靠它把编码分辨率缩回有效舞台；

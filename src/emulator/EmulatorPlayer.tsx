@@ -149,6 +149,7 @@ import startGamepadIcon from '@/assets/ui/player-controls/start-gamepad.svg?no-i
 import shareIcon from '@/assets/ui/player-controls/share.svg?no-inline'
 import downloadIcon from '@/assets/ui/player-controls/download-rom.svg?no-inline'
 import languageDeviceIcon from '@/assets/ui/player-controls/language-device.svg?no-inline'
+import { standaloneDiscNames } from './psxDiscBoot'
 import immersionIcon from '@/assets/ui/player-controls/immersion.svg?no-inline'
 import fullscreenIcon from '@/assets/ui/player-controls/fullscreen.svg?no-inline'
 import toolbarChevronIcon from '@/assets/ui/player-controls/chevron.svg?no-inline'
@@ -1009,6 +1010,7 @@ export function EmulatorPlayer({
   const [discMenuOpen, setDiscMenuOpen] = useState(false)
   const [discSnapshot, setDiscSnapshot] = useState<{ count: number; current: number; labels: readonly string[] } | null>(null)
   const discControlRef = useRef<HTMLDivElement>(null)
+  const [discBooting, setDiscBooting] = useState(false)
   /** 调试模式下的诊断时间线：每个阶段一笔成败，出问题时据此定位卡点。 */
   const [diag, setDiag] = useState<DiagEntry[]>([])
   const [diagCause, setDiagCause] = useState<DiagCause | null>(null)
@@ -1031,6 +1033,21 @@ export function EmulatorPlayer({
     const id = window.setInterval(sync, 600)
     return () => window.clearInterval(id)
   }, [debug, handle])
+
+  const standaloneDiscs = discSnapshot ? standaloneDiscNames(gameSlug, discSnapshot.count) : undefined
+  /** 换盘并从所选光盘重启；核心要等光驱合盖，期间画面暂停。 */
+  const bootDisc = async (index: number) => {
+    const control = handle?.discControl
+    if (!control?.boot || discBooting) return
+    setDiscMenuOpen(false)
+    setDiscBooting(true)
+    setNotice(fmt(t.player.discBooting, { n: String(index + 1) }))
+    const booted = await control.boot(index)
+    setDiscBooting(false)
+    setNotice(booted ? null : t.player.discSwitchFailed)
+    setDiscSnapshot(control.getState())
+    if (booted) handle?.focus?.()
+  }
 
   useEffect(() => {
     if (!discMenuOpen) return
@@ -6852,6 +6869,7 @@ export function EmulatorPlayer({
                 size="sm"
                 className="max-sm:h-11 max-sm:px-2"
                 title={t.player.discSwapTitle}
+                disabled={discBooting}
                 aria-haspopup="menu"
                 aria-expanded={discMenuOpen}
                 onClick={() => {
@@ -6872,35 +6890,51 @@ export function EmulatorPlayer({
               </Button>
               {discMenuOpen && discSnapshot && (
                 <div role="menu" aria-label={t.player.discSwapTitle} className="absolute bottom-full right-0 z-50 mb-2 w-64 max-w-[calc(100vw-2rem)] rounded-xl border border-line bg-surface p-2 shadow-xl">
-                  <p className="px-2 pb-2 text-xs text-muted">{t.player.discSwapHelp}</p>
+                  <p className="px-2 pb-2 text-xs text-muted">{standaloneDiscs ? t.player.discBootHelp : t.player.discSwapHelp}</p>
                   <div className="grid gap-1">
                     {Array.from({ length: discSnapshot.count }, (_, index) => {
                       const current = discSnapshot.current === index
-                      const label = discSnapshot.labels[index]?.trim()
+                      const label = standaloneDiscs ? t.player[standaloneDiscs[index]] : discSnapshot.labels[index]?.trim()
                       return (
-                        <button
-                          key={index}
-                          type="button"
-                          role="menuitemradio"
-                          aria-checked={current}
-                          disabled={current}
-                          className="flex min-w-0 items-center gap-2 rounded-lg px-2 py-2 text-left text-sm transition hover:bg-surface-2 disabled:bg-brand/10 disabled:text-brand disabled:opacity-100"
-                          onClick={() => {
-                            const changed = handle.discControl?.select(index) ?? false
-                            if (!changed) {
-                              setNotice(t.player.discSwitchFailed)
-                              return
-                            }
-                            setDiscSnapshot((previous) => previous ? { ...previous, current: index } : previous)
-                            setDiscMenuOpen(false)
-                            setNotice(fmt(t.player.discSwitched, { n: String(index + 1) }))
-                          }}
-                        >
-                          <span className="shrink-0">{current ? '●' : '○'}</span>
-                          <span className="shrink-0">{fmt(t.player.discNumber, { n: String(index + 1) })}</span>
-                          {label && <span className="min-w-0 flex-1 truncate text-muted" title={label}>{label}</span>}
-                          {current && <span className="ml-auto shrink-0 text-xs">{t.player.discCurrent}</span>}
-                        </button>
+                        <div key={index} className="flex min-w-0 items-center gap-1">
+                          <button
+                            type="button"
+                            role="menuitemradio"
+                            aria-checked={current}
+                            disabled={current}
+                            className="flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2 py-2 text-left text-sm transition hover:bg-surface-2 disabled:bg-brand/10 disabled:text-brand disabled:opacity-100"
+                            onClick={() => {
+                              if (standaloneDiscs) {
+                                void bootDisc(index)
+                                return
+                              }
+                              const changed = handle.discControl?.select(index) ?? false
+                              if (!changed) {
+                                setNotice(t.player.discSwitchFailed)
+                                return
+                              }
+                              setDiscSnapshot((previous) => previous ? { ...previous, current: index } : previous)
+                              setDiscMenuOpen(false)
+                              setNotice(fmt(t.player.discSwitched, { n: String(index + 1) }))
+                            }}
+                          >
+                            <span className="shrink-0">{current ? '●' : '○'}</span>
+                            <span className="shrink-0">{fmt(t.player.discNumber, { n: String(index + 1) })}</span>
+                            {label && <span className="min-w-0 flex-1 truncate text-muted" title={label}>{label}</span>}
+                            {current && <span className="ml-auto shrink-0 text-xs">{t.player.discCurrent}</span>}
+                          </button>
+                          {!standaloneDiscs && !current && handle.discControl?.boot && (
+                            <button
+                              type="button"
+                              role="menuitem"
+                              className="shrink-0 rounded-lg px-2 py-2 text-xs text-brand transition hover:bg-surface-2"
+                              title={t.player.discBootTitle}
+                              onClick={() => void bootDisc(index)}
+                            >
+                              {t.player.discBoot}
+                            </button>
+                          )}
+                        </div>
                       )
                     })}
                   </div>

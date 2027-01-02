@@ -150,3 +150,30 @@ console.log('✅ PS1 多盘清单校验、逐盘强版本 Range、内存预算�
   method.call(emu, 'disk', '0')
   assert.deepEqual(switched, ['1', '0'], '玩家运行中换盘仍然生效')
 }
+
+// 从指定光盘启动：换盘后核心约 2 秒内仍报告开盖，过早重置会停在 PS1 主菜单，顺序和等待都不能少。
+{
+  const { bootPsxDisc, PSX_LID_CLOSE_MS, standaloneDiscNames } = await import('../src/emulator/psxDiscBoot.ts')
+  assert.ok(PSX_LID_CLOSE_MS >= 3000, '必须等过核心的合盖时间（按整秒计，最长 3 秒）')
+  const run = async (index, { current = 0, switchOk = true, dieWhileWaiting = false } = {}) => {
+    const steps = []
+    let alive = true
+    const ok = await bootPsxDisc(index, {
+      flushSaves: () => steps.push('flush'), pause: () => steps.push('pause'), play: () => steps.push('play'),
+      currentDisc: () => current,
+      selectDisc: (i) => { steps.push(`disc${i}`); return switchOk },
+      restart: () => steps.push('restart'),
+      isAlive: () => alive,
+      wait: async (ms) => { steps.push(`wait${ms}`); if (dieWhileWaiting) alive = false },
+    })
+    return [ok, ...steps]
+  }
+  assert.deepEqual(await run(1), [true, 'flush', 'pause', 'disc1', `wait${PSX_LID_CLOSE_MS}`, 'restart', 'play'])
+  assert.deepEqual(await run(0), [true, 'flush', 'pause', 'restart', 'play'], '从当前盘重启不用等合盖')
+  assert.deepEqual(await run(1, { switchOk: false }), [false, 'flush', 'pause', 'disc1', 'play'], '换盘失败要继续原游戏，不能重置')
+  assert.deepEqual(await run(1, { dieWhileWaiting: true }), [false, 'flush', 'pause', 'disc1', `wait${PSX_LID_CLOSE_MS}`], '等待期间离开游戏后不能再操作核心')
+  assert.deepEqual(standaloneDiscNames('resident-evil-2', 2), ['discNameLeon', 'discNameClaire'])
+  assert.equal(standaloneDiscNames('resident-evil-2', 3), undefined)
+  assert.equal(standaloneDiscNames('final-fantasy-vii', 3), undefined)
+  assert.equal(standaloneDiscNames('constructor', 2), undefined)
+}
