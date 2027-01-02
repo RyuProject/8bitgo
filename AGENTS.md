@@ -2732,6 +2732,11 @@ Win3.11 约 21MB），**别提交进仓库**；小游戏层 `public/__win95game.
 
 回归：`npm run test:dos-bundle` 的「桌面到底画完了没有」/「开机黑屏」/「壁纸静止」三节。
 
+**Windows 代次以系统盘文件名为准，不信后台下拉框（2027-01-02《Zeek The Geek Part Two》）**：下拉框默认 9x，选了 Win3.11 系统盘却没改它时，
+播放器在 Program Manager 里等 Win95 桌面（9x 判据要求非主色像素 ≤20%，Win3.11 约 53%），一个键都不敲，5 秒下完后遮罩干等几分钟。
+现在播放器、服务端读写、后台表单都经 `shared/dos-windows-version.js`，文件名带 win3x / win95 / win98 就自动识别，认不出的自定义镜像才用下拉框。
+本地用真实适配器 + 线上 Win3.11 盘 + Sockdrive、故意传 9x 实测：下载完约 14.5 秒进第一关。回归：`npm run test:dos-backend`。
+
 ### 2.26.1 Win3.x 客体的「白窗口」：被压住的 MIDI 警告框，不是 16 色问题
 
 2026-10-27《经典食人花》（zeek-the-geek）：片头过后只剩一扇纯白的「Zeek Part 1」窗口，没菜单、

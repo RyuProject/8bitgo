@@ -109,6 +109,7 @@ import { mergeDosboxConfigOverride, normalizeDosboxConfigOverride, parseDosboxCo
 import { romPackInnerName } from '../../shared/rom-pack-format.js'
 import { extractGameKeywordsFromDescriptions } from './gameKeywords'
 import { normalizeDosStartupCommands } from '../../shared/dos-startup-commands.js'
+import { dosWindowsVersionForSystem } from '../../shared/dos-windows-version.js'
 import { isVersionedSockdriveDirectory } from '../../shared/sockdrive-url.js'
 import { probeRange } from '@/emulator/remoteDisc'
 import { inspectRomPackBlob, isRomPackBytes, packRomForUpload, recommendedRomPackCodec, releasePackedRomUpload, romPackKey, unpackRomPackBlob } from '@/services/romPack'
@@ -1429,7 +1430,7 @@ export function GameForm({
       dosSystem: windowsGuest ? form.dosSystem!.trim() : undefined,
       // 留空完全走旧的整包游戏层；填写后才启用按扇区读取，方便单款游戏独立灰度和回退。
       dosSockdrive,
-      dosWindowsVersion: windowsGuest ? form.dosWindowsVersion ?? '9x' : undefined,
+      dosWindowsVersion: windowsGuest ? dosWindowsVersionForSystem(form.dosSystem, form.dosWindowsVersion) ?? '9x' : undefined,
       dosLaunchDelay: windowsGuest ? Math.max(5, Math.min(120, Math.round(Number(form.dosLaunchDelay) || 24))) : undefined,
       dosExtras: form.platform === 'dos' && !pc98 ? form.dosExtras : undefined,
       dosExtrasLabel: form.platform === 'dos' && !pc98 ? form.dosExtrasLabel?.trim() || undefined : undefined,
@@ -1866,13 +1867,15 @@ export function GameForm({
                 <Field label="Windows 版本">
                   <select
                     className={inputClass}
-                    value={form.dosWindowsVersion ?? '9x'}
+                    value={dosWindowsVersionForSystem(form.dosSystem, form.dosWindowsVersion) ?? '9x'}
+                    // 文件名已经写明是哪一代时不给选，选错只会让玩家干等
+                    disabled={Boolean(dosWindowsVersionForSystem(form.dosSystem))}
                     onChange={(e) => set('dosWindowsVersion', e.target.value === '3x' ? '3x' : '9x')}
                   >
                     <option value="3x">Windows 3.x（Program Manager）</option>
                     <option value="9x">Windows 95 / 98（开始菜单）</option>
                   </select>
-                  <p className="mt-1 text-[11px] text-dim">决定播放器用 Program Manager 的 File → Run，还是开始菜单的 Run。</p>
+                  <p className="mt-1 text-[11px] text-dim">决定播放器用 Program Manager 的 File → Run，还是开始菜单的 Run。系统镜像文件名带 win311 / win95 / win98 时自动识别，不用选。</p>
                 </Field>
                 <Field label="默认 Windows 自启动 EXE">
                   <input

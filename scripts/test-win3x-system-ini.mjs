@@ -209,7 +209,7 @@ await check('替换不在末尾的成员时，其它成员的偏移仍然有效'
 
 await check('⚠️ 适配器只对 Win3.x 客体做这步，并且替换的是系统包本身（不是 initFs 的 file 层）', () => {
   const src = readFileSync('src/emulator/adapters/jsdos.ts', 'utf8')
-  assert.match(src, /!dosSystemGuest && \(options\.dosWindowsVersion \?\? '9x'\) === '3x'\s*\n\s*\? await win3xPatchedSystemLayer\(hiddenSystemLayer\)/)
+  assert.match(src, /!dosSystemGuest && windowsVersion === '3x'\s*\n\s*\? await win3xPatchedSystemLayer\(hiddenSystemLayer\)/)
   assert.match(src, /const systemLayer = win3xSystemLayer \?\? hiddenSystemLayer/)
   // file 层会先写进 worker，随后被系统包里原版 qcow2 盖掉（2026-10-27 实测），别再改回那条路
   assert.doesNotMatch(src, /win3xSystemIniLayer/)

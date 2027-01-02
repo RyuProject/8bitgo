@@ -79,6 +79,7 @@ import {
   type DosPadKeys,
 } from '../dosPad'
 import { normalizeDosStartupCommands } from '../../../shared/dos-startup-commands.js'
+import { dosWindowsVersionForSystem } from '../../../shared/dos-windows-version.js'
 import { fetchWithProgress, STALL_MS, STARTING_MILESTONE, windowsGuestLaunchBudgetMs, windowsGuestStartupBudgetMs } from '../loadProgress'
 import { isWindowsGuestStartupWasmTrap } from '../jsdosStartupTrap'
 import { createJsdosResourceFailureGate } from '../jsdosStartupGate'
@@ -1421,6 +1422,8 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
   */
   const systemUrl = options.dosSystemUrl?.trim() || (streamingGame ? defaultDos71SystemUrl() : '')
   const dosSystemGuest = streamingGame && isDos71SystemUrl(systemUrl)
+  // 以系统盘为准：后台把 Win3.11 配成 9x 时会一直找不到「开始菜单」，遮罩干等几分钟
+  const windowsVersion = dosWindowsVersionForSystem(systemUrl, options.dosWindowsVersion) ?? '9x'
   const fullWindowsGuest = Boolean(systemUrl && !streamingGame)
   // 槽 0 留给普通 DOS 文件差异；槽 1 是 Sockdrive 扇区差异；槽 2 是整包 Windows 的 GAME/ 差异。
   const saveSlot = streamingGame ? 1 : fullWindowsGuest ? 2 : 0
@@ -2040,7 +2043,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
           if (!gameLayer.executable) throw new Error('Windows 游戏层没有可启动的 EXE')
           gameExecutable = gameLayer.executable
           narrowedToExeDir = gameLayer.singleDir !== false
-          if ((options.dosWindowsVersion ?? '9x') === '3x') {
+          if (windowsVersion === '3x') {
             const slash = gameLayer.executable.lastIndexOf('/')
             const executableDir = slash >= 0 ? gameLayer.executable.slice(0, slash) : ''
             /*
@@ -2060,7 +2063,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
           : windowsGuestLaunchCommand(
               guest,
               gameExecutable,
-              options.dosWindowsVersion ?? '9x',
+              windowsVersion,
               narrowedToExeDir,
             )
         guest.refreshDirectDrawAfterLaunch = !dosSystemGuest && windowsGameNeedsDirectDrawFocusRefresh(
@@ -2072,7 +2075,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
         // Windows 在屏幕上跑着、遮罩却盖到四分钟超时才报一句不相干的话
         assertTypeable(guestLaunchCommand)
         if (guest.launchPrepareCommand) assertTypeable(guest.launchPrepareCommand)
-        if (!dosSystemGuest && (options.dosWindowsVersion ?? '9x') === '3x') {
+        if (!dosSystemGuest && windowsVersion === '3x') {
           windows3xLaunchCommands(guestLaunchCommand)
         }
         /*
@@ -2098,7 +2101,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
           玩家只看到一扇纯白窗口。改好的 qcow2 直接替换系统包里那一项（系统包在 wc-run 时才由
           worker 解开，DOS 开机时已是新内容）。线上镜像实测解压 + 改写约 50ms；任何意外都放行。
         */
-        const win3xSystemLayer = !dosSystemGuest && (options.dosWindowsVersion ?? '9x') === '3x'
+        const win3xSystemLayer = !dosSystemGuest && windowsVersion === '3x'
           ? await win3xPatchedSystemLayer(hiddenSystemLayer).catch((e: unknown) => {
               console.warn('[jsdos] Win3.x SYSTEM.INI 预处理已跳过，按原镜像启动：', e)
               return null
@@ -2462,7 +2465,7 @@ export function mount(container: HTMLElement, options: MountOptions): RuntimeHan
                       // 失败时即使已有截图 Promise 在途，回来后也不能继续给旧客体敲键。
                       () => destroyed || terminalErrorSent,
                       markReady,
-                      options.dosWindowsVersion ?? '9x',
+                      windowsVersion,
                       // 确认不了「客体里有反应」。这一定发生在 markReady 之前，
                       // 所以播放器还能自动重试一次；以前这条链根本没有失败出口
                       (msg) => {

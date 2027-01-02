@@ -11,6 +11,7 @@
 
 import { normalizeDosboxConfigOverride } from '../../shared/dosbox-config.js'
 import { normalizeDosStartupCommands } from '../../shared/dos-startup-commands.js'
+import { dosWindowsVersionForSystem } from '../../shared/dos-windows-version.js'
 import { isAdultByBirthDate } from '../../shared/age.js'
 import { gameSupportsNetplay, normalizeGamePlayers, normalizeNetplayMode } from '../../shared/netplay-players.js'
 import { knownMameArcadeDisk, mameArcadeDiskObjectKey } from '../../shared/mame-arcade-media.js'
@@ -738,7 +739,9 @@ export function gameRowToApi(r, rel = {}) {
   }
   if (r.dos_extras_label) g.dosExtrasLabel = r.dos_extras_label
   if (r.dos_extras_label_en) g.dosExtrasLabelEn = r.dos_extras_label_en
-  if (r.dos_windows_version === '3x' || r.dos_windows_version === '9x') g.dosWindowsVersion = r.dos_windows_version
+  // 读的时候也按系统盘纠正：存量配错的行不用改库就能正常启动
+  const windowsVersion = dosWindowsVersionForSystem(r.dos_system, r.dos_windows_version)
+  if (windowsVersion) g.dosWindowsVersion = windowsVersion
   if (r.dos_launch_delay != null) g.dosLaunchDelay = Number(r.dos_launch_delay)
   if (r.dosbox_config_override) g.dosboxConfig = r.dosbox_config_override
   if (r.dos_save_hint) g.dosSaveHint = r.dos_save_hint
@@ -855,7 +858,7 @@ export function gameApiToRow(g, { enforceColumnLimits = true } = {}) {
     dos_extras: dosExtrasOf(g.dosExtras),
     dos_extras_label: dosExtrasLabelOf(g.dosExtrasLabel),
     dos_extras_label_en: dosExtrasLabelOf(g.dosExtrasLabelEn),
-    dos_windows_version: dosWindowsVersionOf(g.dosWindowsVersion),
+    dos_windows_version: dosWindowsVersionForSystem(g.dosSystem, g.dosWindowsVersion) ?? null,
     dos_launch_delay: dosLaunchDelayOf(g.dosLaunchDelay),
     dosbox_config_override: dosboxConfigOf(g.dosboxConfig),
     dos_save_hint: dosSaveHintOf(g.dosSaveHint),

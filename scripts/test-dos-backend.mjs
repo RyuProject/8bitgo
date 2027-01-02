@@ -1,3 +1,4 @@
+import { dosWindowsVersionForSystem } from '../shared/dos-windows-version.js'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import {
@@ -116,6 +117,32 @@ const win31 = gameRowToApi({
 assert.equal(win31.dosWindowsVersion, '3x')
 assert.equal(gameApiToRow({ slug: 'win31', dosWindowsVersion: '3x' }).dos_windows_version, '3x')
 assert.deepEqual(gameApiToPartialRow({ dosWindowsVersion: '9x' }), { dos_windows_version: '9x' })
+
+// 系统盘文件名说了算：2027-01-02《Zeek The Geek Part Two》用 Win3.11 盘却存成 9x，遮罩干等几分钟
+for (const [system, configured, expected] of [
+  ['systems/dos/system-win311-vga-v1.jsdos', '9x', '3x'],
+  ['systems/dos/system-win311-v1.jsdos', undefined, '3x'],
+  ['https://cn-assets.test/systems/dos/system-win311-vga-v1.jsdos?romv=abc', '9x', '3x'],
+  ['systems/dos/windows-3.1.jsdos', '9x', '3x'],
+  ['systems/dos/system-win95-v1.jsdos', '3x', '9x'],
+  ['systems/dos/system-win98-v1.jsdos', undefined, '9x'],
+  ['systems/dos/Windows95_Traditional-Chinese-DirectX7a-UltraLite-v2.jsdos', '3x', '9x'],
+  // 看不出来的镜像听后台的
+  ['systems/custom.jsdos', '3x', '3x'],
+  ['systems/custom.jsdos', undefined, undefined],
+  ['systems/darwin3.jsdos', '9x', '9x'],
+  ['', '9x', '9x'],
+  [null, 'bad', undefined],
+]) assert.equal(dosWindowsVersionForSystem(system, configured), expected, `${system} / ${configured}`)
+assert.equal(
+  gameRowToApi({ slug: 'z', dos_system: 'systems/dos/system-win311-vga-v1.jsdos', dos_windows_version: '9x' }).dosWindowsVersion,
+  '3x', '存量配错的行读出来必须已纠正',
+)
+assert.equal(gameApiToRow({ slug: 'z', dosSystem: 'systems/dos/system-win311-vga-v1.jsdos', dosWindowsVersion: '9x' }).dos_windows_version, '3x')
+{
+  const adapter = readFileSync(new URL('../src/emulator/adapters/jsdos.ts', import.meta.url), 'utf8')
+  assert.equal(adapter.match(/options\.dosWindowsVersion/g)?.length, 1, '适配器只能经 dosWindowsVersionForSystem 读 Windows 版本')
+}
 
 // 存档提示：只是一句给玩家看的话，但它会被塞进播放器面板，
 // 换行和控制字符会把排版撑坏，过长的文案会盖住按钮 —— 两条都要在入库前拦掉。

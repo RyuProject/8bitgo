@@ -14,6 +14,7 @@ import { api, apiEnabled } from './api'
 import { saveGameWithVideoReadback } from './gameVideoPersistence'
 import type { Paged } from './pageData'
 import { normalizeDosStartupCommands } from '../../shared/dos-startup-commands.js'
+import { dosWindowsVersionForSystem } from '../../shared/dos-windows-version.js'
 
 export interface AdminGameQuery {
   q?: string
@@ -179,7 +180,8 @@ export async function upsertGame(game: Game, options: { createOnly?: boolean } =
       '服务端没有保存资料片名称。请在服务器再跑一次数据库迁移（cd server && npm run migrate）并重启 8bitgo-api，然后重新保存。',
     )
   }
-  const requestedWindowsVersion = game.dosWindowsVersion
+  // 服务端按系统盘纠正版本，这里用同一规则算，免得把「已纠正」误报成「没保存」
+  const requestedWindowsVersion = dosWindowsVersionForSystem(game.dosSystem, game.dosWindowsVersion)
   if (requestedWindowsVersion !== saved.dosWindowsVersion) {
     throw new Error(
       '服务端没有保存 Windows 版本。请在服务器运行数据库迁移并重启 8bitgo-api，然后重新保存。',
