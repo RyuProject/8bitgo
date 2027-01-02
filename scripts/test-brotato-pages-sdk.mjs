@@ -16,6 +16,8 @@ try {
 <canvas id='canvas'></canvas>
 <script type='text/javascript' src='index.js'></script>
 <script>
+const GODOT_CONFIG = {"args":[],"canvasResizePolicy":2};
+var engine = new Engine(GODOT_CONFIG);
 function displayFailureNotice(err) { var msg = err.message || err; console.error(msg); }
 engine.startGame({
 \t\t\t\t\t'onProgress': function (current, total) {
@@ -54,13 +56,45 @@ engine.startGame({
   assert.match(saveBridge, /window\.BrotatoCloudSave = Object\.freeze/)
   assert.match(saveBridge, /const engine = window\.engine;/)
 
+  // 真的执行那一段：只有 WebGL1 时带上 GLES2 参数，有 WebGL2 时启动参数一个字都不能变。
+  const boot = html.match(/const GODOT_CONFIG = [\s\S]*?var engine = new Engine\(GODOT_CONFIG\);/)?.[0]
+  assert.ok(boot, '找不到引擎创建片段')
+  const argsWith = (webgl2) => {
+    class Engine { constructor(config) { this.args = config.args } }
+    Engine.isWebGLAvailable = (version = 1) => version === 1 || webgl2
+    return new Function('Engine', `${boot}; return engine.args`)(Engine)
+  }
+  assert.deepEqual(argsWith(false), ['--video-driver', 'GLES2'], '没有 WebGL2 时必须改用 GLES2，否则启动即崩')
+  assert.deepEqual(argsWith(true), [], '有 WebGL2 时不得改变渲染方式')
+
   const second = run()
   assert.equal(second.status, 0, second.stderr || second.stdout)
   const htmlAgain = readFileSync(resolve(fixture, 'index.html'), 'utf8')
   const engineAgain = readFileSync(resolve(fixture, 'index.js'), 'utf8')
   assert.equal((htmlAgain.match(/8bitgo-game-sdk\.min\.js\?v=/g) || []).length, 1, '重复构建不能重复插入 SDK')
   assert.equal((htmlAgain.match(/BrotatoCloudSave\.initializeBeforeStart\(\)/g) || []).length, 1, '重复构建不能重复包裹启动流程')
+  assert.equal((htmlAgain.match(/'--video-driver', 'GLES2'/g) || []).length, 1, '重复构建不能重复加渲染参数')
   assert.equal((engineAgain.match(/Module\['8bitgoSyncPersistentFS'\]/g) || []).length, 1, '重复构建不能重复注入同步出口')
+
+  // Pages 单文件上限 25MB，资源包切片存放，由 Worker 按顺序拼回一份 index.pck。
+  const { default: worker } = await import('../deploy/cloudflare-pages/brotato/_worker.js')
+  const upstream = JSON.parse(readFileSync(resolve(repo, 'deploy/cloudflare-pages/brotato/upstream.json'), 'utf8'))
+  const chunkCount = Object.keys(upstream.files).filter((name) => name.startsWith('/pck-chunks/')).length
+  const asked = []
+  const env = (missing) => ({ ASSETS: { fetch: async (input) => {
+    const path = new URL(input.url ?? input).pathname
+    asked.push(path)
+    if (path === missing) return new Response('<html>', { status: 200, headers: { 'content-type': 'text/html' } })
+    return new Response(path.startsWith('/pck-chunks/') ? `${path.slice(17, 20)},` : 'asset', { headers: { 'content-type': 'application/octet-stream' } })
+  } } })
+  const pck = await worker.fetch(new Request('https://x/index.pck'), env())
+  assert.equal(pck.status, 200)
+  assert.equal(await pck.text(), Array.from({ length: chunkCount }, (_, i) => `${String(i).padStart(3, '0')},`).join(''), '切片必须齐全且按序拼接')
+  const head = await worker.fetch(new Request('https://x/index.pck', { method: 'HEAD' }), env())
+  assert.equal(head.headers.get('content-length'), String(upstream.pckBytes))
+  assert.equal((await worker.fetch(new Request('https://x/index.pck'), env('/pck-chunks/part-000.bin'))).status, 502, '首片缺失时要报错，不能把网页当资源包')
+  await assert.rejects((await worker.fetch(new Request('https://x/index.pck'), env('/pck-chunks/part-003.bin'))).text(), '中途缺片必须断开，不能交出残缺资源包')
+  assert.equal(await (await worker.fetch(new Request('https://x/index.js'), env())).text(), 'asset')
 } finally {
   rmSync(fixture, { recursive: true, force: true })
 }

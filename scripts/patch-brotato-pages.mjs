@@ -6,9 +6,12 @@ import { fileURLToPath } from 'node:url'
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const pageDir = resolve(process.argv[2] || '')
 if (!process.argv[2] || !existsSync(resolve(pageDir, 'index.html')) || !existsSync(resolve(pageDir, 'index.js'))) {
-  console.error('用法：node scripts/patch-brotato-pages.mjs <Brotato Pages 构建目录>')
+  console.error('用法：node scripts/patch-brotato-pages.mjs <Brotato Pages 构建目录> [--keep-bridges]')
   process.exit(2)
 }
+
+// 只改游戏页本身时用：保留目录里已发布的 SDK 与云存档桥，不顺带换成仓库里的新版。
+const keepBridges = process.argv.includes('--keep-bridges')
 
 function replaceExactly(source, before, after, label) {
   const hits = source.split(before).length - 1
@@ -49,31 +52,32 @@ const assets = [
   ['8bitgo-runtime-bridge.js', resolve(repo, 'public/html5-api/8bitgo-runtime-bridge.js')],
   ['8bitgo-game-sdk.min.js', resolve(repo, 'public/html5-api/8bitgo-game-sdk.min.js')],
 ]
-const apiDir = resolve(pageDir, 'html5-api')
-mkdirSync(apiDir, { recursive: true })
-for (const [name, sourcePath] of assets) copyFileSync(sourcePath, resolve(apiDir, name))
-
-const saveBridge = Buffer.from(buildBrotatoSaveBridge())
-writeFileSync(resolve(pageDir, '8bitgo-save-bridge.js'), saveBridge)
-
-const tags = [
-  ...assets.map(([name, sourcePath]) => `<script src="/html5-api/${name}?v=${sha16(readFileSync(sourcePath))}"${name === '8bitgo-game-sdk.min.js' ? ' data-canvas-selector="#canvas"' : ''}></script>`),
-  `<script src="/8bitgo-save-bridge.js?v=${sha16(saveBridge)}"></script>`,
-].join('\n\t')
-
 let html = readFileSync(resolve(pageDir, 'index.html'), 'utf8')
-const injectedScriptPaths = [
-  '/html5-api/8bitgo-media-bridge.js',
-  '/html5-api/8bitgo-runtime-bridge.js',
-  '/html5-api/8bitgo-game-sdk.min.js',
-  '/8bitgo-save-bridge.js',
-]
-for (const scriptPath of injectedScriptPaths) {
-  const escapedPath = scriptPath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  const pattern = new RegExp(`<script\\b(?=[^>]*\\bsrc=(['"])${escapedPath}(?:\\?[^'"]*)?\\1)[^>]*>\\s*<\\/script>`, 'gi')
-  html = html.replace(pattern, '')
+if (!keepBridges) {
+  const apiDir = resolve(pageDir, 'html5-api')
+  mkdirSync(apiDir, { recursive: true })
+  for (const [name, sourcePath] of assets) copyFileSync(sourcePath, resolve(apiDir, name))
+
+  const saveBridge = Buffer.from(buildBrotatoSaveBridge())
+  writeFileSync(resolve(pageDir, '8bitgo-save-bridge.js'), saveBridge)
+
+  const tags = [
+    ...assets.map(([name, sourcePath]) => `<script src="/html5-api/${name}?v=${sha16(readFileSync(sourcePath))}"${name === '8bitgo-game-sdk.min.js' ? ' data-canvas-selector="#canvas"' : ''}></script>`),
+    `<script src="/8bitgo-save-bridge.js?v=${sha16(saveBridge)}"></script>`,
+  ].join('\n\t')
+  const injectedScriptPaths = [
+    '/html5-api/8bitgo-media-bridge.js',
+    '/html5-api/8bitgo-runtime-bridge.js',
+    '/html5-api/8bitgo-game-sdk.min.js',
+    '/8bitgo-save-bridge.js',
+  ]
+  for (const scriptPath of injectedScriptPaths) {
+    const escapedPath = scriptPath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    const pattern = new RegExp(`<script\\b(?=[^>]*\\bsrc=(['"])${escapedPath}(?:\\?[^'"]*)?\\1)[^>]*>\\s*<\\/script>`, 'gi')
+    html = html.replace(pattern, '')
+  }
+  html = replaceExactly(html, '</head>', `${tags}\n</head>`, 'Brotato SDK 脚本插入点')
 }
-html = replaceExactly(html, '</head>', `${tags}\n</head>`, 'Brotato SDK 脚本插入点')
 if (html.includes('window.BrotatoCloudSave.initializeBeforeStart()')) {
   for (const marker of [
     'window.EightBitGoBridge?.reportFailure(String(msg));',
@@ -89,6 +93,15 @@ if (html.includes('window.BrotatoCloudSave.initializeBeforeStart()')) {
   html = replaceExactly(html, 'engine.startGame({', 'window.BrotatoCloudSave.initializeBeforeStart().then(() => engine.startGame({', 'Brotato 云存档优先于引擎挂载')
   html = replaceExactly(html, "}).then(() => {\n\t\t\t\t\tsetStatusMode('hidden');", "})).then(() => {\n\t\t\t\t\twindow.BrotatoCloudSave.markStarted();\n\t\t\t\t\twindow.EightBitGoGameSDK?.reportPlayable();\n\t\t\t\t\tsetStatusMode('hidden');", 'Brotato 可玩与直播就绪通知')
 }
+// 这份导出默认走 GLES3，浏览器给不出 WebGL2 时引擎不会自己降级：下完约 100MB 后在启动里调空函数指针，
+// 玩家只看到「null function」（2026-12，Chrome 156 / macOS 与 QQ 浏览器 13 / Windows）。改用引擎自带的 GLES2 就能玩。
+html = replaceIfMissing(
+  html,
+  "['--video-driver', 'GLES2']",
+  'var engine = new Engine(GODOT_CONFIG);',
+  "if (!Engine.isWebGLAvailable(2)) GODOT_CONFIG.args = GODOT_CONFIG.args.concat(['--video-driver', 'GLES2']);\n\t\tvar engine = new Engine(GODOT_CONFIG);",
+  'Brotato 无 WebGL2 时改用 GLES2',
+)
 if (!html.includes('/html5-api/8bitgo-media-bridge.js') || html.indexOf('/html5-api/8bitgo-media-bridge.js') > html.indexOf("src='index.js'")) {
   throw new Error('8BitGo 媒体桥必须在 Godot 引擎脚本之前加载')
 }

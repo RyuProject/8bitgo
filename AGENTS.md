@@ -5201,6 +5201,12 @@ E32 头校验才运行它，否则运行 `<代号>`，不运行的那份不写 `
 走 `takeCleanPageRetry` 换干净页面重开一次，再失败才显示提示。不要只在胶水里给 `antialias` 加判空：上下文仍是丢的，只会变成黑屏还报「可玩」。
 诊断归为 `error.webgl_context_lost`。回归：`npm run test:html5-runtime-bridge && npm run test:startup-diagnostics`。
 
+### 2.40.16 《土豆兄弟》`null function`：浏览器没有 WebGL2（2027-01-02）
+
+Godot 3 导出默认走 GLES3，启动页只查 WebGL1；没有 WebGL2 时下完约 100MB 才在启动里崩，同一台机器每次必现。本地关掉 WebGL2 可原样复现。
+`patch-brotato-pages.mjs` 现在让这种浏览器改用引擎自带的 GLES2。游戏页是独立 Pages 项目，重建和发布见 `deploy/cloudflare-pages/brotato/README.md`。
+别的 Godot 3 游戏出现同样报错，先查这一条。
+
 ### 2.41 分数识别：NES / SNES / GBA / 街机共用一套布局，后台智能识别生成（2026-12-14）
 
 旧 NES 分数榜从来没生效过：内置的超级马力欧兄弟配置 `romSha256` 为 null，服务端白名单要求 64 位哈希，永远匹配不上；
