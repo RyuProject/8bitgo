@@ -1072,6 +1072,94 @@ try {
     verifyRomResponse(responseUrl, new Response(damaged, { headers: { 'X-8BitGo-Integrity-Required': 'sha256-v1' } }), undefined, Promise.resolve(null)),
     RomIntegrityError,
   )
+  /*
+    2026-12-31 华为浏览器 16《拳皇 97 风云再起 Plus》#5880 / #5882：Blob 建得出、一读就 NotReadableError。
+    以前校验要把刚建的分片 Blob 读回来，于是每片下完都失败，在下载器里反复重下，内存退路轮不到。
+  */
+  {
+    const { memoryRomOf } = await import('../src/services/memoryRom.ts')
+    const RealBlob = globalThis.Blob
+    const brokenKey = 'roms/integrity-test/broken-blob.rom'
+    const brokenUrl = `https://roms.8bitgo.com/${brokenKey}?romv=broken-blob`
+    const size = ROM_INTEGRITY_BLOCK_BYTES * 5 + 33
+    const bytes = new Uint8Array(size)
+    for (let index = 0; index < size; index++) bytes[index] = (index * 7) % 253
+    const etag = '"broken-blob"'
+    const brokenManifest = { ...await createRomIntegrityManifest(new RealBlob([bytes]), brokenKey), etag }
+    let reads = 0
+    /** failFrom：第几个建出来的 Blob 起读不出 */
+    const run = async (options, { failFrom = 0, damage = false } = {}) => {
+      const ranges = []
+      let made = 0
+      reads = 0
+      globalThis.fetch = async (target, init = {}) => {
+        if (new URL(String(target)).pathname === '/integrity') return Response.json(brokenManifest)
+        const match = /bytes=(\d+)-(\d+)/.exec(new Headers(init.headers).get('Range') ?? '')
+        const start = Number(match[1])
+        const end = Math.min(Number(match[2]), size - 1)
+        const body = bytes.slice(start, end + 1)
+        // 修复请求只取 2 MiB；整片请求里弄坏一个字节
+        if (damage && start === 0 && body.byteLength > ROM_INTEGRITY_BLOCK_BYTES) body[9] ^= 0xff
+        ranges.push(start)
+        return new Response(body, { status: 206, headers: {
+          'Content-Range': `bytes ${start}-${end}/${size}`, 'Content-Length': String(body.byteLength),
+          ETag: etag, 'X-8BitGo-Integrity-Required': 'sha256-v1',
+        } })
+      }
+      globalThis.Blob = class extends RealBlob {
+        constructor(...args) { super(...args); this.broken = made++ >= failFrom }
+        slice(...args) {
+          const part = super.slice(...args)
+          if (this.broken) part.arrayBuffer = async () => { reads++; throw new DOMException('The requested file could not be read', 'NotReadableError') }
+          return part
+        }
+        async arrayBuffer() {
+          if (this.broken) { reads++; throw new DOMException('The requested file could not be read', 'NotReadableError') }
+          return super.arrayBuffer()
+        }
+      }
+      try {
+        const blob = await fetchBlobWithProgress(brokenUrl, {
+          chunkBytes: ROM_INTEGRITY_BLOCK_BYTES * 2, maxConcurrency: 1, routeHealth: false, ...options,
+        })
+        return { blob, ranges }
+      } finally {
+        globalThis.Blob = RealBlob
+      }
+    }
+    const same = async (blob) => assert.deepEqual(Buffer.compare(Buffer.from(await blob.arrayBuffer()), Buffer.from(bytes)), 0)
+
+    let marked = 0
+    const fallback = { memoryFallbackUpTo: size, onBlobStorageBroken: () => { marked++ } }
+    const first = await run(fallback)
+    assert.ok(memoryRomOf(first.blob), 'Blob 读不出时结果留在内存')
+    assert.equal(first.ranges.length, 3, '每片只下一次，不因本机读不出而重下')
+    assert.equal(marked, 1, '要通知适配器记下 Blob 存储已坏，而且只通知一次')
+    await same(first.blob)
+
+    const midway = await run(fallback, { failFrom: 1 })
+    assert.ok(memoryRomOf(midway.blob), '半路才坏也能把前面的片取回内存')
+    assert.equal(midway.ranges.length, 3)
+    await same(midway.blob)
+
+    // 没有内存退路的调用方（DOS）：下载本身不能再卡在校验上，读不出留给它自己的退路处理
+    const plain = await run({})
+    assert.equal(plain.ranges.length, 3)
+    assert.equal(reads, 0, '校验用网络字节，不把 Blob 读回来')
+    assert.equal(memoryRomOf(plain.blob), undefined)
+
+    const healthy = await run(fallback, { failFrom: Infinity })
+    assert.equal(memoryRomOf(healthy.blob), undefined, '正常浏览器照旧走 Blob')
+    await same(healthy.blob)
+
+    // 坏块修复：内存模式与 Blob 模式都要拼回正确字节
+    for (const options of [{ inMemoryUpTo: size }, {}]) {
+      const repaired = await run(options, { failFrom: Infinity, damage: true })
+      assert.equal(repaired.ranges.length, 4, '只多取一个坏块')
+      assert.equal(repaired.blob.size, size)
+      await same(repaired.blob)
+    }
+  }
   console.log('ROM 完整性清单生成、Worker 响应解析、范围修复与必校验失败路径均通过')
 } finally {
   globalThis.fetch = originalFetch

@@ -1128,12 +1128,13 @@ await check('下载好的 ROM 读不出：记下 Blob 存储已坏并改内存�
   assert.equal(ctx.f(40 << 20, false), 'memory', '没有内容版本也能内存重下')
   assert.equal(ctx.f(700 << 20, true), 'fresh', '放不进内存的大光盘照旧整包重下')
   assert.equal(ctx.f(700 << 20, false), null)
-  assert.equal(marks.length, 4, '每次都要记下 Blob 存储已坏（3 天内直接内存下载）')
+  assert.equal(ctx.f(0, true), 'memory', '下载器内部就读不出、还不知道大小时也要走内存')
+  assert.equal(marks.length, 5, '每次都要记下 Blob 存储已坏（3 天内直接内存下载）')
   // romBlobBrokenNow() = 本机 Blob 存储坏过 || AI 临时修补 memory_rom（shared/hotfix.js）
   assert.match(ejs, /const romBlobBrokenNow = \(\): boolean => romBlobStorageBroken \|\| hotfixFlags\(\)\.memoryRom/)
   assert.match(ejs, /const firstDownloadMode = \(\): 'preemptive-memory' \| 'resume' => \(romBlobBrokenNow\(\) \? 'preemptive-memory' : 'resume'\)/)
-  assert.match(ejs, /let stored = await download\(firstDownloadMode\(\)\)/, '街机第一次下载就要看 Blob 存储是否坏过')
-  assert.match(ejs, /let blob = await download\(romBlobBrokenNow\(\) \? 'preemptive-memory'/, '光盘 / NDS 同理')
+  assert.match(ejs, /try \{[^}]{0,120}stored = await download\(firstDownloadMode\(\)\)/, '街机第一次下载就要看 Blob 存储是否坏过')
+  assert.match(ejs, /try \{\s*blob = await download\(romBlobBrokenNow\(\) \? 'preemptive-memory'/, '光盘 / NDS 同理')
   assert.equal((ejs.match(/inMemoryUpTo: memoryLimitFor\(mode\)/g) ?? []).length, 2)
   // 先发制人的那次按设备内存收着；确认读不出之后才放到最大
   const limitFn = ejs.match(/function preemptiveMemoryRomBytes[\s\S]*?\n\}/)?.[0]
@@ -1190,7 +1191,7 @@ await check('解包逐块报进度；读不出时作废续传 / 缓存只重下�
   // 街机也走带内存退路的解包入口；unpackRomPackBlob 只剩 unpackRomPackForEngine 里那一处
   assert.equal((ejs.match(/unpackRomPackBlob\(stored, romPackUnpackProgress\(onProgress\)\)/g) ?? []).length, 1)
   assert.equal((ejs.match(/const unpacked = await unpackRomPackForEngine\(stored, onProgress\)/g) ?? []).length, 2)
-  assert.equal((ejs.match(/if \(!isBlobReadError\(error\) \|\| memoryRomOf\((?:stored|blob)\)\) throw error/g) ?? []).length, 2)
+  assert.equal((ejs.match(/if \(!isBlobReadError\(error\) \|\| \((?:stored && memoryRomOf\(stored\)|blob && memoryRomOf\(blob\))\)\) throw error/g) ?? []).length, 2)
   const dos = read('src/emulator/dosBundleSource.ts')
   assert.match(dos, /decodeDosBundle\(stored, fallbackName, report, signal, maxBundleBytes, maxUnpackedBytes\)/)
   assert.match(dos, /if \(!cacheKey \|\| !isBlobReadError\(error\)\) throw error/)

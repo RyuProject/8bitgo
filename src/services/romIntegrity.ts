@@ -4,6 +4,7 @@ import {
   validateRomIntegrityManifest,
 } from './romIntegrityData'
 import { withRequestTimeout } from './requestTimeout'
+import { memoryRomBlob, memoryRomOf } from './memoryRom'
 
 export class RomIntegrityError extends Error {
   constructor(message: string) {
@@ -616,7 +617,16 @@ export async function verifyRomBlobRange(
   } finally {
     signal?.removeEventListener('abort', onAbort)
   }
-  return repaired ? new Blob(replacements, { type: blob.type }) : blob
+  if (!repaired) return blob
+  if (memoryRomOf(blob)) {
+    // 内存替身的切片不是真 Blob，塞进 new Blob() 会变成「[object Object]」；逐块取字节，结果也留在内存。
+    const repairedParts: Uint8Array<ArrayBuffer>[] = []
+    for (const part of replacements as (Blob | Uint8Array<ArrayBuffer>)[]) {
+      repairedParts.push(part instanceof Uint8Array ? part : new Uint8Array(await part.arrayBuffer()))
+    }
+    return memoryRomBlob(repairedParts, blob.type)
+  }
+  return new Blob(replacements, { type: blob.type })
 }
 
 /** Range 读盘旁路：只接受覆盖完整校验块的对齐请求。其它偏移交由 R2 Worker 校验。 */

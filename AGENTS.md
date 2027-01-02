@@ -1001,6 +1001,11 @@ ROM 缓存读不出同样记它。标记有效期内第一次下载就先走内�
 （`npm run test:memory-rom-unpack` 用真打包器在有 / 没有 WebAssembly 两种环境下核对）。读 8BG 魔数经 `readRomMagic`（8 秒上限）：
 坏掉的 IDB Blob 会永不返回，以前整局停在这一步等看门狗。街机解包也换成 `unpackRomPackForEngine`，内存 ROM 交给引擎一律经 `objectUrlForEngine` 占位地址
 （替身不是真 Blob，不能 `createObjectURL` / `new Blob([...])` / `stream()`）。DOS 包（`dosBundleSource.ts`）还是老的「整包重下一次」。
+⚠️ **分片的 SHA-256 校验只能用手里的网络字节，不许先建 Blob 再读回来**（2026-12-31 大陆华为浏览器 16《拳皇 97 风云再起 Plus》，
+诊断 #5880 / #5882）：加上必校验清单后，校验在 `fetchBlobWithProgress` 里读刚建的分片 Blob，读不出就当成下载失败反复重下同一片，
+上面这条内存退路在下载函数外面，根本轮不到。现在 `finishPart` 先验字节再建 Blob；给了 `memoryFallbackUpTo` 时顺手探首尾字节，
+读不出就本局改留内存、已下的片不重下，并标记 `romBlobBroken`。`verifyRomBlobRange` 修坏块时，内存替身的切片也不能塞进 `new Blob()`。
+回归：`npm run test:rom-integrity && npm run test:chunked-fetch`。
 每个 `206` 响应也只能读这一片声明的字节量：`Content-Range` 是服务端自报，畸形响应可以宣称
 8MB 却持续发送巨大流，不能把它无限攒进 `chunks` 再在末尾核对；超过后直接取消并停止重试。
 旧版完整 ROM 缓存不会重走下载器，同样要在解密前查缓存 Blob 大小；8BG 还得先读文件头，

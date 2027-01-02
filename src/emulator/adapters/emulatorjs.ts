@@ -2867,7 +2867,8 @@ async function discardStoredRom(cacheKey: string): Promise<void> {
  */
 function retryModeAfterBlobReadError(size: number, hasCacheKey: boolean): 'memory' | 'fresh' | null {
   markRomBlobStorageBroken('读已下载的 ROM ')
-  if (size > 0 && size <= MEMORY_ROM_MAX_BYTES) return 'memory'
+  // size = 0：下载器内部就读不出，还不知道大小；先按内存下，超过上限时下载器自己会退回 Blob
+  if (size <= MEMORY_ROM_MAX_BYTES) return 'memory'
   return hasCacheKey ? 'fresh' : null
 }
 
@@ -2976,19 +2977,23 @@ export async function prepareRemoteArcadeRom(
     // 归档版本的内容生成；无版本 URL 可能原地换包，不许拼入旧分片。
     resumeKey: mode === 'resume' ? cacheKey || undefined : undefined,
     inMemoryUpTo: memoryLimitFor(mode),
+    memoryFallbackUpTo: MEMORY_ROM_MAX_BYTES,
+    onBlobStorageBroken: () => markRomBlobStorageBroken('读刚下载的分片'),
     check: (res) => {
       const type = res.headers.get('content-type') ?? ''
       // 地址或反代配错时，SSR 常会回 200 + HTML；状态码正常也绝不能交给核心。
       if (/text\/html|application\/xhtml/i.test(type)) throw new InvalidArcadeArchiveError(name)
     },
   })
-  let stored = await download(firstDownloadMode())
+  let stored: Blob | undefined
   let decoded: { blob: Blob; name: string }
   try {
+    // 下载也在 try 里：续传片在下载器内部校验时同样可能读不出
+    stored = await download(firstDownloadMode())
     decoded = await decodedArcade(stored)
   } catch (error) {
-    if (!isBlobReadError(error) || memoryRomOf(stored)) throw error
-    const retry = retryModeAfterBlobReadError(stored.size, Boolean(cacheKey))
+    if (!isBlobReadError(error) || (stored && memoryRomOf(stored))) throw error
+    const retry = retryModeAfterBlobReadError(stored?.size ?? 0, Boolean(cacheKey))
     if (!retry) throw error
     console.warn(`[arcade] 下载好的 ROM 读不出来，作废续传片${retry === 'memory' ? '改在内存里' : ''}重下一次：`, error)
     if (cacheKey) await discardStoredRom(cacheKey)
@@ -3173,6 +3178,8 @@ export async function prepareRemoteDiscRom(
     // 只在明确要求且 URL 带内容版本时落临时分片。无版本地址原地换包后会混入旧片，宁可重下。
     resumeKey: mode === 'resume' && options.resumeAcrossRefresh ? cacheKey : undefined,
     inMemoryUpTo: memoryLimitFor(mode),
+    memoryFallbackUpTo: MEMORY_ROM_MAX_BYTES,
+    onBlobStorageBroken: () => markRomBlobStorageBroken('读刚下载的分片'),
     check: (res) => {
       const type = res.headers.get('content-type') ?? ''
       // 地址或反代配错时，SSR 常会回 200 + HTML；状态码正常也绝不能当成镜像交给核心
@@ -3180,14 +3187,15 @@ export async function prepareRemoteDiscRom(
     },
   })
 
-  let blob = await download(romBlobBrokenNow() ? 'preemptive-memory' : options.forceRomRefresh ? 'fresh' : 'resume')
+  let blob: Blob | undefined
   // 8BG 要先确认能解密解压再入缓存；否则一次坏响应会被钉在这台浏览器上，重试永远失败。
   let prepared: { url: string; bytes: number; name?: string; blob: Blob }
   try {
+    blob = await download(romBlobBrokenNow() ? 'preemptive-memory' : options.forceRomRefresh ? 'fresh' : 'resume')
     prepared = await prepare(blob)
   } catch (error) {
-    if (!isBlobReadError(error) || memoryRomOf(blob)) throw error
-    const retry = retryModeAfterBlobReadError(blob.size, Boolean(cacheKey))
+    if (!isBlobReadError(error) || (blob && memoryRomOf(blob))) throw error
+    const retry = retryModeAfterBlobReadError(blob?.size ?? 0, Boolean(cacheKey))
     if (!retry) throw error
     console.warn(`[emulatorjs] 下载好的 ROM 读不出来，作废续传片${retry === 'memory' ? '改在内存里' : ''}重下一次：`, error)
     if (cacheKey) await discardStoredRom(cacheKey)

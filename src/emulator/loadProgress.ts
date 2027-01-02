@@ -621,6 +621,12 @@ export interface BlobFetchOptions {
    */
   inMemoryUpTo?: number
   /**
+   * 平时照常走 Blob；一旦发现刚建好的分片 Blob 读不出（浏览器的 Blob 存储坏了），整份不超过这个字节数时
+   * 就地改成内存模式：手里的网络字节直接留下，已下的片不重下。同时调 onBlobStorageBroken。
+   */
+  memoryFallbackUpTo?: number
+  onBlobStorageBroken?: () => void
+  /**
    * 自适应并发的硬上限。生产默认最多四路；测试可设成 1 固定旧的串行时序。
    * 这不是“越大越快”：每一路都可能暂存一个完整分片，低内存设备还会被运行时提示继续压低。
    */
@@ -996,6 +1002,8 @@ const RESUME_CLEAR_TIMEOUT_MS = 5_000
 const RESUME_ROUTE_SWITCH_WAIT_MS = 500
 const RESUME_READ_CHECK_CONCURRENCY = 4
 export const RESUME_TIMED_OUT = Symbol('resume-timeout')
+/** 探刚建好的分片 Blob 首尾各一个字节；正常浏览器是毫秒级。 */
+const PART_PROBE_TIMEOUT_MS = 2_000
 // 续传存储一旦超时、写入积压或读出坏片，本页后续游戏不再反复探测同一个实例。
 const unavailableResumeStores = new WeakSet<DownloadResumeStore>()
 
@@ -1259,8 +1267,7 @@ export async function fetchBlobWithProgress(url: string, opts: BlobFetchOptions 
     if (!manifest) throw new RomIntegrityError('本站要求校验此 ROM / BIOS，但 SHA-256 清单不可用')
     const checked = await verifyRomBlobRange(integritySource, part, start, manifest, signal)
     integrityVerifiedParts.add(index)
-    if (checked === part || !memoryRomOf(part)) return checked
-    return memoryRomBlob([new Uint8Array(await checked.arrayBuffer())], part.type)
+    return checked
   }
   const verifyWhole = async (response: Response) => {
     if (!integrityRequired) return response
@@ -1351,6 +1358,14 @@ export async function fetchBlobWithProgress(url: string, opts: BlobFetchOptions 
     guard.touch()
     let failure: unknown = null
     let switchForSpeed = false
+    /** 字节已经下完，是本机 Blob 读不回来：重下、换线路都一样，立刻交给调用方改走内存 */
+    let readBackFailed = false
+    const readBack = async <T>(work: Promise<T>): Promise<T> => {
+      try { return await work } catch (error) {
+        readBackFailed = (error as { name?: unknown } | null)?.name === 'NotReadableError'
+        throw error
+      }
+    }
     try {
       let blob = await blobWithProgressGuarded(
         currentUrl,
@@ -1368,14 +1383,17 @@ export async function fetchBlobWithProgress(url: string, opts: BlobFetchOptions 
       if (integrityRequired && !integrityWholeVerified) {
         const manifest = await requireManifest(blob.size)
         if (!manifest) throw new RomIntegrityError('本站要求校验此 ROM / BIOS，但 SHA-256 清单不可用')
-        if (integrityVerifiedParts.size !== manifest.blocks.length) await verifyRomBlob(blob, manifest, opts.signal)
+        // 按下载分片计数（一片 8 MiB、含多个 2 MiB 校验块）；每片都验过就不再把整份读回来重扫一遍。
+        if (integrityVerifiedParts.size !== Math.ceil(blob.size / (opts.chunkBytes ?? CHUNK_BYTES))) {
+          await readBack(verifyRomBlob(blob, manifest, opts.signal))
+        }
         verifiedIntegrityManifest = manifest
       } else if (!integrityRequired && romIntegrityKey(url)) {
         // 完整续传片可能在本次请求里没有任何网络响应头，不能因此跳过已发布清单。
         // 旧对象没有清单时仍兼容；必校验对象缺少 sidecar 时，Worker 会返回 503。
         const manifest = await optionalManifestWithin(integrityFor(url), opts.signal)
         if (manifest) {
-          blob = await verifyRomBlobRange(url, blob, 0, manifest, opts.signal)
+          blob = await readBack(verifyRomBlobRange(url, blob, 0, manifest, opts.signal))
           verifiedIntegrityManifest = manifest
         }
       }
@@ -1406,7 +1424,7 @@ export async function fetchBlobWithProgress(url: string, opts: BlobFetchOptions 
       if (trackHealth && guard.stalled()) recordRomRouteFailure(currentUrl, 'stall')
       if (opts.signal?.aborted || isAbort(error) && !guard.stalled()) throw error
       // 清单已对所有可信清单域重试过；继续换 ROM 域或重下同一分片不会改变校验结论。
-      if (error instanceof RomIntegrityManifestUnavailableError) throw error
+      if (error instanceof RomIntegrityManifestUnavailableError || readBackFailed) throw error
       // 超过上限是这个对象本身的问题，换线路也一样
       if (error instanceof RangeError) throw error
       if (error instanceof SlowRomRouteError && alternates.length) {
@@ -1458,7 +1476,7 @@ async function blobWithProgressGuarded(url: string, opts: GuardedFetchOptions, g
   const networkRetries = opts.retries ?? NETWORK_RETRIES
   const doFetch = opts.fetchImpl ?? fetch
   const emit = throttleProgress(opts.onProgress)
-  const memoryLimit = Math.max(0, opts.inMemoryUpTo ?? 0)
+  let memoryLimit = Math.max(0, opts.inMemoryUpTo ?? 0)
   const resumeKey = memoryLimit || opts.singleResponse ? '' : opts.resumeKey ?? ''
   const selectedResumeStore = opts.resumeStore ?? downloadResumeStore
   let resumeStore: DownloadResumeStore | null = resumeKey && !unavailableResumeStores.has(selectedResumeStore)
@@ -1473,8 +1491,36 @@ async function blobWithProgressGuarded(url: string, opts: GuardedFetchOptions, g
   const keepInMemory = (size: number) => memoryLimit > 0 && size > 0 && size <= memoryLimit
   const memoryParts = (chunks: Uint8Array[]) => chunks as Uint8Array<ArrayBuffer>[]
   /** 网络分片收齐后的那一块：内存模式下不建 Blob（建出来就可能读不出）。 */
-  const makePart = (chunks: Uint8Array[], wholeSize: number): Blob =>
-    keepInMemory(wholeSize) ? memoryRomBlob(memoryParts(chunks)) : new Blob(chunks as BlobPart[])
+  const makePart = async (chunks: Uint8Array[], wholeSize: number): Promise<Blob> => {
+    if (keepInMemory(wholeSize)) return memoryRomBlob(memoryParts(chunks))
+    const part = new Blob(chunks as BlobPart[])
+    const fallback = opts.memoryFallbackUpTo ?? 0
+    if (wholeSize <= 0 || wholeSize > fallback) return part
+    // 读不出才算坏；慢盘超时不下结论，后面的读取各有自己的时限。
+    if (await withResumeTimeout(blobReadable(part), PART_PROBE_TIMEOUT_MS) !== false) return part
+    if (!keepInMemory(wholeSize)) {
+      memoryLimit = fallback
+      disableResumeStore()
+      diagLog('download', 'warn', '刚下好的分片 Blob 读不出，本局改为留在内存，已下的字节不重下')
+      try { opts.onBlobStorageBroken?.() } catch { /* 只是通知，不能影响下载 */ }
+    }
+    return memoryRomBlob(memoryParts(chunks))
+  }
+  /**
+   * 校验用手里的网络字节，不先建 Blob 再读回来：2026-12-31 华为浏览器 16《拳皇 97 风云再起 Plus》
+   * 每片都下完，校验读回时 NotReadableError，于是在下载器里反复重下同一片，适配器的内存退路根本轮不到。
+   */
+  const finishPart = async (chunks: Uint8Array[], index: number): Promise<Blob> => {
+    let bytes = chunks
+    if (opts.verifyPart) {
+      const view = memoryRomBlob(memoryParts(chunks))
+      const checked = await opts.verifyPart(view, index, index * chunkBytes, total)
+      if (checked !== view) {
+        bytes = (memoryRomOf(checked)?.parts as Uint8Array[] | undefined) ?? [new Uint8Array(await checked.arrayBuffer())]
+      }
+    }
+    return makePart(bytes, total)
+  }
   /** 没有 body 的回应（测试 / 个别实现）：内存模式读成字节，不经 res.blob()。 */
   const bodylessPart = async (res: Response, wholeSize: number): Promise<Blob> =>
     memoryLimit > 0 && (wholeSize === 0 || keepInMemory(wholeSize))
@@ -2266,8 +2312,7 @@ async function blobWithProgressGuarded(url: string, opts: GuardedFetchOptions, g
     // 并发片同样要按实际读入字节止损，不能信 CDN 宣称的 Content-Range。
     const { chunks } = await drain(res.body, phase, expect, relay, expect, guard.touch, false, Infinity,
       () => opts.onNetworkStage?.('first-byte'))
-    let blob = makePart(chunks, total)
-    if (opts.verifyPart) blob = await opts.verifyPart(blob, index, index * chunkBytes, total)
+    const blob = await finishPart(chunks, index)
     return blob
   }
 
@@ -2303,8 +2348,7 @@ async function blobWithProgressGuarded(url: string, opts: GuardedFetchOptions, g
     // Content-Range 只是服务器自报；若实际流远大于这一片，不能先无限攒进 chunks 再验长度。
     const { chunks } = await drain(res.body, phase, expect, relay, expect, guard.touch, false, Infinity,
       () => opts.onNetworkStage?.('first-byte'))
-    let blob = makePart(chunks, total)
-    if (opts.verifyPart) blob = await opts.verifyPart(blob, 0, 0, total)
+    const blob = await finishPart(chunks, 0)
     return blob
   }
 
@@ -2734,6 +2778,11 @@ async function blobWithProgressGuarded(url: string, opts: GuardedFetchOptions, g
   // 所有写盘都已结束时清理临时片；仍在途的有效片留给下次开局复用，避免等待或与迟到写入竞态。
   if (pendingPartWrites.size === 0) void clearResume()
   if (keepInMemory(total)) {
+    // 半路才改内存模式时，前面几片还是（当时读得出的）真 Blob，先取回字节
+    for (let index = 0; index < complete.length; index++) {
+      const part = complete[index]
+      if (!memoryRomOf(part)) complete[index] = memoryRomBlob([new Uint8Array(await part.arrayBuffer())])
+    }
     // 各片本来就是独立的字节块，拼成一个替身只是换个索引，不复制
     function* completedMemoryParts(): IterableIterator<Uint8Array<ArrayBuffer>> {
       for (const part of complete) {

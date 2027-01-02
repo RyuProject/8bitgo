@@ -347,6 +347,8 @@ export async function loadGameBytes(
         onIntegrityManifestVerified: noteDownloadManifest,
         alternateUrls: alternateRomUrls(game),
         ...(smallRomMemoryLimit ? { inMemoryUpTo: smallRomMemoryLimit } : {}),
+        // 结果反正要整份变成 ArrayBuffer：Blob 存储坏掉时直接用内存里的字节，不必失败
+        memoryFallbackUpTo: boundedMaxBytes ? limits.maxBytes! : 256 * 1024 * 1024,
       })).arrayBuffer()
       : await fetchWithProgress(game, {
         phase: 'rom', onProgress: reportDownloadProgress, signal, check, maxBytes: limits.maxBytes,
