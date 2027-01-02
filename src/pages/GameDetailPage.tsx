@@ -60,6 +60,7 @@ import { FEATURES } from '@/config/features'
 import { isolatedEmbedFor } from '../../shared/isolated-embeds.js'
 import { isIsolatedRuntimePlatform } from '../../shared/isolated-runtime-platforms.js'
 import { isInlineIsolatedPlatform } from '../../shared/inline-isolated-platforms.js'
+import { useLeaveIsolatedDocument } from '@/services/leaveIsolatedDocument'
 import { newStartupId, recordStartupEvent } from '@/services/startupFunnel'
 import { useGameHotfix } from '@/services/hotfixes'
 import { isMahjongPanelGame } from '@/emulator/mahjongPanel'
@@ -331,6 +332,8 @@ export function GameDetailPage() {
   const [pspIsolationReloadFailed, setPspIsolationReloadFailed] = useState(false)
   // PS1 的共享读盘是可选加速，无法隔离时仍可使用兼容读盘。
   const needsIsolationPage = pspNeedsDocumentReload && !(game?.platform === 'psx' && pspIsolationReloadFailed)
+  // 反方向同样要换文档：从 PSP / PS1 / 塞班页点进来时隔离状态还在，不能直接挂播放器（见 useLeaveIsolatedDocument）
+  const leavingIsolatedPage = useLeaveIsolatedDocument(game?.platform)
   useEffect(() => {
     if (!isInlineIsolatedPlatform(game?.platform) || typeof window === 'undefined') {
       setPspIsolationReloadFailed(false)
@@ -582,7 +585,7 @@ export function GameDetailPage() {
                   只给接下来真会挂 EmulatorPlayer 的非成人游戏：成人游戏核实前不露清晰封面，
                   隔离入口卡 / PSP 重载那两条路的框还是 16:9，给了反而会多跳一次。
                 */
-                checkingFallback={!game.adult && !usesIsolatedLaunchCard && !needsIsolationPage ? (
+                checkingFallback={!game.adult && !usesIsolatedLaunchCard && !needsIsolationPage && !leavingIsolatedPage ? (
                   <DetailStagePlaceholder
                     backdrop={stageBackdrop}
                     displayTitle={localizedTitle}
@@ -596,7 +599,11 @@ export function GameDetailPage() {
                   PSP / 塞班的普通详情页会自动换成隔离顶层文档；其余登记过的游戏与 PS2 / Dolphin
                   暂时仍显示入口卡，再跳到 /play/<slug>。理由见 shared/isolated-embeds.js。
                 */}
-                {needsIsolationPage ? (
+                {leavingIsolatedPage ? (
+                  <div className={cx('flex aspect-video w-full items-center justify-center rounded-2xl border border-line bg-black px-6 text-center text-sm text-muted', stageCap)}>
+                    <p>{t.player.loadingEngine}</p>
+                  </div>
+                ) : needsIsolationPage ? (
                   <div className={cx('flex aspect-video w-full flex-col items-center justify-center gap-4 rounded-2xl border border-line bg-black px-6 text-center text-sm text-muted', stageCap)}>
                     <p>
                       {pspIsolationReloadFailed

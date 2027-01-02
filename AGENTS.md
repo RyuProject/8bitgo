@@ -4030,6 +4030,10 @@ PPSSPP 的 pthread 仍然需要 `Cross-Origin-Opener-Policy: same-origin` 与
 仍能看到标题、资料、侧栏和普通播放器尺寸；旧 `/play/psp/*` 只为历史链接保留。站内 SPA 跳转不会
 重新请求响应头，所以第一次从列表进入 PSP 详情页时要自动完整刷新一次，并防住错误配置导致的刷新循环。
 
+**反方向也要换文档（2027-01-02，《石器时代》「xxx 拒绝了我们的连接请求」）**：从 PSP / PS1 / 塞班页站内跳到别的游戏时隔离状态还在，
+COEP 会拦掉没带隔离头的子框架 —— 网页游戏和 J2ME 全打不开，刷新却又正常，很容易误判成线路故障。`src/services/leaveIsolatedDocument.ts`
+在挂播放器前整页载入一次，每个地址只刷一次。回归：`npm run test:leave-isolation`。
+
 ⚠️ 开了 `require-corp` 后，跨域封面、视频和 ROM 响应必须明确允许被隔离页加载。公开 R2 Worker
 除了 `Access-Control-Allow-Origin: *`，还必须发
 `Cross-Origin-Resource-Policy: cross-origin`；否则页面本身正常，封面/媒体却会被浏览器静默拦截。
