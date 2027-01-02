@@ -3977,6 +3977,13 @@ Beetle PS1 的两个包已是 v2（泄漏已修），且 `check-emulatorjs` 按 
 
 melonDS DS 的包换了，要同步四处：报告 sha256、`NDS_MODERN_CORE_BUILD`、`EJS_CACHE_GENERATION`、`EJS_RUNTIME_GENERATION`。脚本会一并改好，`test:psx-state` 负责核对。
 
+**PSP ISO 现在先在管理员的浏览器里转 CHD（2027-01-02）**，只上传一次成品；上面的服务器队列只在浏览器做不了（没有 OPFS、空间不足）或本机转换失败时使用。
+- 编码在 `src/lib/chdWriter.ts`，线程在 `src/workers/pspChdWorker.ts`，调度在 `src/services/pspChd.ts`。成品必须与 `chdman createdvd -hs 2048 -c zstd` 逐字节相同，
+  `npm run test:psp-chd` 守着；改压缩参数或 zstd 版本时用 `PRINT_GOLDEN=1` 重取基准，并把 `FORMAT` 加一。
+- 成品写在 OPFS `8bitgo-psp-chd`，回读逐片核对 SHA-256 后才写完成标记；上传失败留一天，重选同一份 ISO 直接续传。复用要比对修改时间：抽样指纹分不清大小相同的汉化版。
+- 本机路线不会像服务器任务那样自动绑定，上传完要保存游戏条目。PS1 ISO 仍走服务器（要生成 CUE、用 createcd）。
+- 1.1GB / 1.6GB 镜像在 M3 Pro 的 Chrome 里转换加校验约 25 / 35 秒；Safari、Firefox、Windows 未实测。
+
 ### 2.32.0.1 PPSSPPSDL.data 必须预压缩；核心下载要算进 engine 进度（2026-11-04《GT 赛车》）
 
 - `PPSSPPSDL.data`（19.4MB，字体 / 图集 / 着色器）是 `application/octet-stream`，**Cloudflare 不压这个类型**，

@@ -81,6 +81,7 @@ import { versionedCardVideoKey } from './cardVideoKey'
 import { canReuseRomObjectKey, confirmUpload, confirmConvertedUpload, confirmDiscImage, cleanupSuperseded, deleteRomObjects, human, isDeletableKey } from './uploadGuards'
 import { psxIsoValidationProblem } from './psxIso'
 import { pspIsoValidationProblem } from './pspIso'
+import { convertPspIsoToChd, pspChdUnavailable, type PspChdResult } from '@/services/pspChd'
 import { chdCompressors } from '@/emulator/psxChd'
 import { PSX_RANGE_BYTES } from '@/emulator/psxRangeDisc'
 import { buildPsxM3u, PSX_M3U_MAX_DISCS } from '@/emulator/psxM3u'
@@ -2284,7 +2285,7 @@ export function GameForm({
               {form.platform === 'ps2'
                 ? 'PS2 直接上传 .iso（也支持 .chd / .cso 等 Play! 格式），不要套 ZIP。播放器会按需分段读盘。'
                 : form.platform === 'psp'
-                  ? 'PSP 直接上传 .iso；需要节省流量可用 .cso / .chd，不要套 ZIP。PPSSPP 会从 R2 按 2MB 分块读盘，不会先下载整份镜像。'
+                  ? 'PSP 直接选 .iso：会先在这台电脑的浏览器里转成 .chd 并校验，再上传成品；现成的 .cso / .chd 直接上传，不要套 ZIP。PPSSPP 会从 R2 按 2MB 分块读盘，不会先下载整份镜像。'
                   : 'GameCube / Wii 直接上传 .rvz 或 .iso（也支持平台列表里的其它 Dolphin 单文件格式），不要套 ZIP。推荐用桌面 Dolphin 转成 RVZ，播放器会按需分段读盘。'}
             </p>
           )}
@@ -4891,6 +4892,8 @@ function RomField({
     const key = shouldPack ? romPackKey(plainKey) : plainKey
     let pspIsoToChd = false
     let psxIsoToChd = false
+    /** 在管理员自己的浏览器里转；做不了才退回上面的服务器转换 */
+    let pspLocalChd = false
     let finalKey = key
     if (platform === 'psx' && /\.iso$/i.test(uploadSourceFile.name)) {
       let unavailable = lang ? '' : '未选择 ROM 语言槽'
@@ -4916,7 +4919,10 @@ function RomField({
         return
       }
     }
-    if (platform === 'psp' && /\.iso$/i.test(uploadSourceFile.name)) {
+    if (platform === 'psp' && /\.iso$/i.test(uploadSourceFile.name) && !(await pspChdUnavailable(uploadSourceFile))) {
+      pspLocalChd = true
+      finalKey = pspChdKey(key)
+    } else if (platform === 'psp' && /\.iso$/i.test(uploadSourceFile.name)) {
       let unavailable = ''
       try {
         const capability = await pspConversionCapability()
@@ -4942,7 +4948,7 @@ function RomField({
     }
     setMsg(null)
     let allowOverwrite = false
-    if (pspIsoToChd || psxIsoToChd) {
+    if (pspIsoToChd || psxIsoToChd || pspLocalChd) {
       try {
         const choice = await confirmConvertedUpload(finalKey)
         if (!choice.proceed) {
@@ -4969,10 +4975,39 @@ function RomField({
         return
       }
     }
+    let localChd: PspChdResult | null = null
     setProgress(0)
     if (oneClickSockdrive) setMsg({ ok: true, text: '正在上传一次原始 ZIP；完成后同时生成完整回退包与流式盘…' })
     try {
       await trackUploadActivity(`ROM 上传、识别与发布：${file.name}`, async () => {
+        if (pspLocalChd) {
+          try {
+            // 进度条：转换 25%、回读校验 10%、上传 65%
+            setMsg({ ok: true, text: `正在本机把 ${uploadSourceFile.name} 转成 CHD，请保持页面打开…` })
+            localChd = await convertPspIsoToChd(
+              uploadSourceFile,
+              finalKey.split('/').pop() || 'game.chd',
+              ({ phase, ratio }) => {
+                setProgress(Math.round(phase === 'compress' ? ratio * 25 : 25 + ratio * 10))
+                if (phase === 'verify') setMsg({ ok: true, text: '转换完成，正在回读校验…' })
+              },
+            )
+            const ratio = (localChd.file.size / uploadSourceFile.size * 100).toFixed(1)
+            setMsg({
+              ok: true,
+              text: `${localChd.reused ? '沿用上次转好的 CHD' : 'CHD 已转换并校验'}（${human(localChd.file.size)}，原 ISO 的 ${ratio}%），正在上传…`,
+            })
+          } catch (error) {
+            const reason = error instanceof Error ? error.message : String(error)
+            const capability = lang ? await pspConversionCapability().catch(() => null) : null
+            const serverReady = capability?.available && uploadSourceFile.size <= capability.maxIsoBytes
+            if (!serverReady || !window.confirm(`本机转换没有成功：${reason}\n\n要改为上传 ISO、由服务器转换吗？会慢很多。`)) {
+              throw new Error(`本机转换 CHD 失败：${reason}`)
+            }
+            pspIsoToChd = true
+            setProgress(0)
+          }
+        }
         if ((pspIsoToChd || psxIsoToChd) && lang) {
           const discPlatform: 'psx' | 'psp' = psxIsoToChd ? 'psx' : 'psp'
           activeDiscPlatform = discPlatform
@@ -5053,7 +5088,7 @@ function RomField({
           })
           return
         }
-        let uploadFile: Blob = uploadSourceFile
+        let uploadFile: Blob = localChd?.file ?? uploadSourceFile
         let packedBlob: Blob | null = null
         let packCodecLabel = ''
         if (needsPacking) {
@@ -5093,11 +5128,15 @@ function RomField({
           }
         }
         const result = await uploadRom(uploadFile, finalKey, (pct, at) => {
-          setProgress(oneClickSockdrive ? Math.round(pct * 0.45) : needsPacking ? 50 + Math.round(pct / 2) : pct)
+          setProgress(oneClickSockdrive ? Math.round(pct * 0.45) : needsPacking ? 50 + Math.round(pct / 2) : localChd ? 35 + Math.round(pct * 0.65) : pct)
           if (at) setStage(at)
         })
         // 已经确认 R2 收到完整对象，马上释放可能很大的重试缓存；只有失败才需要把它留给下一次。
         if (packedBlob) releasePackedRomUpload(packedBlob)
+        if (localChd) {
+          await localChd.release()
+          localChd = null
+        }
         onChange(result.key)
         const removed = await cleanupSuperseded(oldKey, result.key, allBoundKeys)
         let streamSuffix = ''
@@ -5114,6 +5153,7 @@ function RomField({
           ok: !streamFailure,
           text:
             `已上传到 R2：${result.key}（${human(result.size)}）` +
+            (pspLocalChd && !pspIsoToChd ? `；本机由 ${human(uploadSourceFile.size)} 的 ISO 转成，请保存游戏条目完成绑定` : '') +
             (needsPacking ? `；${packCodecLabel}` : importedPacked ? '；已解开旧 8BG 容器并以明文上传' : '') +
             (sniffed ? `；已按识别结果命名为 ${sniffed}` : '') +
             (isArcade && sniffed && oldKey !== result.key ? '；当前语言已改绑到标准 romset 对象，请保存游戏条目' : '') +
@@ -5129,7 +5169,10 @@ function RomField({
       else if (activeDiscPlatform && persistedSlug && lang && rememberedPendingDiscConversion(activeDiscPlatform, slug, lang)) {
         rememberFailedDiscTask(PENDING_DISC_CREATE_RETRY, activeDiscPlatform)
       }
-      setMsg({ ok: false, text: err instanceof Error ? err.message : '上传失败' })
+      const reason = err instanceof Error ? err.message : '上传失败'
+      // localChd 在上面的异步回调里赋值，TS 看不到，这里显式取一次
+      const kept = localChd as PspChdResult | null
+      setMsg({ ok: false, text: kept ? `${reason}；转好的 CHD 已留在浏览器里，一天内重选同一份 ISO 会直接接着上传` : reason })
     } finally {
       setProgress(null)
       setStage(null)

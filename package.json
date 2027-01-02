@@ -77,6 +77,7 @@
     "test:namco-system11-upload": "node --experimental-strip-types --import ./scripts/helpers/ts-register.mjs scripts/test-namco-system11-upload.mjs",
     "test:mame-arcade-media": "node --experimental-strip-types --import ./scripts/helpers/ts-register.mjs scripts/test-mame-arcade-media.mjs",
     "test:mame-set-catalog": "node --experimental-strip-types --import ./scripts/helpers/ts-register.mjs scripts/test-mame-set-catalog.mjs",
+    "test:psp-chd": "node --experimental-strip-types --import ./scripts/helpers/ts-register.mjs scripts/test-psp-chd.mjs",
     "test:mame-chd-warm": "node --experimental-strip-types --import ./scripts/helpers/ts-register.mjs scripts/test-mame-chd-warm.mjs",
     "test:arcade-runtime": "node --experimental-strip-types --import ./scripts/helpers/ts-register.mjs scripts/test-arcade-runtime.mjs && node --experimental-strip-types --import ./scripts/helpers/ts-register.mjs scripts/test-ejs-host-disconnect-recovery.mjs && node --experimental-strip-types --import ./scripts/helpers/ts-register.mjs scripts/test-arcade-romset-index.mjs && npm run test:arcade-save-identity",
     "test:ejs-host-disconnect-recovery": "node --experimental-strip-types --import ./scripts/helpers/ts-register.mjs scripts/test-ejs-host-disconnect-recovery.mjs",

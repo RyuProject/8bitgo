@@ -305,7 +305,9 @@ export async function confirmDiscImage(platform: string, file: File): Promise<bo
   if (notes.length && !dolphinDisc && !(platform === 'psx' && ext === '.iso')) {
     notes.push(`建议先用 chdman（MAME 自带）转成 .chd：\`${chdmanHint(`${stem}.cue`, `${stem}.chd`)}\`。无损、单文件；本站 CHD 将自动选择 Beetle PSX HW。`)
   }
-  if (file.size > DISC_WARN_BYTES) {
+  // PSP 的 .iso 选中后会自动转 CHD（转不了另有确认），现成的 .chd 已经是目标格式，都不用再劝
+  const pspReady = ppssppDisc && (ext === '.iso' || ext === '.chd')
+  if (file.size > DISC_WARN_BYTES && !pspReady) {
     notes.push(
       dolphinDisc
         ? `这份镜像有 ${human(file.size)}。网页端虽然按需读盘，但首局仍会消耗不少流量；建议用桌面 Dolphin 转成 .rvz。`
