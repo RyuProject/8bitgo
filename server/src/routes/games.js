@@ -1,4 +1,5 @@
 import { Router } from 'express'
+import { isLocalDevTelemetry } from '../local-dev-origin.js'
 import { requireAbility, hasAbility, optionalUser, roleOfRequest } from '../auth.js'
 import { invalidateContent } from '../content.js'
 import { publicApi } from '../cache.js'
@@ -443,6 +444,8 @@ gamesRouter.post('/:slug/play', optionalUser, async (req, res, next) => {
  */
 gamesRouter.post('/:slug/startup', async (req, res, next) => {
   try {
+    // 回成功而不是报错：前端把非 2xx 当成断网，会一直允许重投。
+    if (isLocalDevTelemetry(req.headers)) return res.json({ ok: true, recorded: false })
     const gate = takeAnonymous(req, 'startup-funnel', { perIp: 360, global: 12_000 })
     if (!gate.ok) return tooMany(res, gate.retryAfter)
     if (Array.isArray(req.body?.events)) {

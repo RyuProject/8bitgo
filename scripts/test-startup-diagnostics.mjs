@@ -1399,3 +1399,21 @@ const read = (p) => readFileSync(new URL(`../${p}`, import.meta.url), 'utf8')
 
 console.log('✔ 启动诊断包：脱敏与白名单、UA 粗粒度、错误归组、前端采集、复制给 AI、PSP 现场、接线')
 process.exit(0)
+
+// 本机开发服务器接线上 API 时的报错不进生产诊断
+{
+  const { isLocalDevTelemetry } = await import('../server/src/local-dev-origin.js')
+  const live = '8bitgo.com'
+  for (const origin of ['http://localhost:5180', 'http://localhost:5191', 'http://127.0.0.1:5173', 'http://[::1]:5173', 'http://192.168.1.20:5180', 'http://172.20.0.3:5180']) {
+    assert.equal(isLocalDevTelemetry({ origin, host: live }), true, origin)
+  }
+  assert.equal(isLocalDevTelemetry({ referer: 'http://localhost:5180/games/contra', host: live }), true, '没有 Origin 时看 Referer')
+  for (const origin of ['https://8bitgo.com', 'https://cn.8bitgo.com', 'https://localhost.example.com', 'http://172.32.0.1', 'null', undefined]) {
+    assert.equal(isLocalDevTelemetry({ origin, host: live }), false, `玩家照常记录：${origin}`)
+  }
+  assert.equal(isLocalDevTelemetry({ origin: 'http://localhost:5173', host: '127.0.0.1:8788' }), false, '接本机后端照常写库')
+  const route = (await import('node:fs')).readFileSync(new URL('../server/src/routes/games.js', import.meta.url), 'utf8')
+  const handler = route.slice(route.indexOf("gamesRouter.post('/:slug/startup'"))
+  assert.ok(handler.indexOf('isLocalDevTelemetry(req.headers)') > 0
+    && handler.indexOf('isLocalDevTelemetry(req.headers)') < handler.indexOf('recordStartupEvents('), '必须在任何写库之前拦下')
+}
